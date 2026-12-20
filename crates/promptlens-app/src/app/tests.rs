@@ -3009,6 +3009,72 @@ fn packed_context_xml_reuses_warm_cache_and_falls_back_without_populating_cold_c
 }
 
 #[test]
+fn packed_context_preview_cache_busts_on_format_and_line_number_toggles() {
+    let cache: PackedPreviewCache = RefCell::new(None);
+    let mut s = AppState::new();
+    s.context = vec![make_ctx_entry(
+        "file:src/main.rs",
+        "file",
+        "src/main.rs",
+        Some("keyword match"),
+        "fn main() {\n    let k = \"[REDACTED_API_KEY]\";\n}",
+    )];
+
+    let mut builds = 0usize;
+    let build = |state: &AppState, counter: &mut usize| {
+        *counter += 1;
+        let xml = state.packed_context_preview();
+        let preview = parse_code_preview(&xml);
+        CachedPackedContextPreview { xml, preview }
+    };
+
+    // Default: unnumbered XML.
+    let xml_plain = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 1);
+    assert!(xml_plain.xml.starts_with("<project_context>"));
+    assert!(!xml_plain.xml.contains("1: fn main()"));
+    assert_eq!(packed_context_xml_in(&cache, &s), xml_plain.xml);
+
+    // Enabling line numbers busts the cache and updates both preview and copied payload.
+    s.context_export_line_numbers = true;
+    let xml_numbered = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 2);
+    assert!(!Rc::ptr_eq(&xml_plain, &xml_numbered));
+    assert!(xml_numbered.xml.contains("1: fn main() {"));
+    assert!(
+        xml_numbered
+            .xml
+            .contains("2:     let k = \"[REDACTED_API_KEY]\";")
+    );
+    assert_eq!(packed_context_xml_in(&cache, &s), xml_numbered.xml);
+
+    // Switching to Markdown busts the cache and emits fenced Markdown with line numbers.
+    s.context_export_format = ContextFormat::Markdown;
+    let md_numbered = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 3);
+    assert!(!Rc::ptr_eq(&xml_numbered, &md_numbered));
+    assert!(md_numbered.xml.starts_with("# Project Context"));
+    assert!(
+        md_numbered
+            .xml
+            .contains("## [file] src/main.rs (keyword match)")
+    );
+    assert!(md_numbered.xml.contains("```rust\n1: fn main() {"));
+    assert_eq!(packed_context_xml_in(&cache, &s), md_numbered.xml);
+
+    // Disabling line numbers in Markdown busts the cache again; warm lookup reuses snapshot.
+    s.context_export_line_numbers = false;
+    let md_plain = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    let md_plain_again =
+        cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 4);
+    assert!(Rc::ptr_eq(&md_plain, &md_plain_again));
+    assert!(!md_plain.xml.contains("1: fn main()"));
+    assert!(md_plain.xml.contains("```rust\nfn main() {"));
+    assert_eq!(packed_context_xml_in(&cache, &s), md_plain.xml);
+}
+
+#[test]
 fn item_code_preview_cache_reuses_rows_and_invalidates_on_id_or_content_change() {
     let cache: ItemPreviewCache = RefCell::new(None);
     let mut builds = 0usize;
@@ -3091,5 +3157,126 @@ fn packed_context_preview_cache_reduces_repeated_frame_work_at_level_max_budget(
     );
     eprintln!(
         "Level::Max (45,000 chars) x {FRAMES} frames: uncached={uncached_elapsed:?}, cached={cached_elapsed:?} (builds={builds}, lines={cached_lines})"
+    );
+}
+
+#[test]
+fn edit_quick_prefill_body_initializes_clean_snapshot_and_tracks_edits() {
+    let prefill = "Review the diff and list any edge cases.".to_string();
+    let (title, trigger, text, mut edit) =
+        crate::views::quick::build_quick_edit_state(None, None, Some(prefill.clone()));
+    assert!(title.is_empty());
+    assert!(trigger.is_empty());
+    assert_eq!(text, prefill);
+    assert_eq!(edit.id, None);
+    assert_eq!(edit.folder_id, None);
+    assert_eq!(edit.initial.text, prefill);
+    assert!(
+        !edit.is_dirty(&title, &trigger, &text),
+        "untouched prefilled quick prompt should start clean so Cancel closes in one click"
+    );
+
+    assert!(edit.is_dirty("Diff review", &trigger, &text));
+    assert!(edit.is_dirty(&title, ":diff", &text));
+    assert!(edit.is_dirty(&title, &trigger, "Edited prefill body"));
+    edit.folder_id = Some("f1".into());
+    assert!(edit.is_dirty(&title, &trigger, &text));
+    edit.folder_id = None;
+    assert!(!edit.is_dirty(&title, &trigger, &text));
+
+    let (empty_title, empty_trigger, empty_text, empty_edit) =
+        crate::views::quick::build_quick_edit_state(None, Some("f1".into()), None);
+    assert!(empty_title.is_empty());
+    assert!(empty_trigger.is_empty());
+    assert!(empty_text.is_empty());
+    assert_eq!(empty_edit.folder_id.as_deref(), Some("f1"));
+    assert_eq!(empty_edit.initial.text, "");
+    assert!(!empty_edit.is_dirty(&empty_title, &empty_trigger, &empty_text));
+
+    let existing = QuickPrompt::new("q1", "Fix", "Original body", 1);
+    let (ex_title, ex_trigger, ex_text, ex_edit) = crate::views::quick::build_quick_edit_state(
+        Some(&existing),
+        None,
+        Some("Ignored prefill".into()),
+    );
+    assert_eq!(ex_edit.id.as_deref(), Some("q1"));
+    assert_eq!(ex_title, "Fix");
+    assert_eq!(ex_trigger, "");
+    assert_eq!(ex_text, "Original body");
+    assert_eq!(ex_edit.initial.text, "Original body");
+    assert!(!ex_edit.is_dirty(&ex_title, &ex_trigger, &ex_text));
+}
+
+#[test]
+fn cross_tab_save_quick_passes_prefill_after_dirty_guard() {
+    let quick_src = include_str!("../views/quick.rs");
+    let edit_quick_start = quick_src
+        .find("    pub fn edit_quick(")
+        .expect("edit_quick should exist in views/quick.rs");
+    let edit_quick_end = quick_src[edit_quick_start..]
+        .find("    pub fn cancel_quick_edit(")
+        .expect("cancel_quick_edit should follow edit_quick");
+    let edit_quick_fn = &quick_src[edit_quick_start..edit_quick_start + edit_quick_end];
+
+    assert!(edit_quick_fn.contains("prefill_body: Option<String>"));
+    assert!(edit_quick_fn.contains(") -> bool {"));
+
+    let folder_guard_pos = edit_quick_fn
+        .find("\"discard-folder-edit\"")
+        .expect("edit_quick should guard dirty folder_edit");
+    let quick_guard_pos = edit_quick_fn
+        .find("\"discard-quick-edit\"")
+        .expect("edit_quick should guard dirty quick_edit");
+    let mutate_state_pos = edit_quick_fn
+        .find("self.folder_edit = None;")
+        .expect("edit_quick should clear folder_edit after dirty guards");
+    let mutate_text_pos = edit_quick_fn
+        .find(".quick_text")
+        .expect("edit_quick should update quick_text after dirty guards");
+
+    assert!(folder_guard_pos < mutate_state_pos);
+    assert!(quick_guard_pos < mutate_state_pos);
+    assert!(mutate_state_pos < mutate_text_pos);
+    assert_eq!(
+        edit_quick_fn.matches("return false;").count(),
+        2,
+        "both folder_edit and quick_edit dirty guards should return false"
+    );
+    assert!(
+        edit_quick_fn.contains("self.inp.quick_title.update(cx, |i, cx| i.focus(window, cx));")
+    );
+    assert!(edit_quick_fn.contains("\n        true\n    }"));
+
+    let improve_src = include_str!("../views/improve.rs");
+    let improve_start = improve_src
+        .find("\"save-result-quick\"")
+        .expect("save-result-quick button should exist in views/improve.rs");
+    let improve_end = improve_src[improve_start..]
+        .find("comparison::panel")
+        .expect("comparison::panel should follow save-result-quick");
+    let improve_block = &improve_src[improve_start..improve_start + improve_end];
+    assert!(improve_block.contains("this.set_tab(crate::state::Tab::Quick, window, cx);"));
+    assert!(improve_block.contains("this.edit_quick(None, None, Some(text), window, cx);"));
+    assert!(
+        !improve_block.contains("quick_text"),
+        "save-result-quick must not mutate inp.quick_text directly"
+    );
+
+    let history_src = include_str!("../views/history.rs");
+    let history_start = history_src
+        .find("\"h-save-quick\"")
+        .expect("h-save-quick button should exist in views/history.rs");
+    let history_end = history_src[history_start..]
+        .find("\"h-export-item\"")
+        .expect("h-export-item should follow h-save-quick");
+    let history_block = &history_src[history_start..history_start + history_end];
+    assert!(history_block.contains("this.set_tab(Tab::Quick, window, cx);"));
+    assert!(
+        history_block
+            .contains("this.edit_quick(None, None, Some(quick_text.clone()), window, cx);")
+    );
+    assert!(
+        !history_block.contains("this.inp"),
+        "h-save-quick must not mutate inp.quick_text directly"
     );
 }

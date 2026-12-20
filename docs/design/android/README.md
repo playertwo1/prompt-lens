@@ -8,7 +8,7 @@ Abra a [galeria interativa](index.html) localmente no navegador, mantendo a past
 
 ## Como comparar as duas versões
 
-Use **Ver V1** na galeria para conferir a imagem anterior da mesma tela e tema. Use **Voltar à V2** para retomar a navegação. A [galeria original](v1/index.html) permanece disponível com seu próprio catálogo. Os números foram mantidos para comparação direta.
+Os mockups originais da V1 foram removidos da árvore rastreada após a aprovação da V2 (D23) e permanecem preservados no histórico Git (commit `937567d`, pasta `docs/design/android/v1/`) para comparação direta. Os números das telas foram mantidos.
 
 | Tela | Mudança na proposta | O que experimentar |
 |---|---|---|

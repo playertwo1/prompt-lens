@@ -803,10 +803,7 @@ fn detail(
                     )
                     .on_activate(cx, move |this, window, cx| {
                         this.set_tab(Tab::Quick, window, cx);
-                        this.edit_quick(None, None, window, cx);
-                        this.inp
-                            .quick_text
-                            .update(cx, |i, cx| i.set_value(quick_text.clone(), window, cx));
+                        this.edit_quick(None, None, Some(quick_text.clone()), window, cx);
                     }),
                 )
                 .child(

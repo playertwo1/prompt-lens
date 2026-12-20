@@ -12,6 +12,7 @@ import io.github.playertwo1.promptlens.agent.ConnectResult
 import io.github.playertwo1.promptlens.agent.MessageState
 import io.github.playertwo1.promptlens.agent.SendOutcome
 import io.github.playertwo1.promptlens.agent.SessionStore
+import io.github.playertwo1.promptlens.agent.VaultKeys
 import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.URI
@@ -645,7 +646,7 @@ class ClaudeAdapterTest {
 
     private fun findFreePort(): Int = ServerSocket(0).use { it.localPort }
 
-    private class CountingClaudeVaultKeys : ClaudeVaultKeys {
+    private class CountingClaudeVaultKeys : VaultKeys {
         val findCalls = AtomicInteger(0)
         private var key: SecretKey? = null
 
