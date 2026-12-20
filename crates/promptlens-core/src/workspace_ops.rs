@@ -115,6 +115,11 @@ pub struct WorkspaceChangesetApplier {
     backup_dir: PathBuf,
 }
 
+fn has_windows_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 impl WorkspaceChangesetApplier {
     pub fn new(root_dir: impl Into<PathBuf>, backup_dir: impl Into<PathBuf>) -> Self {
         Self {
