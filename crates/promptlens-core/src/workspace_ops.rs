@@ -102,10 +102,6 @@ pub enum RestoreStatus {
     SkippedExternalModification,
 }
 
-fn has_windows_drive_prefix(path: &str) -> bool {
-    matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
-}
-
 /// Safely applies selected [`FileEditProposal`]s within a canonical `root_dir`,
 /// creating recoverable backups in `backup_dir` and detecting external conflicts.
 #[derive(Debug, Clone)]
