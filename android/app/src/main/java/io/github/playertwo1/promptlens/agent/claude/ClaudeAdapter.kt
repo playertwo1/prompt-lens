@@ -13,6 +13,9 @@ import io.github.playertwo1.promptlens.agent.Capability
 import io.github.playertwo1.promptlens.agent.ConnectResult
 import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.ModelsUnavailableException
+import io.github.playertwo1.promptlens.agent.oauth.OAuthAuthStrategy
+import io.github.playertwo1.promptlens.agent.oauth.OAuthFallbackCoordinator
+import io.github.playertwo1.promptlens.agent.oauth.OAuthStrategyLogger
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
@@ -66,6 +69,8 @@ class ClaudeAdapter(
     private val http: OkHttpClient = OkHttpClient(),
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val callbackPort: Int = DEFAULT_CALLBACK_PORT,
+    internal val oauthCoordinator: OAuthFallbackCoordinator? = null,
+    private val authLogger: OAuthStrategyLogger = OAuthStrategyLogger.ANDROID_DEFAULT,
 ) : AgentAdapter {
     override val providerId: String = PROVIDER_ID
     override val displayName: String = "Claude"
@@ -87,6 +92,27 @@ class ClaudeAdapter(
         if (reauth != null && reauth.providerId != providerId) {
             return ConnectResult.Failed(AgentFailure.Unexpected)
         }
+        val coordinator = oauthCoordinator
+        if (coordinator != null) {
+            return coordinator.authenticate(reauth = reauth) {
+                loopbackConnect(reauth, openBrowser)
+            }
+        }
+        return loopbackConnect(reauth, openBrowser).also { result ->
+            when (result) {
+                is ConnectResult.Connected -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_SUCCESS", null)
+                ConnectResult.Cancelled -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_CANCELLED", null)
+                is ConnectResult.Failed -> authLogger.log(
+                    providerId,
+                    OAuthAuthStrategy.LOOPBACK_FALLBACK,
+                    "AUTH_FAILED",
+                    result.failure::class.simpleName,
+                )
+            }
+        }
+    }
+
+    private suspend fun loopbackConnect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult {
         val state = generateRandomString(32)
         val codeVerifier = generateRandomString(64)
         val codeChallenge = generateCodeChallenge(codeVerifier)

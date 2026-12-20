@@ -42,20 +42,141 @@ impl MiniCorner {
             MiniCorner::BottomRight => "ui.corner_br",
         }
     }
+}
 
-    pub fn platform(self) -> promptlens_platform::geometry::Corner {
-        use promptlens_platform::geometry::Corner;
+/// Borda ou canto da área de trabalho onde o Modo Mini se ancora (estilo OpenUsage).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MiniAnchor {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Right,
+    BottomLeft,
+    Bottom,
+    #[default]
+    BottomRight,
+}
+
+impl MiniAnchor {
+    pub const ALL: [MiniAnchor; 8] = [
+        MiniAnchor::TopLeft,
+        MiniAnchor::Top,
+        MiniAnchor::TopRight,
+        MiniAnchor::Left,
+        MiniAnchor::Right,
+        MiniAnchor::BottomLeft,
+        MiniAnchor::Bottom,
+        MiniAnchor::BottomRight,
+    ];
+
+    pub const fn from_corner(corner: MiniCorner) -> Self {
+        match corner {
+            MiniCorner::TopLeft => Self::TopLeft,
+            MiniCorner::TopRight => Self::TopRight,
+            MiniCorner::BottomLeft => Self::BottomLeft,
+            MiniCorner::BottomRight => Self::BottomRight,
+        }
+    }
+
+    pub const fn from_platform(anchor: promptlens_platform::geometry::DockAnchor) -> Self {
+        use promptlens_platform::geometry::DockAnchor;
+        match anchor {
+            DockAnchor::TopLeft => Self::TopLeft,
+            DockAnchor::Top => Self::Top,
+            DockAnchor::TopRight => Self::TopRight,
+            DockAnchor::Left => Self::Left,
+            DockAnchor::Right => Self::Right,
+            DockAnchor::BottomLeft => Self::BottomLeft,
+            DockAnchor::Bottom => Self::Bottom,
+            DockAnchor::BottomRight => Self::BottomRight,
+        }
+    }
+
+    pub const fn to_corner(self) -> MiniCorner {
         match self {
-            MiniCorner::TopLeft => Corner::TopLeft,
-            MiniCorner::TopRight => Corner::TopRight,
-            MiniCorner::BottomLeft => Corner::BottomLeft,
-            MiniCorner::BottomRight => Corner::BottomRight,
+            Self::TopLeft | Self::Top => MiniCorner::TopLeft,
+            Self::TopRight => MiniCorner::TopRight,
+            Self::Left | Self::BottomLeft | Self::Bottom => MiniCorner::BottomLeft,
+            Self::Right | Self::BottomRight => MiniCorner::BottomRight,
+        }
+    }
+
+    pub const fn platform(self) -> promptlens_platform::geometry::DockAnchor {
+        use promptlens_platform::geometry::DockAnchor;
+        match self {
+            Self::TopLeft => DockAnchor::TopLeft,
+            Self::Top => DockAnchor::Top,
+            Self::TopRight => DockAnchor::TopRight,
+            Self::Left => DockAnchor::Left,
+            Self::Right => DockAnchor::Right,
+            Self::BottomLeft => DockAnchor::BottomLeft,
+            Self::Bottom => DockAnchor::Bottom,
+            Self::BottomRight => DockAnchor::BottomRight,
+        }
+    }
+
+    pub const fn is_vertical_peek(self) -> bool {
+        matches!(
+            self.platform().peek_orientation(),
+            promptlens_platform::geometry::PeekOrientation::Vertical
+        )
+    }
+
+    pub const fn is_left(self) -> bool {
+        self.platform().is_left()
+    }
+
+    pub const fn is_right(self) -> bool {
+        self.platform().is_right()
+    }
+
+    pub const fn is_top(self) -> bool {
+        self.platform().is_top()
+    }
+
+    pub const fn is_bottom(self) -> bool {
+        self.platform().is_bottom()
+    }
+
+    pub const fn is_edge(self) -> bool {
+        self.platform().is_edge()
+    }
+
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Self::TopLeft => "↖",
+            Self::Top => "↑",
+            Self::TopRight => "↗",
+            Self::Left => "←",
+            Self::Right => "→",
+            Self::BottomLeft => "↙",
+            Self::Bottom => "↓",
+            Self::BottomRight => "↘",
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::TopLeft => "ui.corner_tl",
+            Self::Top => "ui.anchor_top",
+            Self::TopRight => "ui.corner_tr",
+            Self::Left => "ui.anchor_left",
+            Self::Right => "ui.anchor_right",
+            Self::BottomLeft => "ui.corner_bl",
+            Self::Bottom => "ui.anchor_bottom",
+            Self::BottomRight => "ui.corner_br",
         }
     }
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_mini_anchor_pos() -> u16 {
+    500
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,9 +216,15 @@ pub struct Prefs {
     /// O usuário removeu todos os Quick Prompts: o app não os semeia de novo sozinho.
     #[serde(default)]
     pub quick_user_emptied: bool,
-    /// Modo Mini: canto da área de trabalho onde a janela se encaixa.
+    /// Modo Mini: canto da área de trabalho onde a janela se encaixa (mantido por compatibilidade).
     #[serde(default)]
     pub mini_corner: MiniCorner,
+    /// Modo Mini: borda ou canto onde a janela se ancora (quando ausente, herda de `mini_corner`).
+    #[serde(default)]
+    pub mini_anchor: Option<MiniAnchor>,
+    /// Modo Mini: posição normalizada (`0..=1000`) ao longo da borda ancorada.
+    #[serde(default = "default_mini_anchor_pos")]
+    pub mini_anchor_pos: u16,
     /// Modo Mini: recolhe numa aba quando o mouse sai e reaparece ao passar o mouse por cima.
     #[serde(default = "default_true")]
     pub mini_auto_hide: bool,
@@ -125,6 +252,8 @@ impl Default for Prefs {
             quick_auto_seeded: false,
             quick_user_emptied: false,
             mini_corner: MiniCorner::BottomRight,
+            mini_anchor: None,
+            mini_anchor_pos: default_mini_anchor_pos(),
             mini_auto_hide: true,
         }
     }
@@ -132,6 +261,19 @@ impl Default for Prefs {
 
 impl Prefs {
     pub const FILE: &'static str = "ui-prefs.json";
+
+    /// Retorna a ancoragem efetiva do Modo Mini, migrando configs antigas que só têm `mini_corner`.
+    pub fn effective_mini_anchor(&self) -> MiniAnchor {
+        self.mini_anchor
+            .unwrap_or_else(|| MiniAnchor::from_corner(self.mini_corner))
+    }
+
+    /// Atualiza a ancoragem do Modo Mini e mantém `mini_corner` em sincronia.
+    pub fn set_mini_anchor(&mut self, anchor: MiniAnchor, pos: u16) {
+        self.mini_anchor = Some(anchor);
+        self.mini_anchor_pos = pos.min(1000);
+        self.mini_corner = anchor.to_corner();
+    }
 
     pub fn load(dir: &Path) -> Self {
         let path = dir.join(Self::FILE);
@@ -254,6 +396,34 @@ mod tests {
         assert!(custom.quick_auto_seeded && custom.quick_user_emptied);
         let text = serde_json::to_string(&custom).unwrap();
         assert!(text.contains("\"miniCorner\":\"topLeft\""));
+        assert_eq!(custom.effective_mini_anchor(), MiniAnchor::TopLeft);
+        assert_eq!(old.effective_mini_anchor(), MiniAnchor::BottomRight);
+        assert_eq!(old.mini_anchor_pos, 500);
+    }
+
+    #[test]
+    fn mini_anchor_persists_edges_and_migrates_legacy_corner() {
+        let dir =
+            std::env::temp_dir().join(format!("promptlens-prefs-anchor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Legacy JSON with only miniCorner maps transparently to the equivalent MiniAnchor.
+        let legacy: Prefs = serde_json::from_str(r#"{"miniCorner":"bottomLeft"}"#).unwrap();
+        assert_eq!(legacy.mini_anchor, None);
+        assert_eq!(legacy.effective_mini_anchor(), MiniAnchor::BottomLeft);
+        assert_eq!(legacy.mini_anchor_pos, 500);
+
+        // Saving an edge anchor persists both miniAnchor and miniAnchorPos and keeps miniCorner valid.
+        let mut docked = Prefs::default();
+        docked.set_mini_anchor(MiniAnchor::Right, 275);
+        assert_eq!(docked.mini_corner, MiniCorner::BottomRight);
+        docked.save(&dir).unwrap();
+        let loaded = Prefs::load(&dir);
+        assert_eq!(loaded.effective_mini_anchor(), MiniAnchor::Right);
+        assert_eq!(loaded.mini_anchor_pos, 275);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

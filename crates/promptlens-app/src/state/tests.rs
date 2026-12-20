@@ -3775,7 +3775,7 @@ fn select_project_isolates_agent_sessions_and_clears_transient_state() {
         .agent
         .record_assistant_turn("Resposta exclusiva do Projeto A");
     state.agent.set_active_turn_id_for_test(Some(2));
-    let handoff_a = state.agent.build_sanitized_handoff();
+    let handoff_a = state.agent.build_sanitized_handoff(Lang::PtBr);
     assert!(handoff_a.contains("Prompt secreto do Projeto A"));
     assert_eq!(state.agent.turn_count(), 2);
     assert!(state.agent.last_handoff_preview.is_some());
@@ -3789,11 +3789,11 @@ fn select_project_isolates_agent_sessions_and_clears_transient_state() {
     assert_eq!(state.agent.active_turn_id(), None);
     assert_eq!(state.agent.last_handoff_preview, None);
 
-    let handoff_b_empty = state.agent.build_sanitized_handoff();
+    let handoff_b_empty = state.agent.build_sanitized_handoff(Lang::PtBr);
     assert!(!handoff_b_empty.contains("Projeto A"));
 
     state.agent.record_user_turn("Prompt do Projeto B");
-    let handoff_b = state.agent.build_sanitized_handoff();
+    let handoff_b = state.agent.build_sanitized_handoff(Lang::PtBr);
     assert!(handoff_b.contains("Prompt do Projeto B"));
     assert!(!handoff_b.contains("Projeto A"));
 
