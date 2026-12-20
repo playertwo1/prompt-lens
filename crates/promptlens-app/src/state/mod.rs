@@ -55,8 +55,8 @@ use promptlens_core::attachments::{
 use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::context::secrets::RedactionEntry;
 use promptlens_core::context::{
-    CancellationToken, Capability, ContextBlock, DEFAULT_EXCLUDES, IgnoreFilesInfo, Level,
-    OmittedItem, Request, discover_workspace_mcp_configs,
+    CancellationToken, Capability, ContextBlock, ContextFormat, ContextFormatOptions,
+    DEFAULT_EXCLUDES, IgnoreFilesInfo, Level, OmittedItem, Request, discover_workspace_mcp_configs,
 };
 use promptlens_core::eval_structure::{
     EvalCase, EvalContext, StructureEvalReport, compare_structures, default_eval_cases,
@@ -306,6 +306,8 @@ pub struct AppState {
     pub context: Vec<CtxEntry>,
     pub omitted_context: Vec<OmittedItem>,
     pub excluded: HashSet<String>,
+    pub context_export_format: ContextFormat,
+    pub context_export_line_numbers: bool,
     pub capabilities: Vec<Capability>,
     pub ignore_files: IgnoreFilesInfo,
     pub project_files: Vec<String>,
@@ -601,6 +603,8 @@ impl AppState {
             context: Vec::new(),
             omitted_context: Vec::new(),
             excluded: HashSet::new(),
+            context_export_format: ContextFormat::Xml,
+            context_export_line_numbers: false,
             capabilities: Vec::new(),
             ignore_files: IgnoreFilesInfo::default(),
             project_files: Vec::new(),

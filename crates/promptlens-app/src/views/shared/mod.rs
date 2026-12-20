@@ -33,7 +33,7 @@ use gpui::{
     Window, WindowControlArea, canvas, div, list, point, prelude::*, px,
 };
 use gpui_component::input::Textarea;
-use promptlens_core::context::Level;
+use promptlens_core::context::{ContextFormat, Level};
 #[cfg(test)]
 use promptlens_core::fallback::ErrorClass;
 use promptlens_core::prompts::Style;
