@@ -23,7 +23,7 @@ mod sync;
 mod types;
 
 pub use ab_compare::{AbCompareMode, AbCompareState, AbSlot, AbSlotId, AbSlotPhase, CompareBase};
-pub use agent::{AgentHubState, AgentSubTab, RoutingMode, SwarmStatus};
+pub use agent::{AgentHubState, AgentSubTab, SwarmStatus};
 use models::attempt_reason;
 #[cfg(test)]
 use models::model_line;

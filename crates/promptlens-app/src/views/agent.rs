@@ -128,7 +128,7 @@ fn format_retention_ttl(l: L, ttl_ms: Option<i64>) -> String {
         let mins = (ms / MIN_MS).to_string();
         return l.f("ui.agent_ttl_minutes", &[("count", &mins)]);
     }
-    let secs = ms.div_ceil(SEC_MS).to_string();
+    let secs = ms.unsigned_abs().div_ceil(SEC_MS as u64).to_string();
     l.f("ui.agent_ttl_seconds", &[("count", &secs)])
 }
 
