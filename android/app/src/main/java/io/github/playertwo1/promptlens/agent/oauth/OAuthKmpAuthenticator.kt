@@ -49,6 +49,11 @@ data class OAuthKmpProviderConfig(
     val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
     val preferExternalBrowser: Boolean = false,
 ) {
+    internal fun acceptsLoopbackPath(path: String?): Boolean {
+        val expected = URI(redirectUrl).path.orEmpty().ifBlank { "/callback" }
+        return path == expected || (redirectUrl == CLAUDE_REDIRECT_URL && path == "/auth/callback")
+    }
+
     companion object {
         const val DEFAULT_TIMEOUT_MS = 180_000L
         const val REDIRECT_SCHEME = "promptlens"
@@ -376,7 +381,6 @@ class OAuthKmpAuthenticator(
         onComplete: (String?, String?) -> Unit,
     ) {
         val port = loopbackUri.port
-        val expectedPath = loopbackUri.path.orEmpty().ifBlank { "/callback" }
         val server = try {
             ServerSocket(port, 1, InetAddress.getByName("127.0.0.1")).apply {
                 soTimeout = config.timeoutMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -393,7 +397,7 @@ class OAuthKmpAuthenticator(
                 while (!server.isClosed) {
                     val socket = server.accept()
                     val handled = socket.use { s ->
-                        handleLoopbackSocket(s, expectedPath, expectedState, onComplete)
+                        handleLoopbackSocket(s, expectedState, onComplete)
                     }
                     if (handled) break
                 }
@@ -413,7 +417,6 @@ class OAuthKmpAuthenticator(
 
     private fun handleLoopbackSocket(
         socket: Socket,
-        expectedPath: String,
         expectedState: String,
         onComplete: (String?, String?) -> Unit,
     ): Boolean {
@@ -428,7 +431,7 @@ class OAuthKmpAuthenticator(
             onComplete(null, "oauth_cancelled")
             return true
         }
-        if (path != expectedPath) {
+        if (!config.acceptsLoopbackPath(path)) {
             writeHtmlResponse(socket, "<html><body>Not found</body></html>", status = "404 Not Found")
             return false
         }

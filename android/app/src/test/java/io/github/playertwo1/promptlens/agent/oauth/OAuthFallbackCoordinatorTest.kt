@@ -28,6 +28,8 @@ import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -508,15 +510,7 @@ class OAuthFallbackCoordinatorTest {
             scope = this,
         )
         val auth = OAuthKmpAuthenticator(
-            config = OAuthKmpProviderConfig(
-                providerId = ClaudeAdapter.PROVIDER_ID,
-                clientId = ClaudeAdapter.CLIENT_ID,
-                oauthBaseUrl = "https://claude.com/cai/",
-                redirectUrl = OAuthKmpProviderConfig.CLAUDE_REDIRECT_URL,
-                scopes = ClaudeAdapter.SCOPES.split(' '),
-                authorizeUrl = ClaudeAdapter.AUTHORIZE_URL,
-                extraAuthParams = OAuthKmpProviderConfig.CLAUDE_EXTRA_AUTH_PARAMS,
-            ),
+            config = ProviderOAuthFactories.claudeOAuthConfig(),
             platformPKCEFlow = platformFlow,
             oauthService = object : OAuthService {
                 override val clientId: String = ClaudeAdapter.CLIENT_ID
@@ -540,7 +534,7 @@ class OAuthFallbackCoordinatorTest {
         assertEquals("http://localhost:1455/callback", capturedRedirectUrl)
 
         val uri = URI(capturedSignInUrl!!)
-        assertEquals("https://claude.com/cai/oauth/authorize", "${uri.scheme}://${uri.rawAuthority}${uri.rawPath}")
+        assertEquals("https://claude.ai/oauth/authorize", "${uri.scheme}://${uri.rawAuthority}${uri.rawPath}")
         val params = parseQueryParams(uri.rawQuery)
         assertFalse(params["state"].isNullOrBlank())
         assertFalse(params["code_challenge"].isNullOrBlank())
@@ -549,6 +543,51 @@ class OAuthFallbackCoordinatorTest {
         assertEquals("true", params["code"])
         assertEquals(ClaudeAdapter.SCOPES, params["scope"])
         assertFalse(capturedSignInUrl!!.contains("promptlens://"))
+    }
+
+    @Test
+    fun `Claude exchanges code hash state with original redirect and PKCE`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"access_token":"fake","refresh_token":"ref","expires_in":3600}"""))
+        var params = emptyMap<String, String>()
+        val browser = object : PlatformPKCEFlow {
+            override fun startSignIn(
+                signInUrl: String,
+                redirectUrl: String,
+                completionHandler: (String?, String?) -> Unit,
+            ) {
+                params = parseQueryParams(URI(signInUrl).rawQuery)
+                val state = params.getValue("state")
+                completionHandler("$redirectUrl?code=sample%23$state", null)
+            }
+        }
+        val coordinator = ProviderOAuthFactories.claudeCoordinator(
+            vault = InMemoryClaudeVault(),
+            platformPKCEFlow = browser,
+            endpoints = ClaudeEndpoints(tokenUrl = server.url("/token").toString()),
+            scope = this,
+        )
+        val result = kotlinx.coroutines.withTimeout(10000L) {
+            coordinator.authenticate { error("unexpected fallback") }
+        }
+        assertTrue("$result requests=${server.requestCount}", result is ConnectResult.Connected)
+        val request = server.takeRequest(1, java.util.concurrent.TimeUnit.SECONDS)!!
+        assertTrue(request.getHeader("Content-Type")!!.startsWith("application/json"))
+        val body = kotlinx.serialization.json.Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+        assertEquals(params["state"], body.getValue("state").jsonPrimitive.content)
+        assertEquals("sample", body.getValue("code").jsonPrimitive.content)
+        assertEquals(params["redirect_uri"], body.getValue("redirect_uri").jsonPrimitive.content)
+        val verifier = body.getValue("code_verifier").jsonPrimitive.content
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray())
+        assertEquals(params["code_challenge"], java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(digest))
+    }
+
+    @Test
+    fun `only Claude accepts both callback paths from the reference client`() {
+        val claude = ProviderOAuthFactories.claudeOAuthConfig()
+        assertTrue(claude.acceptsLoopbackPath("/callback"))
+        assertTrue(claude.acceptsLoopbackPath("/auth/callback"))
+        assertFalse(claude.acceptsLoopbackPath("/other"))
+        assertFalse(ProviderOAuthFactories.codexOAuthConfig().acceptsLoopbackPath("/callback"))
     }
 
     @Test
