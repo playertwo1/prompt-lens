@@ -9,6 +9,7 @@ use promptlens_core::autonomy::AutonomyMode;
 use promptlens_core::handoff::{HandoffBuilder, HandoffDraft, HandoffSource};
 use promptlens_core::quota::QuotaTracker;
 use promptlens_core::storage::retention::RetentionPolicy;
+#[cfg(test)]
 use promptlens_core::tools_mcp::{McpCatalog, McpGate};
 
 /// Sub-abas do Hub de Agentes V3.
@@ -243,6 +244,7 @@ impl AgentHubState {
     }
 
     /// Sincroniza contadores MCP a partir do catálogo e do portão de permissões.
+    #[cfg(test)]
     pub fn sync_mcp_summary(&mut self, catalog: &McpCatalog, gate: &McpGate) {
         self.mcp_server_count = catalog.server_count();
         self.mcp_connected_count = catalog.connected_server_count();
