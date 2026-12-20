@@ -285,6 +285,7 @@ pub enum PasteKind {
         window_mode: Mode,
         lang: Lang,
         backup: Option<ClipboardBackup>,
+        cursor_rewind: usize,
     },
 }
 

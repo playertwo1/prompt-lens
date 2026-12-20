@@ -446,6 +446,16 @@ impl PromptLens {
     }
 
     pub fn paste_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.paste_text_with_cursor_rewind(text, 0, window, cx);
+    }
+
+    pub fn paste_text_with_cursor_rewind(
+        &mut self,
+        text: String,
+        cursor_rewind: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if text.trim().is_empty() || !begin_paste_in_flight(&mut self.paste_in_flight) {
             return;
         }
@@ -525,6 +535,7 @@ impl PromptLens {
                                 window_mode,
                                 lang,
                                 backup,
+                                cursor_rewind,
                             },
                         );
                     }

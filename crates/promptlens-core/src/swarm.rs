@@ -158,23 +158,65 @@ impl SwarmPlanValidator {
     }
 }
 
-/// Normalizes a write path for conflict comparison (case-insensitive, forward slashes).
-fn normalize_path(path: &str) -> String {
-    let mut normalized = path.trim().replace('\\', "/");
-    while normalized.starts_with("./") {
-        normalized = normalized[2..].to_owned();
+/// Lexically normalizes a repository-relative write path for scope and conflict comparison
+/// (case-insensitive, forward slashes, resolved `.` / `..`, collapsed repeated slashes).
+/// Returns `None` for empty paths, absolute paths, Windows drive prefixes, or paths that
+/// traverse above or resolve to the repository root.
+fn normalize_path(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
     }
-    normalized.to_ascii_lowercase()
+
+    let replaced = trimmed.replace('\\', "/");
+    if replaced.starts_with('/') {
+        return None;
+    }
+
+    let bytes = replaced.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return None;
+    }
+
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in replaced.split('/') {
+        match segment {
+            "" | "." => continue,
+            ".." => {
+                segments.pop()?;
+            }
+            _ => segments.push(segment),
+        }
+    }
+
+    if segments.is_empty() {
+        return None;
+    }
+
+    Some(segments.join("/").to_ascii_lowercase())
+}
+
+/// Checks whether a normalized `touched` path is within a normalized `allowed` scope
+/// (exact match or descendant under `{allowed}/`).
+fn is_within_scope(allowed: &str, touched: &str) -> bool {
+    touched == allowed
+        || touched
+            .strip_prefix(allowed)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Checks whether two normalized paths conflict (equal or one is a parent directory of the other).
 fn paths_conflict(a: &str, b: &str) -> bool {
-    if a == b {
-        return true;
+    is_within_scope(a, b) || is_within_scope(b, a)
+}
+
+/// Checks whether two optional normalized paths conflict.
+/// Unnormalizable paths (`None`) are treated conservatively as conflicting with any path.
+fn optional_paths_conflict(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => paths_conflict(a, b),
+        _ => true,
     }
-    let a_prefix = format!("{}/", a.trim_end_matches('/'));
-    let b_prefix = format!("{}/", b.trim_end_matches('/'));
-    b.starts_with(&a_prefix) || a.starts_with(&b_prefix)
 }
 
 /// Schedules swarm slices in parallel batches respecting concurrency limits,
@@ -300,7 +342,7 @@ impl SwarmScheduler {
             .map(|s| s.id.clone())
             .collect();
 
-        let mut active_write_paths: Vec<String> = self
+        let mut active_write_paths: Vec<Option<String>> = self
             .slices
             .iter()
             .filter(|s| s.state == SliceState::Running)
@@ -322,7 +364,7 @@ impl SwarmScheduler {
                 continue;
             }
 
-            let normalized_writes: Vec<String> = slice
+            let normalized_writes: Vec<Option<String>> = slice
                 .write_paths
                 .iter()
                 .map(|p| normalize_path(p))
@@ -331,7 +373,7 @@ impl SwarmScheduler {
             let has_conflict = normalized_writes.iter().any(|candidate| {
                 active_write_paths
                     .iter()
-                    .any(|active| paths_conflict(candidate, active))
+                    .any(|active| optional_paths_conflict(candidate.as_deref(), active.as_deref()))
             });
 
             if has_conflict {
@@ -464,12 +506,18 @@ impl SwarmIntegrator {
                 .slice
                 .write_paths
                 .iter()
-                .map(|p| normalize_path(p))
+                .filter_map(|p| normalize_path(p))
                 .collect();
 
             for touched in candidate.touched_paths {
-                let norm_touched = normalize_path(touched);
-                let in_scope = allowed.iter().any(|a| paths_conflict(a, &norm_touched));
+                let Some(norm_touched) = normalize_path(touched) else {
+                    return Err(IntegrationError::OutOfScopeWrite {
+                        slice_id: candidate.slice.id.clone(),
+                        path: touched.clone(),
+                    });
+                };
+
+                let in_scope = allowed.iter().any(|a| is_within_scope(a, &norm_touched));
                 if !in_scope {
                     return Err(IntegrationError::OutOfScopeWrite {
                         slice_id: candidate.slice.id.clone(),
@@ -477,10 +525,9 @@ impl SwarmIntegrator {
                     });
                 }
 
-                if let Some((other_slice, _)) = claimed_paths
-                    .iter()
-                    .find(|(_, p)| paths_conflict(p, &norm_touched))
-                {
+                if let Some((other_slice, _)) = claimed_paths.iter().find(|(other_id, p)| {
+                    *other_id != candidate.slice.id.as_str() && paths_conflict(p, &norm_touched)
+                }) {
                     return Err(IntegrationError::WriteConflict {
                         slice_a: (*other_slice).to_owned(),
                         slice_b: candidate.slice.id.clone(),
@@ -630,6 +677,178 @@ mod tests {
                 path: "src/secret.rs".to_owned(),
             })
         );
+    }
+
+    #[test]
+    fn rejects_ancestor_traversal_absolute_and_sibling_prefix_writes() {
+        let verdict = AuditVerdict::Approved {
+            auditor_id: "auditor-1".to_owned(),
+            candidate_hash: "hash-1".to_owned(),
+        };
+
+        let cases = [
+            // Ancestor directory write when only a descendant file is allowed
+            ("src/allowed.rs", "src"),
+            // Ancestor directory write when only a nested file is allowed
+            ("src/allowed/sub.rs", "src/allowed"),
+            // Traversal out of allowed directory
+            ("src/allowed", "src/allowed/../secret.rs"),
+            // Traversal escaping repository root
+            ("src/allowed", "../../secret.rs"),
+            ("src/allowed", "src/allowed/../../../secret.rs"),
+            // Sibling prefix match must not pass
+            ("src/allowed", "src/allowed_extra/a.rs"),
+            // Absolute Unix, Windows drive, UNC, and empty/root paths
+            ("src/allowed", "/etc/passwd"),
+            ("src/allowed", "C:\\secret.rs"),
+            ("src/allowed", "c:/secret.rs"),
+            ("src/allowed", "\\\\server\\share\\secret.rs"),
+            ("src/allowed", ""),
+            ("src/allowed", "."),
+        ];
+
+        for (allowed_path, touched_path) in cases {
+            let slice = SwarmSlice::new("s1", "core", vec![], vec![allowed_path.to_owned()]);
+            let touched = vec![touched_path.to_owned()];
+            let candidate = SliceCandidate {
+                slice: &slice,
+                author_id: "author-1",
+                candidate_hash: "hash-1",
+                touched_paths: &touched,
+                verdict: Some(&verdict),
+            };
+
+            assert_eq!(
+                SwarmIntegrator::validate_integration(&[candidate]),
+                Err(IntegrationError::OutOfScopeWrite {
+                    slice_id: "s1".to_owned(),
+                    path: touched_path.to_owned(),
+                }),
+                "expected OutOfScopeWrite for allowed='{allowed_path}', touched='{touched_path}'"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_descendant_normalized_and_same_slice_nested_or_repeated_paths() {
+        let slice = SwarmSlice::new("s1", "core", vec![], vec!["src/allowed/".to_owned()]);
+        let touched = vec![
+            "src//allowed".to_owned(),
+            "./src/allowed/./sub/../a.rs".to_owned(),
+            "SRC\\Allowed\\a.rs".to_owned(),
+            "src/allowed/nested/b.rs".to_owned(),
+        ];
+        let verdict = AuditVerdict::Approved {
+            auditor_id: "auditor-1".to_owned(),
+            candidate_hash: "hash-1".to_owned(),
+        };
+        let candidate = SliceCandidate {
+            slice: &slice,
+            author_id: "author-1",
+            candidate_hash: "hash-1",
+            touched_paths: &touched,
+            verdict: Some(&verdict),
+        };
+
+        assert!(SwarmIntegrator::validate_integration(&[candidate]).is_ok());
+    }
+
+    #[test]
+    fn rejects_cross_slice_conflicts_including_normalized_and_nested_paths() {
+        let slice_a = SwarmSlice::new("s1", "core", vec![], vec!["src/shared".to_owned()]);
+        let slice_b = SwarmSlice::new("s2", "core", vec![], vec!["src/shared".to_owned()]);
+        let touched_a = vec!["src//shared/./sub/../mod.rs".to_owned()];
+        let touched_b = vec!["SRC\\Shared\\mod.rs".to_owned()];
+        let verdict_a = AuditVerdict::Approved {
+            auditor_id: "auditor-1".to_owned(),
+            candidate_hash: "hash-a".to_owned(),
+        };
+        let verdict_b = AuditVerdict::Approved {
+            auditor_id: "auditor-2".to_owned(),
+            candidate_hash: "hash-b".to_owned(),
+        };
+
+        let candidates = [
+            SliceCandidate {
+                slice: &slice_a,
+                author_id: "author-a",
+                candidate_hash: "hash-a",
+                touched_paths: &touched_a,
+                verdict: Some(&verdict_a),
+            },
+            SliceCandidate {
+                slice: &slice_b,
+                author_id: "author-b",
+                candidate_hash: "hash-b",
+                touched_paths: &touched_b,
+                verdict: Some(&verdict_b),
+            },
+        ];
+
+        assert_eq!(
+            SwarmIntegrator::validate_integration(&candidates),
+            Err(IntegrationError::WriteConflict {
+                slice_a: "s1".to_owned(),
+                slice_b: "s2".to_owned(),
+                path: "SRC\\Shared\\mod.rs".to_owned(),
+            })
+        );
+
+        let nested_touched_a = vec!["src/shared".to_owned()];
+        let nested_touched_b = vec!["src/shared/child.rs".to_owned()];
+        let nested_candidates = [
+            SliceCandidate {
+                slice: &slice_a,
+                author_id: "author-a",
+                candidate_hash: "hash-a",
+                touched_paths: &nested_touched_a,
+                verdict: Some(&verdict_a),
+            },
+            SliceCandidate {
+                slice: &slice_b,
+                author_id: "author-b",
+                candidate_hash: "hash-b",
+                touched_paths: &nested_touched_b,
+                verdict: Some(&verdict_b),
+            },
+        ];
+
+        assert_eq!(
+            SwarmIntegrator::validate_integration(&nested_candidates),
+            Err(IntegrationError::WriteConflict {
+                slice_a: "s1".to_owned(),
+                slice_b: "s2".to_owned(),
+                path: "src/shared/child.rs".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn scheduler_serializes_normalized_and_unnormalizable_write_conflicts() {
+        let slices = vec![
+            SwarmSlice::new("s1", "core", vec![], vec!["src/dir/../a.rs".to_owned()]),
+            SwarmSlice::new("s2", "core", vec![], vec!["src//a.rs".to_owned()]),
+            SwarmSlice::new("s3", "core", vec![], vec!["../escape1.rs".to_owned()]),
+            SwarmSlice::new("s4", "core", vec![], vec!["src/b.rs".to_owned()]),
+            SwarmSlice::new("s5", "core", vec![], vec!["/abs/escape2.rs".to_owned()]),
+        ];
+        let mut scheduler = SwarmScheduler::new(slices, 4).expect("valid plan");
+
+        // s1 and s4 are disjoint; s2 conflicts with s1 after normalization;
+        // s3 and s5 have unnormalizable write paths and conservatively conflict with active slices.
+        assert_eq!(scheduler.next_batch(), vec!["s1", "s4"]);
+
+        scheduler.mark_completed("s1");
+        // s4 is still running, so s2 can run (disjoint from s4), while s3 and s5 still conflict with s4.
+        assert_eq!(scheduler.next_batch(), vec!["s2"]);
+
+        scheduler.mark_completed("s4");
+        scheduler.mark_completed("s2");
+        // With no active slices, s3 runs alone; s5 must not run in parallel with s3.
+        assert_eq!(scheduler.next_batch(), vec!["s3"]);
+
+        scheduler.mark_completed("s3");
+        assert_eq!(scheduler.next_batch(), vec!["s5"]);
     }
 
     #[test]
