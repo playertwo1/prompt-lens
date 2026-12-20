@@ -43,6 +43,9 @@ class KeystoreClaudeVault internal constructor(
     override suspend fun load(accountId: String): ClaudeTokens? =
         store.read()?.firstOrNull { it.account.id == accountId }?.tokens
 
+    override suspend fun loadAll(): List<Pair<ClaudeAccount, ClaudeTokens?>> =
+        store.read()?.map { it.account to it.tokens }.orEmpty()
+
     override suspend fun save(account: ClaudeAccount, tokens: ClaudeTokens) =
         store.update { it.orEmpty().filterNot { e -> e.account.id == account.id } + Entry(account, tokens) }
 

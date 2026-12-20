@@ -20,7 +20,9 @@ import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URLDecoder
@@ -28,8 +30,18 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,9 +49,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -66,7 +80,7 @@ data class ClaudeEndpoints(
 class ClaudeAdapter(
     private val vault: ClaudeVault,
     private val endpoints: ClaudeEndpoints = ClaudeEndpoints(),
-    private val http: OkHttpClient = OkHttpClient(),
+    http: OkHttpClient = OkHttpClient(),
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val callbackPort: Int = DEFAULT_CALLBACK_PORT,
     internal val oauthCoordinator: OAuthFallbackCoordinator? = null,
@@ -75,14 +89,36 @@ class ClaudeAdapter(
     override val providerId: String = PROVIDER_ID
     override val displayName: String = "Claude"
 
+    internal val shortClient: OkHttpClient = http.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    internal val streamClient: OkHttpClient = http.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.MINUTES)
+        .callTimeout(0, TimeUnit.SECONDS)
+        .build()
+
+    private val refreshLocks = ConcurrentHashMap<String, Mutex>()
+
     private val _accounts = MutableStateFlow<List<AgentAccount>>(emptyList())
     override val accounts: StateFlow<List<AgentAccount>> = _accounts.asStateFlow()
 
     override suspend fun restoreAccounts() = reload()
 
     suspend fun reload() {
-        val restored = vault.accounts().map { account ->
-            val status = if (vault.load(account.id) == null) AccountStatus.ReauthRequired else AccountStatus.Ready
+        val restored = vault.loadAll().map { (account, tokens) ->
+            val status = if (tokens == null) AccountStatus.ReauthRequired else AccountStatus.Ready
             toAgentAccount(account, status)
         }
         _accounts.value = restored
@@ -119,15 +155,29 @@ class ClaudeAdapter(
         val authUrl = buildAuthorizeUrl(codeChallenge, state)
 
         val callbackResult = withContext(Dispatchers.IO) {
-            val server = ServerSocket(callbackPort, 1, InetAddress.getByName("127.0.0.1"))
-            server.soTimeout = CALLBACK_TIMEOUT_MS
+            val server = ServerSocket()
+            val openSockets = Collections.synchronizedSet(mutableSetOf<Socket>())
+            fun closeAll() {
+                runCatching { server.close() }
+                synchronized(openSockets) { openSockets.toList() }.forEach { runCatching { it.close() } }
+            }
             try {
-                openBrowser(authUrl)
-                awaitCallback(server, state)
+                server.reuseAddress = true
+                server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), callbackPort), 8)
+                server.soTimeout = CALLBACK_TIMEOUT_MS
+                runWithCancelHook(onCancel = ::closeAll) {
+                    openBrowser(authUrl)
+                    awaitCallback(server, state, openSockets)
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: SocketTimeoutException) {
                 CallbackOutcome.TimedOut
+            } catch (_: IOException) {
+                currentCoroutineContext().ensureActive()
+                CallbackOutcome.Failed
             } finally {
-                runCatching { server.close() }
+                closeAll()
             }
         }
 
@@ -138,9 +188,8 @@ class ClaudeAdapter(
             CallbackOutcome.Failed -> return ConnectResult.Failed(AgentFailure.Unexpected)
         }
 
-        val tokenResponse = withContext(Dispatchers.IO) {
-            exchangeCode(code, codeVerifier, state)
-        } ?: return ConnectResult.Failed(AgentFailure.Unexpected)
+        val tokenResponse = exchangeCode(code, codeVerifier, state)
+            ?: return ConnectResult.Failed(AgentFailure.Unexpected)
 
         val accountId = reauth?.accountId ?: tokenResponse.accountId ?: UUID.randomUUID().toString()
         val account = ClaudeAccount(
@@ -209,88 +258,99 @@ class ClaudeAdapter(
             .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        val response = try {
-            http.newCall(httpRequest).execute()
-        } catch (_: IOException) {
-            emit(AgentEvent.Failed(AgentFailure.Offline))
-            return@flow
-        }
+        val call = streamClient.newCall(httpRequest)
+        try {
+            runWithCancelHook(onCancel = { call.cancel() }) {
+                call.execute().use { res ->
+                    if (res.code == 401 || res.code == 403) {
+                        markReauthRequired(request.account)
+                        emit(AgentEvent.Failed(AgentFailure.ReauthRequired))
+                        return@runWithCancelHook
+                    }
+                    if (res.code == 429) {
+                        val retryAfter = res.header("retry-after")?.toLongOrNull()
+                        emit(AgentEvent.Failed(AgentFailure.UsageLimit(retryAfter, null)))
+                        return@runWithCancelHook
+                    }
+                    if (!res.isSuccessful) {
+                        val failure = if (res.code >= 500) AgentFailure.ServiceUnavailable else AgentFailure.Unexpected
+                        emit(AgentEvent.Failed(failure))
+                        return@runWithCancelHook
+                    }
 
-        response.use { res ->
-            if (res.code == 401 || res.code == 403) {
-                markReauthRequired(request.account)
-                emit(AgentEvent.Failed(AgentFailure.ReauthRequired))
-                return@flow
-            }
-            if (res.code == 429) {
-                val retryAfter = res.header("retry-after")?.toLongOrNull()
-                emit(AgentEvent.Failed(AgentFailure.UsageLimit(retryAfter, null)))
-                return@flow
-            }
-            if (!res.isSuccessful) {
-                val failure = if (res.code >= 500) AgentFailure.ServiceUnavailable else AgentFailure.Unexpected
-                emit(AgentEvent.Failed(failure))
-                return@flow
-            }
+                    val body = res.body ?: run {
+                        emit(AgentEvent.Failed(AgentFailure.Unexpected))
+                        return@runWithCancelHook
+                    }
 
-            val body = res.body ?: run {
-                emit(AgentEvent.Failed(AgentFailure.Unexpected))
-                return@flow
-            }
-
-            val contentType = res.header("Content-Type").orEmpty()
-            if (contentType.contains("text/event-stream", ignoreCase = true)) {
-                val fullText = StringBuilder()
-                val reader = body.charStream().buffered()
-                var line: String?
-                while (reader.readLine().also { line = it } != null) {
-                    val raw = line?.trim().orEmpty()
-                    if (!raw.startsWith("data:")) continue
-                    val payload = raw.removePrefix("data:").trim()
-                    if (payload == "[DONE]" || payload.isEmpty()) continue
-                    val obj = runCatching { JSON.parseToJsonElement(payload).jsonObject }.getOrNull() ?: continue
-                    val type = obj["type"]?.jsonPrimitive?.contentOrNull
-                    if (type == "content_block_delta") {
-                        val deltaText = obj["delta"]?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
-                        if (!deltaText.isNullOrEmpty()) {
-                            fullText.append(deltaText)
-                            emit(AgentEvent.Delta(deltaText))
+                    val contentType = res.header("Content-Type").orEmpty()
+                    if (contentType.contains("text/event-stream", ignoreCase = true)) {
+                        val fullText = StringBuilder()
+                        val reader = body.charStream().buffered()
+                        var line: String?
+                        while (reader.readLine().also { line = it } != null) {
+                            currentCoroutineContext().ensureActive()
+                            val raw = line?.trim().orEmpty()
+                            if (!raw.startsWith("data:")) continue
+                            val payload = raw.removePrefix("data:").trim()
+                            if (payload == "[DONE]" || payload.isEmpty()) continue
+                            val obj = runCatching { JSON.parseToJsonElement(payload).jsonObject }.getOrNull() ?: continue
+                            val type = obj["type"]?.jsonPrimitive?.contentOrNull
+                            if (type == "content_block_delta") {
+                                val deltaText = obj["delta"]?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+                                if (!deltaText.isNullOrEmpty()) {
+                                    fullText.append(deltaText)
+                                    emit(AgentEvent.Delta(deltaText))
+                                }
+                            }
+                        }
+                        emit(AgentEvent.Completed(fullText.toString()))
+                    } else {
+                        val rawJson = body.string()
+                        val text = runCatching {
+                            val root = JSON.parseToJsonElement(rawJson).jsonObject
+                            root["content"]?.jsonArray?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
+                        }.getOrNull()
+                        if (text != null) {
+                            if (text.isNotEmpty()) emit(AgentEvent.Delta(text))
+                            emit(AgentEvent.Completed(text))
+                        } else {
+                            emit(AgentEvent.Failed(AgentFailure.Unexpected))
                         }
                     }
                 }
-                emit(AgentEvent.Completed(fullText.toString()))
-            } else {
-                val rawJson = body.string()
-                val text = runCatching {
-                    val root = JSON.parseToJsonElement(rawJson).jsonObject
-                    root["content"]?.jsonArray?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull
-                }.getOrNull()
-                if (text != null) {
-                    if (text.isNotEmpty()) emit(AgentEvent.Delta(text))
-                    emit(AgentEvent.Completed(text))
-                } else {
-                    emit(AgentEvent.Failed(AgentFailure.Unexpected))
-                }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IOException) {
+            currentCoroutineContext().ensureActive()
+            emit(AgentEvent.Failed(AgentFailure.Offline))
         }
     }.flowOn(Dispatchers.IO)
 
+    private fun refreshLockFor(accountId: String): Mutex =
+        refreshLocks.computeIfAbsent(accountId) { Mutex() }
+
     private suspend fun ensureValidToken(ref: AccountRef): String? {
-        val tokens = vault.load(ref.accountId) ?: return null
-        val now = clock()
-        if (tokens.expiresAtMs > now + REFRESH_MARGIN_MS) {
-            return tokens.accessToken
+        val initial = vault.load(ref.accountId) ?: return null
+        if (initial.expiresAtMs > clock() + REFRESH_MARGIN_MS) {
+            return initial.accessToken
         }
-        val refreshed = withContext(Dispatchers.IO) {
-            refreshTokens(tokens.refreshToken)
-        } ?: return null
-        val existingAccount = vault.accounts().firstOrNull { it.id == ref.accountId }
-            ?: ClaudeAccount(id = ref.accountId)
-        vault.save(existingAccount, refreshed)
-        return refreshed.accessToken
+        return refreshLockFor(ref.accountId).withLock {
+            val current = vault.load(ref.accountId) ?: return@withLock null
+            if (current.expiresAtMs > clock() + REFRESH_MARGIN_MS) {
+                return@withLock current.accessToken
+            }
+            if (current.refreshToken.isEmpty()) return@withLock null
+            val refreshed = refreshTokens(current.refreshToken) ?: return@withLock null
+            val existingAccount = vault.accounts().firstOrNull { it.id == ref.accountId }
+                ?: ClaudeAccount(id = ref.accountId)
+            vault.save(existingAccount, refreshed)
+            refreshed.accessToken
+        }
     }
 
-    private fun exchangeCode(code: String, codeVerifier: String, state: String): TokenExchangeResult? {
+    private suspend fun exchangeCode(code: String, codeVerifier: String, state: String): TokenExchangeResult? {
         val payload = buildJsonObject {
             put("grant_type", "authorization_code")
             put("code", code)
@@ -307,7 +367,7 @@ class ClaudeAdapter(
         return executeTokenRequest(req)
     }
 
-    private fun refreshTokens(refreshToken: String): ClaudeTokens? {
+    private suspend fun refreshTokens(refreshToken: String): ClaudeTokens? {
         val payload = buildJsonObject {
             put("grant_type", "refresh_token")
             put("refresh_token", refreshToken)
@@ -319,38 +379,48 @@ class ClaudeAdapter(
             .header("Content-Type", "application/json")
             .post(payload.toRequestBody(JSON_MEDIA_TYPE))
             .build()
-        return executeTokenRequest(req)?.tokens
+        return executeTokenRequest(req, fallbackRefreshToken = refreshToken)?.tokens
     }
 
-    private fun executeTokenRequest(request: Request): TokenExchangeResult? {
-        val response = try {
-            http.newCall(request).execute()
+    private suspend fun executeTokenRequest(
+        request: Request,
+        fallbackRefreshToken: String = "",
+    ): TokenExchangeResult? = withContext(Dispatchers.IO) {
+        val call = shortClient.newCall(request)
+        try {
+            runWithCancelHook(onCancel = { call.cancel() }) {
+                call.execute().use { res ->
+                    if (!res.isSuccessful) return@use null
+                    val raw = res.body?.string() ?: return@use null
+                    val obj = runCatching { JSON.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return@use null
+                    val accessToken = obj["access_token"]?.jsonPrimitive?.contentOrNull ?: return@use null
+                    val refreshToken = obj["refresh_token"]?.jsonPrimitive?.contentOrNull
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: fallbackRefreshToken
+                    val expiresInSec = obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L
+                    val accountObj = obj["account"]?.jsonObject
+                    val accountId = accountObj?.get("uuid")?.jsonPrimitive?.contentOrNull
+                        ?: accountObj?.get("id")?.jsonPrimitive?.contentOrNull
+                    val email = accountObj?.get("email_address")?.jsonPrimitive?.contentOrNull
+                        ?: accountObj?.get("email")?.jsonPrimitive?.contentOrNull
+                    val displayName = accountObj?.get("display_name")?.jsonPrimitive?.contentOrNull
+                    TokenExchangeResult(
+                        tokens = ClaudeTokens(
+                            accessToken = accessToken,
+                            refreshToken = refreshToken,
+                            expiresAtMs = clock() + expiresInSec * 1000L,
+                        ),
+                        accountId = accountId,
+                        email = email,
+                        displayName = displayName,
+                    )
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: IOException) {
-            return null
-        }
-        return response.use { res ->
-            if (!res.isSuccessful) return@use null
-            val raw = res.body?.string() ?: return@use null
-            val obj = runCatching { JSON.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return@use null
-            val accessToken = obj["access_token"]?.jsonPrimitive?.contentOrNull ?: return@use null
-            val refreshToken = obj["refresh_token"]?.jsonPrimitive?.contentOrNull ?: ""
-            val expiresInSec = obj["expires_in"]?.jsonPrimitive?.longOrNull ?: 3600L
-            val accountObj = obj["account"]?.jsonObject
-            val accountId = accountObj?.get("uuid")?.jsonPrimitive?.contentOrNull
-                ?: accountObj?.get("id")?.jsonPrimitive?.contentOrNull
-            val email = accountObj?.get("email_address")?.jsonPrimitive?.contentOrNull
-                ?: accountObj?.get("email")?.jsonPrimitive?.contentOrNull
-            val displayName = accountObj?.get("display_name")?.jsonPrimitive?.contentOrNull
-            TokenExchangeResult(
-                tokens = ClaudeTokens(
-                    accessToken = accessToken,
-                    refreshToken = refreshToken,
-                    expiresAtMs = clock() + expiresInSec * 1000L,
-                ),
-                accountId = accountId,
-                email = email,
-                displayName = displayName,
-            )
+            currentCoroutineContext().ensureActive()
+            null
         }
     }
 
@@ -371,52 +441,92 @@ class ClaudeAdapter(
         return "${endpoints.authorizeUrl}?$query"
     }
 
-    private fun awaitCallback(server: ServerSocket, expectedState: String): CallbackOutcome {
+    private suspend fun <T> runWithCancelHook(onCancel: () -> Unit, block: suspend () -> T): T = coroutineScope {
+        val completed = AtomicBoolean(false)
+        val watcher = launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (!completed.get()) onCancel()
+            }
+        }
+        try {
+            block()
+        } finally {
+            completed.set(true)
+            watcher.cancel()
+        }
+    }
+
+    private fun awaitCallback(
+        server: ServerSocket,
+        expectedState: String,
+        openSockets: MutableSet<Socket>,
+    ): CallbackOutcome {
         while (true) {
             val socket = server.accept()
-            socket.use { s ->
-                val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
-                val requestLine = reader.readLine() ?: return@use
-                val target = requestLine.split(" ").getOrNull(1) ?: return@use
-                val uri = runCatching { URI("http://localhost$target") }.getOrNull() ?: return@use
-                val path = uri.path.orEmpty()
+            openSockets.add(socket)
+            try {
+                socket.use { s ->
+                    s.soTimeout = CLIENT_SOCKET_TIMEOUT_MS
+                    val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
+                    val requestLine = reader.readLine() ?: return@use
+                    val target = requestLine.split(" ").getOrNull(1) ?: return@use
+                    val uri = runCatching { URI("http://localhost$target") }.getOrNull() ?: return@use
+                    val path = uri.path.orEmpty()
 
-                if (path == "/cancel") {
-                    writeHtmlResponse(s, "<html><body><h2>Login cancelado</h2></body></html>")
-                    return CallbackOutcome.Cancelled
-                }
-                if (path != "/callback" && path != "/auth/callback") {
-                    writeHtmlResponse(s, "<html><body>Not found</body></html>", status = "404 Not Found")
-                    return@use
-                }
+                    if (path == "/cancel") {
+                        writeHtmlResponse(s, "<html><body><h2>Login cancelado</h2></body></html>")
+                        return CallbackOutcome.Cancelled
+                    }
+                    if (path != "/callback" && path != "/auth/callback") {
+                        writeHtmlResponse(s, "<html><body>Not found</body></html>", status = "404 Not Found")
+                        return@use
+                    }
 
-                val queryParams = parseQuery(uri.rawQuery.orEmpty())
-                if (queryParams.containsKey("error")) {
-                    writeHtmlResponse(s, "<html><body><h2>Erro no login</h2></body></html>")
+                    val queryParams = parseQuery(uri.rawQuery.orEmpty())
+                    if (queryParams.containsKey("error")) {
+                        writeHtmlResponse(s, "<html><body><h2>Erro no login</h2></body></html>")
+                        return CallbackOutcome.Failed
+                    }
+
+                    val rawCode = queryParams["code"]
+                    val cleanCode = rawCode?.substringBefore('#')
+                    val receivedState = queryParams["state"] ?: rawCode?.takeIf { it.contains('#') }?.substringAfter('#')
+
+                    if (receivedState == null || !constantTimeEquals(receivedState, expectedState)) {
+                        writeHtmlResponse(
+                            s,
+                            "<html><body><h2>Estado inválido</h2></body></html>",
+                            status = "400 Bad Request",
+                        )
+                        return CallbackOutcome.Failed
+                    }
+
+                    if (!cleanCode.isNullOrEmpty()) {
+                        writeHtmlResponse(s, "<html><body><h2>Login concluído! Pode voltar ao PromptLens.</h2></body></html>")
+                        return CallbackOutcome.Code(cleanCode)
+                    }
+
+                    writeHtmlResponse(
+                        s,
+                        "<html><body><h2>Código ausente</h2></body></html>",
+                        status = "400 Bad Request",
+                    )
                     return CallbackOutcome.Failed
                 }
-
-                val rawCode = queryParams["code"]
-                val cleanCode = rawCode?.substringBefore('#')
-                val receivedState = queryParams["state"] ?: rawCode?.takeIf { it.contains('#') }?.substringAfter('#')
-
-                if (receivedState != null && receivedState != expectedState) {
-                    writeHtmlResponse(s, "<html><body><h2>Estado inválido</h2></body></html>")
-                    return CallbackOutcome.Failed
-                }
-
-                if (!cleanCode.isNullOrEmpty()) {
-                    writeHtmlResponse(s, "<html><body><h2>Login concluído! Pode voltar ao PromptLens.</h2></body></html>")
-                    return CallbackOutcome.Code(cleanCode)
-                }
-
-                writeHtmlResponse(s, "<html><body><h2>Código ausente</h2></body></html>")
-                return CallbackOutcome.Failed
+            } catch (e: IOException) {
+                if (server.isClosed) throw e
+            } finally {
+                openSockets.remove(socket)
             }
         }
     }
 
-    private fun writeHtmlResponse(socket: java.net.Socket, html: String, status: String = "200 OK") {
+    private fun constantTimeEquals(a: String, b: String): Boolean =
+        MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+
+    private fun writeHtmlResponse(socket: Socket, html: String, status: String = "200 OK") {
         val bodyBytes = html.toByteArray(Charsets.UTF_8)
         val headers = buildString {
             append("HTTP/1.1 $status\r\n")
@@ -436,8 +546,10 @@ class ClaudeAdapter(
         return rawQuery.split("&").mapNotNull { pair ->
             val idx = pair.indexOf('=')
             if (idx <= 0) return@mapNotNull null
-            val key = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
-            val value = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+            val key = runCatching { URLDecoder.decode(pair.substring(0, idx), "UTF-8") }.getOrNull()
+                ?: return@mapNotNull null
+            val value = runCatching { URLDecoder.decode(pair.substring(idx + 1), "UTF-8") }.getOrNull()
+                ?: return@mapNotNull null
             key to value
         }.toMap()
     }
@@ -466,7 +578,7 @@ class ClaudeAdapter(
         ref = AccountRef(providerId, account.id),
         displayName = account.displayName ?: "Claude",
         detail = account.email,
-        capabilities = setOf(Capability.Login, Capability.Improve, Capability.Conversation),
+        capabilities = setOf(Capability.Login, Capability.Improve, Capability.Conversation, Capability.Cancel),
         status = status,
     )
 
@@ -495,6 +607,7 @@ class ClaudeAdapter(
 
         private const val DEFAULT_CALLBACK_PORT = 1455
         private const val CALLBACK_TIMEOUT_MS = 300_000
+        private const val CLIENT_SOCKET_TIMEOUT_MS = 5_000
         private const val REFRESH_MARGIN_MS = 60_000L
         private const val MAX_TOKENS = 4096
         private const val ANTHROPIC_VERSION = "2023-06-01"

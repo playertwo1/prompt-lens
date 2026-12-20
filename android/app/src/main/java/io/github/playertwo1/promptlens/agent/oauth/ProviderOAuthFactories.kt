@@ -170,7 +170,7 @@ object ProviderOAuthFactories {
                     ref = AccountRef(ClaudeAdapter.PROVIDER_ID, account.id),
                     displayName = account.displayName ?: "Claude",
                     detail = account.email,
-                    capabilities = setOf(Capability.Login, Capability.Improve, Capability.Conversation),
+                    capabilities = setOf(Capability.Login, Capability.Improve, Capability.Conversation, Capability.Cancel),
                     status = AccountStatus.Ready,
                 )
             },
