@@ -800,3 +800,91 @@ fn ab_slot_recovery_focus_order_matches_enabled_models_regardless_of_composer_ab
         }
     }
 }
+
+#[test]
+fn projects_scroll_child_index_accounts_for_section_headers_and_sticky_footer() {
+    let entries = vec![
+        make_project("pin-1", "alpha", true),
+        make_project("pin-2", "beta", true),
+        make_project("rec-1", "gamma", false),
+        make_project("rec-2", "delta", false),
+    ];
+
+    // Child layout: [Pinned hdr (0), pin-1 (1), pin-2 (2), Recent hdr (3), rec-1 (4), rec-2 (5), proj-none (6)]
+    assert_eq!(projects_scroll_child_index(&entries, "", 0), Some(1));
+    assert_eq!(projects_scroll_child_index(&entries, "", 1), Some(2));
+    assert_eq!(projects_scroll_child_index(&entries, "", 2), Some(4));
+    assert_eq!(projects_scroll_child_index(&entries, "", 3), Some(5));
+    assert_eq!(projects_scroll_child_index(&entries, "", 4), Some(6)); // proj-none
+    assert_eq!(projects_scroll_child_index(&entries, "", 5), None); // sticky footer proj-add
+    assert_eq!(projects_scroll_child_index(&entries, "", 6), None); // out of bounds
+}
+
+#[test]
+fn projects_scroll_child_index_handles_single_section_interleaved_and_empty_states() {
+    // Only pinned: [Pinned hdr (0), pin-1 (1), proj-none (2)]
+    let pinned_only = vec![make_project("pin-1", "alpha", true)];
+    assert_eq!(projects_scroll_child_index(&pinned_only, "", 0), Some(1));
+    assert_eq!(projects_scroll_child_index(&pinned_only, "", 1), Some(2));
+    assert_eq!(projects_scroll_child_index(&pinned_only, "", 2), None);
+
+    // Only recent: [Recent hdr (0), rec-1 (1), proj-none (2)]
+    let recent_only = vec![make_project("rec-1", "beta", false)];
+    assert_eq!(projects_scroll_child_index(&recent_only, "", 0), Some(1));
+    assert_eq!(projects_scroll_child_index(&recent_only, "", 1), Some(2));
+    assert_eq!(projects_scroll_child_index(&recent_only, "", 2), None);
+
+    // Interleaved entries (recent at idx 0, pinned at idx 1):
+    // Rendered layout: [Pinned hdr (0), entries[1] (1), Recent hdr (2), entries[0] (3), proj-none (4)]
+    let interleaved = vec![
+        make_project("rec-1", "thermobook", false),
+        make_project("pin-1", "prompt-lens", true),
+    ];
+    assert_eq!(projects_scroll_child_index(&interleaved, "", 1), Some(1));
+    assert_eq!(projects_scroll_child_index(&interleaved, "", 0), Some(3));
+    assert_eq!(projects_scroll_child_index(&interleaved, "", 2), Some(4));
+    assert_eq!(projects_scroll_child_index(&interleaved, "", 3), None);
+
+    // Empty without filter: [proj-none (0)]
+    let empty: Vec<Project> = Vec::new();
+    assert_eq!(projects_scroll_child_index(&empty, "", 0), Some(0));
+    assert_eq!(projects_scroll_child_index(&empty, "", 1), None);
+
+    // Empty with non-empty filter: [empty-state msg (0), proj-none (1)]
+    assert_eq!(projects_scroll_child_index(&empty, "missing", 0), Some(1));
+    assert_eq!(projects_scroll_child_index(&empty, "missing", 1), None);
+}
+
+#[test]
+fn flat_popover_scroll_child_index_skips_sticky_footers_and_respects_bounds() {
+    // Sticky-footer popovers: last item (total_count - 1) lives outside the scroll container.
+    for pop in [Pop::Cli, Pop::Model, Pop::Attachments] {
+        assert_eq!(flat_popover_scroll_child_index(pop, 0, 4), Some(0));
+        assert_eq!(flat_popover_scroll_child_index(pop, 2, 4), Some(2));
+        assert_eq!(flat_popover_scroll_child_index(pop, 3, 4), None);
+        // Empty scrollable list with only sticky footer (total_count == 1).
+        assert_eq!(flat_popover_scroll_child_index(pop, 0, 1), None);
+        assert_eq!(flat_popover_scroll_child_index(pop, 0, 0), None);
+    }
+
+    // Pop::Level has 5 flattened level rows followed by the non-selectable checklist.
+    for i in 0..LEVELS.len() {
+        assert_eq!(flat_popover_scroll_child_index(Pop::Level, i, 5), Some(i));
+    }
+    assert_eq!(flat_popover_scroll_child_index(Pop::Level, 5, 5), None);
+
+    // Standard flat pickers without sticky footers.
+    for pop in [
+        Pop::QuickPrompts,
+        Pop::Skills,
+        Pop::PinFile,
+        Pop::Style,
+        Pop::Structure,
+        Pop::AbModelA,
+    ] {
+        assert_eq!(flat_popover_scroll_child_index(pop, 0, 3), Some(0));
+        assert_eq!(flat_popover_scroll_child_index(pop, 2, 3), Some(2));
+        assert_eq!(flat_popover_scroll_child_index(pop, 3, 3), None);
+        assert_eq!(flat_popover_scroll_child_index(pop, 0, 0), None);
+    }
+}

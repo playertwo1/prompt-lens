@@ -13,11 +13,13 @@ use promptlens_core::handoff::{HandoffBuilder, HandoffDraft, HandoffSource};
 use promptlens_core::quota::QuotaTracker;
 use promptlens_core::storage::retention::RetentionPolicy;
 
+const GLOBAL_PROJECT_KEY: &str = "global";
+
 fn normalize_project_key(project_key: Option<&str>) -> String {
     project_key
         .map(str::trim)
         .filter(|k| !k.is_empty())
-        .unwrap_or("global")
+        .unwrap_or(GLOBAL_PROJECT_KEY)
         .to_owned()
 }
 
@@ -233,15 +235,16 @@ impl AgentHubState {
         if self.project_key == next_key {
             return;
         }
-        self.project_key = next_key;
-        self.session_id = session_id_for_project(&self.project_key);
-        self.active_turn_id = None;
-        self.last_handoff_preview = None;
+        let next_session_id = session_id_for_project(&next_key);
         self.session_store.open_session(
-            AgentSessionId::new(&self.session_id),
-            Some(self.project_key.clone()),
+            AgentSessionId::new(&next_session_id),
+            Some(next_key.clone()),
             "local-default",
         );
+        self.project_key = next_key;
+        self.session_id = next_session_id;
+        self.active_turn_id = None;
+        self.last_handoff_preview = None;
     }
 
     /// Retorna o número de turnos retidos na sessão do projeto ativo.
@@ -277,12 +280,28 @@ impl AgentHubState {
         self.record_turn(TurnRole::Assistant, reply);
     }
 
+    /// Registra um turno do assistente na sessão especificada, evitando gravar respostas
+    /// tardias na sessão de outro projeto após uma troca de projeto.
+    pub fn record_assistant_turn_for_session(&mut self, session_id: &str, reply: &str) {
+        self.record_turn_in_session(session_id, TurnRole::Assistant, reply);
+    }
+
     fn record_turn(&mut self, role: TurnRole, content: &str) {
-        let sid = AgentSessionId::new(&self.session_id);
+        let session_id = self.session_id.clone();
+        self.record_turn_in_session(&session_id, role, content);
+    }
+
+    fn record_turn_in_session(&mut self, session_id: &str, role: TurnRole, content: &str) {
+        let sid = AgentSessionId::new(session_id);
         if let Some((turn_id, revision)) = self.session_store.begin_turn(&sid, role, content) {
-            self.active_turn_id = Some(turn_id);
+            let is_active_session = self.session_id == session_id;
+            if is_active_session {
+                self.active_turn_id = Some(turn_id);
+            }
             let _ = self.session_store.complete_turn(&sid, turn_id, revision);
-            self.active_turn_id = None;
+            if is_active_session {
+                self.active_turn_id = None;
+            }
         }
     }
 
@@ -481,15 +500,16 @@ mod tests {
     #[test]
     fn project_sync_and_swarm_status_transitions() {
         let mut state = AgentHubState::new();
-        let global_session_id = state.session_id.clone();
+        assert_eq!(state.project_key, "global");
+        assert_eq!(state.session_id, "project:global");
 
         state.sync_project(Some("  meu-projeto  "));
         assert_eq!(state.project_key, "meu-projeto");
-        assert_ne!(state.session_id, global_session_id);
+        assert_eq!(state.session_id, "project:meu-projeto");
 
         state.sync_project(None);
         assert_eq!(state.project_key, "global");
-        assert_eq!(state.session_id, global_session_id);
+        assert_eq!(state.session_id, "project:global");
 
         // Idle guard: toggling with zero tasks is a no-op.
         assert!(!state.can_toggle_swarm());
@@ -638,6 +658,107 @@ mod tests {
                 (4, "prompt-4".to_owned()),
                 (5, "prompt-5".to_owned()),
                 (6, "prompt-6".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn project_sync_isolates_sessions_turns_and_handoff_previews() {
+        let mut state = AgentHubState::new();
+        state.record_user_turn("Prompt global");
+        let global_handoff = state.build_sanitized_handoff(Lang::PtBr);
+        assert!(global_handoff.contains("Prompt global"));
+        assert!(state.last_handoff_preview.is_some());
+
+        // Switching to project A isolates turns and clears the stale handoff preview.
+        state.sync_project(Some("proj-a"));
+        assert_eq!(state.project_key, "proj-a");
+        assert_eq!(state.session_id, "project:proj-a");
+        assert_eq!(state.turn_count(), 0);
+        assert!(state.last_handoff_preview.is_none());
+
+        state.record_user_turn("Prompt do projeto A");
+        state.record_assistant_turn("Resposta do projeto A");
+        let handoff_a = state.build_sanitized_handoff(Lang::PtBr);
+        assert!(handoff_a.contains("Prompt do projeto A"));
+        assert!(handoff_a.contains("Resposta do projeto A"));
+        assert!(!handoff_a.contains("Prompt global"));
+        assert!(state.last_handoff_preview.is_some());
+
+        // Switching to project B isolates from project A and clears preview.
+        state.sync_project(Some("proj-b"));
+        assert_eq!(state.project_key, "proj-b");
+        assert_eq!(state.session_id, "project:proj-b");
+        assert_eq!(state.turn_count(), 0);
+        assert!(state.last_handoff_preview.is_none());
+
+        state.record_user_turn("Prompt do projeto B");
+        let handoff_b = state.build_sanitized_handoff(Lang::PtBr);
+        assert!(handoff_b.contains("Prompt do projeto B"));
+        assert!(!handoff_b.contains("Prompt do projeto A"));
+        assert!(!handoff_b.contains("Prompt global"));
+
+        // Switching back to project A restores its prior turns and clears project B's preview.
+        state.sync_project(Some("proj-a"));
+        assert_eq!(state.session_id, "project:proj-a");
+        assert_eq!(state.turn_count(), 2);
+        let proj_a_turns: Vec<String> = state
+            .with_turns(|turns| turns.iter().map(|t| t.content.clone()).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            proj_a_turns,
+            vec![
+                "Prompt do projeto A".to_owned(),
+                "Resposta do projeto A".to_owned(),
+            ]
+        );
+        assert!(state.last_handoff_preview.is_none());
+
+        // Whitespace-only project key normalizes to global and restores global turns.
+        state.sync_project(Some("   "));
+        assert_eq!(state.project_key, "global");
+        assert_eq!(state.session_id, "project:global");
+        assert_eq!(state.turn_count(), 1);
+        let global_turns: Vec<String> = state
+            .with_turns(|turns| turns.iter().map(|t| t.content.clone()).collect())
+            .unwrap_or_default();
+        assert_eq!(global_turns, vec!["Prompt global".to_owned()]);
+        assert!(state.last_handoff_preview.is_none());
+
+        // Re-syncing the same project is a no-op and preserves turns and preview.
+        let _ = state.build_sanitized_handoff(Lang::PtBr);
+        state.sync_project(None);
+        assert_eq!(state.turn_count(), 1);
+        assert!(state.last_handoff_preview.is_some());
+    }
+
+    #[test]
+    fn late_assistant_turn_routes_to_originating_project_session() {
+        let mut state = AgentHubState::new();
+        state.sync_project(Some("proj-a"));
+        state.record_user_turn("Pergunta de A");
+        let origin_session_id = state.session_id.clone();
+
+        // User switches to project B before the assistant reply arrives.
+        state.sync_project(Some("proj-b"));
+        state.record_assistant_turn_for_session(&origin_session_id, "Resposta tardia de A");
+
+        // Project B must remain clean.
+        assert_eq!(state.turn_count(), 0);
+        let handoff_b = state.build_sanitized_handoff(Lang::PtBr);
+        assert!(!handoff_b.contains("Resposta tardia de A"));
+
+        // Switching back to project A shows both the prompt and the routed reply.
+        state.sync_project(Some("proj-a"));
+        assert_eq!(state.turn_count(), 2);
+        let proj_a_turns: Vec<String> = state
+            .with_turns(|turns| turns.iter().map(|t| t.content.clone()).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            proj_a_turns,
+            vec![
+                "Pergunta de A".to_owned(),
+                "Resposta tardia de A".to_owned(),
             ]
         );
     }
