@@ -6,6 +6,11 @@ impl PromptLens {
         self.mini_collapse_task = None;
         self.clear_inline_triggers();
         self.inline_triggers.dismissed = None;
+        if let Some(hwnd) = hwnd_of(window)
+            && let Err(error) = set_mini_drag_snap_enabled(hwnd, true)
+        {
+            eprintln!("PromptLens: {error}");
+        }
         self.apply_mode_geometry(Mode::Mini, window, cx);
         // Antes de `Loaded` as preferências ainda são as padrão; o evento reavalia depois.
         if self.st.read(cx).loaded {
@@ -23,13 +28,19 @@ impl PromptLens {
         let previous_hwnd = self.previous.previous().0 as isize;
         window
             .spawn(cx, async move |cx| {
-                let Ok(Some((hwnd, size, corner))) = cx.update(|window, cx| {
+                let Ok(Some((hwnd, size, dock))) = cx.update(|window, cx| {
                     let state = state.read(cx);
                     if state.mode != mode {
                         return None;
                     }
+                    let anchor = state.prefs.effective_mini_anchor();
                     let size = if mode == Mode::Mini && state.mini_collapsed {
-                        size(px(MINI_PEEK_SIZE.0), px(MINI_PEEK_SIZE.1))
+                        let (w, h) = if anchor.is_vertical_peek() {
+                            MINI_PEEK_VERTICAL_SIZE
+                        } else {
+                            MINI_PEEK_HORIZONTAL_SIZE
+                        };
+                        size(px(w), px(h))
                     } else if mode == Mode::Floating {
                         size(
                             px(FLOATING_SIZE.0),
@@ -38,8 +49,13 @@ impl PromptLens {
                     } else {
                         mode_size(mode)
                     };
-                    let corner = (mode == Mode::Mini).then(|| state.prefs.mini_corner.platform());
-                    Some((hwnd_of(window)?, size, corner))
+                    let dock = (mode == Mode::Mini).then(|| {
+                        (
+                            anchor.platform(),
+                            permille_to_ratio(state.prefs.mini_anchor_pos),
+                        )
+                    });
+                    Some((hwnd_of(window)?, size, dock))
                 }) else {
                     return;
                 };
@@ -59,8 +75,17 @@ impl PromptLens {
 
                 // SetWindowPos chama WM_SIZE/WM_MOVE de forma síncrona. Fora de cx.update, o
                 // callback do GPUI pode acessar a janela e atualizar o viewport antes de desenhar.
-                let result = if let Some(corner) = corner {
-                    position_window_corner(hwnd, monitor.work_area, corner, width, height, 0, true)
+                let result = if let Some((anchor, ratio)) = dock {
+                    position_window_dock(
+                        hwnd,
+                        monitor.work_area,
+                        anchor,
+                        ratio,
+                        width,
+                        height,
+                        0,
+                        true,
+                    )
                 } else {
                     center_window(hwnd, monitor.work_area, width, height)
                 };
@@ -179,8 +204,18 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.set_mini_anchor(MiniAnchor::from_corner(corner), 500, window, cx);
+    }
+
+    pub fn set_mini_anchor(
+        &mut self,
+        anchor: MiniAnchor,
+        pos: u16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.st.update(cx, |s, cx| {
-            s.prefs.mini_corner = corner;
+            s.prefs.set_mini_anchor(anchor, pos);
             s.save_prefs(cx);
             cx.notify();
         });
