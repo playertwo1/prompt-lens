@@ -488,7 +488,40 @@ class OAuthKmpAuthenticator(
             return
         }
 
-        writeHtmlResponse(socket, "<html><body><h2>Login concluído! Pode voltar ao PromptLens.</h2></body></html>")
+        writeHtmlResponse(
+            socket,
+            """
+            <!DOCTYPE html>
+            <html lang="pt-BR">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width, initial-scale=1" />
+              <title>PromptLens — Login concluído</title>
+              <style>
+                body { font-family: system-ui, -apple-system, sans-serif; background: #111318; color: #f4f6fa; display: flex; min-height: 100vh; margin: 0; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; text-align: center; }
+                .card { max-width: 360px; width: 100%; background: #1a1e26; border: 1px solid #2b3240; border-radius: 16px; padding: 28px 22px; }
+                h2 { margin: 0 0 10px; font-size: 20px; }
+                p { margin: 0 0 22px; color: #aeb6c7; font-size: 14px; line-height: 1.45; }
+                a.btn { display: inline-block; width: 100%; box-sizing: border-box; background: #f97316; color: #111318; font-weight: 700; text-decoration: none; padding: 14px 18px; border-radius: 12px; font-size: 15px; }
+              </style>
+              <script>
+                window.addEventListener('load', function () {
+                  setTimeout(function () {
+                    window.location.href = 'intent://oauth/done#Intent;scheme=promptlens;package=io.github.playertwo1.promptlens;end';
+                  }, 150);
+                });
+              </script>
+            </head>
+            <body>
+              <div class="card">
+                <h2>Login concluído!</h2>
+                <p>Sua conta foi conectada ao PromptLens. Se o aplicativo não abrir automaticamente, toque no botão abaixo.</p>
+                <a class="btn" href="intent://oauth/done#Intent;scheme=promptlens;package=io.github.playertwo1.promptlens;end">Voltar para o PromptLens</a>
+              </div>
+            </body>
+            </html>
+            """.trimIndent(),
+        )
         val normalizedUrl = "${config.redirectUrl}?code=${encodeQueryComponent(cleanCode)}&state=${encodeQueryComponent(receivedState)}"
         onComplete(normalizedUrl, null)
         return
