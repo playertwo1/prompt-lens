@@ -3,12 +3,26 @@
 //! Sem I/O síncrono na renderização: mantém apenas estado reativo em memória e
 //! delega persistência/execução para o núcleo.
 
+use std::collections::VecDeque;
+
 use promptlens_core::accounts::AccountRegistry;
 use promptlens_core::agent_session::{AgentSessionId, AgentSessionStore, AgentTurn, TurnRole};
 use promptlens_core::autonomy::AutonomyMode;
 use promptlens_core::handoff::{HandoffBuilder, HandoffDraft, HandoffSource};
 use promptlens_core::quota::QuotaTracker;
 use promptlens_core::storage::retention::RetentionPolicy;
+
+fn normalize_project_key(project_key: Option<&str>) -> String {
+    project_key
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .unwrap_or("global")
+        .to_owned()
+}
+
+fn session_id_for_project(project_key: &str) -> String {
+    format!("project:{project_key}")
+}
 
 /// Sub-abas do Hub de Agentes V3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +63,6 @@ pub struct AgentHubState {
     pub autonomy_mode: AutonomyMode,
     pub session_id: String,
     pub project_key: String,
-    pub turns: Vec<AgentTurn>,
     pub pending_approvals: Vec<PendingApprovalView>,
     pub private_mode: bool,
     session_store: AgentSessionStore,
@@ -93,9 +106,18 @@ impl AgentHubState {
     /// Cria um novo controlador de estado V3 com valores iniciais seguros.
     #[must_use]
     pub fn new() -> Self {
-        let session_id = "default-session".to_owned();
-        let project_key = "global".to_owned();
-        let session_store = AgentSessionStore::new();
+        Self::with_session_store(AgentSessionStore::new())
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_max_turns(max_turns: usize) -> Self {
+        Self::with_session_store(AgentSessionStore::with_max_turns(max_turns))
+    }
+
+    fn with_session_store(session_store: AgentSessionStore) -> Self {
+        let project_key = normalize_project_key(None);
+        let session_id = session_id_for_project(&project_key);
         session_store.open_session(
             AgentSessionId::new(&session_id),
             Some(project_key.clone()),
@@ -107,7 +129,6 @@ impl AgentHubState {
             autonomy_mode: AutonomyMode::Supervised,
             session_id,
             project_key,
-            turns: Vec::new(),
             pending_approvals: Vec::new(),
             private_mode: false,
             session_store,
@@ -158,20 +179,42 @@ impl AgentHubState {
 
     /// Sincroniza a chave de projeto ativa sem I/O síncrono.
     pub fn sync_project(&mut self, project_key: Option<&str>) {
-        let next_key = project_key
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .unwrap_or("global")
-            .to_owned();
+        let next_key = normalize_project_key(project_key);
         if self.project_key == next_key {
             return;
         }
         self.project_key = next_key;
+        self.session_id = session_id_for_project(&self.project_key);
+        self.active_turn_id = None;
+        self.last_handoff_preview = None;
         self.session_store.open_session(
             AgentSessionId::new(&self.session_id),
             Some(self.project_key.clone()),
             "local-default",
         );
+    }
+
+    /// Retorna o número de turnos retidos na sessão do projeto ativo.
+    #[must_use]
+    pub fn turn_count(&self) -> usize {
+        let sid = AgentSessionId::new(&self.session_id);
+        self.session_store.turn_count(&sid)
+    }
+
+    /// Lê os turnos da sessão ativa diretamente do `AgentSessionStore` sob um lock curto em RAM.
+    pub fn with_turns<R>(&self, f: impl FnOnce(&VecDeque<AgentTurn>) -> R) -> Option<R> {
+        let sid = AgentSessionId::new(&self.session_id);
+        self.session_store.with_turns(&sid, f)
+    }
+
+    #[cfg(test)]
+    pub(super) fn active_turn_id(&self) -> Option<u64> {
+        self.active_turn_id
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_active_turn_id_for_test(&mut self, turn_id: Option<u64>) {
+        self.active_turn_id = turn_id;
     }
 
     /// Registra um turno do usuário na sessão compartilhada.
@@ -190,38 +233,37 @@ impl AgentHubState {
             self.active_turn_id = Some(turn_id);
             let _ = self.session_store.complete_turn(&sid, turn_id, revision);
             self.active_turn_id = None;
-            if let Some(snapshot) = self.session_store.snapshot(&sid) {
-                self.turns = snapshot.turns;
-            }
         }
     }
 
-    /// Cancela o turno ativo (se houver) e atualiza a lista de turnos.
+    /// Cancela o turno ativo (se houver) na sessão compartilhada.
     pub fn cancel_active_turn(&mut self) {
         let sid = AgentSessionId::new(&self.session_id);
         let target_id = self
             .active_turn_id
-            .or_else(|| self.turns.last().map(|t| t.id));
+            .or_else(|| self.session_store.last_turn_id(&sid));
         if let Some(turn_id) = target_id {
             let _ = self.session_store.cancel_turn(&sid, turn_id);
             self.active_turn_id = None;
-            if let Some(snapshot) = self.session_store.snapshot(&sid) {
-                self.turns = snapshot.turns;
-            }
         }
     }
 
     /// Gera um resumo local de continuidade sanitizado (sem vazar segredos como `sk-...`).
     pub fn build_sanitized_handoff(&mut self) -> String {
+        let sid = AgentSessionId::new(&self.session_id);
         let sources: Vec<HandoffSource> = self
-            .turns
-            .iter()
-            .map(|turn| HandoffSource {
-                path: format!("turn-{}", turn.id),
-                content: turn.content.clone(),
-                authorized: true,
+            .session_store
+            .with_turns(&sid, |turns| {
+                turns
+                    .iter()
+                    .map(|turn| HandoffSource {
+                        path: format!("turn-{}", turn.id),
+                        content: turn.content.clone(),
+                        authorized: true,
+                    })
+                    .collect()
             })
-            .collect();
+            .unwrap_or_default();
 
         let draft = HandoffDraft {
             objective: format!("Continuidade do projeto {}", self.project_key),
@@ -257,7 +299,7 @@ impl AgentHubState {
             AutonomyMode::Advanced => "Avançado",
         };
         let priv_tag = if self.private_mode { " · Privado" } else { "" };
-        format!("{mode}{priv_tag} · {} turnos", self.turns.len())
+        format!("{mode}{priv_tag} · {} turnos", self.turn_count())
     }
 }
 
@@ -284,7 +326,7 @@ mod tests {
         let mut state = AgentHubState::new();
         state.record_user_turn("Configurar chave sk-1234567890abcdef1234567890abcdef");
         state.record_assistant_turn("Chave recebida.");
-        assert_eq!(state.turns.len(), 2);
+        assert_eq!(state.turn_count(), 2);
 
         state.cancel_active_turn();
         let handoff = state.build_sanitized_handoff();
@@ -295,16 +337,91 @@ mod tests {
     #[test]
     fn project_sync_and_swarm_pause_resume() {
         let mut state = AgentHubState::new();
+        let global_session_id = state.session_id.clone();
+
         state.sync_project(Some("  meu-projeto  "));
         assert_eq!(state.project_key, "meu-projeto");
+        assert_ne!(state.session_id, global_session_id);
 
         state.sync_project(None);
         assert_eq!(state.project_key, "global");
+        assert_eq!(state.session_id, global_session_id);
 
         assert!(!state.swarm_paused);
         assert!(state.toggle_swarm_pause());
         assert_eq!(state.swarm_status, "Pausado");
         assert!(!state.toggle_swarm_pause());
         assert_eq!(state.swarm_status, "Ativo");
+    }
+
+    #[test]
+    fn switching_projects_isolates_turns_handoff_and_restores_prior_project() {
+        let mut state = AgentHubState::new();
+        state.sync_project(Some("proj-a"));
+        let session_a = state.session_id.clone();
+        let secret = concat!("sk-", "abcdef1234567890abcdef1234567890");
+        state.record_user_turn(&format!("Segredo A {secret}"));
+        state.record_assistant_turn("Resposta A");
+        state.active_turn_id = Some(2);
+        let handoff_a = state.build_sanitized_handoff();
+        assert!(handoff_a.contains("Resposta A"));
+        assert!(!handoff_a.contains(secret));
+        assert!(state.summary_badge().contains("2 turnos"));
+
+        // Switch to Project B: distinct session, zero turns, cleared transient fields.
+        state.sync_project(Some("proj-b"));
+        assert_ne!(state.session_id, session_a);
+        assert_eq!(state.turn_count(), 0);
+        assert_eq!(state.active_turn_id, None);
+        assert_eq!(state.last_handoff_preview, None);
+        assert!(state.summary_badge().contains("0 turnos"));
+
+        state.record_user_turn("Prompt B");
+        let handoff_b = state.build_sanitized_handoff();
+        assert!(handoff_b.contains("Prompt B"));
+        assert!(!handoff_b.contains("Resposta A"));
+        assert!(!handoff_b.contains("Segredo A"));
+
+        // Same-project sync is a no-op and preserves last_handoff_preview.
+        state.sync_project(Some("  proj-b  "));
+        assert!(state.last_handoff_preview.is_some());
+        assert_eq!(state.turn_count(), 1);
+
+        // Switching back to Project A restores Project A's turns without Project B's turns.
+        state.sync_project(Some("proj-a"));
+        assert_eq!(state.session_id, session_a);
+        assert_eq!(state.turn_count(), 2);
+        assert_eq!(state.last_handoff_preview, None);
+        let a_contents: Vec<String> = state
+            .with_turns(|turns| turns.iter().map(|t| t.content.clone()).collect())
+            .unwrap_or_default();
+        assert_eq!(a_contents.len(), 2);
+        assert!(a_contents[0].contains("Segredo A"));
+        assert_eq!(a_contents[1], "Resposta A");
+    }
+
+    #[test]
+    fn bounded_turn_history_caps_entries_and_evicts_oldest() {
+        let mut state = AgentHubState::with_max_turns(3);
+        state.sync_project(Some("proj-long"));
+
+        for i in 1..=6 {
+            state.record_user_turn(&format!("prompt-{i}"));
+        }
+
+        assert_eq!(state.turn_count(), 3);
+        assert!(state.summary_badge().contains("3 turnos"));
+
+        let retained: Vec<(u64, String)> = state
+            .with_turns(|turns| turns.iter().map(|t| (t.id, t.content.clone())).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            retained,
+            vec![
+                (4, "prompt-4".to_owned()),
+                (5, "prompt-5".to_owned()),
+                (6, "prompt-6".to_owned()),
+            ]
+        );
     }
 }

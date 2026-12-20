@@ -165,6 +165,32 @@ fn render_session(
                 })
             }));
 
+    let (turn_count, turn_items) = agent
+        .with_turns(|turns| {
+            let count = turns.len();
+            let items: Vec<_> = turns
+                .iter()
+                .enumerate()
+                .map(|(i, turn)| {
+                    div()
+                        .id(("agent-turn", i))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(RADIUS_SM))
+                        .bg(p.surface())
+                        .border_1()
+                        .border_color(p.border())
+                        .child(
+                            ui.mono(format!("#{} {:?}", turn.id, turn.role), TEXT_SMALL)
+                                .text_color(p.muted()),
+                        )
+                        .child(ui.body_sm(turn.content.clone()))
+                })
+                .collect();
+            (count, items)
+        })
+        .unwrap_or_default();
+
     let turns_card = ui
         .card()
         .p(px(14.))
@@ -193,28 +219,12 @@ fn render_session(
         )
         .child(
             ui.body_sm(format!(
-                "{} · {} ({})",
-                agent.project_key,
-                agent.session_id,
-                agent.turns.len()
+                "{} · {} ({turn_count})",
+                agent.project_key, agent.session_id
             ))
             .text_color(p.text2()),
         )
-        .children(agent.turns.iter().enumerate().map(|(i, turn)| {
-            div()
-                .id(("agent-turn", i))
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(RADIUS_SM))
-                .bg(p.surface())
-                .border_1()
-                .border_color(p.border())
-                .child(
-                    ui.mono(format!("#{} {:?}", turn.id, turn.role), TEXT_SMALL)
-                        .text_color(p.muted()),
-                )
-                .child(ui.body_sm(turn.content.clone()))
-        }));
+        .children(turn_items);
 
     let approvals_card = ui
         .card()

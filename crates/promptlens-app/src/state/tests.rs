@@ -3751,6 +3751,72 @@ fn select_project_clears_undo_buffer() {
 }
 
 #[test]
+fn select_project_isolates_agent_sessions_and_clears_transient_state() {
+    let mut state = AppState::new();
+    let proj_a = Project {
+        key: "proj-a".into(),
+        path: "C:/Work/ProjA".into(),
+        name: "ProjA".into(),
+        pinned: false,
+        last_used_ms: 1,
+    };
+    let proj_b = Project {
+        key: "proj-b".into(),
+        path: "C:/Work/ProjB".into(),
+        name: "ProjB".into(),
+        pinned: false,
+        last_used_ms: 2,
+    };
+
+    state.apply_select_project_state(Some(proj_a.clone()));
+    let session_a = state.agent.session_id.clone();
+    state.agent.record_user_turn("Prompt secreto do Projeto A");
+    state
+        .agent
+        .record_assistant_turn("Resposta exclusiva do Projeto A");
+    state.agent.set_active_turn_id_for_test(Some(2));
+    let handoff_a = state.agent.build_sanitized_handoff();
+    assert!(handoff_a.contains("Prompt secreto do Projeto A"));
+    assert_eq!(state.agent.turn_count(), 2);
+    assert!(state.agent.last_handoff_preview.is_some());
+    assert_eq!(state.agent.active_turn_id(), Some(2));
+
+    // Switching to Project B must isolate session ID, turns, active_turn_id, and handoff preview.
+    state.apply_select_project_state(Some(proj_b));
+    assert_ne!(state.agent.session_id, session_a);
+    assert_eq!(state.agent.project_key, "proj-b");
+    assert_eq!(state.agent.turn_count(), 0);
+    assert_eq!(state.agent.active_turn_id(), None);
+    assert_eq!(state.agent.last_handoff_preview, None);
+
+    let handoff_b_empty = state.agent.build_sanitized_handoff();
+    assert!(!handoff_b_empty.contains("Projeto A"));
+
+    state.agent.record_user_turn("Prompt do Projeto B");
+    let handoff_b = state.agent.build_sanitized_handoff();
+    assert!(handoff_b.contains("Prompt do Projeto B"));
+    assert!(!handoff_b.contains("Projeto A"));
+
+    // Switching back to Project A restores Project A's turns without Project B's turns.
+    state.apply_select_project_state(Some(proj_a));
+    assert_eq!(state.agent.session_id, session_a);
+    assert_eq!(state.agent.turn_count(), 2);
+    assert_eq!(state.agent.active_turn_id(), None);
+    assert_eq!(state.agent.last_handoff_preview, None);
+    let restored_a: Vec<String> = state
+        .agent
+        .with_turns(|turns| turns.iter().map(|t| t.content.clone()).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        restored_a,
+        vec![
+            "Prompt secreto do Projeto A".to_owned(),
+            "Resposta exclusiva do Projeto A".to_owned(),
+        ]
+    );
+}
+
+#[test]
 fn move_rule_swaps_across_interleaved_project_scopes_and_respects_boundaries() {
     let mut state = AppState::new();
     state.project = Some(Project {
