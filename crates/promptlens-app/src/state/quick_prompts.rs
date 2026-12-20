@@ -52,6 +52,7 @@ impl AppState {
             prompt.id = new_id();
         }
         prompt.updated_at = now;
+        let saved_prompt = prompt.clone();
         let (id, slot) = (prompt.id.clone(), prompt.pin_slot);
         let mut lib = self.quick_lib.clone();
         match lib.prompts.iter_mut().find(|p| p.id == prompt.id) {
@@ -59,13 +60,101 @@ impl AppState {
             None => lib.prompts.push(prompt),
         }
         assign_slot(&mut lib.prompts, &id, slot, now);
+        self.resolve_quick_import_warnings_for_saved(&saved_prompt);
         self.persist_quick(lib, cx);
     }
 
     pub fn delete_quick_prompt(&mut self, id: &str, cx: &mut Context<Self>) {
         let mut lib = self.quick_lib.clone();
         lib.prompts.retain(|p| p.id != id);
+        self.remove_quick_import_warnings_for_deleted(id);
         self.persist_quick(lib, cx);
+    }
+
+    pub fn clear_quick_import_warnings(&mut self) -> bool {
+        self.quick_import_warnings.take().is_some()
+    }
+
+    pub fn toggle_quick_import_warnings_expanded(&mut self) -> bool {
+        if let Some(summary) = self.quick_import_warnings.as_mut() {
+            summary.expanded = !summary.expanded;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn resolve_quick_import_warnings_for_saved(&mut self, prompt: &QuickPrompt) {
+        let Some(summary) = self.quick_import_warnings.as_mut() else {
+            return;
+        };
+        let fallback_title = if prompt.title.trim().is_empty() {
+            prompt
+                .text
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .chars()
+                .take(40)
+                .collect::<String>()
+        } else {
+            prompt.title.clone()
+        };
+        summary.warnings.retain_mut(|warning| {
+            if warning.snippet_id != prompt.id {
+                return true;
+            }
+            warning.snippet_title = fallback_title.clone();
+            match &mut warning.kind {
+                QuickImportWarningKind::InvalidTrigger { .. }
+                | QuickImportWarningKind::DuplicateTriggerInFile { .. }
+                | QuickImportWarningKind::CollidingTriggerInLibrary { .. } => false,
+                QuickImportWarningKind::UnsupportedPlaceholders { tokens } => {
+                    tokens.retain(|token| prompt.text.contains(token.as_str()));
+                    !tokens.is_empty()
+                }
+            }
+        });
+        if summary.warnings.is_empty() {
+            self.quick_import_warnings = None;
+        }
+    }
+
+    pub(crate) fn remove_quick_import_warnings_for_deleted(&mut self, id: &str) {
+        let Some(summary) = self.quick_import_warnings.as_mut() else {
+            return;
+        };
+        summary.warnings.retain(|warning| warning.snippet_id != id);
+        if summary.warnings.is_empty() {
+            self.quick_import_warnings = None;
+        }
+    }
+
+    pub(crate) fn apply_quick_import_warnings(
+        &mut self,
+        existing_ids: &std::collections::HashSet<String>,
+        report: &QuickImportReport,
+        merge: &QuickMergeReport,
+    ) {
+        if merge.added == 0 {
+            return;
+        }
+        let mut warnings: Vec<QuickImportWarning> = report
+            .warnings
+            .iter()
+            .filter(|w| !existing_ids.contains(&w.snippet_id))
+            .cloned()
+            .collect();
+        warnings.extend(merge.warnings.iter().cloned());
+        if warnings.is_empty() {
+            self.quick_import_warnings = None;
+        } else {
+            self.quick_import_warnings = Some(QuickImportWarningSummary {
+                imported_count: merge.added,
+                warnings,
+                expanded: true,
+            });
+        }
     }
 
     pub fn save_quick_folder(&mut self, mut folder: QuickFolder, cx: &mut Context<Self>) {
@@ -185,13 +274,22 @@ impl AppState {
             },
             move |state, result, cx| match result {
                 Ok(report) => {
-                    let merge =
-                        merge_imported_library_with_report(state.quick_lib.clone(), report.library);
+                    let existing_ids: std::collections::HashSet<String> = state
+                        .quick_lib
+                        .prompts
+                        .iter()
+                        .map(|p| p.id.clone())
+                        .collect();
+                    let merge = merge_imported_library_with_report(
+                        state.quick_lib.clone(),
+                        report.library.clone(),
+                    );
                     if merge.added == 0 {
                         let text = tx(lang, "ui.quick_import_empty").to_string();
                         state.notify_user(text, cx);
                     } else {
                         state.prefs.quick_auto_seeded = true;
+                        state.apply_quick_import_warnings(&existing_ids, &report, &merge);
                         state.persist_quick(merge.library, cx);
                         let count = merge.added.to_string();
                         let dropped_triggers = report.dropped_triggers + merge.dropped_triggers;
