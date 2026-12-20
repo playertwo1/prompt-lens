@@ -1599,6 +1599,8 @@ fn capture_snapshot_and_apply_snapshot_fields_round_trip_mutations() {
         restored.project.as_ref().map(|p| p.path.as_str()),
         Some("C:/Work/Demo")
     );
+    assert_eq!(restored.agent.project_key, "c:/work/demo");
+    assert_eq!(restored.agent.session_id, "project:c:/work/demo");
     assert_eq!(restored.projects.len(), 1);
     assert_eq!(restored.profiles.len(), 1);
     assert_eq!(restored.rules.len(), 1);
@@ -3748,6 +3750,74 @@ fn select_project_clears_undo_buffer() {
         state.undo.is_empty(),
         "switching projects must clear AppState::undo"
     );
+    assert_eq!(state.agent.project_key, "proj-a");
+    assert_eq!(state.agent.session_id, "project:proj-a");
+}
+
+#[test]
+fn late_enhance_outcome_after_project_switch_routes_reply_to_originating_session() {
+    let mut state = AppState::new();
+    let proj_a = Project {
+        key: "proj-a".into(),
+        path: "C:/Work/ProjA".into(),
+        name: "ProjA".into(),
+        pinned: false,
+        last_used_ms: 1,
+    };
+    let proj_b = Project {
+        key: "proj-b".into(),
+        path: "C:/Work/ProjB".into(),
+        name: "ProjB".into(),
+        pinned: false,
+        last_used_ms: 2,
+    };
+
+    state.apply_select_project_state(Some(proj_a.clone()));
+    state.agent.record_user_turn("Prompt de A");
+    let (generation, _cancel) = state.begin_enhance_state("Prompt de A".into());
+    assert!(state.advance_gathered_for_gen(generation, &ContextBlock::default()));
+
+    // Switch to project B while enhancement for project A is still in flight.
+    state.apply_select_project_state(Some(proj_b));
+    assert_eq!(state.agent.project_key, "proj-b");
+    assert!(state.agent.turns.is_empty());
+
+    let outcome = RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: "Resposta tardia de A".into(),
+            truncated: false,
+            profile_id: Some("p1".into()),
+            model: Some("m1".into()),
+            ms: 50,
+            bypassed: false,
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: "Prompt de A".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    let out = state.apply_enhance_outcome(
+        generation,
+        &outcome,
+        &ContextBlock::default(),
+        "Prompt de A".into(),
+        QuickSel::Auto,
+        Lang::PtBr,
+    );
+    assert!(out.is_some());
+
+    // Project B must not receive project A's late assistant reply.
+    assert!(state.agent.turns.is_empty());
+
+    // Switching back to project A restores both the user prompt and the late reply.
+    state.apply_select_project_state(Some(proj_a));
+    assert_eq!(state.agent.turns.len(), 2);
+    assert_eq!(state.agent.turns[0].content, "Prompt de A");
+    assert_eq!(state.agent.turns[1].content, "Resposta tardia de A");
 }
 
 #[test]
