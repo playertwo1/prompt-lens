@@ -487,7 +487,7 @@ class ClaudeAdapter(
     companion object {
         const val PROVIDER_ID = "claude"
         const val CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
-        const val AUTHORIZE_URL = "https://claude.com/cai/oauth/authorize"
+        const val AUTHORIZE_URL = "https://claude.ai/oauth/authorize"
         const val TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
         const val MESSAGES_URL = "https://api.anthropic.com/v1/messages"
         const val REDIRECT_URI = "http://localhost:1455/callback"
