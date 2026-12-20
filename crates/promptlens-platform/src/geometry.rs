@@ -40,6 +40,214 @@ pub enum Corner {
     BottomRight,
 }
 
+/// Borda ou canto da área de trabalho onde o Modo Mini se ancora (estilo OpenUsage).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DockAnchor {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Right,
+    BottomLeft,
+    Bottom,
+    #[default]
+    BottomRight,
+}
+
+/// Orientação da aba/pílula recolhida (peek) conforme a borda ancorada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeekOrientation {
+    /// Pílula vertical fina rente à borda esquerda ou direita.
+    Vertical,
+    /// Pílula horizontal fina rente à borda superior ou inferior.
+    Horizontal,
+}
+
+/// Distância lógica (DIPs) até a borda perpendicular para que o snap prefira um canto em vez de
+/// apenas uma borda lateral/topo/base.
+pub const MINI_CORNER_SNAP_THRESHOLD_LOGICAL: f32 = 96.0;
+
+impl DockAnchor {
+    pub const fn from_corner(corner: Corner) -> Self {
+        match corner {
+            Corner::TopLeft => Self::TopLeft,
+            Corner::TopRight => Self::TopRight,
+            Corner::BottomLeft => Self::BottomLeft,
+            Corner::BottomRight => Self::BottomRight,
+        }
+    }
+
+    pub const fn to_corner(self) -> Corner {
+        match self {
+            Self::TopLeft | Self::Top => Corner::TopLeft,
+            Self::TopRight => Corner::TopRight,
+            Self::Left | Self::BottomLeft | Self::Bottom => Corner::BottomLeft,
+            Self::Right | Self::BottomRight => Corner::BottomRight,
+        }
+    }
+
+    pub const fn is_left(self) -> bool {
+        matches!(self, Self::TopLeft | Self::Left | Self::BottomLeft)
+    }
+
+    pub const fn is_right(self) -> bool {
+        matches!(self, Self::TopRight | Self::Right | Self::BottomRight)
+    }
+
+    pub const fn is_top(self) -> bool {
+        matches!(self, Self::TopLeft | Self::Top | Self::TopRight)
+    }
+
+    pub const fn is_bottom(self) -> bool {
+        matches!(self, Self::BottomLeft | Self::Bottom | Self::BottomRight)
+    }
+
+    pub const fn is_edge(self) -> bool {
+        matches!(self, Self::Top | Self::Bottom | Self::Left | Self::Right)
+    }
+
+    pub const fn peek_orientation(self) -> PeekOrientation {
+        match self {
+            Self::Top | Self::Bottom => PeekOrientation::Horizontal,
+            Self::TopLeft
+            | Self::TopRight
+            | Self::Left
+            | Self::Right
+            | Self::BottomLeft
+            | Self::BottomRight => PeekOrientation::Vertical,
+        }
+    }
+}
+
+/// Converte uma razão normalizada `0.0..=1.0` em inteiro `0..=1000` (permille) para persistência.
+pub fn ratio_to_permille(ratio: f32) -> u16 {
+    if !ratio.is_finite() {
+        return 500;
+    }
+    (ratio.clamp(0.0, 1.0) * 1000.0).round() as u16
+}
+
+/// Converte `0..=1000` (permille) de volta em razão normalizada `0.0..=1.0`.
+pub fn permille_to_ratio(permille: u16) -> f32 {
+    (permille.min(1000) as f32) / 1000.0
+}
+
+/// Calcula o retângulo da janela `width × height` ancorada em `anchor` dentro da área útil `work`.
+///
+/// Para bordas (`Left`, `Right`, `Top`, `Bottom`), `ratio` (`0.0..=1.0`) posiciona a janela ao
+/// longo do eixo livre daquela borda. As coordenadas e dimensões finais são sempre limitadas a
+/// `work`, impedindo corte fora do monitor mesmo em telas menores ou coordenadas negativas.
+pub fn dock_rect(
+    work: Rect,
+    anchor: DockAnchor,
+    ratio: f32,
+    width: i32,
+    height: i32,
+    margin: i32,
+) -> Rect {
+    let w = width.clamp(0, work.width.max(0));
+    let h = height.clamp(0, work.height.max(0));
+    let margin = margin.max(0);
+    let r = if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+
+    let min_x = work.x;
+    let max_x = (work.right() - w).max(min_x);
+    let min_y = work.y;
+    let max_y = (work.bottom() - h).max(min_y);
+
+    let left = (work.x + margin).clamp(min_x, max_x);
+    let right = (work.right() - w - margin).clamp(min_x, max_x);
+    let top = (work.y + margin).clamp(min_y, max_y);
+    let bottom = (work.bottom() - h - margin).clamp(min_y, max_y);
+
+    let avail_x = (max_x - min_x) as f32;
+    let avail_y = (max_y - min_y) as f32;
+    let free_x = min_x + (avail_x * r).round() as i32;
+    let free_y = min_y + (avail_y * r).round() as i32;
+
+    let (x, y) = match anchor {
+        DockAnchor::TopLeft => (left, top),
+        DockAnchor::Top => (free_x.clamp(min_x, max_x), top),
+        DockAnchor::TopRight => (right, top),
+        DockAnchor::Left => (left, free_y.clamp(min_y, max_y)),
+        DockAnchor::Right => (right, free_y.clamp(min_y, max_y)),
+        DockAnchor::BottomLeft => (left, bottom),
+        DockAnchor::Bottom => (free_x.clamp(min_x, max_x), bottom),
+        DockAnchor::BottomRight => (right, bottom),
+    };
+    Rect::new(x, y, w, h)
+}
+
+/// Calcula o retângulo da aba/pílula recolhida (peek) orientada à borda `anchor`, rente à borda
+/// da área de trabalho e sempre limitada a `work`.
+pub fn peek_rect(
+    work: Rect,
+    anchor: DockAnchor,
+    ratio: f32,
+    vertical_size: (i32, i32),
+    horizontal_size: (i32, i32),
+    margin: i32,
+) -> Rect {
+    let (w, h) = match anchor.peek_orientation() {
+        PeekOrientation::Vertical => vertical_size,
+        PeekOrientation::Horizontal => horizontal_size,
+    };
+    dock_rect(work, anchor, ratio, w, h, margin)
+}
+
+/// Calcula a ancoragem magnética mais próxima (`DockAnchor` e razão `0.0..=1.0` ao longo do eixo
+/// livre) quando o usuário solta a janela `window` na área de trabalho `work`.
+///
+/// Quando a janela fica a até `corner_threshold` pixels de duas bordas perpendiculares, encaixa
+/// no canto correspondente; caso contrário, encaixa na borda mais próxima preservando a posição
+/// relativa ao longo dela.
+pub fn snap_to_dock(work: Rect, window: Rect, corner_threshold: i32) -> (DockAnchor, f32) {
+    let threshold = corner_threshold.max(0);
+    let dist_left = (window.x - work.x).max(0);
+    let dist_right = (work.right() - window.right()).max(0);
+    let dist_top = (window.y - work.y).max(0);
+    let dist_bottom = (work.bottom() - window.bottom()).max(0);
+
+    let min_h = dist_left.min(dist_right);
+    let h_left = dist_left <= dist_right;
+    let min_v = dist_top.min(dist_bottom);
+    let v_top = dist_top <= dist_bottom;
+
+    let avail_x = (work.width - window.width).max(1) as f32;
+    let avail_y = (work.height - window.height).max(1) as f32;
+    let ratio_x = ((window.x - work.x) as f32 / avail_x).clamp(0.0, 1.0);
+    let ratio_y = ((window.y - work.y) as f32 / avail_y).clamp(0.0, 1.0);
+
+    if min_h <= threshold && min_v <= threshold {
+        let anchor = match (h_left, v_top) {
+            (true, true) => DockAnchor::TopLeft,
+            (false, true) => DockAnchor::TopRight,
+            (true, false) => DockAnchor::BottomLeft,
+            (false, false) => DockAnchor::BottomRight,
+        };
+        let ratio = if v_top { 0.0 } else { 1.0 };
+        (anchor, ratio)
+    } else if min_h <= min_v {
+        let anchor = if h_left {
+            DockAnchor::Left
+        } else {
+            DockAnchor::Right
+        };
+        (anchor, ratio_y)
+    } else {
+        let anchor = if v_top {
+            DockAnchor::Top
+        } else {
+            DockAnchor::Bottom
+        };
+        (anchor, ratio_x)
+    }
+}
+
 /// Posição de uma janela `width × height` encaixada num canto da área de trabalho, com `margin`
 /// pixels de folga até a borda (`0` = colada no canto).
 pub fn corner_rect(work: Rect, corner: Corner, width: i32, height: i32, margin: i32) -> Rect {
@@ -694,5 +902,128 @@ mod tests {
         // Degenerate / non-finite widths never produce negative or NaN values.
         assert_eq!(quick_card_width(100.0, 200.0, 48.0, 10.0, 260.0), 0.0);
         assert_eq!(quick_card_width(f32::NAN, 200.0, 48.0, 10.0, 260.0), 0.0);
+    }
+
+    #[test]
+    fn snap_to_dock_snaps_to_all_four_corners_within_threshold() {
+        let threshold = 96;
+        let (w, h) = (380, 320);
+
+        let (a, _) = snap_to_dock(WORK, Rect::new(20, 30, w, h), threshold);
+        assert_eq!(a, DockAnchor::TopLeft);
+
+        let (a, _) = snap_to_dock(WORK, Rect::new(WORK.right() - w - 40, 10, w, h), threshold);
+        assert_eq!(a, DockAnchor::TopRight);
+
+        let (a, _) = snap_to_dock(WORK, Rect::new(15, WORK.bottom() - h - 25, w, h), threshold);
+        assert_eq!(a, DockAnchor::BottomLeft);
+
+        let (a, _) = snap_to_dock(
+            WORK,
+            Rect::new(WORK.right() - w - 10, WORK.bottom() - h - 10, w, h),
+            threshold,
+        );
+        assert_eq!(a, DockAnchor::BottomRight);
+
+        // Dragged past the bottom-right screen edge still snaps cleanly to BottomRight.
+        let (a, _) = snap_to_dock(WORK, Rect::new(1800, 900, w, h), threshold);
+        assert_eq!(a, DockAnchor::BottomRight);
+    }
+
+    #[test]
+    fn snap_to_dock_snaps_to_all_four_edges_preserving_ratio() {
+        let threshold = 96;
+        let (w, h) = (380, 320);
+
+        // Halfway down left edge.
+        let mid_y = (WORK.height - h) / 2;
+        let (a, r) = snap_to_dock(WORK, Rect::new(10, mid_y, w, h), threshold);
+        assert_eq!(a, DockAnchor::Left);
+        assert!((r - 0.5).abs() < 0.01, "ratio={r}");
+
+        // Right edge near 25% height.
+        let y_quarter = ((WORK.height - h) as f32 * 0.25).round() as i32;
+        let (a, r) = snap_to_dock(
+            WORK,
+            Rect::new(WORK.right() - w - 5, y_quarter, w, h),
+            threshold,
+        );
+        assert_eq!(a, DockAnchor::Right);
+        assert!((r - 0.25).abs() < 0.01, "ratio={r}");
+
+        // Center of top edge.
+        let mid_x = (WORK.width - w) / 2;
+        let (a, r) = snap_to_dock(WORK, Rect::new(mid_x, 8, w, h), threshold);
+        assert_eq!(a, DockAnchor::Top);
+        assert!((r - 0.5).abs() < 0.01, "ratio={r}");
+
+        // Bottom edge near 75% width.
+        let x_three_quarter = ((WORK.width - w) as f32 * 0.75).round() as i32;
+        let (a, r) = snap_to_dock(
+            WORK,
+            Rect::new(x_three_quarter, WORK.bottom() - h - 12, w, h),
+            threshold,
+        );
+        assert_eq!(a, DockAnchor::Bottom);
+        assert!((r - 0.75).abs() < 0.01, "ratio={r}");
+    }
+
+    #[test]
+    fn dock_rect_and_peek_rect_stay_inside_work_area_and_handle_negative_monitors() {
+        let secondary = Rect::new(-1920, -1080, 1920, 1040);
+        let vert = (26, 88);
+        let horiz = (88, 26);
+
+        for anchor in [
+            DockAnchor::TopLeft,
+            DockAnchor::Top,
+            DockAnchor::TopRight,
+            DockAnchor::Left,
+            DockAnchor::Right,
+            DockAnchor::BottomLeft,
+            DockAnchor::Bottom,
+            DockAnchor::BottomRight,
+        ] {
+            let expanded = dock_rect(secondary, anchor, 0.4, 380, 320, 0);
+            assert!(expanded.x >= secondary.x && expanded.right() <= secondary.right());
+            assert!(expanded.y >= secondary.y && expanded.bottom() <= secondary.bottom());
+
+            let peek = peek_rect(secondary, anchor, 0.4, vert, horiz, 0);
+            assert!(peek.x >= secondary.x && peek.right() <= secondary.right());
+            assert!(peek.y >= secondary.y && peek.bottom() <= secondary.bottom());
+            match anchor.peek_orientation() {
+                PeekOrientation::Vertical => assert_eq!((peek.width, peek.height), vert),
+                PeekOrientation::Horizontal => assert_eq!((peek.width, peek.height), horiz),
+            }
+            if anchor.is_left() {
+                assert_eq!(peek.x, secondary.x);
+            }
+            if anchor.is_right() {
+                assert_eq!(peek.right(), secondary.right());
+            }
+            if anchor.is_top() && !anchor.is_left() && !anchor.is_right() {
+                assert_eq!(peek.y, secondary.y);
+            }
+            if anchor.is_bottom() && !anchor.is_left() && !anchor.is_right() {
+                assert_eq!(peek.bottom(), secondary.bottom());
+            }
+        }
+
+        // Oversized window still clamps within tiny work area.
+        let tiny = Rect::new(0, 0, 300, 200);
+        let clamped = dock_rect(tiny, DockAnchor::Right, 0.5, 380, 320, 8);
+        assert_eq!(clamped, Rect::new(0, 0, 300, 200));
+    }
+
+    #[test]
+    fn ratio_permille_round_trips_and_clamps() {
+        assert_eq!(ratio_to_permille(0.0), 0);
+        assert_eq!(ratio_to_permille(0.5), 500);
+        assert_eq!(ratio_to_permille(1.0), 1000);
+        assert_eq!(ratio_to_permille(-0.2), 0);
+        assert_eq!(ratio_to_permille(1.8), 1000);
+        assert_eq!(ratio_to_permille(f32::NAN), 500);
+        assert!((permille_to_ratio(500) - 0.5).abs() < f32::EPSILON);
+        assert_eq!(permille_to_ratio(2000), 1.0);
     }
 }

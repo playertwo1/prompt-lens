@@ -7,8 +7,9 @@
 <p align="center"><strong>Escreva uma ideia, escolha o contexto, comande agentes e leve o resultado de volta ao seu editor — no Windows e no Android.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/playertwo1/prompt-lens/releases/latest"><img src="https://img.shields.io/badge/Windows%20x64-Rust%20%2B%20GPUI-FB923C?style=for-the-badge" alt="Windows x64 Rust GPUI"></a>
-  <a href="docs/roadmap/V2-ANDROID.md"><img src="https://img.shields.io/badge/Android%20V2-Kotlin%20%2B%20Compose-38BDF8?style=for-the-badge" alt="Android V2 Kotlin Compose"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/Release-v0.3.0-F97316?style=for-the-badge" alt="Release v0.3.0"></a>
+  <a href="docs/roadmap/V3-WINDOWS.md"><img src="https://img.shields.io/badge/Windows%20V3-Rust%20%2B%20GPUI-FB923C?style=for-the-badge" alt="Windows V3 Rust GPUI"></a>
+  <a href="docs/roadmap/V2-ANDROID.md"><img src="https://img.shields.io/badge/Android%20V2-Codex%20%2B%20Claude%20OAuth-38BDF8?style=for-the-badge" alt="Android V2 Codex + Claude OAuth"></a>
   <a href="ROADMAP.md"><img src="https://img.shields.io/badge/Spec--Driven-S0%E2%80%93S5%20%C2%B7%20Verificador-10B981?style=for-the-badge" alt="Spec-Driven S0-S5"></a>
 </p>
 
@@ -18,6 +19,7 @@
   <a href="#galeria-visual--windows-e-android-v2">Galeria Visual</a> ·
   <a href="#como-usar-no-windows">Como usar no Windows</a> ·
   <a href="#como-usar-no-android-v2">Como usar no Android</a> ·
+  <a href="docs/MANUAL-MCP-E-GITHUB.md">Manual MCP &amp; GitHub (para iniciantes)</a> ·
   <a href="#desenvolvimento-orientado-a-especificações">Spec-Driven</a>
 </p>
 
@@ -32,25 +34,26 @@
 ```mermaid
 flowchart LR
     subgraph UI["Camada de Interface"]
-        W["Windows GPUI<br/>Flutuante · Workbench · Mini"]
+        W["Windows GPUI V3<br/>Flutuante · Workbench (Alt+7 Agente) · Mini"]
         A["Android V2<br/>Balão · Painel · Teclado · Captura"]
     end
 
     subgraph CORE["Núcleo & Orquestração"]
         CTX["Motor de Contexto<br/>5 níveis + .specify/feature.json"]
-        AUT["Autonomia (A4a)<br/>Supervisionado · Moderado · Avançado"]
-        ROT["Roteamento & Cotas (A4b/A4c)<br/>Reservas · Fallback · Simulador"]
-        SWM["Enxame (A8h–A8k)<br/>Paralelismo · Isolamento · Auditoria"]
+        AUT["Autonomia (W1 / A4a)<br/>Supervisionado · Moderado · Avançado"]
+        ROT["Roteamento & Cotas (W2 / A4b-c)<br/>Reservas · Fallback · Simulador"]
+        SWM["Enxame (W7 / A8h-k)<br/>Paralelismo · Isolamento · Auditoria"]
     end
 
     subgraph CONN["Conectores & Segurança"]
-        CODEX["Codex OAuth (ChatGPT)<br/>+ CLIs / APIs / Local"]
-        PROJ["Projetos SAF (A8a)<br/>Diff · Conflito · Backup"]
-        GH["GitHub Mobile (A8b/A8d–A8g)<br/>PRs · Issues · Checks · Releases"]
-        SEC["Keystore · Redação de Segredos<br/>Sandbox Local (A8c) · MCP (A4i–A4k)"]
+        CODEX["Codex + Claude OAuth (PKCE)<br/>+ CLIs / APIs / Local"]
+        PROJ["Projetos & Diff (W4 / A8a)<br/>Conflito · Backup · Sandbox"]
+        GH["GitHub Integrado (W5 / A8b-g)<br/>PRs · Issues · Checks · Releases"]
+        SEC["Credential Mgr / Keystore<br/>Redação de Segredos · MCP (W6 / A4i-k)"]
     end
 
     W --> CTX
+    W --> AUT
     A --> CTX
     A --> AUT
     CTX --> ROT
@@ -76,7 +79,7 @@ flowchart LR
 
 O **PromptLens** transforma ideias curtas em prompts estruturados com contexto real do seu projeto e permite **comandar agentes de IA diretamente por uma janela ou balão flutuante**, sem trocar de aplicativo e sem depender de um PC quando você está no celular.
 
-| Capacidade | Windows Standalone (V1) | Android V2 |
+| Capacidade | Windows Standalone (V1 + V3 Agente) | Android V2 (`v0.3.0`) |
 |---|---|---|
 | **Acesso rápido sobre qualquer app** | Atalho global (`Ctrl+Shift+Espaço`), Flutuante, Workbench e Mini | Balão flutuante personalizável (`SYSTEM_ALERT_WINDOW`), `ACTION_PROCESS_TEXT`, compartilhamento e teclado opcional |
 | **Motor de contexto (5 níveis)** | Desligado até 45k chars + Git diff + `.specify/feature.json` | Documentos do celular, captura pontual com recorte/tarja, OCR e pastas via SAF |

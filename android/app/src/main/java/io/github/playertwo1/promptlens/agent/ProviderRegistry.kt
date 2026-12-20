@@ -5,6 +5,9 @@ import io.github.playertwo1.promptlens.agent.claude.ClaudeAdapter
 import io.github.playertwo1.promptlens.agent.claude.KeystoreClaudeVault
 import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
 import io.github.playertwo1.promptlens.agent.codex.KeystoreCodexVault
+import io.github.playertwo1.promptlens.agent.oauth.AndroidOAuthKmpSessionHost
+import io.github.playertwo1.promptlens.agent.oauth.ProviderOAuthFactories
+import java.io.File
 
 /**
  * Ponto único de registro de provedores. Para ligar um adaptador real (A6, A7), acrescente-o em
@@ -16,7 +19,10 @@ import io.github.playertwo1.promptlens.agent.codex.KeystoreCodexVault
 object ProviderRegistry {
     const val SIMULATED_PROVIDER_ID = "simulado"
 
-    fun adapters(context: Context): List<AgentAdapter> = simulatedAdapters() + realAdapters(context)
+    fun adapters(
+        context: Context,
+        oauthHost: AndroidOAuthKmpSessionHost = AndroidOAuthKmpSessionHost.shared(context),
+    ): List<AgentAdapter> = simulatedAdapters() + realAdapters(context.applicationContext.noBackupFilesDir, oauthHost)
 
     /** Provedores listados em Contas sem adaptador nesta versão. O motivo vem de docs/qa/android/compatibilidade.md. */
     val unavailable: List<UnavailableProvider> = listOf(
@@ -27,9 +33,28 @@ object ProviderRegistry {
         ),
     )
 
-    /** Adaptadores reais, em debug e em release. Codex é experimental: login pelo navegador e conta do usuário. */
-    private fun realAdapters(context: Context): List<AgentAdapter> = listOf(
-        CodexAdapter(KeystoreCodexVault(context.applicationContext.noBackupFilesDir)),
-        ClaudeAdapter(KeystoreClaudeVault(context.applicationContext.noBackupFilesDir)),
-    )
+    /** Adaptadores reais, em debug e em release. `oauth-kmp` é primário com fallback automático para loopback. */
+    internal fun realAdapters(
+        noBackupFilesDir: File,
+        oauthHost: AndroidOAuthKmpSessionHost,
+    ): List<AgentAdapter> {
+        val codexVault = KeystoreCodexVault(noBackupFilesDir)
+        val claudeVault = KeystoreClaudeVault(noBackupFilesDir)
+        return listOf(
+            CodexAdapter(
+                vault = codexVault,
+                oauthCoordinator = ProviderOAuthFactories.codexCoordinator(
+                    vault = codexVault,
+                    platformPKCEFlow = oauthHost,
+                ),
+            ),
+            ClaudeAdapter(
+                vault = claudeVault,
+                oauthCoordinator = ProviderOAuthFactories.claudeCoordinator(
+                    vault = claudeVault,
+                    platformPKCEFlow = oauthHost,
+                ),
+            ),
+        )
+    }
 }
