@@ -3,7 +3,7 @@
 use crate::app::{
     CustomStyleEdit, HotkeyRebindError, HotkeyStatus, PromptLens, framed_input, framed_input_state,
 };
-use crate::prefs::MiniCorner;
+use crate::prefs::MiniAnchor;
 use crate::state::{AppState, Mode, SyncAction, Tab, clamp_timeout_seconds};
 use crate::theme::ThemePref;
 use crate::views::shared::editor_action_buttons;
@@ -946,15 +946,15 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             .py(px(10.))
             .child(ui.label(ui.l.t("ui.mini_corner_label")))
             .child(div().flex().flex_wrap().gap(px(8.)).children(
-                MiniCorner::ALL.into_iter().enumerate().map(|(i, corner)| {
+                MiniAnchor::ALL.into_iter().enumerate().map(|(i, anchor)| {
                     ui.pill(
                         ("mini-corner-pill", i),
-                        format!("{}  {}", corner.glyph(), ui.l.t(corner.label_key())),
-                        s.prefs.mini_corner == corner,
+                        format!("{}  {}", anchor.glyph(), ui.l.t(anchor.label_key())),
+                        s.prefs.effective_mini_anchor() == anchor,
                         this.focus.get(format!("mini-corner-pill:{i}"), cx),
                     )
                     .on_activate(cx, move |this, window, cx| {
-                        this.set_mini_corner(corner, window, cx)
+                        this.set_mini_anchor(anchor, 500, window, cx)
                     })
                 }),
             ))
