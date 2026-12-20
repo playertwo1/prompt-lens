@@ -2641,7 +2641,7 @@ fn quick_import_warnings_banner(
                                 move |this, window, cx| {
                                     let prompt = this.st.read(cx).find_quick(&snippet_id);
                                     if let Some(prompt) = prompt {
-                                        this.edit_quick(Some(&prompt), None, window, cx);
+                                        this.edit_quick(Some(&prompt), None, None, window, cx);
                                     }
                                 },
                             ),
