@@ -59,7 +59,121 @@ impl AppState {
         }
         self.refresh_context(prompt, cx);
         self.refresh_live_vars(cx);
+        self.refresh_workspace_mcp(cx);
         cx.notify();
+    }
+
+    /// Descobre servidores MCP do workspace ativo em segundo plano (sem I/O síncrono na UI).
+    pub fn refresh_workspace_mcp(&mut self, cx: &mut Context<Self>) {
+        self.mcp_discovery_gen = self.mcp_discovery_gen.wrapping_add(1);
+        let generation = self.mcp_discovery_gen;
+
+        let Some(project) = self.project.clone() else {
+            self.agent.clear_project_mcp();
+            cx.notify();
+            return;
+        };
+
+        let root = PathBuf::from(&project.path);
+        let project_key = if !project.key.is_empty() {
+            project.key
+        } else {
+            normalize_project_key(&root)
+        };
+
+        self.run_bg(
+            cx,
+            move |_b| discover_workspace_mcp_configs(&root, &project_key),
+            move |state, discovery, cx| {
+                if state.mcp_discovery_gen != generation {
+                    return;
+                }
+                state.agent.apply_workspace_mcp(discovery);
+                cx.notify();
+            },
+        );
+    }
+
+    /// Lê um ou mais arquivos JSON `mcpServers` em segundo plano e registra os servidores válidos
+    /// no escopo global.
+    pub fn import_mcp_json_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        const MAX_MCP_JSON_BYTES: u64 = 512 * 1024;
+        if paths.is_empty() {
+            return;
+        }
+
+        self.run_bg(
+            cx,
+            move |_b| {
+                paths
+                    .into_iter()
+                    .map(|path| {
+                        let label = path.to_string_lossy().to_string();
+                        let read = std::fs::metadata(&path)
+                            .and_then(|meta| {
+                                if meta.len() > MAX_MCP_JSON_BYTES {
+                                    Err(std::io::Error::new(
+                                        std::io::ErrorKind::InvalidData,
+                                        "file exceeds 512 KB limit",
+                                    ))
+                                } else {
+                                    std::fs::read_to_string(&path)
+                                }
+                            })
+                            .map_err(|e| e.to_string());
+                        (label, read)
+                    })
+                    .collect::<Vec<(String, Result<String, String>)>>()
+            },
+            move |state, results, cx| {
+                let mut imported_total = 0usize;
+                let mut warning_total = 0usize;
+                for (label, content) in results {
+                    match content {
+                        Ok(raw) => {
+                            let report = state.agent.import_global_mcp_json(&raw, &label);
+                            imported_total += report.imported.len();
+                            warning_total += report.warnings.len();
+                        }
+                        Err(err) => {
+                            warning_total += 1;
+                            state.agent.push_mcp_warning(McpImportWarning::new(
+                                &label,
+                                None,
+                                format!("could not read MCP JSON file: {err}"),
+                                McpServerScope::Global,
+                            ));
+                        }
+                    }
+                }
+                if imported_total > 0 {
+                    let count_str = imported_total.to_string();
+                    let msg = state
+                        .l()
+                        .f("ui.agent_mcp_import_toast", &[("count", &count_str)]);
+                    state.notify_user(msg, cx);
+                } else if warning_total > 0 {
+                    let msg = state.l().t("ui.agent_mcp_import_none").to_string();
+                    state.notify_user(msg, cx);
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Remove um servidor MCP registrado pelo `server_id` e revoga suas permissões no `McpGate`.
+    pub fn remove_mcp_server(&mut self, server_id: &str, cx: &mut Context<Self>) {
+        if self.agent.remove_mcp_server(server_id) {
+            cx.notify();
+        }
+    }
+
+    /// Dispensa os avisos de importação/descoberta MCP exibidos na aba Tools.
+    pub fn clear_mcp_warnings(&mut self, cx: &mut Context<Self>) {
+        if !self.agent.mcp_warnings().is_empty() {
+            self.agent.clear_mcp_warnings();
+            cx.notify();
+        }
     }
 
     pub fn add_project(&mut self, path: PathBuf, prompt: String, cx: &mut Context<Self>) {
