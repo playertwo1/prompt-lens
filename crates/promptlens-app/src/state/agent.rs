@@ -3,13 +3,34 @@
 //! Sem I/O síncrono na renderização: mantém apenas estado reativo em memória e
 //! delega persistência/execução para o núcleo.
 
+use std::collections::VecDeque;
+
 use crate::i18n::{Lang, trx, tx};
 use promptlens_core::accounts::AccountRegistry;
 use promptlens_core::agent_session::{AgentSessionId, AgentSessionStore, AgentTurn, TurnRole};
 use promptlens_core::autonomy::AutonomyMode;
+use promptlens_core::context::WorkspaceMcpDiscovery;
 use promptlens_core::handoff::{HandoffBuilder, HandoffDraft, HandoffSource};
 use promptlens_core::quota::QuotaTracker;
 use promptlens_core::storage::retention::RetentionPolicy;
+use promptlens_core::tools_mcp::{
+    McpCatalog, McpGate, McpImportReport, McpImportWarning, McpServerConfig, McpServerOrigin,
+    McpServerScope,
+};
+
+const GLOBAL_PROJECT_KEY: &str = "global";
+
+fn normalize_project_key(project_key: Option<&str>) -> String {
+    project_key
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .unwrap_or(GLOBAL_PROJECT_KEY)
+        .to_owned()
+}
+
+fn session_id_for_project(project_key: &str) -> String {
+    format!("project:{project_key}")
+}
 
 /// Sub-abas do Hub de Agentes V3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +113,6 @@ pub struct AgentHubState {
     pub autonomy_mode: AutonomyMode,
     pub session_id: String,
     pub project_key: String,
-    pub turns: Vec<AgentTurn>,
     pub pending_approvals: Vec<PendingApprovalView>,
     pub private_mode: bool,
     session_store: AgentSessionStore,
@@ -117,8 +137,9 @@ pub struct AgentHubState {
 
     // W6: Skills e MCP
     pub skill_count: usize,
-    pub mcp_server_count: usize,
-    pub mcp_denied_count: usize,
+    pub mcp_catalog: McpCatalog,
+    pub mcp_gate: McpGate,
+    pub mcp_warnings: Vec<McpImportWarning>,
 
     // W7: Enxame (Swarm)
     pub swarm_status: SwarmStatus,
@@ -132,27 +153,22 @@ impl Default for AgentHubState {
     }
 }
 
-const GLOBAL_PROJECT_KEY: &str = "global";
-
-fn normalize_project_key(project_key: Option<&str>) -> String {
-    project_key
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-        .unwrap_or(GLOBAL_PROJECT_KEY)
-        .to_owned()
-}
-
-fn session_id_for_project(project_key: &str) -> String {
-    format!("project:{project_key}")
-}
-
 impl AgentHubState {
     /// Cria um novo controlador de estado V3 com valores iniciais seguros.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_session_store(AgentSessionStore::new())
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_max_turns(max_turns: usize) -> Self {
+        Self::with_session_store(AgentSessionStore::with_max_turns(max_turns))
+    }
+
+    fn with_session_store(session_store: AgentSessionStore) -> Self {
         let project_key = normalize_project_key(None);
         let session_id = session_id_for_project(&project_key);
-        let session_store = AgentSessionStore::new();
         session_store.open_session(
             AgentSessionId::new(&session_id),
             Some(project_key.clone()),
@@ -164,7 +180,6 @@ impl AgentHubState {
             autonomy_mode: AutonomyMode::Supervised,
             session_id,
             project_key,
-            turns: Vec::new(),
             pending_approvals: Vec::new(),
             private_mode: false,
             session_store,
@@ -179,8 +194,9 @@ impl AgentHubState {
             github_branch_preview: None,
             github_policy_active: true,
             skill_count: 0,
-            mcp_server_count: 0,
-            mcp_denied_count: 0,
+            mcp_catalog: McpCatalog::new(),
+            mcp_gate: McpGate::new(),
+            mcp_warnings: Vec::new(),
             swarm_status: SwarmStatus::Idle,
             swarm_paused: false,
             swarm_task_count: 0,
@@ -227,16 +243,114 @@ impl AgentHubState {
             return;
         }
         let next_session_id = session_id_for_project(&next_key);
-        let session = self.session_store.open_session(
+        self.session_store.open_session(
             AgentSessionId::new(&next_session_id),
             Some(next_key.clone()),
             "local-default",
         );
         self.project_key = next_key;
         self.session_id = next_session_id;
-        self.turns = session.turns;
         self.active_turn_id = None;
         self.last_handoff_preview = None;
+        self.clear_project_mcp();
+    }
+
+    /// Quantidade atual de servidores MCP registrados (derivada do `McpCatalog`).
+    #[must_use]
+    pub fn mcp_server_count(&self) -> usize {
+        self.mcp_catalog.len()
+    }
+
+    /// Quantidade atual de chamadas MCP bloqueadas (derivada do log de auditoria do `McpGate`).
+    #[must_use]
+    pub fn mcp_denied_count(&self) -> usize {
+        self.mcp_gate.denied_count()
+    }
+
+    /// Lista ordenada de servidores MCP registrados no catálogo.
+    #[must_use]
+    pub fn mcp_servers(&self) -> Vec<&McpServerConfig> {
+        self.mcp_catalog.list()
+    }
+
+    /// Avisos não fatais de importação ou descoberta MCP (sempre redigidos).
+    #[must_use]
+    pub fn mcp_warnings(&self) -> &[McpImportWarning] {
+        &self.mcp_warnings
+    }
+
+    /// Remove servidores e avisos de escopo de projeto, preservando servidores globais.
+    pub fn clear_project_mcp(&mut self) {
+        let removed = self.mcp_catalog.remove_project_servers();
+        for id in removed {
+            self.mcp_gate.revoke_server(&id);
+        }
+        self.mcp_warnings.retain(|w| !w.scope.is_project());
+    }
+
+    /// Aplica o resultado da descoberta em segundo plano do workspace ativo, substituindo
+    /// servidores de projeto anteriores e preservando servidores globais.
+    pub fn apply_workspace_mcp(&mut self, discovery: WorkspaceMcpDiscovery) {
+        let (removed, reg_warnings) = self.mcp_catalog.replace_project_servers(discovery.servers);
+        for id in removed {
+            self.mcp_gate.revoke_server(&id);
+        }
+        self.mcp_warnings.retain(|w| !w.scope.is_project());
+        self.mcp_warnings.extend(discovery.warnings);
+        self.mcp_warnings.extend(reg_warnings);
+    }
+
+    /// Importa um documento JSON `mcpServers` no escopo global e acumula avisos não fatais.
+    pub fn import_global_mcp_json(&mut self, raw: &str, source_path: &str) -> McpImportReport {
+        let report = self.mcp_catalog.import_json(
+            raw,
+            McpServerScope::Global,
+            McpServerOrigin::JsonImport(source_path.to_owned()),
+        );
+        self.mcp_warnings.extend(report.warnings.clone());
+        report
+    }
+
+    /// Registra um aviso não fatal de importação/descoberta MCP.
+    pub fn push_mcp_warning(&mut self, warning: McpImportWarning) {
+        self.mcp_warnings.push(warning);
+    }
+
+    /// Remove um servidor MCP pelo ID e revoga suas permissões no `McpGate`.
+    pub fn remove_mcp_server(&mut self, server_id: &str) -> bool {
+        let removed = self.mcp_catalog.remove(server_id).is_some();
+        if removed {
+            self.mcp_gate.revoke_server(server_id);
+        }
+        removed
+    }
+
+    /// Limpa os avisos de importação/descoberta MCP exibidos na interface.
+    pub fn clear_mcp_warnings(&mut self) {
+        self.mcp_warnings.clear();
+    }
+
+    /// Retorna o número de turnos retidos na sessão do projeto ativo.
+    #[must_use]
+    pub fn turn_count(&self) -> usize {
+        let sid = AgentSessionId::new(&self.session_id);
+        self.session_store.turn_count(&sid)
+    }
+
+    /// Lê os turnos da sessão ativa diretamente do `AgentSessionStore` sob um lock curto em RAM.
+    pub fn with_turns<R>(&self, f: impl FnOnce(&VecDeque<AgentTurn>) -> R) -> Option<R> {
+        let sid = AgentSessionId::new(&self.session_id);
+        self.session_store.with_turns(&sid, f)
+    }
+
+    #[cfg(test)]
+    pub(super) fn active_turn_id(&self) -> Option<u64> {
+        self.active_turn_id
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_active_turn_id_for_test(&mut self, turn_id: Option<u64>) {
+        self.active_turn_id = turn_id;
     }
 
     /// Registra um turno do usuário na sessão compartilhada.
@@ -270,9 +384,6 @@ impl AgentHubState {
             let _ = self.session_store.complete_turn(&sid, turn_id, revision);
             if is_active_session {
                 self.active_turn_id = None;
-                if let Some(snapshot) = self.session_store.snapshot(&sid) {
-                    self.turns = snapshot.turns;
-                }
             }
         }
     }
@@ -280,27 +391,31 @@ impl AgentHubState {
     /// Indica se existe algum turno ativo (pendente ou em andamento) passível de cancelamento.
     #[must_use]
     pub fn has_active_turn(&self) -> bool {
-        self.active_turn_id.is_some() || self.turns.iter().any(|turn| turn.state.is_active())
+        self.active_turn_id.is_some()
+            || self
+                .with_turns(|turns| turns.iter().any(|turn| turn.state.is_active()))
+                .unwrap_or(false)
     }
 
-    /// Cancela o turno ativo (se houver) sem tocar turnos já concluídos, atualizando a lista.
+    /// Cancela o turno ativo (se houver) sem tocar turnos já concluídos.
     pub fn cancel_active_turn(&mut self) -> bool {
+        let sid = AgentSessionId::new(&self.session_id);
         let Some(turn_id) = self.active_turn_id.or_else(|| {
-            self.turns
-                .iter()
-                .rev()
-                .find(|turn| turn.state.is_active())
-                .map(|turn| turn.id)
+            self.session_store
+                .with_turns(&sid, |turns| {
+                    turns
+                        .iter()
+                        .rev()
+                        .find(|turn| turn.state.is_active())
+                        .map(|turn| turn.id)
+                })
+                .flatten()
         }) else {
             return false;
         };
 
-        let sid = AgentSessionId::new(&self.session_id);
         let cancelled = self.session_store.cancel_turn(&sid, turn_id).is_some();
         self.active_turn_id = None;
-        if let Some(snapshot) = self.session_store.snapshot(&sid) {
-            self.turns = snapshot.turns;
-        }
         cancelled
     }
 
@@ -330,15 +445,20 @@ impl AgentHubState {
 
     /// Gera um resumo local de continuidade sanitizado (sem vazar segredos como `sk-...`).
     pub fn build_sanitized_handoff(&mut self, lang: Lang) -> String {
+        let sid = AgentSessionId::new(&self.session_id);
         let sources: Vec<HandoffSource> = self
-            .turns
-            .iter()
-            .map(|turn| HandoffSource {
-                path: format!("turn-{}", turn.id),
-                content: turn.content.clone(),
-                authorized: true,
+            .session_store
+            .with_turns(&sid, |turns| {
+                turns
+                    .iter()
+                    .map(|turn| HandoffSource {
+                        path: format!("turn-{}", turn.id),
+                        content: turn.content.clone(),
+                        authorized: true,
+                    })
+                    .collect()
             })
-            .collect();
+            .unwrap_or_default();
 
         let draft = HandoffDraft {
             objective: trx(
@@ -388,8 +508,9 @@ impl AgentHubState {
             AutonomyMode::Moderate => tx(lang, "ui.agent_autonomy_moderate"),
             AutonomyMode::Advanced => tx(lang, "ui.agent_autonomy_advanced"),
         };
-        let count_str = self.turns.len().to_string();
-        let turns_key = if self.turns.len() == 1 {
+        let turn_count = self.turn_count();
+        let count_str = turn_count.to_string();
+        let turns_key = if turn_count == 1 {
             "ui.agent_turn_count_one"
         } else {
             "ui.agent_turn_count_many"
@@ -430,16 +551,15 @@ mod tests {
 
         state.record_user_turn("Configurar chave sk-1234567890abcdef1234567890abcdef");
         state.record_assistant_turn("Chave recebida.");
-        assert_eq!(state.turns.len(), 2);
+        assert_eq!(state.turn_count(), 2);
         assert!(!state.has_active_turn());
 
         // Completed turns must not be targeted by cancel_active_turn.
         assert!(!state.cancel_active_turn());
         assert!(
             state
-                .turns
-                .iter()
-                .all(|turn| turn.state == TurnState::Completed)
+                .with_turns(|turns| turns.iter().all(|turn| turn.state == TurnState::Completed))
+                .unwrap_or(false)
         );
 
         // Start a genuinely active turn and verify cancellation transitions it.
@@ -449,14 +569,13 @@ mod tests {
             .begin_turn(&sid, TurnRole::Assistant, "Streaming reply...")
             .expect("begin active turn");
         state.active_turn_id = Some(active_id);
-        if let Some(snapshot) = state.session_store.snapshot(&sid) {
-            state.turns = snapshot.turns;
-        }
         assert!(state.has_active_turn());
         assert!(state.cancel_active_turn());
         assert!(!state.has_active_turn());
         assert_eq!(
-            state.turns.last().map(|turn| turn.state),
+            state
+                .with_turns(|turns| turns.back().map(|turn| turn.state))
+                .flatten(),
             Some(TurnState::Cancelled)
         );
     }
@@ -556,6 +675,137 @@ mod tests {
     }
 
     #[test]
+    fn project_sync_replaces_workspace_mcp_and_preserves_global_servers() {
+        use promptlens_core::tools_mcp::{McpPermission, McpPermissionKey, McpTransport};
+
+        let mut state = AgentHubState::new();
+        let report = state.import_global_mcp_json(
+            r#"{
+                "mcpServers": {
+                    "personal-docs": {
+                        "url": "https://docs.example.com/mcp",
+                        "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }
+                    }
+                }
+            }"#,
+            "claude_desktop_config.json",
+        );
+        assert_eq!(report.imported.len(), 1);
+        assert_eq!(state.mcp_server_count(), 1);
+
+        state.sync_project(Some("proj-a"));
+        let mut proj_a_srv = McpServerConfig::new(
+            "project:proj-a:repo-fs",
+            "repo-fs",
+            McpTransport::LocalRestricted,
+            "npx",
+        );
+        proj_a_srv.scope = McpServerScope::Project("proj-a".to_owned());
+        proj_a_srv.origin = McpServerOrigin::WorkspaceDiscovery(".mcp.json".to_owned());
+        state.apply_workspace_mcp(WorkspaceMcpDiscovery {
+            servers: vec![proj_a_srv],
+            warnings: vec![McpImportWarning::new(
+                ".claude/settings.local.json",
+                None,
+                "invalid MCP JSON",
+                McpServerScope::Project("proj-a".to_owned()),
+            )],
+        });
+        assert_eq!(state.mcp_server_count(), 2);
+        assert_eq!(state.mcp_warnings().len(), 1);
+
+        // Switching to proj-b clears proj-a servers and workspace warnings while keeping global servers.
+        state.sync_project(Some("proj-b"));
+        assert_eq!(state.mcp_server_count(), 1);
+        assert!(state.mcp_catalog.get("global:personal-docs").is_some());
+        assert!(state.mcp_catalog.get("project:proj-a:repo-fs").is_none());
+        assert!(state.mcp_warnings().is_empty());
+
+        // Denied calls counter derives directly from McpGate audit log.
+        let key = McpPermissionKey::new("global:personal-docs", "search", "proj-b");
+        state
+            .mcp_gate
+            .set_permission(key.clone(), McpPermission::Deny);
+        assert!(!state.mcp_gate.check_and_record(&key, "blocked call"));
+        assert_eq!(state.mcp_denied_count(), 1);
+
+        // Removing a server updates count and revokes its gate permissions.
+        assert!(state.remove_mcp_server("global:personal-docs"));
+        assert_eq!(state.mcp_server_count(), 0);
+    }
+
+    #[test]
+    fn switching_projects_isolates_turns_handoff_and_restores_prior_project() {
+        let mut state = AgentHubState::new();
+        state.sync_project(Some("proj-a"));
+        let session_a = state.session_id.clone();
+        let secret = concat!("sk-", "abcdef1234567890abcdef1234567890");
+        state.record_user_turn(&format!("Segredo A {secret}"));
+        state.record_assistant_turn("Resposta A");
+        state.active_turn_id = Some(2);
+        let handoff_a = state.build_sanitized_handoff(Lang::PtBr);
+        assert!(handoff_a.contains("Resposta A"));
+        assert!(!handoff_a.contains(secret));
+        assert!(state.summary_badge(Lang::PtBr).contains("2 turnos"));
+
+        // Switch to Project B: distinct session, zero turns, cleared transient fields.
+        state.sync_project(Some("proj-b"));
+        assert_ne!(state.session_id, session_a);
+        assert_eq!(state.turn_count(), 0);
+        assert_eq!(state.active_turn_id, None);
+        assert_eq!(state.last_handoff_preview, None);
+        assert!(state.summary_badge(Lang::PtBr).contains("0 turnos"));
+
+        state.record_user_turn("Prompt B");
+        let handoff_b = state.build_sanitized_handoff(Lang::PtBr);
+        assert!(handoff_b.contains("Prompt B"));
+        assert!(!handoff_b.contains("Resposta A"));
+        assert!(!handoff_b.contains("Segredo A"));
+
+        // Same-project sync is a no-op and preserves last_handoff_preview.
+        state.sync_project(Some("  proj-b  "));
+        assert!(state.last_handoff_preview.is_some());
+        assert_eq!(state.turn_count(), 1);
+
+        // Switching back to Project A restores Project A's turns without Project B's turns.
+        state.sync_project(Some("proj-a"));
+        assert_eq!(state.session_id, session_a);
+        assert_eq!(state.turn_count(), 2);
+        assert_eq!(state.last_handoff_preview, None);
+        let a_contents: Vec<String> = state
+            .with_turns(|turns| turns.iter().map(|t| t.content.clone()).collect())
+            .unwrap_or_default();
+        assert_eq!(a_contents.len(), 2);
+        assert!(a_contents[0].contains("Segredo A"));
+        assert_eq!(a_contents[1], "Resposta A");
+    }
+
+    #[test]
+    fn bounded_turn_history_caps_entries_and_evicts_oldest() {
+        let mut state = AgentHubState::with_max_turns(3);
+        state.sync_project(Some("proj-long"));
+
+        for i in 1..=6 {
+            state.record_user_turn(&format!("prompt-{i}"));
+        }
+
+        assert_eq!(state.turn_count(), 3);
+        assert!(state.summary_badge(Lang::PtBr).contains("3 turnos"));
+
+        let retained: Vec<(u64, String)> = state
+            .with_turns(|turns| turns.iter().map(|t| (t.id, t.content.clone())).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            retained,
+            vec![
+                (4, "prompt-4".to_owned()),
+                (5, "prompt-5".to_owned()),
+                (6, "prompt-6".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
     fn project_sync_isolates_sessions_turns_and_handoff_previews() {
         let mut state = AgentHubState::new();
         state.record_user_turn("Prompt global");
@@ -567,7 +817,7 @@ mod tests {
         state.sync_project(Some("proj-a"));
         assert_eq!(state.project_key, "proj-a");
         assert_eq!(state.session_id, "project:proj-a");
-        assert!(state.turns.is_empty());
+        assert_eq!(state.turn_count(), 0);
         assert!(state.last_handoff_preview.is_none());
 
         state.record_user_turn("Prompt do projeto A");
@@ -582,7 +832,7 @@ mod tests {
         state.sync_project(Some("proj-b"));
         assert_eq!(state.project_key, "proj-b");
         assert_eq!(state.session_id, "project:proj-b");
-        assert!(state.turns.is_empty());
+        assert_eq!(state.turn_count(), 0);
         assert!(state.last_handoff_preview.is_none());
 
         state.record_user_turn("Prompt do projeto B");
@@ -594,23 +844,34 @@ mod tests {
         // Switching back to project A restores its prior turns and clears project B's preview.
         state.sync_project(Some("proj-a"));
         assert_eq!(state.session_id, "project:proj-a");
-        assert_eq!(state.turns.len(), 2);
-        assert_eq!(state.turns[0].content, "Prompt do projeto A");
-        assert_eq!(state.turns[1].content, "Resposta do projeto A");
+        assert_eq!(state.turn_count(), 2);
+        let proj_a_turns: Vec<String> = state
+            .with_turns(|turns| turns.iter().map(|t| t.content.clone()).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            proj_a_turns,
+            vec![
+                "Prompt do projeto A".to_owned(),
+                "Resposta do projeto A".to_owned(),
+            ]
+        );
         assert!(state.last_handoff_preview.is_none());
 
         // Whitespace-only project key normalizes to global and restores global turns.
         state.sync_project(Some("   "));
         assert_eq!(state.project_key, "global");
         assert_eq!(state.session_id, "project:global");
-        assert_eq!(state.turns.len(), 1);
-        assert_eq!(state.turns[0].content, "Prompt global");
+        assert_eq!(state.turn_count(), 1);
+        let global_turns: Vec<String> = state
+            .with_turns(|turns| turns.iter().map(|t| t.content.clone()).collect())
+            .unwrap_or_default();
+        assert_eq!(global_turns, vec!["Prompt global".to_owned()]);
         assert!(state.last_handoff_preview.is_none());
 
         // Re-syncing the same project is a no-op and preserves turns and preview.
         let _ = state.build_sanitized_handoff(Lang::PtBr);
         state.sync_project(None);
-        assert_eq!(state.turns.len(), 1);
+        assert_eq!(state.turn_count(), 1);
         assert!(state.last_handoff_preview.is_some());
     }
 
@@ -626,14 +887,22 @@ mod tests {
         state.record_assistant_turn_for_session(&origin_session_id, "Resposta tardia de A");
 
         // Project B must remain clean.
-        assert!(state.turns.is_empty());
+        assert_eq!(state.turn_count(), 0);
         let handoff_b = state.build_sanitized_handoff(Lang::PtBr);
         assert!(!handoff_b.contains("Resposta tardia de A"));
 
         // Switching back to project A shows both the prompt and the routed reply.
         state.sync_project(Some("proj-a"));
-        assert_eq!(state.turns.len(), 2);
-        assert_eq!(state.turns[0].content, "Pergunta de A");
-        assert_eq!(state.turns[1].content, "Resposta tardia de A");
+        assert_eq!(state.turn_count(), 2);
+        let proj_a_turns: Vec<String> = state
+            .with_turns(|turns| turns.iter().map(|t| t.content.clone()).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            proj_a_turns,
+            vec![
+                "Pergunta de A".to_owned(),
+                "Resposta tardia de A".to_owned(),
+            ]
+        );
     }
 }

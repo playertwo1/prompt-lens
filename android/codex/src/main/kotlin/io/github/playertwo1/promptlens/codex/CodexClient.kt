@@ -91,12 +91,12 @@ class CodexClient(
      */
     suspend fun signOut(accountId: String): SignOutResult = lockFor(accountId).withLock {
         try {
-            val account = vault.accounts().firstOrNull { it.id == accountId }
-            val tokens = vault.load(accountId)
-            if (account == null || tokens == null) {
+            val entry = vault.loadEntry(accountId)
+            val tokens = entry?.tokens
+            if (entry == null || tokens == null) {
                 SignOutResult.Revoked
             } else {
-                val error = revokeWithRetry(account.clientId, tokens.refresh)
+                val error = revokeWithRetry(entry.account.clientId, tokens.refresh)
                 if (error == null) SignOutResult.Revoked else SignOutResult.LocalOnly(error)
             }
         } finally {
@@ -104,13 +104,31 @@ class CodexClient(
         }
     }
 
-    /** Esquece a conta: signOut e depois apaga a conta e o client_id salvo. */
-    suspend fun forget(accountId: String): SignOutResult {
-        val result = signOut(accountId)
-        lockFor(accountId).withLock {
-            withContext(NonCancellable) { vault.remove(accountId) }
+    /** Esquece a conta: revoga o refresh no servidor e apaga a conta e o client_id salvo em uma única escrita. */
+    suspend fun forget(accountId: String): SignOutResult = lockFor(accountId).withLock {
+        val entry = vault.loadEntry(accountId)
+        forgetLocked(accountId, entry)
+    }
+
+    /**
+     * Esquece a conta se ela existir no cofre, retornando `null` caso contrário.
+     * Evita uma leitura extra do cofre antes da remoção.
+     */
+    suspend fun forgetIfPresent(accountId: String): SignOutResult? = lockFor(accountId).withLock {
+        val entry = vault.loadEntry(accountId) ?: return@withLock null
+        forgetLocked(accountId, entry)
+    }
+
+    private suspend fun forgetLocked(accountId: String, entry: CodexAccountEntry?): SignOutResult = try {
+        val tokens = entry?.tokens
+        if (entry == null || tokens == null) {
+            SignOutResult.Revoked
+        } else {
+            val error = revokeWithRetry(entry.account.clientId, tokens.refresh)
+            if (error == null) SignOutResult.Revoked else SignOutResult.LocalOnly(error)
         }
-        return result
+    } finally {
+        withContext(NonCancellable) { vault.remove(accountId) }
     }
 
     /** Indica se há tokens guardados para a conta. */
@@ -120,21 +138,21 @@ class CodexClient(
 
     /** Devolve tokens válidos. Com [stale], só renova se o access usado ainda for o atual (single-flight 401). */
     private suspend fun fresh(accountId: String, stale: String?): CodexTokens = lockFor(accountId).withLock {
-        val current = vault.load(accountId) ?: throw CodexException(CodexError.NotSignedIn)
+        val entry = vault.loadEntry(accountId) ?: throw CodexException(CodexError.NotSignedIn)
+        val current = entry.tokens ?: throw CodexException(CodexError.NotSignedIn)
         val needsRefresh = if (stale != null) {
             current.access == stale
         } else {
             current.expiresAtEpochMs - clock.nowMs() <= CodexContract.REFRESH_MARGIN_MS
         }
-        if (needsRefresh) refresh(accountId, current) else current
+        if (needsRefresh) refresh(entry.account, current) else current
     }
 
     /**
      * Troca o refresh. Roda em NonCancellable: se o servidor já rotacionou o refresh, o novo precisa ser
      * salvo mesmo que o chamador seja cancelado. O OkHttp de token tem callTimeout finito.
      */
-    private suspend fun refresh(accountId: String, current: CodexTokens): CodexTokens = withContext(NonCancellable) {
-        val account = vault.accounts().firstOrNull { it.id == accountId } ?: throw CodexException(CodexError.NotSignedIn)
+    private suspend fun refresh(account: CodexAccount, current: CodexTokens): CodexTokens = withContext(NonCancellable) {
         val form = FormBody.Builder()
             .add("grant_type", "refresh_token")
             .add("client_id", account.clientId)
@@ -163,7 +181,7 @@ class CodexClient(
             }
             is TokenCall.Rejected -> {
                 if (call.code != null && call.code in CodexContract.REFRESH_TERMINAL_CODES) {
-                    vault.clearTokens(accountId)
+                    vault.clearTokens(account.id)
                     throw CodexException(CodexError.ReauthRequired)
                 }
                 protocol("refresh recusado")
