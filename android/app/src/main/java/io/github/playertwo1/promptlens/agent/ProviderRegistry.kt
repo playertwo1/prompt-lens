@@ -8,6 +8,7 @@ import io.github.playertwo1.promptlens.agent.codex.KeystoreCodexVault
 import io.github.playertwo1.promptlens.agent.oauth.AndroidOAuthKmpSessionHost
 import io.github.playertwo1.promptlens.agent.oauth.ProviderOAuthFactories
 import java.io.File
+import okhttp3.OkHttpClient
 
 /**
  * Ponto único de registro de provedores. Para ligar um adaptador real (A6, A7), acrescente-o em
@@ -18,6 +19,8 @@ import java.io.File
  */
 object ProviderRegistry {
     const val SIMULATED_PROVIDER_ID = "simulado"
+
+    private val sharedHttpClient: OkHttpClient by lazy { OkHttpClient() }
 
     fun adapters(
         context: Context,
@@ -43,16 +46,20 @@ object ProviderRegistry {
         return listOf(
             CodexAdapter(
                 vault = codexVault,
+                http = sharedHttpClient,
                 oauthCoordinator = ProviderOAuthFactories.codexCoordinator(
                     vault = codexVault,
                     platformPKCEFlow = oauthHost,
+                    http = sharedHttpClient,
                 ),
             ),
             ClaudeAdapter(
                 vault = claudeVault,
+                http = sharedHttpClient,
                 oauthCoordinator = ProviderOAuthFactories.claudeCoordinator(
                     vault = claudeVault,
                     platformPKCEFlow = oauthHost,
+                    http = sharedHttpClient,
                 ),
             ),
         )

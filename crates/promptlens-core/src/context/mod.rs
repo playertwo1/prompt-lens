@@ -37,7 +37,8 @@ pub use format::{
 pub use secrets::{RedactionEntry, RedactionReport};
 
 use cache::{
-    ContentCache, FileStamp, IgnoreStamps, TrigramIndex, file_stamp_from_meta, ignore_file_stamps,
+    BgIndexCoordinator, ContentCache, FileStamp, IgnoreStamps, TrigramIndex, file_stamp_from_meta,
+    ignore_file_stamps,
 };
 #[cfg(test)]
 use cache::{RedactedContent, file_stamp};
@@ -293,7 +294,7 @@ struct Static {
 }
 
 type CacheKey = (PathBuf, bool, bool, String, IgnoreStamps);
-type TrigramCache = HashMap<PathBuf, (Instant, Arc<RwLock<TrigramIndex>>)>;
+type TrigramCache = HashMap<PathBuf, (Instant, Arc<RwLock<TrigramIndex>>, Arc<BgIndexCoordinator>)>;
 type ContentCacheMap = HashMap<PathBuf, (Instant, Arc<Mutex<ContentCache>>)>;
 type ReaderCacheMap = HashMap<(PathBuf, Option<PathBuf>), (Instant, Arc<files::Reader>)>;
 type GitLogCacheMap = HashMap<PathBuf, (Instant, git::GitHeadKey, String)>;
@@ -306,6 +307,9 @@ struct RelevantStats {
     stat_calls: AtomicUsize,
     git_log_calls: AtomicUsize,
     diff_calls: AtomicUsize,
+    cold_direct_scans: AtomicUsize,
+    sync_trigram_upserts: AtomicUsize,
+    bg_index_spawns: AtomicUsize,
 }
 
 struct GitSyncHint {
@@ -316,6 +320,7 @@ struct GitSyncHint {
 
 struct RelevantCaches {
     index: Arc<RwLock<TrigramIndex>>,
+    bg_index: Arc<BgIndexCoordinator>,
     contents: Arc<Mutex<ContentCache>>,
     reader: Arc<files::Reader>,
     #[cfg(test)]
@@ -343,10 +348,12 @@ impl ContextEngine {
     /// Descarta o cache e o índice incremental (use ao detectar mudança grande no projeto).
     pub fn clear_cache(&self) {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.trigrams
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        {
+            let mut map = self.trigrams.lock().unwrap_or_else(|e| e.into_inner());
+            for (_, (_, _, bg)) in map.drain() {
+                bg.cancel();
+            }
+        }
         self.contents
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -380,7 +387,13 @@ impl ContextEngine {
         {
             let mut map = self.trigrams.lock().unwrap_or_else(|e| e.into_inner());
             let before = map.len();
-            map.retain(|_, (at, _)| at.elapsed() < max_age);
+            map.retain(|_, (at, _, bg)| {
+                let keep = at.elapsed() < max_age;
+                if !keep {
+                    bg.cancel();
+                }
+                keep
+            });
             removed += before - map.len();
         }
         {
@@ -454,17 +467,46 @@ impl ContextEngine {
             .insert(key, (Instant::now(), st));
     }
 
-    fn trigram_index(&self, root: &Path) -> Arc<RwLock<TrigramIndex>> {
+    fn trigram_entry(&self, root: &Path) -> (Arc<RwLock<TrigramIndex>>, Arc<BgIndexCoordinator>) {
         let mut map = self.trigrams.lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, (at, _)| at.elapsed() < STATIC_KEEP);
+        map.retain(|_, (at, _, bg)| {
+            let keep = at.elapsed() < STATIC_KEEP;
+            if !keep {
+                bg.cancel();
+            }
+            keep
+        });
         let entry = map.entry(root.to_path_buf()).or_insert_with(|| {
             (
                 Instant::now(),
                 Arc::new(RwLock::new(TrigramIndex::default())),
+                Arc::new(BgIndexCoordinator::default()),
             )
         });
         entry.0 = Instant::now();
-        Arc::clone(&entry.1)
+        (Arc::clone(&entry.1), Arc::clone(&entry.2))
+    }
+
+    #[cfg(test)]
+    fn trigram_index(&self, root: &Path) -> Arc<RwLock<TrigramIndex>> {
+        self.trigram_entry(root).0
+    }
+
+    #[cfg(test)]
+    fn bg_index(&self, root: &Path) -> Arc<BgIndexCoordinator> {
+        self.trigram_entry(root).1
+    }
+
+    #[cfg(test)]
+    fn wait_for_bg_index(&self, root: &Path, timeout: Duration) -> bool {
+        let bg = {
+            let map = self.trigrams.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(root).map(|(_, _, bg)| Arc::clone(bg))
+        };
+        match bg {
+            Some(bg) => bg.wait_idle(timeout),
+            None => true,
+        }
     }
 
     fn reader_for(&self, root: &Path, real_root: &Option<PathBuf>) -> Arc<files::Reader> {
@@ -837,8 +879,10 @@ impl ContextEngine {
                     }
                 }
 
+                let (index, bg_index) = self.trigram_entry(root);
                 let caches = RelevantCaches {
-                    index: self.trigram_index(root),
+                    index,
+                    bg_index,
                     contents: self.content_cache(root),
                     reader: self.reader_for(root, &st.real_root),
                     #[cfg(test)]
@@ -907,6 +951,16 @@ impl ContextEngine {
             ignore_files,
             files: discovered_files,
         })
+    }
+}
+
+impl Drop for ContextEngine {
+    fn drop(&mut self) {
+        if let Ok(map) = self.trigrams.get_mut() {
+            for (_, _, bg) in map.values() {
+                bg.cancel();
+            }
+        }
     }
 }
 

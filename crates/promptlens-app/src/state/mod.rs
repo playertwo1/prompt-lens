@@ -73,10 +73,11 @@ use promptlens_core::presets::{
 use promptlens_core::prompts::{Style, stitch_continuation};
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
-    QuickFolder, QuickLibrary, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT,
-    assign_slot, export_espanso_yaml, export_quick_library_json,
-    merge_imported_library_with_report, merge_starter_pack, parse_imported_snippets_with_report,
-    resolve_slots, sanitize_library, starter_pack,
+    QuickFolder, QuickImportReport, QuickImportWarning, QuickImportWarningKind, QuickLibrary,
+    QuickMergeReport, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT, assign_slot,
+    export_espanso_yaml, export_quick_library_json, merge_imported_library_with_report,
+    merge_starter_pack, parse_imported_snippets_with_report, resolve_slots, sanitize_library,
+    starter_pack,
 };
 use promptlens_core::rules::{
     Rule, Structure, applicable_rules, built_in_structures, find_structure, project_scope,
@@ -376,6 +377,8 @@ pub struct AppState {
     pub session_hydrated: bool,
     /// Banner persistente exibido quando a janela é reaberta após falha ao colar de volta.
     pub paste_recovery: Option<PasteFailureReason>,
+    /// Banner persistente exibido na aba Quick Prompts quando a última importação gerou avisos.
+    pub quick_import_warnings: Option<QuickImportWarningSummary>,
     /// Impede loops automáticos de reabertura: sessão reaberta só tenta colar por ação manual.
     pub paste_manual_retry_only: bool,
     /// Perfil escolhido inline no seletor de modelos (`Pop::Model`) para a próxima execução.
@@ -665,6 +668,7 @@ impl AppState {
             captured_selection: None,
             session_hydrated: false,
             paste_recovery: None,
+            quick_import_warnings: None,
             paste_manual_retry_only: false,
             active_profile_override: None,
             ab_mode: AbCompareMode::Models,
