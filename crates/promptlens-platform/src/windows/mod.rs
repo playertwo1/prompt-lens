@@ -6,7 +6,7 @@ use crate::clipboard::{
 use crate::geometry::{
     Corner, DockAnchor, MINI_CORNER_SNAP_THRESHOLD_LOGICAL, Rect, STANDARD_DPI,
     centered_rect_clamped, corner_rect, dock_rect, ratio_to_permille, resolve_active_monitor,
-    scale_factor_from_dpi, snap_to_dock,
+    resolve_window_monitor, scale_factor_from_dpi, snap_to_dock,
 };
 use crate::opener::{OpenPlan, OpenRequest, plan_open};
 use crate::selection::{
@@ -1210,16 +1210,10 @@ fn fallback_window_dpi(hwnd: isize) -> u32 {
     STANDARD_DPI
 }
 
-/// Resolve o monitor ativo (janela anterior → cursor → janela do PromptLens → `SPI_GETWORKAREA`)
-/// e devolve sua área de trabalho útil (`rcWork`) e DPI efetivo (`GetDpiForMonitor`).
-pub fn active_monitor(previous_hwnd: isize, app_hwnd: isize) -> Result<ActiveMonitor, WindowError> {
-    let resolved = resolve_active_monitor(
-        (previous_hwnd != 0).then_some(previous_hwnd),
-        cursor_pos(),
-        (app_hwnd != 0).then_some(app_hwnd),
-        monitor_from_valid_window,
-        monitor_from_cursor_point,
-    );
+fn active_monitor_from_handle(
+    resolved: Option<HMONITOR>,
+    app_hwnd: isize,
+) -> Result<ActiveMonitor, WindowError> {
     if let Some(monitor) = resolved
         && let Some(work_area) = monitor_work_area(monitor)
     {
@@ -1236,6 +1230,33 @@ pub fn active_monitor(previous_hwnd: isize, app_hwnd: isize) -> Result<ActiveMon
         work_area: Rect::new(x, y, w, h),
         dpi: fallback_window_dpi(app_hwnd),
     })
+}
+
+/// Resolve o monitor ativo (janela anterior → cursor → janela do PromptLens → `SPI_GETWORKAREA`)
+/// e devolve sua área de trabalho útil (`rcWork`) e DPI efetivo (`GetDpiForMonitor`).
+pub fn active_monitor(previous_hwnd: isize, app_hwnd: isize) -> Result<ActiveMonitor, WindowError> {
+    let resolved = resolve_active_monitor(
+        (previous_hwnd != 0).then_some(previous_hwnd),
+        cursor_pos(),
+        (app_hwnd != 0).then_some(app_hwnd),
+        monitor_from_valid_window,
+        monitor_from_cursor_point,
+    );
+    active_monitor_from_handle(resolved, app_hwnd)
+}
+
+/// Resolve o monitor da janela atual (janela do PromptLens → janela anterior → cursor →
+/// `SPI_GETWORKAREA`) e devolve sua área de trabalho útil (`rcWork`) e DPI efetivo
+/// (`GetDpiForMonitor`).
+pub fn window_monitor(app_hwnd: isize, previous_hwnd: isize) -> Result<ActiveMonitor, WindowError> {
+    let resolved = resolve_window_monitor(
+        (app_hwnd != 0).then_some(app_hwnd),
+        (previous_hwnd != 0).then_some(previous_hwnd),
+        cursor_pos(),
+        monitor_from_valid_window,
+        monitor_from_cursor_point,
+    );
+    active_monitor_from_handle(resolved, app_hwnd)
 }
 
 /// Área de trabalho útil do monitor principal (sem a barra de tarefas), em pixels físicos.

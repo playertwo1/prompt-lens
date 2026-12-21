@@ -134,4 +134,5 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.okhttp.mockwebserver)
     androidTestImplementation(libs.androidx.test.uiautomator)
+    androidTestImplementation(testFixtures(project(":codex")))
 }

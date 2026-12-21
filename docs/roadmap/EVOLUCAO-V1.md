@@ -1,0 +1,23 @@
+# PromptLens · Evolução da V1
+
+**Estado** · Não iniciada · 20/12/2026 · [Roadmap principal](../../ROADMAP.md) · [Prompt para o Claude](../../ROADMAP.md#prompt-para-o-claude)
+
+Entregar continuidade de conversas, skills, fontes vinculadas e colaboração. A letra E separa esta evolução das etapas históricas. [Diagnóstico, decisões, pesquisa e testes](evolucao-v1/BASE.md) · [Galeria de telas](evolucao-v1/GALERIA.md).
+
+| Fase | Resultado | Checkpoint | Estado | Documento |
+|---|---|---|---|---|
+| E0 | Diagnóstico e contratos | CPE0 | Não iniciada | [E0 — Fixar a linha de base e as fronteiras de dados](evolucao-v1/E0-BASELINE.md) |
+| E1 | Conversas persistentes no Android | CPE1 | Condicional a CPE0 | [E1 — Retomar uma conversa após fechar o aplicativo](evolucao-v1/E1-SESSOES.md) |
+| E2 | Skills e entrevistas no Android | CPE2 | Condicional a CPE1 | [E2 — Usar o mesmo roteiro no editor e na conversa](evolucao-v1/E2-SKILLS.md) |
+| E3 | Projetos e Google Drive no Android | CPE3 | Condicional a CPE2 | [E3 — Vincular documentos autorizados a um projeto](evolucao-v1/E3-DRIVE.md) |
+| E4 | Projetos e GitHub no Android | CPE4 | Condicional a CPE3 | [E4 — Selecionar arquivos de uma revisão identificável](evolucao-v1/E4-GITHUB.md) |
+| E5 | Catálogo Claude por conta | CPE5 | Condicional a CPE4 | [E5 — Selecionar apenas modelos compatíveis com o destino](evolucao-v1/E5-MODELOS.md) |
+| E6 | Orquestração Android | CPE6 | Condicional a CPE5 | [E6 — Executar quatro modos com passagem explícita de resultados](evolucao-v1/E6-ENXAME.md) |
+| E7 | Aceite integrado Android | CPE7 | Condicional a CPE6 | [E7 — Liberar a etapa Windows somente após validar Android](evolucao-v1/E7-ACEITE-ANDROID.md) |
+| E8 | Paridade Windows em Rust e GPUI | CPE8 | Condicional a CPE7 | [E8 — Reproduzir as jornadas aprovadas no desktop](evolucao-v1/E8-WINDOWS.md) |
+| E9 | Regressão e aceite final | CPE9 | Condicional a CPE8 | [E9 — Documentar equivalência funcional e limites conhecidos](evolucao-v1/E9-PARIDADE.md) |
+
+- Ler a fase atual e a base. Exigir evidência de cada checkpoint antes de avançar.
+- Android primeiro. Implementação Windows somente depois de CPE7.
+- Preservar dados, permissões e modos privados. Parar se houver risco de perda ou divulgação.
+- Planejamento não autoriza implementação, consumo pago, publicação ou alteração de serviços compartilhados.
