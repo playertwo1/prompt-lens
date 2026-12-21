@@ -597,6 +597,9 @@ impl PromptLens {
                     this.fill_settings_inputs(window, cx);
                     this.sync_placeholders(window, cx);
                     this.reconcile_mini_collapse(window, cx);
+                    if this.st.read(cx).mode == Mode::Mini {
+                        this.apply_mini_window_geometry(window, cx);
+                    }
                 }
                 StateEvent::EnhanceStarted => this.reconcile_focus(window, cx),
                 StateEvent::EnhanceFinished => {
