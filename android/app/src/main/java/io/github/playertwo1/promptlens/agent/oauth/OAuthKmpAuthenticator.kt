@@ -27,6 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -264,17 +265,13 @@ class OAuthKmpAuthenticator(
             complete(callbackUrl, null)
             return
         }
-        val expectedState = stateRef.get()
-        if (!expectedState.isNullOrBlank()) {
-            val validated = validateAndNormalizeCallback(callbackUrl, expectedState)
-            if (validated.error != null) {
-                pkceFlow.continueSignInWithCallbackOrError(callbackUrl = null, errorMessage = validated.error)
-                return
-            }
-            pkceFlow.continueSignInWithCallbackOrError(callbackUrl = validated.callbackUrl, errorMessage = null)
-        } else {
-            pkceFlow.continueSignInWithCallbackOrError(callbackUrl = callbackUrl, errorMessage = null)
+        val expectedState = stateRef.get()?.takeIf { it.isNotBlank() } ?: return
+        val validated = validateAndNormalizeCallback(callbackUrl, expectedState)
+        if (validated.error != null) {
+            pkceFlow.continueSignInWithCallbackOrError(callbackUrl = null, errorMessage = validated.error)
+            return
         }
+        pkceFlow.continueSignInWithCallbackOrError(callbackUrl = validated.callbackUrl, errorMessage = null)
     }
 
     /**
@@ -346,12 +343,16 @@ class OAuthKmpAuthenticator(
                 OAuthAttemptResult.Success(account, OAuthAuthStrategy.OAUTH_KMP)
             } else {
                 val rawError = finishedState.errorMessage.orEmpty()
-                val sanitized = OAuthStrategyLogger.sanitizeReason(rawError.ifBlank { "oauth_kmp_empty_response" })
-                OAuthAttemptResult.Failed(
-                    failure = mapFailure(rawError),
-                    strategy = OAuthAuthStrategy.OAUTH_KMP,
-                    sanitizedReason = sanitized,
-                )
+                if (isCancellationError(rawError)) {
+                    OAuthAttemptResult.Cancelled
+                } else {
+                    val sanitized = OAuthStrategyLogger.sanitizeReason(rawError.ifBlank { "oauth_kmp_empty_response" })
+                    OAuthAttemptResult.Failed(
+                        failure = mapFailure(rawError),
+                        strategy = OAuthAuthStrategy.OAUTH_KMP,
+                        sanitizedReason = sanitized,
+                    )
+                }
             }
         } catch (_: TimeoutCancellationException) {
             OAuthAttemptResult.Failed(
@@ -359,6 +360,8 @@ class OAuthKmpAuthenticator(
                 strategy = OAuthAuthStrategy.OAUTH_KMP,
                 sanitizedReason = "oauth_kmp_timeout",
             )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Throwable) {
             val sanitized = OAuthStrategyLogger.sanitizeReason(
                 error.message ?: error::class.simpleName.orEmpty(),
@@ -537,15 +540,14 @@ class OAuthKmpAuthenticator(
         val rawCode = params["code"]
         val cleanCode = rawCode?.substringBefore('#')
         val receivedState = params["state"] ?: rawCode?.takeIf { it.contains('#') }?.substringAfter('#')
-        if (receivedState != null && receivedState != expectedState) {
+        if (expectedState.isBlank() || receivedState.isNullOrBlank() || receivedState != expectedState) {
             return CallbackValidation(callbackUrl = null, error = "invalid_oauth_state")
         }
         if (cleanCode.isNullOrBlank()) {
             return CallbackValidation(callbackUrl = null, error = "oauth_code_missing")
         }
         val base = callbackUrl.substringBefore('?')
-        val normalized = "$base?code=${encodeQueryComponent(cleanCode)}" +
-            (receivedState?.let { "&state=${encodeQueryComponent(it)}" }.orEmpty())
+        val normalized = "$base?code=${encodeQueryComponent(cleanCode)}&state=${encodeQueryComponent(receivedState)}"
         return CallbackValidation(callbackUrl = normalized, error = null)
     }
 
@@ -599,6 +601,11 @@ class OAuthKmpAuthenticator(
                 append(STATE_CHARSET[secureRandom.nextInt(STATE_CHARSET.length)])
             }
         }
+    }
+
+    private fun isCancellationError(rawError: String): Boolean {
+        val lower = rawError.lowercase()
+        return "cancelled" in lower || "canceled" in lower
     }
 
     private fun mapFailure(rawError: String): AgentFailure {
