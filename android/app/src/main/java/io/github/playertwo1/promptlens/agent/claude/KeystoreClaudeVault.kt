@@ -40,8 +40,18 @@ class KeystoreClaudeVault internal constructor(
     override suspend fun accounts(): List<ClaudeAccount> =
         store.read()?.map { it.account }.orEmpty()
 
+    override suspend fun accountSnapshots(): List<ClaudeAccountSnapshot> =
+        store.read()?.map {
+            ClaudeAccountSnapshot(account = it.account, hasTokens = it.tokens != null)
+        }.orEmpty()
+
     override suspend fun load(accountId: String): ClaudeTokens? =
         store.read()?.firstOrNull { it.account.id == accountId }?.tokens
+
+    override suspend fun loadEntry(accountId: String): ClaudeAccountEntry? =
+        store.read()?.firstOrNull { it.account.id == accountId }?.let {
+            ClaudeAccountEntry(account = it.account, tokens = it.tokens)
+        }
 
     override suspend fun loadAll(): List<Pair<ClaudeAccount, ClaudeTokens?>> =
         store.read()?.map { it.account to it.tokens }.orEmpty()

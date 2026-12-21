@@ -1,7 +1,11 @@
 //! Shared agent session state, monotonic turn numbering, cancellation, and stale-revision filtering.
 
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
+
+/// Default maximum number of turns retained per session.
+pub const DEFAULT_MAX_TURNS: usize = 200;
 
 /// Unique identifier for a shared agent session across windows.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -79,7 +83,7 @@ pub struct AgentSession {
     pub project_id: Option<String>,
     pub account_id: String,
     pub revision: u64,
-    pub turns: Vec<AgentTurn>,
+    pub turns: VecDeque<AgentTurn>,
     next_turn_id: u64,
 }
 
@@ -90,25 +94,51 @@ impl AgentSession {
             project_id,
             account_id,
             revision: 0,
-            turns: Vec::new(),
+            turns: VecDeque::new(),
             next_turn_id: 1,
         }
     }
 }
 
 /// Thread-safe store for [`AgentSession`] instances shared between windows.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct AgentSessionStore {
     sessions: Mutex<HashMap<AgentSessionId, AgentSession>>,
+    max_turns: usize,
+}
+
+impl Default for AgentSessionStore {
+    fn default() -> Self {
+        Self::with_max_turns(DEFAULT_MAX_TURNS)
+    }
 }
 
 impl AgentSessionStore {
-    /// Creates an empty [`AgentSessionStore`].
+    /// Creates an empty [`AgentSessionStore`] with [`DEFAULT_MAX_TURNS`] capacity per session.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Creates an empty [`AgentSessionStore`] retaining at most `max_turns` turns per session.
+    ///
+    /// Values of `0` are clamped to `1` so active turns can always be recorded.
+    pub fn with_max_turns(max_turns: usize) -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+            max_turns: max_turns.max(1),
+        }
+    }
+
+    /// Returns the configured maximum number of turns retained per session.
+    pub fn max_turns(&self) -> usize {
+        self.max_turns
+    }
+
     /// Opens an existing session or creates a new one if it does not exist yet.
+    ///
+    /// If a session already exists under `session_id` for a different `project_id`, it is
+    /// replaced with a fresh empty session (with an incremented revision) so turns from another
+    /// project are never attached silently.
     pub fn open_session(
         &self,
         session_id: AgentSessionId,
@@ -120,14 +150,25 @@ impl AgentSessionStore {
             .lock()
             .expect("agent session store mutex poisoned");
         let account_id = account_id.into();
-        sessions
-            .entry(session_id.clone())
-            .or_insert_with(|| AgentSession::new(session_id, project_id, account_id))
-            .clone()
+        match sessions.entry(session_id.clone()) {
+            Entry::Occupied(mut entry) => {
+                if entry.get().project_id != project_id {
+                    let next_revision = entry.get().revision.saturating_add(1);
+                    let mut replacement = AgentSession::new(session_id, project_id, account_id);
+                    replacement.revision = next_revision;
+                    entry.insert(replacement);
+                }
+                entry.get().clone()
+            }
+            Entry::Vacant(entry) => entry
+                .insert(AgentSession::new(session_id, project_id, account_id))
+                .clone(),
+        }
     }
 
     /// Begins a new monotonically numbered turn and returns `(turn_id, revision)`.
     ///
+    /// Automatically evicts the oldest turns when the session reaches `max_turns`.
     /// Returns `None` if the session does not exist.
     pub fn begin_turn(
         &self,
@@ -146,7 +187,11 @@ impl AgentSessionStore {
         session.revision += 1;
         let revision = session.revision;
 
-        session.turns.push(AgentTurn {
+        while session.turns.len() >= self.max_turns {
+            session.turns.pop_front();
+        }
+
+        session.turns.push_back(AgentTurn {
             id: turn_id,
             role,
             content: initial_content.into(),
@@ -239,6 +284,41 @@ impl AgentSessionStore {
         }
         session.revision += 1;
         Some(session.revision)
+    }
+
+    /// Returns the number of retained turns in the session, or `0` if the session does not exist.
+    pub fn turn_count(&self, session_id: &AgentSessionId) -> usize {
+        let sessions = self
+            .sessions
+            .lock()
+            .expect("agent session store mutex poisoned");
+        sessions.get(session_id).map_or(0, |s| s.turns.len())
+    }
+
+    /// Returns the ID of the most recent retained turn in the session, if any.
+    pub fn last_turn_id(&self, session_id: &AgentSessionId) -> Option<u64> {
+        let sessions = self
+            .sessions
+            .lock()
+            .expect("agent session store mutex poisoned");
+        sessions
+            .get(session_id)
+            .and_then(|s| s.turns.back().map(|t| t.id))
+    }
+
+    /// Borrows the session's turn deque under the store lock for lightweight in-memory reads.
+    ///
+    /// Callers should keep `f` fast and free of blocking I/O so other readers/writers do not stall.
+    pub fn with_turns<R>(
+        &self,
+        session_id: &AgentSessionId,
+        f: impl FnOnce(&VecDeque<AgentTurn>) -> R,
+    ) -> Option<R> {
+        let sessions = self
+            .sessions
+            .lock()
+            .expect("agent session store mutex poisoned");
+        sessions.get(session_id).map(|s| f(&s.turns))
     }
 
     /// Returns a point-in-time snapshot of the session, if it exists.
@@ -336,5 +416,109 @@ mod tests {
         assert_ne!(rev1, rev2);
         assert!(!store.append_chunk(&session_id, t2, rev1, "wrong-rev"));
         assert!(store.append_chunk(&session_id, t2, rev2, "ok"));
+    }
+
+    #[test]
+    fn open_session_enforces_project_isolation_and_invalidates_stale_revisions() {
+        let store = AgentSessionStore::new();
+        let session_id = AgentSessionId::new("shared-id");
+
+        store.open_session(session_id.clone(), Some("proj-a".into()), "acct-1");
+        let (t1, rev1) = store
+            .begin_turn(&session_id, TurnRole::User, "project A prompt")
+            .expect("turn 1");
+        assert_eq!(t1, 1);
+
+        // Reopening with the same project_id preserves existing turns.
+        let same_project = store.open_session(session_id.clone(), Some("proj-a".into()), "acct-1");
+        assert_eq!(same_project.turns.len(), 1);
+        assert_eq!(same_project.turns[0].content, "project A prompt");
+
+        // Reopening the same session_id with a different project_id must not inherit old turns.
+        let other_project = store.open_session(session_id.clone(), Some("proj-b".into()), "acct-2");
+        assert_eq!(other_project.project_id.as_deref(), Some("proj-b"));
+        assert_eq!(other_project.account_id, "acct-2");
+        assert!(other_project.turns.is_empty());
+        assert!(other_project.revision > rev1);
+        assert_eq!(store.turn_count(&session_id), 0);
+
+        // Starting a turn in project B must reject stale revisions from project A.
+        let (t_b1, rev_b1) = store
+            .begin_turn(&session_id, TurnRole::Assistant, "")
+            .expect("project B turn 1");
+        assert_eq!(t_b1, 1);
+        assert!(rev_b1 > rev1);
+        assert!(!store.append_chunk(&session_id, t_b1, rev1, "leaked-from-a"));
+        assert!(store.append_chunk(&session_id, t_b1, rev_b1, "project B reply"));
+        assert!(store.complete_turn(&session_id, t_b1, rev_b1));
+
+        // Switching from Some("proj-b") to None also isolates.
+        let global_session = store.open_session(session_id.clone(), None, "acct-2");
+        assert_eq!(global_session.project_id, None);
+        assert!(global_session.turns.is_empty());
+    }
+
+    #[test]
+    fn bounded_turn_ring_buffer_evicts_oldest_and_keeps_monotonic_ids() {
+        let store = AgentSessionStore::with_max_turns(3);
+        assert_eq!(store.max_turns(), 3);
+
+        let session_id = AgentSessionId::new("sess-bounded");
+        store.open_session(session_id.clone(), Some("proj-a".into()), "acct-1");
+
+        let mut recorded = Vec::new();
+        for i in 1..=5 {
+            let (turn_id, rev) = store
+                .begin_turn(&session_id, TurnRole::User, format!("turn-{i}"))
+                .expect("turn should start");
+            assert_eq!(turn_id, i as u64);
+            assert!(store.complete_turn(&session_id, turn_id, rev));
+            recorded.push((turn_id, rev));
+        }
+
+        assert_eq!(store.turn_count(&session_id), 3);
+        assert_eq!(store.last_turn_id(&session_id), Some(5));
+
+        let ids_and_contents: Vec<(u64, String)> = store
+            .with_turns(&session_id, |turns| {
+                turns.iter().map(|t| (t.id, t.content.clone())).collect()
+            })
+            .expect("session exists");
+        assert_eq!(
+            ids_and_contents,
+            vec![
+                (3, "turn-3".to_owned()),
+                (4, "turn-4".to_owned()),
+                (5, "turn-5".to_owned()),
+            ]
+        );
+
+        // Evicted turns and stale revisions are rejected cleanly.
+        let (evicted_id, evicted_rev) = recorded[0];
+        assert!(!store.append_chunk(&session_id, evicted_id, evicted_rev, "late"));
+        assert!(!store.complete_turn(&session_id, evicted_id, evicted_rev));
+        assert_eq!(store.cancel_turn(&session_id, evicted_id), None);
+
+        // Next turn still receives strictly increasing ID 6.
+        let (t6, rev6) = store
+            .begin_turn(&session_id, TurnRole::Assistant, "turn-6")
+            .expect("turn 6");
+        assert_eq!(t6, 6);
+        assert!(rev6 > recorded[4].1);
+        assert_eq!(store.turn_count(&session_id), 3);
+        assert_eq!(store.last_turn_id(&session_id), Some(6));
+    }
+
+    #[test]
+    fn zero_max_turns_is_clamped_to_one() {
+        let store = AgentSessionStore::with_max_turns(0);
+        assert_eq!(store.max_turns(), 1);
+        let session_id = AgentSessionId::new("sess-clamp");
+        store.open_session(session_id.clone(), None, "acct-1");
+        let (t1, rev1) = store
+            .begin_turn(&session_id, TurnRole::User, "only")
+            .expect("turn 1");
+        assert!(store.complete_turn(&session_id, t1, rev1));
+        assert_eq!(store.turn_count(&session_id), 1);
     }
 }

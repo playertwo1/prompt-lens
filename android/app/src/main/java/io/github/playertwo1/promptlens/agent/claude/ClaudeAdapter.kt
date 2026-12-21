@@ -121,9 +121,9 @@ class ClaudeAdapter(
     override suspend fun restoreAccounts() = reload()
 
     suspend fun reload() {
-        val restored = vault.loadAll().map { (account, tokens) ->
-            val status = if (tokens == null) AccountStatus.ReauthRequired else AccountStatus.Ready
-            toAgentAccount(account, status)
+        val restored = vault.accountSnapshots().map { snapshot ->
+            val status = if (snapshot.hasTokens) AccountStatus.Ready else AccountStatus.ReauthRequired
+            toAgentAccount(snapshot.account, status)
         }
         _accounts.value = restored
     }
@@ -133,23 +133,28 @@ class ClaudeAdapter(
             return ConnectResult.Failed(AgentFailure.Unexpected)
         }
         val coordinator = oauthCoordinator
-        if (coordinator != null) {
-            return coordinator.authenticate(reauth = reauth) {
+        val result = if (coordinator != null) {
+            coordinator.authenticate(reauth = reauth) {
                 loopbackConnect(reauth, openBrowser)
             }
-        }
-        return loopbackConnect(reauth, openBrowser).also { result ->
-            when (result) {
-                is ConnectResult.Connected -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_SUCCESS", null)
-                ConnectResult.Cancelled -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_CANCELLED", null)
-                is ConnectResult.Failed -> authLogger.log(
-                    providerId,
-                    OAuthAuthStrategy.LOOPBACK_FALLBACK,
-                    "AUTH_FAILED",
-                    result.failure::class.simpleName,
-                )
+        } else {
+            loopbackConnect(reauth, openBrowser).also { result ->
+                when (result) {
+                    is ConnectResult.Connected -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_SUCCESS", null)
+                    ConnectResult.Cancelled -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_CANCELLED", null)
+                    is ConnectResult.Failed -> authLogger.log(
+                        providerId,
+                        OAuthAuthStrategy.LOOPBACK_FALLBACK,
+                        "AUTH_FAILED",
+                        result.failure::class.simpleName,
+                    )
+                }
             }
         }
+        if (result is ConnectResult.Connected) {
+            reload()
+        }
+        return result
     }
 
     private suspend fun loopbackConnect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult {
@@ -202,7 +207,6 @@ class ClaudeAdapter(
             displayName = tokenResponse.displayName ?: tokenResponse.email ?: "Claude",
         )
         vault.save(account, tokenResponse.tokens)
-        reload()
         return ConnectResult.Connected(toAgentAccount(account, AccountStatus.Ready))
     }
 
@@ -365,15 +369,10 @@ class ClaudeAdapter(
     private fun refreshLockFor(accountId: String): Mutex =
         refreshLocks.computeIfAbsent(accountId) { Mutex() }
 
-    private suspend fun ensureValidToken(ref: AccountRef, staleAccessToken: String? = null): String? {
-        if (staleAccessToken == null) {
-            val initial = vault.load(ref.accountId) ?: return null
-            if (initial.expiresAtMs > clock() + REFRESH_MARGIN_MS) {
-                return initial.accessToken
-            }
-        }
-        return refreshLockFor(ref.accountId).withLock {
-            val current = vault.load(ref.accountId) ?: return@withLock null
+    private suspend fun ensureValidToken(ref: AccountRef, staleAccessToken: String? = null): String? =
+        refreshLockFor(ref.accountId).withLock {
+            val entry = vault.loadEntry(ref.accountId) ?: return@withLock null
+            val current = entry.tokens ?: return@withLock null
             val needsRefresh = (staleAccessToken != null && current.accessToken == staleAccessToken) ||
                 current.expiresAtMs <= clock() + REFRESH_MARGIN_MS
             if (!needsRefresh) {
@@ -382,13 +381,10 @@ class ClaudeAdapter(
             if (current.refreshToken.isEmpty()) return@withLock null
             withContext(NonCancellable) {
                 val refreshed = refreshTokens(current.refreshToken) ?: return@withContext null
-                val existingAccount = vault.accounts().firstOrNull { it.id == ref.accountId }
-                    ?: ClaudeAccount(id = ref.accountId)
-                vault.save(existingAccount, refreshed)
+                vault.save(entry.account, refreshed)
                 refreshed.accessToken
             }
         }
-    }
 
     private suspend fun exchangeCode(code: String, codeVerifier: String, state: String): TokenExchangeResult? {
         val payload = buildJsonObject {

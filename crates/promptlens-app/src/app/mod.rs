@@ -69,7 +69,8 @@ use promptlens_platform::windows::{
     center_window, clipboard_sequence_number, copy_to_clipboard, cursor_pos,
     logical_to_physical_size, paste_keys_released, position_window_dock,
     restore_clipboard_snapshot_if_unchanged, set_mini_drag_snap_enabled, set_window_min_size,
-    should_restore_clipboard, take_pending_mini_snap, trim_working_set, window_rect,
+    should_restore_clipboard, take_pending_mini_snap, trim_working_set, window_monitor,
+    window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};
