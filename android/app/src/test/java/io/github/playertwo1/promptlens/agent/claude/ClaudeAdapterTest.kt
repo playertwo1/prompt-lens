@@ -246,15 +246,32 @@ class ClaudeAdapterTest {
     }
 
     @Test
-    fun `send marks ReauthRequired on HTTP 401`() = runBlocking {
+    fun `send refreshes token and retries once on HTTP 401`() = runBlocking {
         val account = ClaudeAccount(id = "acc-3", email = "a@b.com", displayName = "A")
-        vault.save(account, ClaudeTokens(accessToken = "tok", refreshToken = "ref", expiresAtMs = 5_000_000L))
+        vault.save(account, ClaudeTokens(accessToken = "stale_tok", refreshToken = "ref_1", expiresAtMs = 5_000_000L))
 
         server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"access_token":"fresh_tok","refresh_token":"ref_2","expires_in":3600}"""),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody(
+                    "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"Recuperado\"}}\n\n" +
+                        "data: [DONE]\n\n",
+                ),
+        )
 
         val adapter = ClaudeAdapter(
             vault = vault,
-            endpoints = ClaudeEndpoints(messagesUrl = server.url("/v1/messages").toString()),
+            endpoints = ClaudeEndpoints(
+                tokenUrl = server.url("/oauth/token").toString(),
+                messagesUrl = server.url("/v1/messages").toString(),
+            ),
             http = OkHttpClient(),
             clock = { 1_000_000L },
         )
@@ -272,8 +289,217 @@ class ClaudeAdapterTest {
             ),
         ).toList()
 
+        assertEquals(
+            listOf(AgentEvent.Started, AgentEvent.Delta("Recuperado"), AgentEvent.Completed("Recuperado")),
+            events,
+        )
+        assertEquals(AccountStatus.Ready, adapter.accounts.value.first().status)
+        val stored = vault.load("acc-3")
+        assertEquals("fresh_tok", stored?.accessToken)
+        assertEquals("ref_2", stored?.refreshToken)
+
+        assertEquals(3, server.requestCount)
+        val firstMsgReq = server.takeRequest()
+        assertEquals("/v1/messages", firstMsgReq.path)
+        assertEquals("Bearer stale_tok", firstMsgReq.getHeader("Authorization"))
+
+        val refreshReq = server.takeRequest()
+        assertEquals("/oauth/token", refreshReq.path)
+        assertTrue(refreshReq.body.readUtf8().contains("ref_1"))
+
+        val retryMsgReq = server.takeRequest()
+        assertEquals("/v1/messages", retryMsgReq.path)
+        assertEquals("Bearer fresh_tok", retryMsgReq.getHeader("Authorization"))
+    }
+
+    @Test
+    fun `send marks ReauthRequired on HTTP 401 when refresh fails`() = runBlocking {
+        val account = ClaudeAccount(id = "acc-3-fail", email = "a@b.com", displayName = "A")
+        vault.save(account, ClaudeTokens(accessToken = "tok", refreshToken = "ref", expiresAtMs = 5_000_000L))
+
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"invalid_grant"}"""))
+
+        val adapter = ClaudeAdapter(
+            vault = vault,
+            endpoints = ClaudeEndpoints(
+                tokenUrl = server.url("/oauth/token").toString(),
+                messagesUrl = server.url("/v1/messages").toString(),
+            ),
+            http = OkHttpClient(),
+            clock = { 1_000_000L },
+        )
+        adapter.reload()
+
+        val events = adapter.send(
+            AgentRequest(
+                requestId = "r3-fail",
+                sessionId = "s3-fail",
+                account = AccountRef("claude", "acc-3-fail"),
+                model = "claude-sonnet-4-5",
+                system = null,
+                history = listOf(AgentMessage(AgentRole.User, "oi")),
+                effort = null,
+            ),
+        ).toList()
+
         assertEquals(listOf(AgentEvent.Started, AgentEvent.Failed(AgentFailure.ReauthRequired)), events)
         assertEquals(AccountStatus.ReauthRequired, adapter.accounts.value.first().status)
+        assertEquals(2, server.requestCount)
+        assertEquals("/v1/messages", server.takeRequest().path)
+        assertEquals("/oauth/token", server.takeRequest().path)
+    }
+
+    @Test
+    fun `send marks ReauthRequired when HTTP 401 persists on retry`() = runBlocking {
+        val account = ClaudeAccount(id = "acc-3-retry-401", email = "a@b.com", displayName = "A")
+        vault.save(account, ClaudeTokens(accessToken = "stale_tok", refreshToken = "ref_1", expiresAtMs = 5_000_000L))
+
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"access_token":"fresh_tok","refresh_token":"ref_2","expires_in":3600}"""),
+        )
+        server.enqueue(MockResponse().setResponseCode(401))
+
+        val adapter = ClaudeAdapter(
+            vault = vault,
+            endpoints = ClaudeEndpoints(
+                tokenUrl = server.url("/oauth/token").toString(),
+                messagesUrl = server.url("/v1/messages").toString(),
+            ),
+            http = OkHttpClient(),
+            clock = { 1_000_000L },
+        )
+        adapter.reload()
+
+        val events = adapter.send(
+            AgentRequest(
+                requestId = "r3-retry-401",
+                sessionId = "s3-retry-401",
+                account = AccountRef("claude", "acc-3-retry-401"),
+                model = "claude-sonnet-4-5",
+                system = null,
+                history = listOf(AgentMessage(AgentRole.User, "oi")),
+                effort = null,
+            ),
+        ).toList()
+
+        assertEquals(listOf(AgentEvent.Started, AgentEvent.Failed(AgentFailure.ReauthRequired)), events)
+        assertEquals(AccountStatus.ReauthRequired, adapter.accounts.value.first().status)
+        assertEquals(3, server.requestCount)
+        assertEquals("Bearer stale_tok", server.takeRequest().getHeader("Authorization"))
+        assertEquals("/oauth/token", server.takeRequest().path)
+        assertEquals("Bearer fresh_tok", server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test
+    fun `send marks ReauthRequired immediately on HTTP 403 without refreshing`() = runBlocking {
+        val account = ClaudeAccount(id = "acc-403", email = "a@b.com", displayName = "A")
+        vault.save(account, ClaudeTokens(accessToken = "tok", refreshToken = "ref", expiresAtMs = 5_000_000L))
+
+        server.enqueue(MockResponse().setResponseCode(403))
+
+        val adapter = ClaudeAdapter(
+            vault = vault,
+            endpoints = ClaudeEndpoints(
+                tokenUrl = server.url("/oauth/token").toString(),
+                messagesUrl = server.url("/v1/messages").toString(),
+            ),
+            http = OkHttpClient(),
+            clock = { 1_000_000L },
+        )
+        adapter.reload()
+
+        val events = adapter.send(
+            AgentRequest(
+                requestId = "r-403",
+                sessionId = "s-403",
+                account = AccountRef("claude", "acc-403"),
+                model = "claude-sonnet-4-5",
+                system = null,
+                history = listOf(AgentMessage(AgentRole.User, "oi")),
+                effort = null,
+            ),
+        ).toList()
+
+        assertEquals(listOf(AgentEvent.Started, AgentEvent.Failed(AgentFailure.ReauthRequired)), events)
+        assertEquals(AccountStatus.ReauthRequired, adapter.accounts.value.first().status)
+        assertEquals(1, server.requestCount)
+        assertEquals("/v1/messages", server.takeRequest().path)
+    }
+
+    @Test
+    fun `concurrent send calls receiving HTTP 401 refresh once and both succeed`() = runBlocking {
+        val account = ClaudeAccount(id = "acc-401-race", email = "r@b.com", displayName = "R")
+        vault.save(
+            account,
+            ClaudeTokens(accessToken = "stale_tok", refreshToken = "ref_1", expiresAtMs = 5_000_000L),
+        )
+
+        val refreshCalls = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/oauth/token" -> {
+                    refreshCalls.incrementAndGet()
+                    Thread.sleep(100)
+                    MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"access_token":"fresh_tok","refresh_token":"ref_2","expires_in":3600}""")
+                }
+                "/v1/messages" -> {
+                    if (request.getHeader("Authorization") == "Bearer fresh_tok") {
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "text/event-stream")
+                            .setBody(
+                                "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"Ok\"}}\n\n" +
+                                    "data: [DONE]\n\n",
+                            )
+                    } else {
+                        MockResponse().setResponseCode(401)
+                    }
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val adapter = ClaudeAdapter(
+            vault = vault,
+            endpoints = ClaudeEndpoints(
+                tokenUrl = server.url("/oauth/token").toString(),
+                messagesUrl = server.url("/v1/messages").toString(),
+            ),
+            http = OkHttpClient(),
+            clock = { 1_000_000L },
+        )
+        adapter.reload()
+
+        val req1 = AgentRequest(
+            requestId = "r-401-concurrent-1",
+            sessionId = "s1",
+            account = AccountRef("claude", "acc-401-race"),
+            model = "claude-sonnet-4-5",
+            system = null,
+            history = listOf(AgentMessage(AgentRole.User, "um")),
+            effort = null,
+        )
+        val req2 = req1.copy(requestId = "r-401-concurrent-2", sessionId = "s2")
+
+        val results = awaitAll(
+            async(Dispatchers.Default) { adapter.send(req1).toList() },
+            async(Dispatchers.Default) { adapter.send(req2).toList() },
+        )
+
+        assertEquals(1, refreshCalls.get())
+        results.forEach { events ->
+            assertEquals(listOf(AgentEvent.Started, AgentEvent.Delta("Ok"), AgentEvent.Completed("Ok")), events)
+        }
+        assertEquals(AccountStatus.Ready, adapter.accounts.value.first().status)
+        val stored = vault.load("acc-401-race")
+        assertEquals("fresh_tok", stored?.accessToken)
+        assertEquals("ref_2", stored?.refreshToken)
     }
 
     @Test
@@ -662,19 +888,28 @@ class ClaudeAdapterTest {
     private class InMemoryClaudeVault : ClaudeVault {
         private val store = linkedMapOf<String, Pair<ClaudeAccount, ClaudeTokens>>()
 
-        override suspend fun accounts(): List<ClaudeAccount> = store.values.map { it.first }
+        override suspend fun accounts(): List<ClaudeAccount> = synchronized(store) {
+            store.values.map { it.first }
+        }
 
-        override suspend fun load(accountId: String): ClaudeTokens? = store[accountId]?.second
+        override suspend fun load(accountId: String): ClaudeTokens? = synchronized(store) {
+            store[accountId]?.second
+        }
 
-        override suspend fun loadAll(): List<Pair<ClaudeAccount, ClaudeTokens?>> =
+        override suspend fun loadAll(): List<Pair<ClaudeAccount, ClaudeTokens?>> = synchronized(store) {
             store.values.map { it.first to it.second }
+        }
 
         override suspend fun save(account: ClaudeAccount, tokens: ClaudeTokens) {
-            store[account.id] = account to tokens
+            synchronized(store) {
+                store[account.id] = account to tokens
+            }
         }
 
         override suspend fun delete(accountId: String) {
-            store.remove(accountId)
+            synchronized(store) {
+                store.remove(accountId)
+            }
         }
     }
 }

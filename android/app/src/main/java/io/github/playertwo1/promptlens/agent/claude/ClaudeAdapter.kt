@@ -35,9 +35,11 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -62,10 +64,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 
 data class ClaudeEndpoints(
     val authorizeUrl: String = ClaudeAdapter.AUTHORIZE_URL,
@@ -244,24 +248,39 @@ class ClaudeAdapter(
             put("stream", true)
         }.toString()
 
-        val httpRequest = Request.Builder()
-            .url(endpoints.messagesUrl)
-            .header("Authorization", "Bearer $accessToken")
-            .header("anthropic-version", ANTHROPIC_VERSION)
-            .header("anthropic-beta", ANTHROPIC_BETA)
-            .header("User-Agent", USER_AGENT)
-            .header(
-                "x-anthropic-billing-header",
-                "cc_version=2.1.296.406; cc_entrypoint=sdk-cli; cch=00000; cc_prompt_id=${clock()}; cc_turn_origin=sdk; cc_prompt_index=0; cc_turn_index=1;",
-            )
-            .header("Content-Type", "application/json")
-            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
+        val cancelled = AtomicBoolean(false)
+        val activeCall = AtomicReference<Call?>(null)
+        fun cancelActiveCall() {
+            cancelled.set(true)
+            activeCall.get()?.cancel()
+        }
+        suspend fun executeMessages(token: String): Response {
+            val call = streamClient.newCall(buildMessagesRequest(token, bodyJson))
+            activeCall.set(call)
+            if (cancelled.get()) {
+                call.cancel()
+                currentCoroutineContext().ensureActive()
+            }
+            return call.execute()
+        }
 
-        val call = streamClient.newCall(httpRequest)
         try {
-            runWithCancelHook(onCancel = { call.cancel() }) {
-                call.execute().use { res ->
+            runWithCancelHook(onCancel = ::cancelActiveCall) {
+                currentCoroutineContext().ensureActive()
+                var response = executeMessages(accessToken)
+                if (response.code == 401) {
+                    response.close()
+                    val refreshedToken = ensureValidToken(request.account, staleAccessToken = accessToken)
+                    currentCoroutineContext().ensureActive()
+                    if (refreshedToken == null) {
+                        markReauthRequired(request.account)
+                        emit(AgentEvent.Failed(AgentFailure.ReauthRequired))
+                        return@runWithCancelHook
+                    }
+                    response = executeMessages(refreshedToken)
+                }
+
+                response.use { res ->
                     if (res.code == 401 || res.code == 403) {
                         markReauthRequired(request.account)
                         emit(AgentEvent.Failed(AgentFailure.ReauthRequired))
@@ -328,25 +347,46 @@ class ClaudeAdapter(
         }
     }.flowOn(Dispatchers.IO)
 
+    private fun buildMessagesRequest(accessToken: String, bodyJson: String): Request =
+        Request.Builder()
+            .url(endpoints.messagesUrl)
+            .header("Authorization", "Bearer $accessToken")
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .header("anthropic-beta", ANTHROPIC_BETA)
+            .header("User-Agent", USER_AGENT)
+            .header(
+                "x-anthropic-billing-header",
+                "cc_version=2.1.296.406; cc_entrypoint=sdk-cli; cch=00000; cc_prompt_id=${clock()}; cc_turn_origin=sdk; cc_prompt_index=0; cc_turn_index=1;",
+            )
+            .header("Content-Type", "application/json")
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
     private fun refreshLockFor(accountId: String): Mutex =
         refreshLocks.computeIfAbsent(accountId) { Mutex() }
 
-    private suspend fun ensureValidToken(ref: AccountRef): String? {
-        val initial = vault.load(ref.accountId) ?: return null
-        if (initial.expiresAtMs > clock() + REFRESH_MARGIN_MS) {
-            return initial.accessToken
+    private suspend fun ensureValidToken(ref: AccountRef, staleAccessToken: String? = null): String? {
+        if (staleAccessToken == null) {
+            val initial = vault.load(ref.accountId) ?: return null
+            if (initial.expiresAtMs > clock() + REFRESH_MARGIN_MS) {
+                return initial.accessToken
+            }
         }
         return refreshLockFor(ref.accountId).withLock {
             val current = vault.load(ref.accountId) ?: return@withLock null
-            if (current.expiresAtMs > clock() + REFRESH_MARGIN_MS) {
+            val needsRefresh = (staleAccessToken != null && current.accessToken == staleAccessToken) ||
+                current.expiresAtMs <= clock() + REFRESH_MARGIN_MS
+            if (!needsRefresh) {
                 return@withLock current.accessToken
             }
             if (current.refreshToken.isEmpty()) return@withLock null
-            val refreshed = refreshTokens(current.refreshToken) ?: return@withLock null
-            val existingAccount = vault.accounts().firstOrNull { it.id == ref.accountId }
-                ?: ClaudeAccount(id = ref.accountId)
-            vault.save(existingAccount, refreshed)
-            refreshed.accessToken
+            withContext(NonCancellable) {
+                val refreshed = refreshTokens(current.refreshToken) ?: return@withContext null
+                val existingAccount = vault.accounts().firstOrNull { it.id == ref.accountId }
+                    ?: ClaudeAccount(id = ref.accountId)
+                vault.save(existingAccount, refreshed)
+                refreshed.accessToken
+            }
         }
     }
 
