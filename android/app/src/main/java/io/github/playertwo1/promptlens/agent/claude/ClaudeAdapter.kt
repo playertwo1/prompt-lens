@@ -129,23 +129,28 @@ class ClaudeAdapter(
             return ConnectResult.Failed(AgentFailure.Unexpected)
         }
         val coordinator = oauthCoordinator
-        if (coordinator != null) {
-            return coordinator.authenticate(reauth = reauth) {
+        val result = if (coordinator != null) {
+            coordinator.authenticate(reauth = reauth) {
                 loopbackConnect(reauth, openBrowser)
             }
-        }
-        return loopbackConnect(reauth, openBrowser).also { result ->
-            when (result) {
-                is ConnectResult.Connected -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_SUCCESS", null)
-                ConnectResult.Cancelled -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_CANCELLED", null)
-                is ConnectResult.Failed -> authLogger.log(
-                    providerId,
-                    OAuthAuthStrategy.LOOPBACK_FALLBACK,
-                    "AUTH_FAILED",
-                    result.failure::class.simpleName,
-                )
+        } else {
+            loopbackConnect(reauth, openBrowser).also { result ->
+                when (result) {
+                    is ConnectResult.Connected -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_SUCCESS", null)
+                    ConnectResult.Cancelled -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_CANCELLED", null)
+                    is ConnectResult.Failed -> authLogger.log(
+                        providerId,
+                        OAuthAuthStrategy.LOOPBACK_FALLBACK,
+                        "AUTH_FAILED",
+                        result.failure::class.simpleName,
+                    )
+                }
             }
         }
+        if (result is ConnectResult.Connected) {
+            reload()
+        }
+        return result
     }
 
     private suspend fun loopbackConnect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult {
@@ -198,7 +203,6 @@ class ClaudeAdapter(
             displayName = tokenResponse.displayName ?: tokenResponse.email ?: "Claude",
         )
         vault.save(account, tokenResponse.tokens)
-        reload()
         return ConnectResult.Connected(toAgentAccount(account, AccountStatus.Ready))
     }
 
