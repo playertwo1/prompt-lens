@@ -76,9 +76,11 @@ class CodexAdapter(
         if (reauth != null && reauth.providerId != providerId) return ConnectResult.Failed(AgentFailure.Unexpected)
         val coordinator = oauthCoordinator
         if (coordinator != null) {
-            return coordinator.authenticate(reauth = reauth) {
+            val result = coordinator.authenticate(reauth = reauth) {
                 loopbackConnect(reauth, openBrowser)
             }
+            if (result is ConnectResult.Connected) reload()
+            return result
         }
         return loopbackConnect(reauth, openBrowser).also { result ->
             when (result) {

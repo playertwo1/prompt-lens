@@ -130,9 +130,11 @@ class ClaudeAdapter(
         }
         val coordinator = oauthCoordinator
         if (coordinator != null) {
-            return coordinator.authenticate(reauth = reauth) {
+            val result = coordinator.authenticate(reauth = reauth) {
                 loopbackConnect(reauth, openBrowser)
             }
+            if (result is ConnectResult.Connected) reload()
+            return result
         }
         return loopbackConnect(reauth, openBrowser).also { result ->
             when (result) {

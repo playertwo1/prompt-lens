@@ -27,13 +27,13 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Configuração de um provedor OAuth PKCE para o fluxo `collectiveidea/oauth-kmp` (0.1.2).
@@ -336,9 +336,13 @@ class OAuthKmpAuthenticator(
         pkceFlow.resetState()
         return try {
             pkceFlow.startSignIn()
-            val finishedState = withTimeout(config.timeoutMs) {
+            val finishedState = withTimeoutOrNull(config.timeoutMs) {
                 pkceFlow.authState.first { it.state == PKCEFlow.PKCEAuthState.State.FINISHED }
-            }
+            } ?: return OAuthAttemptResult.Failed(
+                failure = AgentFailure.LoginTimedOut,
+                strategy = OAuthAuthStrategy.OAUTH_KMP,
+                sanitizedReason = "oauth_kmp_timeout",
+            )
 
             val tokenResponse = finishedState.tokenResponse
             if (tokenResponse != null) {
@@ -346,19 +350,19 @@ class OAuthKmpAuthenticator(
                 OAuthAttemptResult.Success(account, OAuthAuthStrategy.OAUTH_KMP)
             } else {
                 val rawError = finishedState.errorMessage.orEmpty()
-                val sanitized = OAuthStrategyLogger.sanitizeReason(rawError.ifBlank { "oauth_kmp_empty_response" })
-                OAuthAttemptResult.Failed(
-                    failure = mapFailure(rawError),
-                    strategy = OAuthAuthStrategy.OAUTH_KMP,
-                    sanitizedReason = sanitized,
-                )
+                if (rawError.trim().equals("oauth_cancelled", ignoreCase = true)) {
+                    OAuthAttemptResult.Cancelled
+                } else {
+                    val sanitized = OAuthStrategyLogger.sanitizeReason(rawError.ifBlank { "oauth_kmp_empty_response" })
+                    OAuthAttemptResult.Failed(
+                        failure = mapFailure(rawError),
+                        strategy = OAuthAuthStrategy.OAUTH_KMP,
+                        sanitizedReason = sanitized,
+                    )
+                }
             }
-        } catch (_: TimeoutCancellationException) {
-            OAuthAttemptResult.Failed(
-                failure = AgentFailure.LoginTimedOut,
-                strategy = OAuthAuthStrategy.OAUTH_KMP,
-                sanitizedReason = "oauth_kmp_timeout",
-            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Throwable) {
             val sanitized = OAuthStrategyLogger.sanitizeReason(
                 error.message ?: error::class.simpleName.orEmpty(),
