@@ -370,6 +370,14 @@ impl From<SecretError> for SaveError {
     }
 }
 
+/// Resumo persistente em memória dos avisos da última importação de Quick Prompts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickImportWarningSummary {
+    pub imported_count: usize,
+    pub warnings: Vec<promptlens_core::quick::QuickImportWarning>,
+    pub expanded: bool,
+}
+
 /// Motivo de falha pós-fechamento no fluxo de colar de volta.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasteFailureReason {

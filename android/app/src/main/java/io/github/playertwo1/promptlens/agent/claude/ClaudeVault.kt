@@ -30,6 +30,8 @@ data class ClaudeTokens(
 interface ClaudeVault {
     suspend fun accounts(): List<ClaudeAccount>
     suspend fun load(accountId: String): ClaudeTokens?
+    suspend fun loadAll(): List<Pair<ClaudeAccount, ClaudeTokens?>> =
+        accounts().map { account -> account to load(account.id) }
     suspend fun save(account: ClaudeAccount, tokens: ClaudeTokens)
     suspend fun delete(accountId: String)
 }

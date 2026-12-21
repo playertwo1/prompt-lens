@@ -19,6 +19,7 @@ import io.github.playertwo1.promptlens.codex.CodexTokens
 import io.github.playertwo1.promptlens.codex.CodexVault
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,6 +47,30 @@ object ProviderOAuthFactories {
     private const val CODEX_CLIENT_ID = "dynamic_agent_client"
     private const val CODEX_SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
 
+    internal fun codexOAuthConfig(endpoints: CodexEndpoints = CodexEndpoints()): OAuthKmpProviderConfig =
+        OAuthKmpProviderConfig(
+            providerId = CodexAdapter.PROVIDER_ID,
+            clientId = CODEX_CLIENT_ID,
+            oauthBaseUrl = deriveOAuthBaseUrl(endpoints.authorize),
+            redirectUrl = OAuthKmpProviderConfig.CODEX_REDIRECT_URL,
+            scopes = CODEX_SCOPES.split(' '),
+            authorizeUrl = endpoints.authorize,
+            extraAuthParams = OAuthKmpProviderConfig.CODEX_EXTRA_AUTH_PARAMS,
+            preferExternalBrowser = false,
+        )
+
+    internal fun claudeOAuthConfig(endpoints: ClaudeEndpoints = ClaudeEndpoints()): OAuthKmpProviderConfig =
+        OAuthKmpProviderConfig(
+            providerId = ClaudeAdapter.PROVIDER_ID,
+            clientId = ClaudeAdapter.CLIENT_ID,
+            oauthBaseUrl = deriveOAuthBaseUrl(endpoints.authorizeUrl),
+            redirectUrl = OAuthKmpProviderConfig.CLAUDE_REDIRECT_URL,
+            scopes = ClaudeAdapter.SCOPES.split(' '),
+            authorizeUrl = endpoints.authorizeUrl,
+            extraAuthParams = OAuthKmpProviderConfig.CLAUDE_EXTRA_AUTH_PARAMS,
+            preferExternalBrowser = true,
+        )
+
     /** Cria o coordenador `oauth-kmp` -> loopback fallback para o Codex. */
     fun codexCoordinator(
         vault: CodexVault,
@@ -63,15 +88,8 @@ object ProviderOAuthFactories {
             clock = clock,
             extraFormParams = mapOf("resource" to endpoints.apiBase),
         )
-        val oauthBaseUrl = deriveOAuthBaseUrl(endpoints.authorize)
         val authenticator = OAuthKmpAuthenticator(
-            config = OAuthKmpProviderConfig(
-                providerId = CodexAdapter.PROVIDER_ID,
-                clientId = CODEX_CLIENT_ID,
-                oauthBaseUrl = oauthBaseUrl,
-                redirectUrl = OAuthKmpProviderConfig.CODEX_REDIRECT_URL,
-                scopes = CODEX_SCOPES.split(' '),
-            ),
+            config = codexOAuthConfig(endpoints),
             platformPKCEFlow = platformPKCEFlow,
             oauthService = oauthService,
             onTokenExchanged = { tokenResponse, reauth ->
@@ -119,22 +137,17 @@ object ProviderOAuthFactories {
         logger: OAuthStrategyLogger = OAuthStrategyLogger.ANDROID_DEFAULT,
         scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     ): OAuthFallbackCoordinator {
+        val stateRef = AtomicReference<String?>(null)
         val oauthService = OkHttpClaudeOAuthService(
             http = http,
             clientId = ClaudeAdapter.CLIENT_ID,
             tokenUrl = endpoints.tokenUrl,
             scopes = ClaudeAdapter.SCOPES,
             clock = clock,
+            stateProvider = { stateRef.get() },
         )
-        val oauthBaseUrl = deriveOAuthBaseUrl(endpoints.authorizeUrl)
         val authenticator = OAuthKmpAuthenticator(
-            config = OAuthKmpProviderConfig(
-                providerId = ClaudeAdapter.PROVIDER_ID,
-                clientId = ClaudeAdapter.CLIENT_ID,
-                oauthBaseUrl = oauthBaseUrl,
-                redirectUrl = OAuthKmpProviderConfig.CLAUDE_REDIRECT_URL,
-                scopes = ClaudeAdapter.SCOPES.split(' '),
-            ),
+            config = claudeOAuthConfig(endpoints),
             platformPKCEFlow = platformPKCEFlow,
             oauthService = oauthService,
             onTokenExchanged = { tokenResponse, reauth ->
@@ -157,11 +170,12 @@ object ProviderOAuthFactories {
                     ref = AccountRef(ClaudeAdapter.PROVIDER_ID, account.id),
                     displayName = account.displayName ?: "Claude",
                     detail = account.email,
-                    capabilities = setOf(Capability.Login, Capability.Improve, Capability.Conversation),
+                    capabilities = setOf(Capability.Login, Capability.Improve, Capability.Conversation, Capability.Cancel),
                     status = AccountStatus.Ready,
                 )
             },
             externalScope = scope,
+            stateRef = stateRef,
         )
         return OAuthFallbackCoordinator(
             providerId = ClaudeAdapter.PROVIDER_ID,
@@ -221,6 +235,7 @@ object ProviderOAuthFactories {
         private val tokenUrl: String,
         private val scopes: String,
         private val clock: () -> Long,
+        private val stateProvider: () -> String? = { null },
     ) : OAuthService {
         override suspend fun exchangeAuthorizationCode(
             code: String,
@@ -233,6 +248,7 @@ object ProviderOAuthFactories {
                 put("redirect_uri", redirectUrl)
                 put("client_id", clientId)
                 put("code_verifier", verifier)
+                stateProvider()?.takeIf { it.isNotBlank() }?.let { put("state", it) }
             }.toString()
             val req = Request.Builder()
                 .url(tokenUrl)

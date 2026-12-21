@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use reqwest::Url;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -382,18 +383,20 @@ impl McpCatalog {
 }
 
 fn is_allowed_remote_url(endpoint: &str) -> bool {
-    let lower = endpoint.to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        return true;
+    let Ok(url) = Url::parse(endpoint.trim()) else {
+        return false;
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
     }
-    for prefix in ["http://127.0.0.1", "http://localhost", "http://[::1]"] {
-        if let Some(rest) = lower.strip_prefix(prefix)
-            && (rest.is_empty() || rest.starts_with(':') || rest.starts_with('/'))
-        {
-            return true;
-        }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    match url.scheme() {
+        "https" => !host.is_empty(),
+        "http" => matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]"),
+        _ => false,
     }
-    false
 }
 
 fn contains_hardcoded_secret(input: &str) -> bool {
@@ -1337,32 +1340,54 @@ mod tests {
     fn mcp_catalog_rejects_insecure_http_and_allows_https_or_loopback() {
         let mut catalog = McpCatalog::new();
 
-        let insecure = McpServerConfig {
-            id: "remote-http".to_owned(),
-            name: "Insecure".to_owned(),
-            transport: McpTransport::HttpsRemote,
-            endpoint: "http://example.com/mcp".to_owned(),
-        };
-        assert!(matches!(
-            catalog.register(insecure),
-            Err(McpCatalogError::InsecureEndpoint(_))
-        ));
+        for (id, endpoint) in [
+            ("remote-http", "http://example.com/mcp"),
+            ("mixed-case-http", "HTTP://example.com/mcp"),
+            ("missing-host", "https://"),
+            ("malformed", "not-a-url"),
+            (
+                "userinfo-localhost",
+                "http://localhost:@evil.example.com/mcp",
+            ),
+            ("userinfo-127", "http://127.0.0.1:@attacker.com/mcp"),
+            (
+                "userinfo-redacted",
+                "http://localhost:[redacted]@evil.example.com/mcp",
+            ),
+            ("userinfo-https", "https://user:@evil.example.com/mcp"),
+        ] {
+            let config = McpServerConfig {
+                id: id.to_owned(),
+                name: format!("Rejected {id}"),
+                transport: McpTransport::HttpsRemote,
+                endpoint: endpoint.to_owned(),
+            };
+            assert!(
+                matches!(
+                    catalog.register(config),
+                    Err(McpCatalogError::InsecureEndpoint(_))
+                ),
+                "expected InsecureEndpoint for {endpoint}"
+            );
+        }
 
-        let loopback = McpServerConfig {
-            id: "local-test".to_owned(),
-            name: "Local Test".to_owned(),
-            transport: McpTransport::HttpsRemote,
-            endpoint: "http://127.0.0.1:8080/mcp".to_owned(),
-        };
-        catalog.register(loopback).unwrap();
-
-        let https = McpServerConfig {
-            id: "prod".to_owned(),
-            name: "Prod".to_owned(),
-            transport: McpTransport::HttpsRemote,
-            endpoint: "https://mcp.example.com/v1".to_owned(),
-        };
-        catalog.register(https).unwrap();
+        for (id, endpoint) in [
+            ("local-localhost", "http://localhost:8080/mcp"),
+            ("local-ipv4", "http://127.0.0.1:8080/mcp"),
+            ("local-ipv6", "http://[::1]:8080/mcp"),
+            ("prod-root", "https://mcp.example.com"),
+            ("prod-v1", "https://mcp.example.com/v1"),
+        ] {
+            let config = McpServerConfig {
+                id: id.to_owned(),
+                name: format!("Allowed {id}"),
+                transport: McpTransport::HttpsRemote,
+                endpoint: endpoint.to_owned(),
+            };
+            catalog
+                .register(config)
+                .unwrap_or_else(|err| panic!("expected {endpoint} to be allowed, got {err}"));
+        }
     }
 
     #[test]
@@ -1371,6 +1396,17 @@ mod tests {
             McpCatalog::validate_raw_config(r#"{"token":"sk-1234567890abcdef1234567890abcdef"}"#)
                 .unwrap_err();
         assert_eq!(err, McpCatalogError::HardcodedSecret("raw_config"));
+
+        let mut catalog = McpCatalog::new();
+        let err = catalog
+            .register(McpServerConfig {
+                id: "secret-endpoint".to_owned(),
+                name: "Secret Endpoint".to_owned(),
+                transport: McpTransport::HttpsRemote,
+                endpoint: "https://user:supersecret@mcp.example.com/v1".to_owned(),
+            })
+            .unwrap_err();
+        assert_eq!(err, McpCatalogError::HardcodedSecret("endpoint"));
     }
 
     #[test]
