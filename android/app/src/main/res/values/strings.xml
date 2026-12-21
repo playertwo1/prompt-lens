@@ -342,6 +342,17 @@
     <string name="project_backup_save_copy">Salvar cópia</string>
     <string name="project_backup_later_work">O arquivo foi alterado depois da gravação. Salve uma cópia para não perder trabalho posterior.</string>
     <string name="github_title">GitHub (conta separada)</string>
+    <string name="github_sign_in_browser">Entrar com GitHub</string>
+    <string name="github_use_pat_fallback">Usar um token de acesso pessoal</string>
+    <string name="github_device_code_instructions">Copie o código abaixo e autorize no navegador para conectar sua conta GitHub.</string>
+    <string name="github_device_code_waiting">Aguardando autorização no navegador…</string>
+    <string name="github_device_copy_code">Copiar código</string>
+    <string name="github_device_code_copied">Código copiado</string>
+    <string name="github_device_open_browser">Abrir navegador</string>
+    <string name="github_device_cancel">Cancelar login</string>
+    <string name="github_device_expired">O código expirou. Toque em Entrar com GitHub para gerar um novo código.</string>
+    <string name="github_device_denied">A autorização no GitHub foi recusada. Tente novamente se quiser conectar.</string>
+    <string name="github_device_invalid_url">O endereço de verificação retornado pelo GitHub não é seguro (HTTPS obrigatório).</string>
     <string name="github_connect_pat">Conectar com token pessoal</string>
     <string name="github_disconnect">Desconectar</string>
     <string name="github_account_label">Conta: %1$s</string>

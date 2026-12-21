@@ -1,12 +1,17 @@
 package io.github.playertwo1.promptlens.github
 
+import io.github.playertwo1.promptlens.agent.LoginFlow
 import io.github.playertwo1.promptlens.project.ProjectChangeset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,10 +41,15 @@ class GitHubRepository(
     val publishService: GitHubPublishService = GitHubPublishService(api, accountStore),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val maxConcurrentFetches: Int = DEFAULT_MAX_CONCURRENT_FETCHES,
+    val oauthClientId: String = "",
+    private val nowMillis: () -> Long = { System.currentTimeMillis() },
+    private val delayMillis: suspend (Long) -> Unit = { delay(it) },
 ) {
     init {
         require(maxConcurrentFetches > 0) { "maxConcurrentFetches must be positive" }
     }
+
+    val isDeviceFlowConfigured: Boolean get() = oauthClientId.isNotBlank()
     private val _workspace = MutableStateFlow(GitHubWorkspaceState())
     val workspace: StateFlow<GitHubWorkspaceState> = _workspace.asStateFlow()
 
@@ -58,24 +68,217 @@ class GitHubRepository(
         }
     }
 
-    suspend fun startDeviceFlow(clientId: String): GitHubDeviceCodePrompt {
+    suspend fun startDeviceFlow(clientId: String = oauthClientId): GitHubDeviceCodePrompt {
+        val trimmedClientId = clientId.trim()
+        if (trimmedClientId.isEmpty()) {
+            throw GitHubError.PolicyViolation("GitHub OAuth client ID is not configured")
+        }
+        val epoch = accountStore.currentEpoch()
+        currentCoroutineContext()[Job]?.let(accountStore::registerPendingJob)
         accountStore.setConnecting(true)
         return try {
-            val prompt = api.requestDeviceCode(clientId, GitHubAccountState.DEFAULT_REQUIRED_SCOPES)
+            val prompt = api.requestDeviceCode(trimmedClientId, GitHubAccountState.DEFAULT_REQUIRED_SCOPES)
+            if (!accountStore.isOperationEpochCurrent(epoch)) {
+                throw CancellationException("GitHub device flow cancelled")
+            }
+            if (!LoginFlow.isAllowedLoginUrl(prompt.verificationUri)) {
+                throw GitHubError.PolicyViolation("GitHub verification URL must use HTTPS")
+            }
             accountStore.setDeviceCodePrompt(prompt)
             prompt
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            accountStore.setError(e.message ?: "Failed to start device flow")
+            if (accountStore.isOperationEpochCurrent(epoch)) {
+                accountStore.setError(sanitizeErrorMessage(e.message, "Failed to start device flow"))
+            }
             throw e
         }
     }
 
-    suspend fun pollDeviceFlowOnce(clientId: String, deviceCode: String): GitHubAccount? {
-        val token = api.pollDeviceAccessToken(clientId, deviceCode) ?: return null
-        val user = api.fetchUser(token).copy(authMethod = GitHubAuthMethod.OAUTH_DEVICE_FLOW)
-        val repos = api.fetchRepositories(token)
-        accountStore.setConnected(user, token, repos)
-        return user
+    suspend fun pollDeviceFlowOnce(
+        clientId: String = oauthClientId,
+        deviceCode: String,
+    ): GitHubAccount? {
+        val trimmedClientId = clientId.trim()
+        if (trimmedClientId.isEmpty()) {
+            throw GitHubError.PolicyViolation("GitHub OAuth client ID is not configured")
+        }
+        val epoch = accountStore.currentEpoch()
+        return when (val result = api.pollDeviceAccessToken(trimmedClientId, deviceCode)) {
+            is DeviceTokenPollResult.Authorized -> {
+                if (!accountStore.isOperationEpochCurrent(epoch)) {
+                    throw CancellationException("GitHub device flow cancelled")
+                }
+                val token = result.accessToken
+                val user = api.fetchUser(token).copy(authMethod = GitHubAuthMethod.OAUTH_DEVICE_FLOW)
+                val repos = api.fetchRepositories(token)
+                if (!accountStore.isOperationEpochCurrent(epoch)) {
+                    throw CancellationException("GitHub device flow cancelled")
+                }
+                accountStore.setConnected(user, token, repos)
+                user
+            }
+            DeviceTokenPollResult.Pending, is DeviceTokenPollResult.SlowDown -> null
+            DeviceTokenPollResult.Expired -> {
+                val err = GitHubError.DeviceFlowExpired()
+                if (accountStore.isOperationEpochCurrent(epoch)) {
+                    accountStore.setDeviceFlowError(GitHubDeviceFlowError.EXPIRED, err.message)
+                }
+                throw err
+            }
+            DeviceTokenPollResult.Denied -> {
+                val err = GitHubError.DeviceFlowDenied()
+                if (accountStore.isOperationEpochCurrent(epoch)) {
+                    accountStore.setDeviceFlowError(GitHubDeviceFlowError.DENIED, err.message)
+                }
+                throw err
+            }
+        }
+    }
+
+    suspend fun awaitDeviceFlowAuthorization(
+        prompt: GitHubDeviceCodePrompt,
+        clientId: String = oauthClientId,
+    ): GitHubAccount {
+        val trimmedClientId = clientId.trim()
+        if (trimmedClientId.isEmpty()) {
+            throw GitHubError.PolicyViolation("GitHub OAuth client ID is not configured")
+        }
+        val epoch = accountStore.currentEpoch()
+        currentCoroutineContext()[Job]?.let(accountStore::registerPendingJob)
+        val deadlineMillis = nowMillis() + prompt.expiresInSeconds.coerceAtLeast(1) * 1000L
+        var intervalSeconds = prompt.intervalSeconds.coerceAtLeast(1)
+
+        try {
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                if (!accountStore.isOperationEpochCurrent(epoch)) {
+                    throw CancellationException("GitHub device flow cancelled")
+                }
+                if (nowMillis() >= deadlineMillis) {
+                    val err = GitHubError.DeviceFlowExpired()
+                    if (accountStore.isOperationEpochCurrent(epoch)) {
+                        accountStore.setDeviceFlowError(GitHubDeviceFlowError.EXPIRED, err.message)
+                    }
+                    throw err
+                }
+
+                delayMillis(intervalSeconds * 1000L)
+
+                currentCoroutineContext().ensureActive()
+                if (!accountStore.isOperationEpochCurrent(epoch)) {
+                    throw CancellationException("GitHub device flow cancelled")
+                }
+                if (nowMillis() >= deadlineMillis) {
+                    val err = GitHubError.DeviceFlowExpired()
+                    if (accountStore.isOperationEpochCurrent(epoch)) {
+                        accountStore.setDeviceFlowError(GitHubDeviceFlowError.EXPIRED, err.message)
+                    }
+                    throw err
+                }
+
+                when (val result = api.pollDeviceAccessToken(trimmedClientId, prompt.deviceCode)) {
+                    is DeviceTokenPollResult.Authorized -> {
+                        val token = result.accessToken
+                        if (!accountStore.isOperationEpochCurrent(epoch)) {
+                            throw CancellationException("GitHub device flow cancelled")
+                        }
+                        val user = try {
+                            api.fetchUser(token).copy(authMethod = GitHubAuthMethod.OAUTH_DEVICE_FLOW)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (accountStore.isOperationEpochCurrent(epoch)) {
+                                accountStore.setDeviceCodePrompt(null)
+                                accountStore.setError(
+                                    sanitizeErrorMessage(
+                                        e.message,
+                                        "Failed to finish GitHub sign-in",
+                                        prompt.deviceCode,
+                                        token,
+                                    ),
+                                )
+                            }
+                            throw e
+                        }
+                        val repos = try {
+                            api.fetchRepositories(token)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (accountStore.isOperationEpochCurrent(epoch)) {
+                                accountStore.setDeviceCodePrompt(null)
+                                accountStore.setError(
+                                    sanitizeErrorMessage(
+                                        e.message,
+                                        "Failed to load GitHub repositories",
+                                        prompt.deviceCode,
+                                        token,
+                                    ),
+                                )
+                            }
+                            throw e
+                        }
+                        if (!accountStore.isOperationEpochCurrent(epoch)) {
+                            throw CancellationException("GitHub device flow cancelled")
+                        }
+                        accountStore.setConnected(user, token, repos)
+                        return user
+                    }
+                    DeviceTokenPollResult.Pending -> Unit
+                    is DeviceTokenPollResult.SlowDown -> {
+                        val minNext = intervalSeconds + SLOW_DOWN_INCREMENT_SECONDS
+                        intervalSeconds = maxOf(minNext, result.newIntervalSeconds ?: 0)
+                    }
+                    DeviceTokenPollResult.Expired -> {
+                        val err = GitHubError.DeviceFlowExpired()
+                        if (accountStore.isOperationEpochCurrent(epoch)) {
+                            accountStore.setDeviceFlowError(GitHubDeviceFlowError.EXPIRED, err.message)
+                        }
+                        throw err
+                    }
+                    DeviceTokenPollResult.Denied -> {
+                        val err = GitHubError.DeviceFlowDenied()
+                        if (accountStore.isOperationEpochCurrent(epoch)) {
+                            accountStore.setDeviceFlowError(GitHubDeviceFlowError.DENIED, err.message)
+                        }
+                        throw err
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: GitHubError.DeviceFlowExpired) {
+            throw e
+        } catch (e: GitHubError.DeviceFlowDenied) {
+            throw e
+        } catch (e: Exception) {
+            if (accountStore.isOperationEpochCurrent(epoch)) {
+                accountStore.setDeviceCodePrompt(null)
+                accountStore.setError(
+                    sanitizeErrorMessage(
+                        e.message,
+                        "Failed to complete GitHub sign-in",
+                        prompt.deviceCode,
+                    ),
+                )
+            }
+            throw e
+        }
+    }
+
+    suspend fun signInWithDeviceFlow(
+        clientId: String = oauthClientId,
+        onPromptReady: (GitHubDeviceCodePrompt) -> Unit = {},
+    ): GitHubAccount {
+        val prompt = startDeviceFlow(clientId)
+        onPromptReady(prompt)
+        return awaitDeviceFlowAuthorization(prompt, clientId)
+    }
+
+    fun cancelDeviceFlow() {
+        disconnect()
     }
 
     fun disconnect() {
@@ -240,7 +443,22 @@ class GitHubRepository(
         }
     }
 
+    private fun sanitizeErrorMessage(
+        raw: String?,
+        fallback: String,
+        vararg secrets: String,
+    ): String {
+        var sanitized = raw?.takeIf { it.isNotBlank() } ?: fallback
+        for (secret in secrets) {
+            if (secret.isNotEmpty()) {
+                sanitized = sanitized.replace(secret, "***")
+            }
+        }
+        return sanitized
+    }
+
     companion object {
         const val DEFAULT_MAX_CONCURRENT_FETCHES = 4
+        const val SLOW_DOWN_INCREMENT_SECONDS = 5
     }
 }

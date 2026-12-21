@@ -12,6 +12,7 @@ data class GitHubAccountState(
     val authorizedRepos: List<GitHubRepoSummary> = emptyList(),
     val requiredScopes: List<String> = DEFAULT_REQUIRED_SCOPES,
     val deviceCodePrompt: GitHubDeviceCodePrompt? = null,
+    val deviceFlowError: GitHubDeviceFlowError? = null,
     val isConnecting: Boolean = false,
     val lastError: String? = null,
     val operationEpoch: Long = 0L,
@@ -51,7 +52,7 @@ class GitHubAccountStore(
     }
 
     fun setConnecting(connecting: Boolean) {
-        _state.update { it.copy(isConnecting = connecting, lastError = null) }
+        _state.update { it.copy(isConnecting = connecting, lastError = null, deviceFlowError = null) }
     }
 
     fun setDeviceCodePrompt(prompt: GitHubDeviceCodePrompt?) {
@@ -69,6 +70,7 @@ class GitHubAccountStore(
                 account = account,
                 authorizedRepos = repos,
                 deviceCodePrompt = null,
+                deviceFlowError = null,
                 isConnecting = false,
                 lastError = null,
             )
@@ -80,7 +82,18 @@ class GitHubAccountStore(
     }
 
     fun setError(message: String?) {
-        _state.update { it.copy(isConnecting = false, lastError = message) }
+        _state.update { it.copy(isConnecting = false, lastError = message, deviceFlowError = null) }
+    }
+
+    fun setDeviceFlowError(error: GitHubDeviceFlowError, message: String) {
+        _state.update {
+            it.copy(
+                deviceCodePrompt = null,
+                deviceFlowError = error,
+                isConnecting = false,
+                lastError = message,
+            )
+        }
     }
 
     /**
@@ -101,6 +114,8 @@ class GitHubAccountStore(
 
         _state.value = GitHubAccountState(operationEpoch = newEpoch)
     }
+
+    fun isOperationEpochCurrent(epoch: Long): Boolean = epoch == epochCounter.get()
 
     fun isEpochValid(epoch: Long): Boolean = epoch == epochCounter.get() && _state.value.isConnected
 }

@@ -29,7 +29,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
  */
 interface GitHubApiClient {
     suspend fun requestDeviceCode(clientId: String, scopes: List<String>): GitHubDeviceCodePrompt
-    suspend fun pollDeviceAccessToken(clientId: String, deviceCode: String): String?
+    suspend fun pollDeviceAccessToken(clientId: String, deviceCode: String): DeviceTokenPollResult
     suspend fun fetchUser(token: String): GitHubAccount
     suspend fun fetchRepositories(token: String): List<GitHubRepoSummary>
     suspend fun fetchBranches(token: String, owner: String, repo: String): List<GitHubBranch>
@@ -173,7 +173,7 @@ class OkHttpGitHubApiClient(
             )
         }
 
-    override suspend fun pollDeviceAccessToken(clientId: String, deviceCode: String): String? =
+    override suspend fun pollDeviceAccessToken(clientId: String, deviceCode: String): DeviceTokenPollResult =
         withContext(Dispatchers.IO) {
             val payload = buildJsonObject {
                 put("client_id", clientId)
@@ -188,13 +188,24 @@ class OkHttpGitHubApiClient(
             val obj = jsonParser.parseToJsonElement(executeForBody(req, branch = null)).jsonObject
             val token = obj.optStr("access_token")
             if (token != null) {
-                token
+                DeviceTokenPollResult.Authorized(token)
             } else {
-                val error = obj.optStr("error").orEmpty()
-                if (error == "authorization_pending" || error == "slow_down") {
-                    null
-                } else {
-                    throw GitHubError.AccessRevoked(obj.optStr("error_description") ?: error)
+                when (val error = obj.optStr("error").orEmpty()) {
+                    "authorization_pending" -> DeviceTokenPollResult.Pending
+                    "slow_down" -> DeviceTokenPollResult.SlowDown(
+                        newIntervalSeconds = obj["interval"]?.jsonPrimitive?.intOrNull,
+                    )
+                    "expired_token" -> DeviceTokenPollResult.Expired
+                    "access_denied" -> DeviceTokenPollResult.Denied
+                    else -> {
+                        val rawDetail = obj.optStr("error_description") ?: error.ifBlank { "unknown_error" }
+                        val maskedDetail = if (deviceCode.isNotEmpty()) {
+                            rawDetail.replace(deviceCode, "***")
+                        } else {
+                            rawDetail
+                        }
+                        throw GitHubError.AccessRevoked(maskedDetail)
+                    }
                 }
             }
         }

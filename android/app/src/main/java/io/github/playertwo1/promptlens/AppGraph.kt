@@ -52,6 +52,7 @@ class AppGraph(
         accountStore = GitHubAccountStore(KeystoreGitHubTokenStorage(context)),
         api = OkHttpGitHubApiClient(),
         cache = GitHubProjectCache(File(context.filesDir, "github_cache")),
+        oauthClientId = BuildConfig.GITHUB_OAUTH_CLIENT_ID,
     )
     val library: LibraryRepository = LibraryRepository(
         store = LibraryStore(AndroidLibraryFile(File(context.filesDir, AndroidLibraryFile.FILE_NAME))),
