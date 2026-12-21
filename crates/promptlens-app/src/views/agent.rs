@@ -264,47 +264,64 @@ fn render_session(
                 })
             }));
 
-    let turns_body: AnyElement = if agent.turns.is_empty() {
-        ui.body_sm(ui.l.t("ui.agent_turns_empty"))
-            .text_color(p.muted())
-            .into_any_element()
-    } else {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .children(agent.turns.iter().enumerate().map(|(i, turn)| {
+    let (turn_count, turns_body): (usize, AnyElement) = agent
+        .with_turns(|turns| {
+            let count = turns.len();
+            let body: AnyElement = if turns.is_empty() {
+                ui.body_sm(ui.l.t("ui.agent_turns_empty"))
+                    .text_color(p.muted())
+                    .into_any_element()
+            } else {
                 div()
-                    .id(("agent-turn", i))
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(RADIUS_SM))
-                    .bg(p.surface())
-                    .border_1()
-                    .border_color(p.border())
-                    .child(
+                    .gap(px(8.))
+                    .children(turns.iter().enumerate().map(|(i, turn)| {
                         div()
+                            .id(("agent-turn", i))
                             .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.))
+                            .flex_col()
+                            .gap(px(4.))
+                            .px(px(10.))
+                            .py(px(8.))
+                            .rounded(px(RADIUS_SM))
+                            .bg(p.surface())
+                            .border_1()
+                            .border_color(p.border())
                             .child(
-                                ui.mono(
-                                    format!("#{} · {}", turn.id, turn_role_label(ui.l, turn.role)),
-                                    TEXT_SMALL,
-                                )
-                                .text_color(p.muted()),
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .child(
+                                        ui.mono(
+                                            format!(
+                                                "#{} · {}",
+                                                turn.id,
+                                                turn_role_label(ui.l, turn.role)
+                                            ),
+                                            TEXT_SMALL,
+                                        )
+                                        .text_color(p.muted()),
+                                    )
+                                    .child(turn_state_badge(ui, turn.state)),
                             )
-                            .child(turn_state_badge(ui, turn.state)),
-                    )
-                    .child(ui.body_sm(turn.content.clone()))
-            }))
-            .into_any_element()
-    };
+                            .child(ui.body_sm(turn.content.clone()))
+                    }))
+                    .into_any_element()
+            };
+            (count, body)
+        })
+        .unwrap_or_else(|| {
+            (
+                0,
+                ui.body_sm(ui.l.t("ui.agent_turns_empty"))
+                    .text_color(p.muted())
+                    .into_any_element(),
+            )
+        });
 
     let turns_card = ui
         .card()
@@ -339,10 +356,8 @@ fn render_session(
         )
         .child(
             ui.body_sm(format!(
-                "{} · {} ({})",
-                agent.project_key,
-                agent.session_id,
-                agent.turns.len()
+                "{} · {} ({turn_count})",
+                agent.project_key, agent.session_id
             ))
             .text_color(p.text2()),
         )
