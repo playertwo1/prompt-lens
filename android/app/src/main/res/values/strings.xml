@@ -341,38 +341,6 @@
     <string name="project_backup_restore">Restaurar cópia</string>
     <string name="project_backup_save_copy">Salvar cópia</string>
     <string name="project_backup_later_work">O arquivo foi alterado depois da gravação. Salve uma cópia para não perder trabalho posterior.</string>
-    <string name="github_title">GitHub (conta separada)</string>
-    <string name="github_connect_pat">Conectar com token pessoal</string>
-    <string name="github_disconnect">Desconectar</string>
-    <string name="github_account_label">Conta: %1$s</string>
-    <string name="github_scopes_label">Permissões: %1$s</string>
-    <string name="github_origin_label">Origem: %1$s</string>
-    <string name="github_proposal_title">Proposta de commit local</string>
-    <string name="github_proposal_approve_push">Aprovar envio e publicar</string>
-    <string name="github_proposal_cancel">Cancelar envio</string>
-    <string name="github_pr_create_title">Criar Pull Request</string>
-    <string name="github_pr_confirmed">PR #%1$d confirmado: %2$s</string>
-    <string name="task_approval_title">Execução local isolada</string>
-    <string name="task_approval_tool">Ferramenta: %1$s</string>
-    <string name="task_approval_files">Arquivos envolvidos: %1$s</string>
-    <string name="task_approval_action">Ação prevista: executar sobre cópia descartável sem rede.</string>
-    <string name="task_approve_once">Aprovar uma vez</string>
-    <string name="task_deny">Recusar</string>
-    <string name="task_review_fullscreen">Revisar em tela cheia</string>
-    <string name="task_cancel">Cancelar</string>
-    <string name="task_collapse">Recolher</string>
-    <string name="task_expand">Expandir</string>
-    <string name="task_status_awaiting">Aguardando aprovação</string>
-    <string name="task_status_running">Executando…</string>
-    <string name="task_status_cancelling">Cancelando…</string>
-    <string name="task_status_succeeded">Concluída</string>
-    <string name="task_status_failed">Falhou</string>
-    <string name="task_status_cancelled">Cancelada</string>
-    <string name="task_status_denied">Recusada</string>
-    <string name="task_status_incompatible">Runtime incompatível</string>
-    <string name="task_status_timed_out">Tempo excedido</string>
-    <string name="task_status_interrupted">Interrompida</string>
-    <string name="task_propose_changeset">Propor alterações (%1$d arquivo(s))</string>
 
     <!-- A4b / A4c: Central de agentes, Consumo e Roteamento -->
     <string name="agent_alias_action">Apelidar</string>
@@ -408,12 +376,4 @@
     <string name="memory_selective_cleanup">Limpeza seletiva</string>
     <string name="memory_handoff_title">Continuar com outro agente</string>
     <string name="memory_handoff_confirm">Confirmar envio do resumo</string>
-
-    <!-- Marco 8: Enxame (A8h-A8k) -->
-    <string name="swarm_panel_title">Painel do enxame</string>
-    <string name="swarm_panel_summary">Ativos: %1$d · Concluídos: %2$d/%3$d</string>
-    <string name="swarm_action_pause">Pausar</string>
-    <string name="swarm_action_resume">Retomar</string>
-    <string name="swarm_action_cancel_all">Cancelar enxame</string>
-    <string name="swarm_action_cancel_slice">Cancelar</string>
 </resources>

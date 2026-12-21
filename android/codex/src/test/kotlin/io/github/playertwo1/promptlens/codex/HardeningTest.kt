@@ -150,6 +150,62 @@ class HardeningTest {
     }
 
     @Test
+    fun forgetCallsRemoveOnceWithoutClearTokens() {
+        var clearCalls = 0
+        var removeCalls = 0
+        val countingVault = object : CodexVault by vault {
+            override suspend fun clearTokens(accountId: String) {
+                clearCalls++
+                vault.clearTokens(accountId)
+            }
+
+            override suspend fun remove(accountId: String) {
+                removeCalls++
+                vault.remove(accountId)
+            }
+        }
+        val countingClient = CodexClient(fake.endpoints(), countingVault, http, clock)
+
+        val result = runBlocking { countingClient.forget(account.id) }
+
+        assertEquals(SignOutResult.Revoked, result)
+        assertEquals(0, clearCalls, "forget não deve gravar clearTokens antes de remove")
+        assertEquals(1, removeCalls, "forget deve remover a conta em uma única escrita")
+        assertTrue(runBlocking { vault.accounts() }.isEmpty())
+        assertNull(vault.tokensOf(account.id))
+    }
+
+    @Test
+    fun forgetCancelledDuringRevocationStillRemovesAccountOnce() {
+        var clearCalls = 0
+        var removeCalls = 0
+        val countingVault = object : CodexVault by vault {
+            override suspend fun clearTokens(accountId: String) {
+                clearCalls++
+                vault.clearTokens(accountId)
+            }
+
+            override suspend fun remove(accountId: String) {
+                removeCalls++
+                vault.remove(accountId)
+            }
+        }
+        val countingClient = CodexClient(fake.endpoints(), countingVault, http, clock)
+        fake.revokeSocketPolicy = SocketPolicy.DISCONNECT_AFTER_REQUEST
+
+        runBlocking {
+            val job = launch(Dispatchers.IO) { countingClient.forget(account.id) }
+            waitUntil { fake.revokeCalls.get() >= 1 }
+            job.cancelAndJoin()
+        }
+
+        assertEquals(0, clearCalls)
+        assertEquals(1, removeCalls)
+        assertTrue(runBlocking { vault.accounts() }.isEmpty())
+        assertNull(vault.tokensOf(account.id))
+    }
+
+    @Test
     fun reauthWithDifferentIdentityFailsWithoutWriting() {
         val before = vault.tokensOf(account.id)!!.access
         fake.subject = "outra-pessoa"

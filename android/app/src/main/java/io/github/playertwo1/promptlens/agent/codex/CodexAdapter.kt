@@ -65,9 +65,9 @@ class CodexAdapter(
 
     /** Relê o cofre. Conta sem tokens fica pedindo reautenticação. */
     suspend fun reload() {
-        val restored = vault.accounts().map { account ->
-            val status = if (vault.load(account.id) == null) AccountStatus.ReauthRequired else AccountStatus.Ready
-            toAgentAccount(account, status)
+        val restored = vault.accountSnapshots().map { snapshot ->
+            val status = if (snapshot.hasTokens) AccountStatus.Ready else AccountStatus.ReauthRequired
+            toAgentAccount(snapshot.account, status)
         }
         _accounts.value = restored
     }
@@ -75,31 +75,33 @@ class CodexAdapter(
     override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult {
         if (reauth != null && reauth.providerId != providerId) return ConnectResult.Failed(AgentFailure.Unexpected)
         val coordinator = oauthCoordinator
-        if (coordinator != null) {
-            return coordinator.authenticate(reauth = reauth) {
+        val result = if (coordinator != null) {
+            coordinator.authenticate(reauth = reauth) {
                 loopbackConnect(reauth, openBrowser)
             }
-        }
-        return loopbackConnect(reauth, openBrowser).also { result ->
-            when (result) {
-                is ConnectResult.Connected -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_SUCCESS", null)
-                ConnectResult.Cancelled -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_CANCELLED", null)
-                is ConnectResult.Failed -> authLogger.log(
-                    providerId,
-                    OAuthAuthStrategy.LOOPBACK_FALLBACK,
-                    "AUTH_FAILED",
-                    result.failure::class.simpleName,
-                )
+        } else {
+            loopbackConnect(reauth, openBrowser).also { result ->
+                when (result) {
+                    is ConnectResult.Connected -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_SUCCESS", null)
+                    ConnectResult.Cancelled -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_CANCELLED", null)
+                    is ConnectResult.Failed -> authLogger.log(
+                        providerId,
+                        OAuthAuthStrategy.LOOPBACK_FALLBACK,
+                        "AUTH_FAILED",
+                        result.failure::class.simpleName,
+                    )
+                }
             }
         }
+        if (result is ConnectResult.Connected) {
+            reload()
+        }
+        return result
     }
 
     private suspend fun loopbackConnect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult {
         return when (val result = login.signIn(openBrowser = openBrowser, reauthAccountId = reauth?.accountId)) {
-            is SignInResult.Success -> {
-                reload()
-                ConnectResult.Connected(toAgentAccount(result.account, AccountStatus.Ready))
-            }
+            is SignInResult.Success -> ConnectResult.Connected(toAgentAccount(result.account, AccountStatus.Ready))
             SignInResult.Cancelled -> ConnectResult.Cancelled
             SignInResult.TimedOut -> ConnectResult.Failed(AgentFailure.LoginTimedOut)
             is SignInResult.Failed -> ConnectResult.Failed(result.reason.toAgentFailure())
@@ -108,8 +110,7 @@ class CodexAdapter(
 
     override suspend fun disconnect(ref: AccountRef): DisconnectResult {
         if (ref.providerId != providerId) return DisconnectResult.NotConnected
-        if (vault.accounts().none { it.id == ref.accountId }) return DisconnectResult.NotConnected
-        val result = client.forget(ref.accountId)
+        val result = client.forgetIfPresent(ref.accountId) ?: return DisconnectResult.NotConnected
         reload()
         return when (result) {
             SignOutResult.Revoked -> DisconnectResult.Disconnected

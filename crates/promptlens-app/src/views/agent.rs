@@ -14,6 +14,7 @@ use gpui::{
 };
 use promptlens_core::agent_session::{TurnRole, TurnState};
 use promptlens_core::autonomy::AutonomyMode;
+use promptlens_core::tools_mcp::{McpServerScope, McpTransport};
 
 fn sub_tab_label(ui: &Ui, tab: AgentSubTab) -> SharedString {
     match tab {
@@ -207,7 +208,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         AgentSubTab::Accounts => render_accounts(ui, s),
         AgentSubTab::Memory => render_memory(this, ui, s, cx),
         AgentSubTab::Workspace => render_workspace(ui, s),
-        AgentSubTab::Tools => render_tools(ui, s),
+        AgentSubTab::Tools => render_tools(this, ui, s, cx),
         AgentSubTab::Swarm => render_swarm(this, ui, s, cx),
     };
 
@@ -600,36 +601,242 @@ fn render_workspace(ui: &Ui, s: &AppState) -> AnyElement {
         .into_any_element()
 }
 
-fn render_tools(ui: &Ui, s: &AppState) -> AnyElement {
+fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
     let agent = &s.agent;
+    let has_project = s.project.is_some();
+    let servers = agent.mcp_servers();
+    let warnings = agent.mcp_warnings();
 
-    ui.card()
+    let actions = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            ui.btn_primary(
+                "agent-mcp-import",
+                ui.l.t("ui.agent_mcp_import"),
+                None,
+                this.focus.get("agent-mcp-import", cx),
+            )
+            .on_activate(cx, |this, _window, cx| {
+                this.pick_mcp_json_files(cx);
+            }),
+        )
+        .child(
+            ui.btn_secondary_state(
+                "agent-mcp-reload",
+                ui.l.t("ui.agent_mcp_reload"),
+                has_project,
+                this.focus.get("agent-mcp-reload", cx),
+            )
+            .when(has_project, |btn| {
+                btn.on_activate(cx, |this, _window, cx| {
+                    this.st.update(cx, |s, cx| {
+                        s.refresh_workspace_mcp(cx);
+                    });
+                })
+            }),
+        );
+
+    let header_card = ui
+        .card()
         .p(px(14.))
         .flex()
         .flex_col()
-        .gap(px(8.))
-        .child(ui.headline_md(ui.l.t("ui.agent_tab_tools")))
-        .child(ui.body_sm(format!("Skills: {}", agent.skill_count)))
-        .child(ui.body_sm(format!("MCP: {}", agent.mcp_server_count)))
-        .child(ui.body_sm(format!(
-            "{}: {}",
-            ui.l.t("ui.agent_mcp_connected_label"),
-            agent.mcp_connected_count
-        )))
-        .child(ui.body_sm(format!(
-            "{}: {}",
-            ui.l.t("ui.agent_mcp_tools_label"),
-            agent.mcp_discovered_tool_count
-        )))
+        .gap(px(10.))
         .child(
-            ui.body_sm(format!(
-                "{}: {}",
-                ui.l.t("ui.agent_mcp_denied_label"),
-                agent.mcp_denied_count
-            ))
-            .text_color(p.muted()),
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(ui.headline_md(ui.l.t("ui.agent_tab_tools")))
+                .child(actions),
         )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(14.))
+                .child(ui.body_sm(format!("Skills: {}", agent.skill_count)))
+                .child(ui.body_sm(format!("MCP: {}", agent.mcp_server_count())))
+                .child(ui.body_sm(format!(
+                    "{}: {}",
+                    ui.l.t("ui.agent_mcp_connected_label"),
+                    agent.mcp_connected_count()
+                )))
+                .child(ui.body_sm(format!(
+                    "{}: {}",
+                    ui.l.t("ui.agent_mcp_tools_label"),
+                    agent.mcp_discovered_tool_count()
+                )))
+                .child(
+                    ui.body_sm(format!(
+                        "{}: {}",
+                        ui.l.t("ui.agent_mcp_denied_label"),
+                        agent.mcp_denied_count()
+                    ))
+                    .text_color(p.muted()),
+                ),
+        );
+
+    let warning_banner = if warnings.is_empty() {
+        None
+    } else {
+        let count_str = warnings.len().to_string();
+        let title =
+            ui.l.f("ui.agent_mcp_warnings_title", &[("count", &count_str)]);
+        Some(
+            div()
+                .p(px(12.))
+                .rounded(px(RADIUS_SM))
+                .bg(p.warning_tint())
+                .border_1()
+                .border_color(p.warning())
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(ui.label(title).text_color(p.warning()))
+                        .child(
+                            ui.btn_ghost(
+                                "agent-mcp-clear-warnings",
+                                ui.l.t("ui.agent_mcp_dismiss_warnings"),
+                                this.focus.get("agent-mcp-clear-warnings", cx),
+                            )
+                            .on_activate(cx, |this, _window, cx| {
+                                this.st.update(cx, |s, cx| {
+                                    s.clear_mcp_warnings(cx);
+                                });
+                            }),
+                        ),
+                )
+                .children(warnings.iter().enumerate().map(|(i, warn)| {
+                    div().id(("agent-mcp-warning", i)).child(
+                        ui.mono(warn.display_line(), TEXT_SMALL)
+                            .text_color(p.text()),
+                    )
+                })),
+        )
+    };
+
+    let servers_card =
+        ui.card()
+            .p(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(if servers.is_empty() {
+                ui.body_sm(ui.l.t("ui.agent_mcp_empty"))
+                    .text_color(p.muted())
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .children(servers.into_iter().enumerate().map(|(i, server)| {
+                        let server_id = server.id.clone();
+                        let transport_label = match server.transport {
+                            McpTransport::LocalRestricted => ui.l.t("ui.agent_mcp_transport_stdio"),
+                            McpTransport::HttpsRemote => ui.l.t("ui.agent_mcp_transport_http"),
+                        };
+                        let (scope_label, is_workspace) = match &server.scope {
+                            McpServerScope::Global => (ui.l.t("ui.agent_mcp_scope_global"), false),
+                            McpServerScope::Project(_) => {
+                                (ui.l.t("ui.agent_mcp_scope_workspace"), true)
+                            }
+                        };
+                        let origin_label = server.origin.display_label();
+                        let preview = server.redacted_detail_preview();
+
+                        let transport_badge = div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(RADIUS_SM))
+                            .bg(p.primary_tint())
+                            .border_1()
+                            .border_color(p.primary())
+                            .child(ui.mono(transport_label, TEXT_MICRO).text_color(p.primary()));
+
+                        let scope_badge = div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(RADIUS_SM))
+                            .bg(p.hover())
+                            .border_1()
+                            .border_color(if is_workspace {
+                                p.border_control()
+                            } else {
+                                p.border()
+                            })
+                            .child(ui.micro(scope_label).text_color(p.text2()));
+
+                        div()
+                            .id(("agent-mcp-server", i))
+                            .p(px(10.))
+                            .rounded(px(RADIUS_SM))
+                            .bg(p.surface())
+                            .border_1()
+                            .border_color(p.border())
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(ui.title_md(server.name.clone()))
+                                            .child(transport_badge)
+                                            .child(scope_badge)
+                                            .child(ui.micro(origin_label).text_color(p.muted())),
+                                    )
+                                    .child(
+                                        ui.btn_danger(
+                                            ("agent-mcp-remove", i),
+                                            ui.l.t("ui.agent_mcp_remove"),
+                                            this.focus.get(format!("agent-mcp-remove:{i}"), cx),
+                                        )
+                                        .on_activate(
+                                            cx,
+                                            move |this, _window, cx| {
+                                                let id = server_id.clone();
+                                                this.st.update(cx, |s, cx| {
+                                                    s.remove_mcp_server(&id, cx);
+                                                });
+                                            },
+                                        ),
+                                    ),
+                            )
+                            .child(ui.mono(preview, TEXT_SMALL).text_color(p.text2()))
+                    }))
+                    .into_any_element()
+            });
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .child(header_card)
+        .when_some(warning_banner, |d, banner| d.child(banner))
+        .child(servers_card)
         .into_any_element()
 }
 
