@@ -2119,6 +2119,61 @@ fn set_mode_routes_non_mini_transitions_through_apply_mode_geometry() {
         !set_mode_fn.contains("window.resize("),
         "set_mode must not bypass apply_mode_geometry with direct window.resize"
     );
+    assert!(
+        set_mode_fn.contains(
+            "if previous == Mode::Mini {\n                self.reenter_mini(window, cx);"
+        ),
+        "set_mode must preserve the current monitor when re-entering Mode::Mini"
+    );
+}
+
+#[test]
+fn state_loaded_reapplies_mini_dock_geometry_on_window_monitor() {
+    let src = include_str!("types.rs");
+    let start = src
+        .find("StateEvent::Loaded => {")
+        .expect("missing StateEvent::Loaded arm");
+    let rest = &src[start..];
+    let end = rest
+        .find("StateEvent::EnhanceStarted =>")
+        .expect("StateEvent::Loaded delimiter not found");
+    let loaded_arm = &rest[..end];
+    assert!(
+        loaded_arm.contains("this.reconcile_mini_collapse(window, cx);"),
+        "StateEvent::Loaded must keep reconciling mini collapse timers"
+    );
+    assert!(
+        loaded_arm.contains("if this.st.read(cx).mode == Mode::Mini")
+            && loaded_arm.contains("this.apply_mini_window_geometry(window, cx);"),
+        "StateEvent::Loaded must reapply saved mini dock geometry when in Mode::Mini"
+    );
+}
+
+#[test]
+fn mini_dock_updates_preserve_window_monitor() {
+    let src = include_str!("mini_mode.rs");
+    for (fn_sig, next_sig) in [
+        ("pub fn mini_expand(", "pub(super) fn mini_collapse("),
+        ("pub(super) fn mini_collapse(", "pub fn on_mini_hover("),
+        ("pub fn set_mini_anchor(", "pub fn set_mini_auto_hide("),
+    ] {
+        let start = src
+            .find(fn_sig)
+            .unwrap_or_else(|| panic!("missing {fn_sig}"));
+        let rest = &src[start..];
+        let end = rest
+            .find(next_sig)
+            .unwrap_or_else(|| panic!("missing delimiter {next_sig}"));
+        let body = &rest[..end];
+        assert!(
+            body.contains("self.apply_mini_window_geometry(window, cx);"),
+            "{fn_sig} must preserve the docked monitor via apply_mini_window_geometry"
+        );
+        assert!(
+            !body.contains("self.apply_mode_geometry("),
+            "{fn_sig} must not jump monitors via apply_mode_geometry"
+        );
+    }
 }
 
 #[test]

@@ -341,38 +341,6 @@
     <string name="project_backup_restore">Restore backup</string>
     <string name="project_backup_save_copy">Save copy</string>
     <string name="project_backup_later_work">The file was modified after writing. Save a copy to avoid overwriting later work.</string>
-    <string name="github_title">GitHub (separate account)</string>
-    <string name="github_connect_pat">Connect with personal token</string>
-    <string name="github_disconnect">Disconnect</string>
-    <string name="github_account_label">Account: %1$s</string>
-    <string name="github_scopes_label">Permissions: %1$s</string>
-    <string name="github_origin_label">Origin: %1$s</string>
-    <string name="github_proposal_title">Local commit proposal</string>
-    <string name="github_proposal_approve_push">Approve push and publish</string>
-    <string name="github_proposal_cancel">Cancel push</string>
-    <string name="github_pr_create_title">Create Pull Request</string>
-    <string name="github_pr_confirmed">PR #%1$d confirmed: %2$s</string>
-    <string name="task_approval_title">Isolated local execution</string>
-    <string name="task_approval_tool">Tool: %1$s</string>
-    <string name="task_approval_files">Involved files: %1$s</string>
-    <string name="task_approval_action">Intended action: run on disposable copy without network.</string>
-    <string name="task_approve_once">Approve once</string>
-    <string name="task_deny">Deny</string>
-    <string name="task_review_fullscreen">Review fullscreen</string>
-    <string name="task_cancel">Cancel</string>
-    <string name="task_collapse">Collapse</string>
-    <string name="task_expand">Expand</string>
-    <string name="task_status_awaiting">Awaiting approval</string>
-    <string name="task_status_running">Running…</string>
-    <string name="task_status_cancelling">Cancelling…</string>
-    <string name="task_status_succeeded">Succeeded</string>
-    <string name="task_status_failed">Failed</string>
-    <string name="task_status_cancelled">Cancelled</string>
-    <string name="task_status_denied">Denied</string>
-    <string name="task_status_incompatible">Incompatible runtime</string>
-    <string name="task_status_timed_out">Timed out</string>
-    <string name="task_status_interrupted">Interrupted</string>
-    <string name="task_propose_changeset">Propose changes (%1$d file(s))</string>
 
     <!-- A4b / A4c: Agent Hub, Usage and Routing -->
     <string name="agent_alias_action">Rename</string>
@@ -408,12 +376,4 @@
     <string name="memory_selective_cleanup">Selective cleanup</string>
     <string name="memory_handoff_title">Continue with another agent</string>
     <string name="memory_handoff_confirm">Confirm summary dispatch</string>
-
-    <!-- Marco 8: Swarm (A8h-A8k) -->
-    <string name="swarm_panel_title">Swarm panel</string>
-    <string name="swarm_panel_summary">Active: %1$d · Completed: %2$d/%3$d</string>
-    <string name="swarm_action_pause">Pause</string>
-    <string name="swarm_action_resume">Resume</string>
-    <string name="swarm_action_cancel_all">Cancel swarm</string>
-    <string name="swarm_action_cancel_slice">Cancel</string>
 </resources>

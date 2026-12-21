@@ -78,6 +78,9 @@ impl AppState {
         self.sync_process_cache(cx);
         self.refresh_context(initial_prompt, cx);
         self.refresh_live_vars(cx);
+        self.agent
+            .sync_project(self.project.as_ref().map(|p| p.key.as_str()));
+        self.refresh_workspace_mcp(cx);
         self.startup_sync(cx);
         cx.notify();
     }

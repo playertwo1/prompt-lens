@@ -27,7 +27,7 @@ pub mod secrets;
 pub mod stack;
 
 pub use cancel::{CancellationToken, Cancelled};
-pub use ecosystem::{CapKind, Capability};
+pub use ecosystem::{CapKind, Capability, WorkspaceMcpDiscovery, discover_workspace_mcp_configs};
 pub use files::IgnoreFilesInfo;
 pub use format::{
     AttachedImage, ContextFormat, ContextFormatOptions, OmissionReason, OmittedItem, as_material,

@@ -32,6 +32,7 @@ pub mod rules;
 pub mod runtime;
 pub mod storage;
 pub mod stream;
+pub mod tools_mcp;
 pub mod variables;
 
 #[cfg(test)]

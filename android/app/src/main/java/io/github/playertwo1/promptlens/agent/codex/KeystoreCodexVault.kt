@@ -11,6 +11,8 @@ import io.github.playertwo1.promptlens.agent.reqLong
 import io.github.playertwo1.promptlens.agent.str
 import io.github.playertwo1.promptlens.agent.writeFileAtomically
 import io.github.playertwo1.promptlens.codex.CodexAccount
+import io.github.playertwo1.promptlens.codex.CodexAccountEntry
+import io.github.playertwo1.promptlens.codex.CodexAccountSnapshot
 import io.github.playertwo1.promptlens.codex.CodexTokens
 import io.github.playertwo1.promptlens.codex.CodexVault
 import java.io.File
@@ -50,6 +52,11 @@ class KeystoreCodexVault internal constructor(
     override suspend fun load(accountId: String): CodexTokens? =
         store.read()?.firstOrNull { it.account.id == accountId }?.tokens
 
+    override suspend fun loadEntry(accountId: String): CodexAccountEntry? =
+        store.read()?.firstOrNull { it.account.id == accountId }?.let {
+            CodexAccountEntry(account = it.account, tokens = it.tokens)
+        }
+
     override suspend fun save(account: CodexAccount, tokens: CodexTokens) =
         store.update { it.orEmpty().filterNot { e -> e.account.id == account.id } + Entry(account, tokens) }
 
@@ -61,6 +68,11 @@ class KeystoreCodexVault internal constructor(
 
     override suspend fun accounts(): List<CodexAccount> =
         store.read()?.map { it.account }.orEmpty()
+
+    override suspend fun accountSnapshots(): List<CodexAccountSnapshot> =
+        store.read()?.map {
+            CodexAccountSnapshot(account = it.account, hasTokens = it.tokens != null)
+        }.orEmpty()
 
     override suspend fun hostId(): String = hostMutex.withLock {
         withContext(dispatcher) {

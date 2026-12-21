@@ -27,6 +27,18 @@ class CodexTokens(
     override fun toString(): String = "CodexTokens(redacted)"
 }
 
+/** Resumo de uma conta no cofre Codex, sem expor tokens. */
+data class CodexAccountSnapshot(
+    val account: CodexAccount,
+    val hasTokens: Boolean,
+)
+
+/** Conta e tokens Codex lidos em conjunto do cofre. */
+data class CodexAccountEntry(
+    val account: CodexAccount,
+    val tokens: CodexTokens?,
+)
+
 /**
  * Armazenamento seguro fornecido pelo app. O cliente grava o refresh novo antes de usá-lo;
  * o app é responsável pelo armazenamento criptografado e pelas permissões do arquivo ou chave.
@@ -42,6 +54,16 @@ interface CodexVault {
 
     /** Contas conhecidas, com ou sem tokens. */
     suspend fun accounts(): List<CodexAccount>
+
+    /** Contas conhecidas e presença de tokens, lidas em uma única operação quando suportado. */
+    suspend fun accountSnapshots(): List<CodexAccountSnapshot> =
+        accounts().map { CodexAccountSnapshot(account = it, hasTokens = load(it.id) != null) }
+
+    /** Conta e tokens juntos em uma única leitura quando suportado. */
+    suspend fun loadEntry(accountId: String): CodexAccountEntry? {
+        val account = accounts().firstOrNull { it.id == accountId } ?: return null
+        return CodexAccountEntry(account = account, tokens = load(accountId))
+    }
 
     /** Identificador estável do host (urn:uuid:, urn:ietf:params:oauth:jwk-thumbprint: ou did:key:). */
     suspend fun hostId(): String

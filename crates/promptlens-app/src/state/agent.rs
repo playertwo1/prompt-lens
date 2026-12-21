@@ -9,9 +9,14 @@ use crate::i18n::{Lang, trx, tx};
 use promptlens_core::accounts::AccountRegistry;
 use promptlens_core::agent_session::{AgentSessionId, AgentSessionStore, AgentTurn, TurnRole};
 use promptlens_core::autonomy::AutonomyMode;
+use promptlens_core::context::WorkspaceMcpDiscovery;
 use promptlens_core::handoff::{HandoffBuilder, HandoffDraft, HandoffSource};
 use promptlens_core::quota::QuotaTracker;
 use promptlens_core::storage::retention::RetentionPolicy;
+use promptlens_core::tools_mcp::{
+    McpCatalog, McpGate, McpImportReport, McpImportWarning, McpServerConfig, McpServerOrigin,
+    McpServerScope,
+};
 
 const GLOBAL_PROJECT_KEY: &str = "global";
 
@@ -132,8 +137,9 @@ pub struct AgentHubState {
 
     // W6: Skills e MCP
     pub skill_count: usize,
-    pub mcp_server_count: usize,
-    pub mcp_denied_count: usize,
+    pub mcp_catalog: McpCatalog,
+    pub mcp_gate: McpGate,
+    pub mcp_warnings: Vec<McpImportWarning>,
 
     // W7: Enxame (Swarm)
     pub swarm_status: SwarmStatus,
@@ -188,8 +194,9 @@ impl AgentHubState {
             github_branch_preview: None,
             github_policy_active: true,
             skill_count: 0,
-            mcp_server_count: 0,
-            mcp_denied_count: 0,
+            mcp_catalog: McpCatalog::new(),
+            mcp_gate: McpGate::new(),
+            mcp_warnings: Vec::new(),
             swarm_status: SwarmStatus::Idle,
             swarm_paused: false,
             swarm_task_count: 0,
@@ -245,6 +252,82 @@ impl AgentHubState {
         self.session_id = next_session_id;
         self.active_turn_id = None;
         self.last_handoff_preview = None;
+        self.clear_project_mcp();
+    }
+
+    /// Quantidade atual de servidores MCP registrados (derivada do `McpCatalog`).
+    #[must_use]
+    pub fn mcp_server_count(&self) -> usize {
+        self.mcp_catalog.len()
+    }
+
+    /// Quantidade atual de chamadas MCP bloqueadas (derivada do log de auditoria do `McpGate`).
+    #[must_use]
+    pub fn mcp_denied_count(&self) -> usize {
+        self.mcp_gate.denied_count()
+    }
+
+    /// Lista ordenada de servidores MCP registrados no catálogo.
+    #[must_use]
+    pub fn mcp_servers(&self) -> Vec<&McpServerConfig> {
+        self.mcp_catalog.list()
+    }
+
+    /// Avisos não fatais de importação ou descoberta MCP (sempre redigidos).
+    #[must_use]
+    pub fn mcp_warnings(&self) -> &[McpImportWarning] {
+        &self.mcp_warnings
+    }
+
+    /// Remove servidores e avisos de escopo de projeto, preservando servidores globais.
+    pub fn clear_project_mcp(&mut self) {
+        let removed = self.mcp_catalog.remove_project_servers();
+        for id in removed {
+            self.mcp_gate.revoke_server(&id);
+        }
+        self.mcp_warnings.retain(|w| !w.scope.is_project());
+    }
+
+    /// Aplica o resultado da descoberta em segundo plano do workspace ativo, substituindo
+    /// servidores de projeto anteriores e preservando servidores globais.
+    pub fn apply_workspace_mcp(&mut self, discovery: WorkspaceMcpDiscovery) {
+        let (removed, reg_warnings) = self.mcp_catalog.replace_project_servers(discovery.servers);
+        for id in removed {
+            self.mcp_gate.revoke_server(&id);
+        }
+        self.mcp_warnings.retain(|w| !w.scope.is_project());
+        self.mcp_warnings.extend(discovery.warnings);
+        self.mcp_warnings.extend(reg_warnings);
+    }
+
+    /// Importa um documento JSON `mcpServers` no escopo global e acumula avisos não fatais.
+    pub fn import_global_mcp_json(&mut self, raw: &str, source_path: &str) -> McpImportReport {
+        let report = self.mcp_catalog.import_json(
+            raw,
+            McpServerScope::Global,
+            McpServerOrigin::JsonImport(source_path.to_owned()),
+        );
+        self.mcp_warnings.extend(report.warnings.clone());
+        report
+    }
+
+    /// Registra um aviso não fatal de importação/descoberta MCP.
+    pub fn push_mcp_warning(&mut self, warning: McpImportWarning) {
+        self.mcp_warnings.push(warning);
+    }
+
+    /// Remove um servidor MCP pelo ID e revoga suas permissões no `McpGate`.
+    pub fn remove_mcp_server(&mut self, server_id: &str) -> bool {
+        let removed = self.mcp_catalog.remove(server_id).is_some();
+        if removed {
+            self.mcp_gate.revoke_server(server_id);
+        }
+        removed
+    }
+
+    /// Limpa os avisos de importação/descoberta MCP exibidos na interface.
+    pub fn clear_mcp_warnings(&mut self) {
+        self.mcp_warnings.clear();
     }
 
     /// Retorna o número de turnos retidos na sessão do projeto ativo.
@@ -589,6 +672,66 @@ mod tests {
         assert!(handoff_en.contains("Project continuity for prompt-lens"));
         assert!(!handoff_en.contains("sk-1234567890abcdef1234567890abcdef"));
         assert!(state.last_handoff_preview.is_some());
+    }
+
+    #[test]
+    fn project_sync_replaces_workspace_mcp_and_preserves_global_servers() {
+        use promptlens_core::tools_mcp::{McpPermission, McpPermissionKey, McpTransport};
+
+        let mut state = AgentHubState::new();
+        let report = state.import_global_mcp_json(
+            r#"{
+                "mcpServers": {
+                    "personal-docs": {
+                        "url": "https://docs.example.com/mcp",
+                        "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }
+                    }
+                }
+            }"#,
+            "claude_desktop_config.json",
+        );
+        assert_eq!(report.imported.len(), 1);
+        assert_eq!(state.mcp_server_count(), 1);
+
+        state.sync_project(Some("proj-a"));
+        let mut proj_a_srv = McpServerConfig::new(
+            "project:proj-a:repo-fs",
+            "repo-fs",
+            McpTransport::LocalRestricted,
+            "npx",
+        );
+        proj_a_srv.scope = McpServerScope::Project("proj-a".to_owned());
+        proj_a_srv.origin = McpServerOrigin::WorkspaceDiscovery(".mcp.json".to_owned());
+        state.apply_workspace_mcp(WorkspaceMcpDiscovery {
+            servers: vec![proj_a_srv],
+            warnings: vec![McpImportWarning::new(
+                ".claude/settings.local.json",
+                None,
+                "invalid MCP JSON",
+                McpServerScope::Project("proj-a".to_owned()),
+            )],
+        });
+        assert_eq!(state.mcp_server_count(), 2);
+        assert_eq!(state.mcp_warnings().len(), 1);
+
+        // Switching to proj-b clears proj-a servers and workspace warnings while keeping global servers.
+        state.sync_project(Some("proj-b"));
+        assert_eq!(state.mcp_server_count(), 1);
+        assert!(state.mcp_catalog.get("global:personal-docs").is_some());
+        assert!(state.mcp_catalog.get("project:proj-a:repo-fs").is_none());
+        assert!(state.mcp_warnings().is_empty());
+
+        // Denied calls counter derives directly from McpGate audit log.
+        let key = McpPermissionKey::new("global:personal-docs", "search", "proj-b");
+        state
+            .mcp_gate
+            .set_permission(key.clone(), McpPermission::Deny);
+        assert!(!state.mcp_gate.check_and_record(&key, "blocked call"));
+        assert_eq!(state.mcp_denied_count(), 1);
+
+        // Removing a server updates count and revokes its gate permissions.
+        assert!(state.remove_mcp_server("global:personal-docs"));
+        assert_eq!(state.mcp_server_count(), 0);
     }
 
     #[test]
