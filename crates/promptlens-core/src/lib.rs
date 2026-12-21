@@ -32,6 +32,7 @@ pub mod quota;
 pub mod routing;
 pub mod rules;
 pub mod runtime;
+pub(crate) mod sha256;
 pub mod storage;
 pub mod stream;
 pub mod swarm;
