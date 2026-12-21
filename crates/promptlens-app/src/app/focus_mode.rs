@@ -217,7 +217,11 @@ impl PromptLens {
         // Antes de qualquer redimensionamento, para o piso antigo não prender o novo tamanho.
         apply_min_size(mode, window);
         if mode == Mode::Mini {
-            self.enter_mini(window, cx);
+            if previous == Mode::Mini {
+                self.reenter_mini(window, cx);
+            } else {
+                self.enter_mini(window, cx);
+            }
         } else {
             if previous == Mode::Mini {
                 self.mini_collapse_task = None;
