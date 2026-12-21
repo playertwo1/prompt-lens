@@ -2,11 +2,16 @@
 //! - `ContentCache`: cache LRU de conteúdo bruto e redigido validado por `FileStamp` (32 MB).
 //! - `TrigramIndex`: índice incremental de trigramas validado por `FileStamp` (32 MB).
 
-use super::{MAX_CONTENT_CACHE_BYTES, MAX_TRIGRAM_INDEX_BYTES, files, git};
+use super::{CancellationToken, MAX_CONTENT_CACHE_BYTES, MAX_TRIGRAM_INDEX_BYTES, files, git};
 use crate::context::secrets::RedactionEntry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::{Condvar, Mutex};
+#[cfg(test)]
+use std::time::Duration;
 use std::time::SystemTime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -293,15 +298,105 @@ impl std::hash::Hasher for FastU64Hasher {
 
 type FastU64BuildHasher = std::hash::BuildHasherDefault<FastU64Hasher>;
 
-#[derive(Default)]
 pub(super) struct TrigramIndex {
+    pub(super) max_bytes: usize,
     next_id: u32,
     pub(super) path_to_id: HashMap<String, u32>,
     pub(super) docs: HashMap<u32, DocEntry>,
     postings: HashMap<u64, Vec<u32>, FastU64BuildHasher>,
     pub(super) approx_bytes: usize,
+    pub(super) budget_exhausted: bool,
     pub(super) last_git_fingerprint: Option<git::GitStateFingerprint>,
     pub(super) last_dirty_paths: HashSet<String>,
+}
+
+impl Default for TrigramIndex {
+    fn default() -> Self {
+        Self::with_max_bytes(MAX_TRIGRAM_INDEX_BYTES)
+    }
+}
+
+/// Coordena uma única thread de construção em fundo do `TrigramIndex` por raiz de workspace,
+/// garantindo deduplicação e cancelamento limpo em `clear_cache`/`prune_older_than`/`Drop`.
+pub(super) struct BgIndexCoordinator {
+    in_flight: AtomicBool,
+    cancel: CancellationToken,
+    #[cfg(test)]
+    state: (Mutex<usize>, Condvar),
+}
+
+impl Default for BgIndexCoordinator {
+    fn default() -> Self {
+        Self {
+            in_flight: AtomicBool::new(false),
+            cancel: CancellationToken::new(),
+            #[cfg(test)]
+            state: (Mutex::new(0), Condvar::new()),
+        }
+    }
+}
+
+impl BgIndexCoordinator {
+    pub(super) fn try_start(&self) -> bool {
+        if self.cancel.is_cancelled() {
+            return false;
+        }
+        if self
+            .in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        if self.cancel.is_cancelled() {
+            self.in_flight.store(false, Ordering::Release);
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn finish(&self) {
+        self.in_flight.store(false, Ordering::Release);
+        #[cfg(test)]
+        {
+            let (lock, cvar) = &self.state;
+            let mut generation = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *generation = generation.wrapping_add(1);
+            cvar.notify_all();
+        }
+    }
+
+    pub(super) fn is_in_flight(&self) -> bool {
+        self.in_flight.load(Ordering::Acquire)
+    }
+
+    pub(super) fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub(super) fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_idle(&self, timeout: Duration) -> bool {
+        let (lock, cvar) = &self.state;
+        let deadline = std::time::Instant::now() + timeout;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while self.is_in_flight() {
+            let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return false;
+            };
+            let (next_guard, res) = cvar
+                .wait_timeout(guard, rem)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+            if res.timed_out() && self.is_in_flight() {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 #[inline]
@@ -348,6 +443,20 @@ pub(super) fn extract_trigrams(text: &str) -> Vec<u64> {
 }
 
 impl TrigramIndex {
+    pub(super) fn with_max_bytes(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            next_id: 0,
+            path_to_id: HashMap::new(),
+            docs: HashMap::new(),
+            postings: HashMap::with_hasher(FastU64BuildHasher::default()),
+            approx_bytes: 0,
+            budget_exhausted: false,
+            last_git_fingerprint: None,
+            last_dirty_paths: HashSet::new(),
+        }
+    }
+
     pub(super) fn remove_path(&mut self, path: &str) {
         let Some(id) = self.path_to_id.remove(path) else {
             return;
@@ -356,6 +465,7 @@ impl TrigramIndex {
             return;
         };
         self.approx_bytes = self.approx_bytes.saturating_sub(entry.approx_bytes);
+        self.budget_exhausted = false;
         for tri in entry.trigrams {
             if let Some(list) = self.postings.get_mut(&tri) {
                 if let Ok(pos) = list.binary_search(&id) {
@@ -376,7 +486,8 @@ impl TrigramIndex {
     ) -> bool {
         self.remove_path(&path);
         let est_bytes = path.len() + trigrams.len() * 16 + 64;
-        if self.approx_bytes + est_bytes > MAX_TRIGRAM_INDEX_BYTES {
+        if self.approx_bytes + est_bytes > self.max_bytes {
+            self.budget_exhausted = true;
             return false;
         }
         let id = self.next_id;
