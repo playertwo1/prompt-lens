@@ -117,9 +117,9 @@ class ClaudeAdapter(
     override suspend fun restoreAccounts() = reload()
 
     suspend fun reload() {
-        val restored = vault.loadAll().map { (account, tokens) ->
-            val status = if (tokens == null) AccountStatus.ReauthRequired else AccountStatus.Ready
-            toAgentAccount(account, status)
+        val restored = vault.accountSnapshots().map { snapshot ->
+            val status = if (snapshot.hasTokens) AccountStatus.Ready else AccountStatus.ReauthRequired
+            toAgentAccount(snapshot.account, status)
         }
         _accounts.value = restored
     }
@@ -331,24 +331,18 @@ class ClaudeAdapter(
     private fun refreshLockFor(accountId: String): Mutex =
         refreshLocks.computeIfAbsent(accountId) { Mutex() }
 
-    private suspend fun ensureValidToken(ref: AccountRef): String? {
-        val initial = vault.load(ref.accountId) ?: return null
-        if (initial.expiresAtMs > clock() + REFRESH_MARGIN_MS) {
-            return initial.accessToken
-        }
-        return refreshLockFor(ref.accountId).withLock {
-            val current = vault.load(ref.accountId) ?: return@withLock null
+    private suspend fun ensureValidToken(ref: AccountRef): String? =
+        refreshLockFor(ref.accountId).withLock {
+            val entry = vault.loadEntry(ref.accountId) ?: return@withLock null
+            val current = entry.tokens ?: return@withLock null
             if (current.expiresAtMs > clock() + REFRESH_MARGIN_MS) {
                 return@withLock current.accessToken
             }
             if (current.refreshToken.isEmpty()) return@withLock null
             val refreshed = refreshTokens(current.refreshToken) ?: return@withLock null
-            val existingAccount = vault.accounts().firstOrNull { it.id == ref.accountId }
-                ?: ClaudeAccount(id = ref.accountId)
-            vault.save(existingAccount, refreshed)
+            vault.save(entry.account, refreshed)
             refreshed.accessToken
         }
-    }
 
     private suspend fun exchangeCode(code: String, codeVerifier: String, state: String): TokenExchangeResult? {
         val payload = buildJsonObject {
