@@ -7,6 +7,9 @@ use std::sync::Mutex;
 /// Default maximum number of turns retained per session.
 pub const DEFAULT_MAX_TURNS: usize = 200;
 
+/// Default maximum number of sessions retained in memory across projects.
+pub const DEFAULT_MAX_SESSIONS: usize = 32;
+
 /// Unique identifier for a shared agent session across windows.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AgentSessionId(pub String);
@@ -98,35 +101,93 @@ impl AgentSession {
             next_turn_id: 1,
         }
     }
+
+    fn has_active_turn(&self) -> bool {
+        self.turns.iter().any(|turn| turn.state.is_active())
+    }
+}
+
+#[derive(Debug)]
+struct SessionEntry {
+    session: AgentSession,
+    last_accessed: u64,
+}
+
+#[derive(Debug, Default)]
+struct SessionStoreInner {
+    sessions: HashMap<AgentSessionId, SessionEntry>,
+    next_access_seq: u64,
+}
+
+impl SessionStoreInner {
+    fn next_seq(&mut self) -> u64 {
+        self.next_access_seq += 1;
+        self.next_access_seq
+    }
+
+    fn evict_inactive_until(&mut self, target_len: usize, keep: Option<&AgentSessionId>) {
+        while self.sessions.len() > target_len {
+            let victim = self
+                .sessions
+                .iter()
+                .filter(|(id, entry)| {
+                    keep.is_none_or(|protected| *id != protected)
+                        && !entry.session.has_active_turn()
+                })
+                .min_by_key(|(_, entry)| entry.last_accessed)
+                .map(|(id, _)| id.clone());
+            let Some(victim_id) = victim else {
+                break;
+            };
+            self.sessions.remove(&victim_id);
+        }
+    }
 }
 
 /// Thread-safe store for [`AgentSession`] instances shared between windows.
 #[derive(Debug)]
 pub struct AgentSessionStore {
-    sessions: Mutex<HashMap<AgentSessionId, AgentSession>>,
+    inner: Mutex<SessionStoreInner>,
+    max_sessions: usize,
     max_turns: usize,
 }
 
 impl Default for AgentSessionStore {
     fn default() -> Self {
-        Self::with_max_turns(DEFAULT_MAX_TURNS)
+        Self::with_limits(DEFAULT_MAX_SESSIONS, DEFAULT_MAX_TURNS)
     }
 }
 
 impl AgentSessionStore {
-    /// Creates an empty [`AgentSessionStore`] with [`DEFAULT_MAX_TURNS`] capacity per session.
+    /// Creates an empty [`AgentSessionStore`] with [`DEFAULT_MAX_SESSIONS`] and
+    /// [`DEFAULT_MAX_TURNS`] capacity limits.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Creates an empty [`AgentSessionStore`] retaining at most `max_turns` turns per session.
+    /// Creates an empty [`AgentSessionStore`] retaining at most `max_turns` turns per session
+    /// and [`DEFAULT_MAX_SESSIONS`] sessions in memory.
     ///
     /// Values of `0` are clamped to `1` so active turns can always be recorded.
     pub fn with_max_turns(max_turns: usize) -> Self {
+        Self::with_limits(DEFAULT_MAX_SESSIONS, max_turns)
+    }
+
+    /// Creates an empty [`AgentSessionStore`] retaining at most `max_sessions` sessions and
+    /// `max_turns` turns per session.
+    ///
+    /// Values of `0` are clamped to `1` so at least one session and active turn can be recorded.
+    pub fn with_limits(max_sessions: usize, max_turns: usize) -> Self {
         Self {
-            sessions: Mutex::new(HashMap::new()),
+            inner: Mutex::new(SessionStoreInner::default()),
+            max_sessions: max_sessions.max(1),
             max_turns: max_turns.max(1),
         }
+    }
+
+    /// Returns the configured maximum number of sessions retained in memory.
+    pub fn max_sessions(&self) -> usize {
+        self.max_sessions
     }
 
     /// Returns the configured maximum number of turns retained per session.
@@ -134,36 +195,79 @@ impl AgentSessionStore {
         self.max_turns
     }
 
+    /// Returns the number of sessions currently retained in memory.
+    pub fn session_count(&self) -> usize {
+        let inner = self
+            .inner
+            .lock()
+            .expect("agent session store mutex poisoned");
+        inner.sessions.len()
+    }
+
+    /// Explicitly removes a session from the store, returning it if it existed.
+    pub fn remove_session(&self, session_id: &AgentSessionId) -> Option<AgentSession> {
+        let mut inner = self
+            .inner
+            .lock()
+            .expect("agent session store mutex poisoned");
+        inner.sessions.remove(session_id).map(|entry| entry.session)
+    }
+
     /// Opens an existing session or creates a new one if it does not exist yet.
     ///
     /// If a session already exists under `session_id` for a different `project_id`, it is
     /// replaced with a fresh empty session (with an incremented revision) so turns from another
     /// project are never attached silently.
+    ///
+    /// When inserting a new session at `max_sessions` capacity, the least-recently-used inactive
+    /// session (with no `Pending` or `Streaming` turn) is evicted. Sessions with active turns are
+    /// kept intact rather than evicted mid-stream.
     pub fn open_session(
         &self,
         session_id: AgentSessionId,
         project_id: Option<String>,
         account_id: impl Into<String>,
     ) -> AgentSession {
-        let mut sessions = self
-            .sessions
+        let mut inner = self
+            .inner
             .lock()
             .expect("agent session store mutex poisoned");
         let account_id = account_id.into();
-        match sessions.entry(session_id.clone()) {
+        let seq = inner.next_seq();
+        let is_new = !inner.sessions.contains_key(&session_id);
+        if is_new {
+            inner.evict_inactive_until(self.max_sessions - 1, None);
+        }
+
+        let snapshot = match inner.sessions.entry(session_id.clone()) {
             Entry::Occupied(mut entry) => {
-                if entry.get().project_id != project_id {
-                    let next_revision = entry.get().revision.saturating_add(1);
-                    let mut replacement = AgentSession::new(session_id, project_id, account_id);
+                if entry.get().session.project_id != project_id {
+                    let next_revision = entry.get().session.revision.saturating_add(1);
+                    let mut replacement =
+                        AgentSession::new(session_id.clone(), project_id, account_id);
                     replacement.revision = next_revision;
-                    entry.insert(replacement);
+                    entry.insert(SessionEntry {
+                        session: replacement,
+                        last_accessed: seq,
+                    });
+                } else {
+                    entry.get_mut().last_accessed = seq;
                 }
-                entry.get().clone()
+                entry.get().session.clone()
             }
             Entry::Vacant(entry) => entry
-                .insert(AgentSession::new(session_id, project_id, account_id))
+                .insert(SessionEntry {
+                    session: AgentSession::new(session_id.clone(), project_id, account_id),
+                    last_accessed: seq,
+                })
+                .session
                 .clone(),
+        };
+
+        if !is_new && inner.sessions.len() > self.max_sessions {
+            inner.evict_inactive_until(self.max_sessions, Some(&session_id));
         }
+        snapshot
     }
 
     /// Begins a new monotonically numbered turn and returns `(turn_id, revision)`.
@@ -176,11 +280,14 @@ impl AgentSessionStore {
         role: TurnRole,
         initial_content: impl Into<String>,
     ) -> Option<(u64, u64)> {
-        let mut sessions = self
-            .sessions
+        let mut inner = self
+            .inner
             .lock()
             .expect("agent session store mutex poisoned");
-        let session = sessions.get_mut(session_id)?;
+        let seq = inner.next_seq();
+        let entry = inner.sessions.get_mut(session_id)?;
+        entry.last_accessed = seq;
+        let session = &mut entry.session;
 
         let turn_id = session.next_turn_id;
         session.next_turn_id += 1;
@@ -214,13 +321,14 @@ impl AgentSessionStore {
         revision: u64,
         chunk: &str,
     ) -> bool {
-        let mut sessions = self
-            .sessions
+        let mut inner = self
+            .inner
             .lock()
             .expect("agent session store mutex poisoned");
-        let Some(session) = sessions.get_mut(session_id) else {
+        let Some(entry) = inner.sessions.get_mut(session_id) else {
             return false;
         };
+        let session = &mut entry.session;
 
         if session.revision != revision {
             return false;
@@ -239,18 +347,56 @@ impl AgentSessionStore {
         true
     }
 
+    /// Clears an active turn's accumulated content and resets its state back to
+    /// [`TurnState::Pending`] if `revision` matches, preserving `turn_id` and `revision`.
+    ///
+    /// Used when a provider fallback emits a stream reset so partial output from an aborted
+    /// attempt is discarded while the existing turn handle stays valid for the retry.
+    pub fn reset_turn_content(
+        &self,
+        session_id: &AgentSessionId,
+        turn_id: u64,
+        revision: u64,
+    ) -> bool {
+        let mut inner = self
+            .inner
+            .lock()
+            .expect("agent session store mutex poisoned");
+        let Some(entry) = inner.sessions.get_mut(session_id) else {
+            return false;
+        };
+        let session = &mut entry.session;
+
+        if session.revision != revision {
+            return false;
+        }
+
+        let Some(turn) = session.turns.iter_mut().find(|t| t.id == turn_id) else {
+            return false;
+        };
+
+        if !turn.state.is_active() || turn.revision != revision {
+            return false;
+        }
+
+        turn.content.clear();
+        turn.state = TurnState::Pending;
+        true
+    }
+
     /// Marks an active turn as [`TurnState::Completed`] if `revision` matches.
     ///
     /// Returns `false` if the session/turn is missing, the revision is stale, or the turn is
     /// already terminal.
     pub fn complete_turn(&self, session_id: &AgentSessionId, turn_id: u64, revision: u64) -> bool {
-        let mut sessions = self
-            .sessions
+        let mut inner = self
+            .inner
             .lock()
             .expect("agent session store mutex poisoned");
-        let Some(session) = sessions.get_mut(session_id) else {
+        let Some(entry) = inner.sessions.get_mut(session_id) else {
             return false;
         };
+        let session = &mut entry.session;
 
         if session.revision != revision {
             return false;
@@ -280,13 +426,14 @@ impl AgentSessionStore {
         revision: u64,
         final_content: impl Into<String>,
     ) -> bool {
-        let mut sessions = self
-            .sessions
+        let mut inner = self
+            .inner
             .lock()
             .expect("agent session store mutex poisoned");
-        let Some(session) = sessions.get_mut(session_id) else {
+        let Some(entry) = inner.sessions.get_mut(session_id) else {
             return false;
         };
+        let session = &mut entry.session;
 
         if session.revision != revision {
             return false;
@@ -310,13 +457,14 @@ impl AgentSessionStore {
     /// Returns `false` if the session/turn is missing, the revision is stale, or the turn is
     /// already terminal.
     pub fn fail_turn(&self, session_id: &AgentSessionId, turn_id: u64, revision: u64) -> bool {
-        let mut sessions = self
-            .sessions
+        let mut inner = self
+            .inner
             .lock()
             .expect("agent session store mutex poisoned");
-        let Some(session) = sessions.get_mut(session_id) else {
+        let Some(entry) = inner.sessions.get_mut(session_id) else {
             return false;
         };
+        let session = &mut entry.session;
 
         if session.revision != revision {
             return false;
@@ -338,11 +486,11 @@ impl AgentSessionStore {
     ///
     /// Returns the new session revision, or `None` if the session or turn does not exist.
     pub fn cancel_turn(&self, session_id: &AgentSessionId, turn_id: u64) -> Option<u64> {
-        let mut sessions = self
-            .sessions
+        let mut inner = self
+            .inner
             .lock()
             .expect("agent session store mutex poisoned");
-        let session = sessions.get_mut(session_id)?;
+        let session = &mut inner.sessions.get_mut(session_id)?.session;
         let turn = session.turns.iter_mut().find(|t| t.id == turn_id)?;
 
         if turn.state.is_active() {
@@ -354,22 +502,26 @@ impl AgentSessionStore {
 
     /// Returns the number of retained turns in the session, or `0` if the session does not exist.
     pub fn turn_count(&self, session_id: &AgentSessionId) -> usize {
-        let sessions = self
-            .sessions
+        let inner = self
+            .inner
             .lock()
             .expect("agent session store mutex poisoned");
-        sessions.get(session_id).map_or(0, |s| s.turns.len())
+        inner
+            .sessions
+            .get(session_id)
+            .map_or(0, |e| e.session.turns.len())
     }
 
     /// Returns the ID of the most recent retained turn in the session, if any.
     pub fn last_turn_id(&self, session_id: &AgentSessionId) -> Option<u64> {
-        let sessions = self
-            .sessions
+        let inner = self
+            .inner
             .lock()
             .expect("agent session store mutex poisoned");
-        sessions
+        inner
+            .sessions
             .get(session_id)
-            .and_then(|s| s.turns.back().map(|t| t.id))
+            .and_then(|e| e.session.turns.back().map(|t| t.id))
     }
 
     /// Borrows the session's turn deque under the store lock for lightweight in-memory reads.
@@ -380,20 +532,20 @@ impl AgentSessionStore {
         session_id: &AgentSessionId,
         f: impl FnOnce(&VecDeque<AgentTurn>) -> R,
     ) -> Option<R> {
-        let sessions = self
-            .sessions
+        let inner = self
+            .inner
             .lock()
             .expect("agent session store mutex poisoned");
-        sessions.get(session_id).map(|s| f(&s.turns))
+        inner.sessions.get(session_id).map(|e| f(&e.session.turns))
     }
 
     /// Returns a point-in-time snapshot of the session, if it exists.
     pub fn snapshot(&self, session_id: &AgentSessionId) -> Option<AgentSession> {
-        let sessions = self
-            .sessions
+        let inner = self
+            .inner
             .lock()
             .expect("agent session store mutex poisoned");
-        sessions.get(session_id).cloned()
+        inner.sessions.get(session_id).map(|e| e.session.clone())
     }
 }
 
@@ -640,5 +792,147 @@ mod tests {
         assert_eq!(snap.turns[1].content, "partial before error");
         assert_eq!(snap.turns[2].state, TurnState::Cancelled);
         assert_eq!(snap.turns[2].content, "");
+    }
+
+    #[test]
+    fn reset_turn_content_clears_active_turn_and_rejects_stale_or_terminal_turns() {
+        let store = AgentSessionStore::new();
+        let session_id = AgentSessionId::new("sess-reset");
+        store.open_session(session_id.clone(), Some("proj-a".into()), "acct-1");
+
+        // Active streaming turn clears content, returns to Pending, and keeps turn_id/revision.
+        let (t1, rev1) = store
+            .begin_turn(&session_id, TurnRole::Assistant, "")
+            .expect("turn 1");
+        assert!(store.append_chunk(&session_id, t1, rev1, "aborted attempt"));
+        assert!(store.reset_turn_content(&session_id, t1, rev1));
+
+        let snap = store.snapshot(&session_id).expect("session snapshot");
+        assert_eq!(snap.revision, rev1);
+        assert_eq!(snap.turns[0].id, t1);
+        assert_eq!(snap.turns[0].revision, rev1);
+        assert_eq!(snap.turns[0].state, TurnState::Pending);
+        assert_eq!(snap.turns[0].content, "");
+
+        // The preserved handle continues accepting retry chunks and completion.
+        assert!(store.append_chunk(&session_id, t1, rev1, "retry output"));
+        assert!(store.complete_turn(&session_id, t1, rev1));
+
+        // Terminal Completed turn rejects reset_turn_content.
+        assert!(!store.reset_turn_content(&session_id, t1, rev1));
+
+        // Stale revision and missing session/turn are rejected.
+        let (t2, rev2) = store
+            .begin_turn(&session_id, TurnRole::Assistant, "initial")
+            .expect("turn 2");
+        assert!(!store.reset_turn_content(&session_id, t2, rev1));
+        assert!(!store.reset_turn_content(&session_id, 999, rev2));
+        assert!(!store.reset_turn_content(&AgentSessionId::new("missing"), t2, rev2));
+
+        // Resetting a Pending turn clears its initial content and keeps it Pending.
+        assert!(store.reset_turn_content(&session_id, t2, rev2));
+        assert!(store.fail_turn(&session_id, t2, rev2));
+        assert!(!store.reset_turn_content(&session_id, t2, rev2));
+
+        // Terminal Cancelled turn rejects reset_turn_content with old and new revisions.
+        let (t3, rev3) = store
+            .begin_turn(&session_id, TurnRole::Assistant, "")
+            .expect("turn 3");
+        assert!(store.append_chunk(&session_id, t3, rev3, "partial"));
+        let rev_after_cancel = store.cancel_turn(&session_id, t3).expect("cancel turn 3");
+        assert!(!store.reset_turn_content(&session_id, t3, rev3));
+        assert!(!store.reset_turn_content(&session_id, t3, rev_after_cancel));
+
+        let final_snap = store.snapshot(&session_id).expect("final snapshot");
+        assert_eq!(final_snap.turns[0].content, "retry output");
+        assert_eq!(final_snap.turns[1].state, TurnState::Failed);
+        assert_eq!(final_snap.turns[1].content, "");
+        assert_eq!(final_snap.turns[2].state, TurnState::Cancelled);
+        assert_eq!(final_snap.turns[2].content, "partial");
+    }
+
+    #[test]
+    fn remove_session_and_zero_max_sessions_clamp_work() {
+        let store = AgentSessionStore::with_limits(0, 0);
+        assert_eq!(store.max_sessions(), 1);
+        assert_eq!(store.max_turns(), 1);
+        assert_eq!(store.session_count(), 0);
+
+        let s1 = AgentSessionId::new("sess-1");
+        store.open_session(s1.clone(), Some("proj-1".into()), "acct-1");
+        assert_eq!(store.session_count(), 1);
+
+        let removed = store.remove_session(&s1).expect("s1 should be removed");
+        assert_eq!(removed.id, s1);
+        assert_eq!(store.session_count(), 0);
+        assert!(store.snapshot(&s1).is_none());
+        assert!(store.remove_session(&s1).is_none());
+    }
+
+    #[test]
+    fn lru_session_eviction_respects_recency_and_protects_active_turns() {
+        let store = AgentSessionStore::with_limits(2, 10);
+        assert_eq!(store.max_sessions(), 2);
+
+        let s1 = AgentSessionId::new("project:p1");
+        let s2 = AgentSessionId::new("project:p2");
+        let s3 = AgentSessionId::new("project:p3");
+        let s4 = AgentSessionId::new("project:p4");
+
+        store.open_session(s1.clone(), Some("p1".into()), "acct");
+        store.open_session(s2.clone(), Some("p2".into()), "acct");
+        assert_eq!(store.session_count(), 2);
+
+        // Touch s1 via open_session so s2 becomes least-recently-used.
+        store.open_session(s1.clone(), Some("p1".into()), "acct");
+        store.open_session(s3.clone(), Some("p3".into()), "acct");
+        assert_eq!(store.session_count(), 2);
+        assert!(store.snapshot(&s1).is_some());
+        assert!(store.snapshot(&s2).is_none());
+        assert!(store.snapshot(&s3).is_some());
+
+        // Touch s1 via begin_turn (and complete it) so s3 becomes least-recently-used.
+        let (t1, rev1) = store
+            .begin_turn(&s1, TurnRole::User, "hello")
+            .expect("turn on s1");
+        assert!(store.complete_turn(&s1, t1, rev1));
+        store.open_session(s4.clone(), Some("p4".into()), "acct");
+        assert_eq!(store.session_count(), 2);
+        assert!(store.snapshot(&s1).is_some());
+        assert!(store.snapshot(&s3).is_none());
+        assert!(store.snapshot(&s4).is_some());
+
+        // Keep an active turn on s1; opening a new session must evict inactive s4 instead.
+        let (active_s1, rev_s1) = store
+            .begin_turn(&s1, TurnRole::Assistant, "")
+            .expect("active turn on s1");
+        assert!(store.append_chunk(&s1, active_s1, rev_s1, "streaming"));
+        // Reopen s4 so s4 is more recent than s1, yet s1 is active so s4 must be evicted.
+        store.open_session(s4.clone(), Some("p4".into()), "acct");
+        store.open_session(s2.clone(), Some("p2".into()), "acct");
+        assert_eq!(store.session_count(), 2);
+        assert!(store.snapshot(&s1).is_some());
+        assert!(store.snapshot(&s2).is_some());
+        assert!(store.snapshot(&s4).is_none());
+
+        // If every retained session has an active turn, do not evict any in-flight stream.
+        let (active_s2, rev_s2) = store
+            .begin_turn(&s2, TurnRole::Assistant, "")
+            .expect("active turn on s2");
+        store.open_session(s3.clone(), Some("p3".into()), "acct");
+        assert_eq!(store.session_count(), 3);
+        assert!(store.snapshot(&s1).is_some());
+        assert!(store.snapshot(&s2).is_some());
+        assert!(store.snapshot(&s3).is_some());
+
+        // Once active turns finish, the next open_session trims back down to max_sessions.
+        assert!(store.complete_turn(&s1, active_s1, rev_s1));
+        assert!(store.complete_turn(&s2, active_s2, rev_s2));
+        store.open_session(s4.clone(), Some("p4".into()), "acct");
+        assert_eq!(store.session_count(), 2);
+        assert!(store.snapshot(&s1).is_none());
+        assert!(store.snapshot(&s2).is_none());
+        assert!(store.snapshot(&s3).is_some());
+        assert!(store.snapshot(&s4).is_some());
     }
 }

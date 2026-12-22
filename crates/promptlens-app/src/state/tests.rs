@@ -3943,8 +3943,33 @@ fn enhance_lifecycle_opens_streams_and_completes_active_agent_turn() {
         Some((TurnState::Streaming, "Primeira parte".to_owned()))
     );
 
-    // Simulate fallback reset followed by final output replacement on completion.
+    // Simulate fallback reset: active turn content must clear immediately before retry chunks.
     assert!(state.apply_stream_events(generation, &[StreamEvent::Reset]));
+    assert!(state.agent.has_active_turn());
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Pending, String::new()))
+    );
+    assert!(state.apply_stream_events(
+        generation,
+        &[
+            StreamEvent::Started {
+                profile_id: "p2".into(),
+                model: "m2".into(),
+            },
+            StreamEvent::Delta("Tentativa 2".into()),
+        ],
+    ));
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Streaming, "Tentativa 2".to_owned()))
+    );
     let outcome = RunOutcome {
         result: Ok(EnhanceOutput {
             text: "Texto final consolidado".into(),
@@ -3982,6 +4007,96 @@ fn enhance_lifecycle_opens_streams_and_completes_active_agent_turn() {
             .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
             .flatten(),
         Some((TurnState::Completed, "Texto final consolidado".to_owned()))
+    );
+}
+
+#[test]
+fn stream_reset_clears_aborted_chunks_before_failure_and_cancellation() {
+    use promptlens_core::agent_session::TurnState;
+    use promptlens_core::error::{ErrorCode, LlmError};
+    use promptlens_core::pipeline::EnhanceError;
+
+    // Case 1: Failure immediately after StreamEvent::Reset must not retain aborted attempt chunks.
+    let mut state = AppState::new();
+    let (generation, _cancel) = state.begin_enhance_state("Prompt falha apos reset".into());
+    assert!(state.advance_gathered_for_gen(generation, &ContextBlock::default()));
+    assert!(state.apply_stream_events(
+        generation,
+        &[
+            StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            },
+            StreamEvent::Delta("Trecho abortado".into()),
+        ],
+    ));
+    assert!(state.apply_stream_events(generation, &[StreamEvent::Reset]));
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Pending, String::new()))
+    );
+
+    let failed_outcome = RunOutcome {
+        result: Err(EnhanceError {
+            error: LlmError::new(ErrorCode::ActionFailed, "error.network"),
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: "Prompt falha apos reset".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    assert!(
+        state
+            .apply_enhance_outcome(
+                generation,
+                &failed_outcome,
+                &ContextBlock::default(),
+                "Prompt falha apos reset".into(),
+                QuickSel::Auto,
+                Lang::PtBr,
+            )
+            .is_none()
+    );
+    assert!(!state.agent.has_active_turn());
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Failed, String::new()))
+    );
+
+    // Case 2: Cancellation after StreamEvent::Reset (even with self.stream == None) keeps turn empty.
+    let (gen2, _cancel2) = state.begin_enhance_state("Prompt cancelado apos reset".into());
+    assert!(state.advance_gathered_for_gen(gen2, &ContextBlock::default()));
+    assert!(
+        state.apply_stream_events(gen2, &[StreamEvent::Delta("Saida parcial abortada".into())],)
+    );
+    state.stream = None;
+    assert!(state.apply_stream_events(gen2, &[StreamEvent::Reset]));
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Pending, String::new()))
+    );
+
+    state.begin_cancel_enhance();
+    assert!(!state.agent.has_active_turn());
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Cancelled, String::new()))
     );
 }
 
