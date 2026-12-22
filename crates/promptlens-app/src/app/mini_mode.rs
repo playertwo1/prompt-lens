@@ -229,15 +229,6 @@ impl PromptLens {
         }));
     }
 
-    pub fn set_mini_corner(
-        &mut self,
-        corner: MiniCorner,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_mini_anchor(MiniAnchor::from_corner(corner), 500, window, cx);
-    }
-
     pub fn set_mini_anchor(
         &mut self,
         anchor: MiniAnchor,
@@ -373,6 +364,12 @@ impl PromptLens {
             self.inp
                 .quick_search
                 .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        }
+        if pop == Pop::MiniAnchor {
+            let effective = self.st.read(cx).prefs.effective_mini_anchor();
+            if let Some(pos) = MiniAnchor::ALL.iter().position(|&a| a == effective) {
+                self.pop_sel = pos;
+            }
         }
         self.pop_scroll.set_offset(Point::default());
         if self.pop_sel > 0 {

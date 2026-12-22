@@ -348,6 +348,7 @@ pub(crate) fn flat_popover_scroll_child_index(
     let scrollable_count = match pop {
         Pop::Cli | Pop::Model | Pop::Attachments => total_count.saturating_sub(1),
         Pop::Level => total_count.min(LEVELS.len()),
+        Pop::MiniAnchor => return None,
         _ => total_count,
     };
     (pop_sel < scrollable_count).then_some(pop_sel)
@@ -401,6 +402,7 @@ pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
         Pop::Cli => s.clis.len() + 1,
         Pop::Model => s.profiles.len() + 1,
         Pop::Attachments => s.attachments.len() + 1,
+        Pop::MiniAnchor => crate::prefs::MiniAnchor::ALL.len(),
         Pop::Style => matching_styles(&ui, s, &this.style_query).len(),
         other => menu_items(&ui, s, other).len(),
     }
@@ -718,6 +720,11 @@ pub fn pop_apply_with_shift(
                 this.pick_attachments(cx);
             }
             return;
+        }
+        Pop::MiniAnchor => {
+            if let Some(anchor) = crate::prefs::MiniAnchor::ALL.get(index).copied() {
+                this.set_mini_anchor(anchor, 500, window, cx);
+            }
         }
     }
     this.close_pop(window, cx);

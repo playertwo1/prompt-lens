@@ -23,6 +23,7 @@ pub enum Pop {
     EvalStructureA,
     EvalStructureB,
     Attachments,
+    MiniAnchor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
