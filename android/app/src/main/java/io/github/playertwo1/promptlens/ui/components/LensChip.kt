@@ -6,7 +6,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +36,7 @@ fun LensChip(
     modifier: Modifier = Modifier,
     onRemove: (() -> Unit)? = null,
     removeContentDescription: String = "",
+    @DrawableRes icon: Int? = null,
 ) {
     if (onRemove != null) {
         require(removeContentDescription.isNotBlank()) { "Chip removível precisa de removeContentDescription" }
@@ -43,6 +52,10 @@ fun LensChip(
             .padding(start = 12.dp, end = if (onRemove != null) 0.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (icon != null) {
+            Icon(painter = painterResource(icon), contentDescription = null, tint = colors.text, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+        }
         Text(
             text = label,
             style = LensTheme.type.caption,
@@ -57,6 +70,36 @@ fun LensChip(
                 tint = colors.textSecondary,
             )
         }
+    }
+}
+
+/** Chip de filtro: escolhido fica em tangerina translúcido e é anunciado como selecionado. */
+@Composable
+fun LensFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    @DrawableRes icon: Int? = null,
+) {
+    val colors = LensTheme.colors
+    val shape = LensTheme.shapes.control
+    val content = if (selected) colors.accent else colors.text
+    Row(
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(shape)
+            .background(if (selected) colors.accent.copy(alpha = 0.16f) else colors.surface)
+            .border(1.dp, if (selected) colors.accent.copy(alpha = 0.5f) else colors.divider, shape)
+            .selectable(selected = selected, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (icon != null) {
+            Icon(painter = painterResource(icon), contentDescription = null, tint = content, modifier = Modifier.size(18.dp))
+        }
+        Text(text = label, style = LensTheme.type.action, color = content, maxLines = 1)
     }
 }
 

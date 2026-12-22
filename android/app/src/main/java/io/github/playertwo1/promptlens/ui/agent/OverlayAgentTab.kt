@@ -3,6 +3,9 @@ package io.github.playertwo1.promptlens.ui.agent
 import android.content.ActivityNotFoundException
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -12,20 +15,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AgentUseCases
-import io.github.playertwo1.promptlens.agent.MessageState
+import io.github.playertwo1.promptlens.agent.canResend
 import io.github.playertwo1.promptlens.agent.PrepareOutcome
 import io.github.playertwo1.promptlens.agent.PreparedChatSend
 import io.github.playertwo1.promptlens.agent.SendOutcome
 import io.github.playertwo1.promptlens.overlay.OverlayDocumentPickerActivity
 import io.github.playertwo1.promptlens.ui.components.LensCaption
+import io.github.playertwo1.promptlens.ui.components.LensIconButton
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import kotlinx.coroutines.launch
 
@@ -53,6 +59,7 @@ fun OverlayAgentTab(
     val currentId by store.currentSessionId.collectAsStateWithLifecycle()
     val ready by useCases.readyAccounts().collectAsStateWithLifecycle(initialValue = emptyList())
     val session = sessions.firstOrNull { it.id == currentId }
+    val historyStatus by store.historyStatus.collectAsStateWithLifecycle()
     val feedback by store.attachmentFeedback.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -61,6 +68,10 @@ fun OverlayAgentTab(
     var preparing by remember(currentId) { mutableStateOf(false) }
     // Chave pelo id da sessão: trocar de conversa fecha a escolha em vez de mostrar a outra conversa com ela aberta.
     var showAutonomy by rememberSaveable(currentId) { mutableStateOf(false) }
+    var loadFailed by remember(currentId) { mutableStateOf(false) }
+    LaunchedEffect(currentId, session?.loaded) {
+        loadFailed = session != null && !store.load(session.id)
+    }
     var pendingPreview by remember(currentId) { mutableStateOf<PreparedChatSend?>(null) }
 
     LaunchedEffect(feedback) {
@@ -91,7 +102,30 @@ fun OverlayAgentTab(
             ),
         )
     } else {
-        AutonomyChip(mode = session.autonomy, onClick = { showAutonomy = !showAutonomy })
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            LensCaption(
+                text = session.title.ifEmpty { stringResource(R.string.agents_untitled) },
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+            )
+            if (session.messages.isNotEmpty() || !session.loaded) {
+                LensIconButton(
+                    painter = painterResource(R.drawable.ic_plus),
+                    contentDescription = stringResource(R.string.agents_new_conversation),
+                    onClick = {
+                        if (ready.isEmpty()) {
+                            onOpenAccounts()
+                        } else {
+                            scope.launch {
+                                notice = if (useCases.newConversation() == null) R.string.contas_new_conversation_failed else 0
+                            }
+                        }
+                    },
+                )
+            }
+            AutonomyChip(mode = session.autonomy, onClick = { showAutonomy = !showAutonomy })
+        }
+        if (session.isPrivate) LensCaption(stringResource(R.string.conversa_private_note))
+        historyNotice(historyStatus)?.takeIf { !session.isPrivate }?.let { LensNote(text = stringResource(it)) }
         if (showAutonomy) {
             // A escolha acontece dentro do painel: nada de Dialog nem folha que dependa de uma Activity.
             AutonomyPanel(
@@ -132,12 +166,18 @@ fun OverlayAgentTab(
                 LensCaption(stringResource(R.string.conversa_history_omitted, omittedHistory))
             }
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                session.messages.takeLast(OVERLAY_MESSAGES).forEach { message ->
+                if (loadFailed) {
+                    LensNote(text = stringResource(R.string.history_load_failed))
+                } else if (!session.loaded) {
+                    LensCaption(stringResource(R.string.history_loading))
+                }
+                session.messages.withIndex().toList().takeLast(OVERLAY_MESSAGES).forEach { (index, message) ->
                     val canRetry = session.activeRequestId == null &&
                         message.id == session.messages.lastOrNull()?.id &&
-                        (message.state == MessageState.Uncertain || message.state is MessageState.Failed)
+                        message.state.canResend()
                     MessageBubble(
                         message = message,
+                        request = session.messages.getOrNull(index - 1),
                         onRetry = if (canRetry) {
                             {
                                 val outcome = store.resend(session.id)
@@ -270,6 +310,7 @@ fun OverlayAgentTab(
             onValueChange = { store.updateOverlayDraft(it) },
             busy = session?.activeRequestId != null,
             preparing = preparing,
+            loading = session?.loaded == false,
             onSend = ::submit,
             onCancel = { session?.let { store.cancel(it.id) } },
             attachments = session?.draftAttachments.orEmpty(),

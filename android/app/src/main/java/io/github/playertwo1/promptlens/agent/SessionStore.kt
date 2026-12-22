@@ -12,6 +12,8 @@ import io.github.playertwo1.promptlens.agent.autonomy.EffectBarrier
 import io.github.playertwo1.promptlens.agent.autonomy.EffectExecutor
 import io.github.playertwo1.promptlens.agent.autonomy.EffectResult
 import io.github.playertwo1.promptlens.agent.autonomy.EffectView
+import io.github.playertwo1.promptlens.agent.history.HistoryStatus
+import io.github.playertwo1.promptlens.agent.history.SessionHistory
 import io.github.playertwo1.promptlens.core.redactAttachmentDetailed
 import io.github.playertwo1.promptlens.core.redactSecretsDetailed
 import io.github.playertwo1.promptlens.editor.Attachment
@@ -47,7 +49,14 @@ sealed interface MessageState {
 
     /** Envio feito, resposta desconhecida. Só "Reenviar" (toque explícito) tenta de novo. */
     data object Uncertain : MessageState
+
+    /** O aplicativo fechou durante o pedido. O trecho recebido fica visível e só um toque explícito repete. */
+    data object Interrupted : MessageState
 }
+
+/** Terminou sem resposta completa e aceita repetição explícita. */
+fun MessageState.canResend(): Boolean =
+    this == MessageState.Uncertain || this == MessageState.Interrupted || this is MessageState.Failed
 
 fun MessageState.isActive(): Boolean =
     this == MessageState.Sending || this == MessageState.Streaming || this == MessageState.Cancelling
@@ -71,6 +80,7 @@ data class ChatMessage(
     val truncated: Boolean = false,
     /** Anexos deste turno (só metadados para exibir chips na bolha, sem despejar conteúdo). */
     val attachments: List<MessageAttachment> = emptyList(),
+    val createdAt: Long = 0L,
 ) {
     /** Nunca expõe texto nem nomes de anexos em log ou snapshot. */
     override fun toString(): String =
@@ -106,7 +116,17 @@ data class ChatSession(
     val draftAttachments: List<Attachment> = emptyList(),
     /** Revisão do rascunho de anexos: vincula resultados do seletor e invalida prévias abertas. */
     val draftRevision: Long = 0L,
-)
+    val createdAt: Long = 0L,
+    val favorite: Boolean = false,
+    /** Sessão privada: vive só no processo. Nada dela vai ao histórico, à busca ou ao estado salvo da tela. */
+    val isPrivate: Boolean = false,
+    /** Falso enquanto as mensagens de uma conversa anterior não foram lidas do histórico. */
+    val loaded: Boolean = true,
+    /** Estado da última mensagem lido do índice, usado na lista antes de abrir a conversa. */
+    val storedLastState: MessageState? = null,
+) {
+    val lastState: MessageState? get() = if (loaded) messages.lastOrNull()?.state else storedLastState
+}
 
 enum class DraftAttachOutcome { Added, Duplicate, TotalTooLarge, TooManyChars, SessionMissing, Stale }
 
@@ -172,8 +192,9 @@ sealed interface SendOutcome {
 }
 
 /**
- * Única fonte de verdade em memória para a tela de conversas e a aba Agente do balão. Nada é gravado em
- * disco nem em log: as conversas somem quando o processo acaba (persistência é A4d).
+ * Única fonte de verdade para a tela de conversas e a aba Agente do balão. Com [history], as conversas não
+ * privadas são gravadas no aparelho e voltam na próxima abertura; sem ele, ou em sessão privada, somem com o
+ * processo. Nada vai para log.
  *
  * Regras: um pedido por sessão; o texto do usuário e os anexos passam pela redação do core antes do
  * adaptador; conteúdo de anexo segue apenas no turno em que foi anexado (turnos seguintes mantêm só nome
@@ -199,6 +220,8 @@ class SessionStore(
     private val prepareDispatcher: CoroutineDispatcher = Dispatchers.Default,
     /** Projetos concedidos por conta. Nesta versão nenhum (projetos chegam em A8a): efeitos de projeto ficam fora do escopo. */
     private val grantedProjects: (AccountRef) -> Set<String> = { emptySet() },
+    /** Histórico no aparelho. Nulo = só memória. */
+    private val history: SessionHistory? = null,
 ) {
     private val lock = Any()
     private val sessionsById = LinkedHashMap<String, ChatSession>()
@@ -284,25 +307,14 @@ class SessionStore(
         modelName: String,
         projectId: String? = null,
         projectName: String? = null,
+        isPrivate: Boolean = false,
     ): String? {
         return synchronized(lock) {
             if (!isUsable(account)) return null
             val id = newId()
             val now = clock()
             val mode = defaultMode(account, projectId)
-            val barrier = EffectBarrier(
-                sessionId = id,
-                account = account,
-                executor = effectExecutor,
-                scope = scope,
-                dispatcher = effectDispatcher,
-                initialMode = mode,
-                grant = ScopeGrant(account, grantedProjects(account)),
-                standing = { standingOf(account) },
-                newId = newId,
-            )
-            barrier.listener = { state -> onBarrierState(id, state) }
-            barriers[id] = barrier
+            barriers[id] = newBarrier(id, account, mode)
             sessionsById[id] = ChatSession(
                 id = id,
                 title = "",
@@ -317,10 +329,147 @@ class SessionStore(
                 autonomy = mode,
                 projectId = projectId,
                 projectName = projectName,
+                createdAt = now,
+                isPrivate = isPrivate,
             )
             _currentSessionId.value = id
             publishLocked()
             id
+        }
+    }
+
+    private fun newBarrier(sessionId: String, account: AccountRef, mode: AutonomyMode): EffectBarrier =
+        EffectBarrier(
+            sessionId = sessionId,
+            account = account,
+            executor = effectExecutor,
+            scope = scope,
+            dispatcher = effectDispatcher,
+            initialMode = mode,
+            grant = ScopeGrant(account, grantedProjects(account)),
+            standing = { standingOf(account) },
+            newId = newId,
+        ).also { barrier -> barrier.listener = { state -> onBarrierState(sessionId, state) } }
+
+    // ---- histórico no aparelho -------------------------------------------------------------------
+
+    /** Situação do histórico. Sem persistência configurada, sempre pronto. */
+    val historyStatus: StateFlow<HistoryStatus> =
+        history?.status ?: MutableStateFlow<HistoryStatus>(HistoryStatus.Ready).asStateFlow()
+
+    /**
+     * Traz as conversas anteriores, sem as mensagens. Autonomia volta ao modo supervisionado e nenhuma
+     * aprovação é restaurada. Um pedido que estava em andamento volta como interrompido e não é reenviado.
+     */
+    suspend fun restoreHistory(retentionDays: Int) {
+        val stored = history?.open(retentionDays) ?: return
+        synchronized(lock) {
+            stored.forEach { session -> sessionsById.putIfAbsent(session.id, session) }
+            if (_currentSessionId.value == null) {
+                _currentSessionId.value = stored.maxByOrNull { it.updatedAt }?.id
+            }
+            publishLocked()
+        }
+    }
+
+    /** Lê as mensagens de uma conversa anterior. Falso se ela não existe ou não pôde ser lida. */
+    suspend fun load(sessionId: String): Boolean {
+        val session = synchronized(lock) { sessionsById[sessionId] } ?: return false
+        if (session.loaded) return true
+        val messages = history?.messages(sessionId) ?: return false
+        synchronized(lock) {
+            val current = sessionsById[sessionId] ?: return false
+            if (current.loaded) return true
+            barriers[sessionId] = newBarrier(sessionId, current.account, AutonomyMode.Supervised)
+            sessionsById[sessionId] = current.copy(messages = messages, loaded = true, revision = current.revision + 1)
+            publishLocked()
+        }
+        return true
+    }
+
+    suspend fun searchHistory(query: String): Set<String> = history?.search(query).orEmpty()
+
+    fun setFavorite(sessionId: String, favorite: Boolean) = editMeta(sessionId) { it.copy(favorite = favorite) }
+
+    /** Muda dados da conversa sem alterar a data da última atividade, para não subir na lista. */
+    private fun editMeta(sessionId: String, transform: (ChatSession) -> ChatSession) {
+        synchronized(lock) {
+            val current = sessionsById[sessionId] ?: return
+            val next = transform(current).copy(revision = current.revision + 1)
+            sessionsById[sessionId] = next
+            publishLocked()
+            recordLocked(next)
+        }
+    }
+
+    /** Apaga as conversas paradas além do prazo. Favoritas, privadas e em andamento ficam. */
+    fun applyRetention(retentionDays: Int) = expired(retentionDays).forEach(::deleteSession)
+
+    /** Quantas conversas [applyRetention] apagaria agora. */
+    fun expiredCount(retentionDays: Int): Int = expired(retentionDays).size
+
+    private fun expired(retentionDays: Int): List<String> {
+        if (retentionDays <= 0) return emptyList()
+        val cutoff = history?.cutoff(retentionDays) ?: return emptyList()
+        return synchronized(lock) {
+            sessionsById.values.filter {
+                it.updatedAt < cutoff && !it.favorite && !it.isPrivate && it.activeRequestId == null
+            }.map { it.id }
+        }
+    }
+
+    /**
+     * Troca explícita de conta ou modelo. O histórico concluído passa a seguir para o novo destino; a tela mostra
+     * antes o que será enviado. Outra conta recomeça supervisionada, sem fila nem aprovações da anterior.
+     */
+    fun switchTarget(sessionId: String, account: AccountRef, modelId: String, modelName: String): Boolean {
+        val old = synchronized(lock) {
+            val session = sessionsById[sessionId] ?: return false
+            if (!session.loaded || session.activeRequestId != null || !isUsable(account)) return false
+            val sameAccount = session.account == account
+            val previous = if (sameAccount) {
+                null
+            } else {
+                session.messages.forEach { sentPayloads.remove(it.id) }
+                barriers.put(sessionId, newBarrier(sessionId, account, AutonomyMode.Supervised))
+            }
+            editMeta(sessionId) { s ->
+                s.copy(
+                    account = account,
+                    accountName = accountName(account) ?: account.providerId,
+                    modelId = modelId,
+                    modelName = modelName,
+                    autonomy = if (sameAccount) s.autonomy else AutonomyMode.Supervised,
+                    approval = if (sameAccount) s.approval else null,
+                    operations = if (sameAccount) s.operations else emptyList(),
+                )
+            }
+            previous
+        }
+        old?.let {
+            it.listener = null
+            it.close()
+        }
+        return true
+    }
+
+    /** Turnos que seguiriam no próximo envio, já mascarados, para a prévia da troca de conta. */
+    fun transferPreview(session: ChatSession): List<AgentMessage> = historyBefore(session, session.messages.size)
+
+    /** Só conversas com algum turno vão ao disco: abrir e fechar uma tela vazia não cria registro. */
+    private fun recordLocked(session: ChatSession, now: Boolean = true) {
+        if (session.isPrivate || (session.loaded && session.messages.isEmpty())) return
+        history?.mark(session, now)
+    }
+
+    /** Rascunhos de sessões privadas: só no processo, nunca no estado salvo da tela. */
+    private val privateDrafts = HashMap<String, String>()
+
+    fun privateDraft(sessionId: String): String = synchronized(lock) { privateDrafts[sessionId].orEmpty() }
+
+    fun keepPrivateDraft(sessionId: String, text: String) {
+        synchronized(lock) {
+            if (sessionsById[sessionId]?.isPrivate == true) privateDrafts[sessionId] = text
         }
     }
 
@@ -387,7 +536,7 @@ class SessionStore(
     suspend fun prepareSend(sessionId: String, rawText: String): PrepareOutcome {
         val snapshot = synchronized(lock) {
             val session = sessionsById[sessionId] ?: return PrepareOutcome.SessionMissing
-            if (session.activeRequestId != null) return PrepareOutcome.Busy
+            if (!session.loaded || session.activeRequestId != null) return PrepareOutcome.Busy
             val text = rawText.trim()
             if (text.isEmpty() && session.draftAttachments.isEmpty()) return PrepareOutcome.EmptyText
             if (text.length > MAX_USER_CHARS) return PrepareOutcome.TooLarge
@@ -517,7 +666,7 @@ class SessionStore(
     fun confirmPreparedSend(prepared: PreparedChatSend): SendOutcome {
         return synchronized(lock) {
             val session = sessionsById[prepared.sessionId] ?: return SendOutcome.SessionMissing
-            if (session.activeRequestId != null) return SendOutcome.Busy
+            if (!session.loaded || session.activeRequestId != null) return SendOutcome.Busy
             if (session.account != prepared.account ||
                 session.modelId != prepared.modelId ||
                 session.draftRevision != prepared.draftRevision
@@ -554,8 +703,9 @@ class SessionStore(
                             state = MessageState.Sending,
                             requestId = requestId,
                             attachments = messageAttachments,
+                            createdAt = clock(),
                         ) +
-                        ChatMessage(assistantId, AgentRole.Assistant, "", MessageState.Sending, requestId),
+                        ChatMessage(assistantId, AgentRole.Assistant, "", MessageState.Sending, requestId, createdAt = clock()),
                 )
             }
             launchLocked(
@@ -578,7 +728,7 @@ class SessionStore(
     fun send(sessionId: String, rawText: String): SendOutcome {
         return synchronized(lock) {
             val session = sessionsById[sessionId] ?: return SendOutcome.SessionMissing
-            if (session.activeRequestId != null) return SendOutcome.Busy
+            if (!session.loaded || session.activeRequestId != null) return SendOutcome.Busy
             val text = rawText.trim()
             if (text.isEmpty()) return SendOutcome.EmptyText
             if (text.length > MAX_USER_CHARS) return SendOutcome.TooLarge
@@ -599,8 +749,8 @@ class SessionStore(
                     title = if (s.title.isEmpty()) titleFrom(masked) else s.title,
                     activeRequestId = requestId,
                     messages = s.messages +
-                        ChatMessage(userId, AgentRole.User, masked, MessageState.Sending, requestId) +
-                        ChatMessage(assistantId, AgentRole.Assistant, "", MessageState.Sending, requestId),
+                        ChatMessage(userId, AgentRole.User, masked, MessageState.Sending, requestId, createdAt = clock()) +
+                        ChatMessage(assistantId, AgentRole.Assistant, "", MessageState.Sending, requestId, createdAt = clock()),
                 )
             }
             launchLocked(
@@ -617,10 +767,9 @@ class SessionStore(
     fun resend(sessionId: String): SendOutcome {
         return synchronized(lock) {
             val session = sessionsById[sessionId] ?: return SendOutcome.SessionMissing
-            if (session.activeRequestId != null) return SendOutcome.Busy
+            if (!session.loaded || session.activeRequestId != null) return SendOutcome.Busy
             val index = session.messages.indexOfLast {
-                it.role == AgentRole.Assistant &&
-                    (it.state == MessageState.Uncertain || it.state is MessageState.Failed)
+                it.role == AgentRole.Assistant && it.state.canResend()
             }
             if (index < 1) return SendOutcome.NothingToResend
             val adapter = adapterFor(session.account.providerId) ?: return SendOutcome.AccountUnavailable
@@ -640,7 +789,7 @@ class SessionStore(
                     messages = s.messages.mapIndexed { i, m ->
                         when (i) {
                             index - 1 -> m.copy(state = MessageState.Sending, requestId = requestId)
-                            index -> ChatMessage(assistantId, AgentRole.Assistant, "", MessageState.Sending, requestId)
+                            index -> ChatMessage(assistantId, AgentRole.Assistant, "", MessageState.Sending, requestId, createdAt = clock())
                             else -> m
                         }
                     },
@@ -679,7 +828,7 @@ class SessionStore(
     fun deleteSessionIfEmpty(sessionId: String) {
         val shouldDelete = synchronized(lock) {
             val session = sessionsById[sessionId] ?: return
-            session.messages.isEmpty() && session.draftAttachments.isEmpty() && session.activeRequestId == null
+            session.loaded && session.messages.isEmpty() && session.draftAttachments.isEmpty() && session.activeRequestId == null
         }
         if (shouldDelete) deleteSession(sessionId)
     }
@@ -691,7 +840,11 @@ class SessionStore(
             session.activeRequestId?.let { abortLocked(it, byAccountDisconnect = false) }
             session.messages.forEach { sentPayloads.remove(it.id) }
             sessionsById.remove(sessionId)
-            if (_currentSessionId.value == sessionId) _currentSessionId.value = sessionsById.keys.lastOrNull()
+            privateDrafts.remove(sessionId)
+            if (!session.isPrivate) history?.delete(sessionId)
+            if (_currentSessionId.value == sessionId) {
+                _currentSessionId.value = sessionsById.values.maxByOrNull { it.updatedAt }?.id
+            }
             publishLocked()
             barriers.remove(sessionId)
         }
@@ -798,6 +951,15 @@ class SessionStore(
         val requestId = request.requestId
         synchronized(lock) { active[requestId]?.started = true }
         try {
+            // O turno e a intenção ficam gravados antes da rede: se o app morrer aqui, a tela mostra o pedido.
+            val stored = history == null || synchronized(lock) { sessionsById[request.sessionId]?.isPrivate == true } ||
+                history.drain()
+            if (!stored) {
+                synchronized(lock) {
+                    finishIfActive(requestId, MessageState.Failed(AgentFailure.StorageUnavailable), null)
+                }
+                return
+            }
             adapter.send(request)
                 .transformWhile { event ->
                     emit(event)
@@ -917,8 +1079,10 @@ class SessionStore(
     private fun updateSession(sessionId: String, transform: (ChatSession) -> ChatSession) {
         val current = sessionsById[sessionId] ?: return
         val next = transform(current)
-        sessionsById[sessionId] = next.copy(revision = current.revision + 1, updatedAt = clock())
+        val stored = next.copy(revision = current.revision + 1, updatedAt = clock())
+        sessionsById[sessionId] = stored
         publishLocked()
+        recordLocked(stored, now = stored.activeRequestId == null)
     }
 
     private fun publishLocked() {

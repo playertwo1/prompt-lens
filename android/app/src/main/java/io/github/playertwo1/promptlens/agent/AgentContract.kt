@@ -74,6 +74,9 @@ sealed interface AgentFailure {
     data object ServiceUnavailable : AgentFailure
     data object Unexpected : AgentFailure
 
+    /** O pedido não pôde ser gravado no aparelho antes do envio. Nada foi enviado. */
+    data object StorageUnavailable : AgentFailure
+
     /** Não há navegador que aceite a URL de login. O login falha na hora, sem esperar. */
     data object BrowserUnavailable : AgentFailure
 

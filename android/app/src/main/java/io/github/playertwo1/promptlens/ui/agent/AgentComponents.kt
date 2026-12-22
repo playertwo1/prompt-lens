@@ -24,8 +24,12 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -50,10 +54,12 @@ import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
+import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
+import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.clipFor
 import io.github.playertwo1.promptlens.ui.screens.failureMessage
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
@@ -68,6 +74,8 @@ fun MessageBubble(
     message: ChatMessage,
     onRetry: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    /** Pedido que gerou esta resposta, para revisar antes de repetir uma interrompida. */
+    request: ChatMessage? = null,
 ) {
     val colors = LensTheme.colors
     val context = LocalContext.current
@@ -77,7 +85,7 @@ fun MessageBubble(
             Column(
                 modifier = Modifier
                     .fillMaxWidth(0.86f)
-                    .background(colors.surface, RoundedCornerShape(18.dp))
+                    .background(colors.accent.copy(alpha = 0.14f), RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -139,6 +147,10 @@ fun MessageBubble(
                     if (state.byAccountDisconnect) R.string.conversa_state_cancelled_disconnect else R.string.conversa_state_cancelled,
                 ),
             )
+            MessageState.Interrupted -> {
+                LensNote(text = stringResource(R.string.conversa_interrupted))
+                if (onRetry != null && request != null) ReviewRequest(request, onRetry)
+            }
             MessageState.Uncertain -> {
                 LensNote(text = stringResource(R.string.conversa_uncertain), borderColor = colors.approval)
                 if (onRetry != null) {
@@ -154,10 +166,36 @@ fun MessageBubble(
     }
 }
 
+/** Mostra o texto e os anexos do pedido interrompido. Só repete depois desta revisão, por toque explícito. */
+@Composable
+private fun ReviewRequest(request: ChatMessage, onRepeat: () -> Unit) {
+    var open by rememberSaveable(request.id) { mutableStateOf(false) }
+    LensListRow(
+        headline = stringResource(R.string.conversa_review_request),
+        supporting = stringResource(R.string.conversa_review_request_hint),
+        leading = { LensTile(icon = R.drawable.ic_clock) },
+        horizontalPadding = 0.dp,
+        trailing = { if (!open) ChevronIcon() },
+        onClick = { open = !open },
+    )
+    if (open) {
+        LensCard {
+            Text(text = request.text, style = LensTheme.type.body, color = LensTheme.colors.text)
+            request.attachments.forEach { LensCaption(stringResource(R.string.conversa_attachment_chip, it.name, formatAttachmentBytes(it.bytes))) }
+        }
+        LensSecondaryButton(
+            text = stringResource(R.string.conversa_repeat_request),
+            onClick = onRepeat,
+            icon = R.drawable.ic_send,
+        )
+    }
+}
+
 /** Texto de uma falha de envio ou de login. Falhas de login têm texto próprio. */
 fun agentFailureMessage(failure: AgentFailure): Int = when (failure) {
     AgentFailure.BrowserUnavailable -> R.string.failure_browser
     AgentFailure.LoginTimedOut -> R.string.failure_login_timeout
+    AgentFailure.StorageUnavailable -> R.string.failure_storage
     else -> failureMessage(failure.toFailureReason())
 }
 
@@ -418,6 +456,8 @@ fun AgentComposer(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
     preparing: Boolean = false,
+    /** Conversa anterior ainda sendo lida: dá para escrever, mas não enviar. */
+    loading: Boolean = false,
     attachments: List<Attachment> = emptyList(),
     onAttach: (() -> Unit)? = null,
     attachEnabled: Boolean = true,
@@ -485,14 +525,14 @@ fun AgentComposer(
                         painter = painterResource(R.drawable.ic_plus),
                         contentDescription = stringResource(R.string.conversa_attach_cd),
                         onClick = onAttach,
-                        enabled = attachEnabled && !preparing,
+                        enabled = attachEnabled && !preparing && !loading,
                         modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                     )
                 }
                 LensPrimaryButton(
                     text = stringResource(R.string.conversa_send),
                     onClick = onSend,
-                    enabled = !preparing && (value.isNotBlank() || attachments.isNotEmpty()),
+                    enabled = !preparing && !loading && (value.isNotBlank() || attachments.isNotEmpty()),
                     icon = R.drawable.ic_send,
                     modifier = Modifier.weight(1f),
                 )

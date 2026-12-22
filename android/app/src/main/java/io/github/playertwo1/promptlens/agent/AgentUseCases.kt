@@ -32,6 +32,8 @@ class AgentUseCases(
     private val prefs: AgentPreferences,
     val adapters: List<AgentAdapter>,
     private val autonomyDefaults: AutonomyDefaults? = null,
+    /** Projeto ativo agora (id e nome). Conversas novas nascem nele; trocar de projeto não move conversas. */
+    private val activeProject: () -> Pair<String, String>? = { null },
 ) {
     /** Restauração das contas guardadas. Quem inicia o processo chama [AccountRestoration.run] uma vez. */
     val restoration = AccountRestoration(adapters)
@@ -74,10 +76,27 @@ class AgentUseCases(
     }
 
     /** Cria a conversa no destino padrão de Conversa. Nulo quando não há destino pronto. */
-    suspend fun newConversation(): String? {
+    suspend fun newConversation(isPrivate: Boolean = false): String? {
         val target = targetFor(prefs.conversation.value) as? ChatTarget.Ready ?: return null
-        return store.createSession(target.account, target.model.id, target.model.name)
+        return createIn(target, isPrivate)
     }
+
+    /** Cria a conversa em um destino já resolvido, no projeto ativo. */
+    fun createIn(target: ChatTarget.Ready, isPrivate: Boolean = false): String? {
+        val project = activeProject()
+        return store.createSession(
+            account = target.account,
+            modelId = target.model.id,
+            modelName = target.model.name,
+            projectId = project?.first,
+            projectName = project?.second,
+            isPrivate = isPrivate,
+        )
+    }
+
+    fun activeProjectName(): String? = activeProject()?.second
+
+    fun activeProjectId(): String? = activeProject()?.first
 
     fun setConversationChoice(choice: FunctionChoice) = prefs.setConversation(choice)
 

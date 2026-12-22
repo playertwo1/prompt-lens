@@ -12,6 +12,7 @@ import io.github.playertwo1.promptlens.agent.ConnectResult
 import io.github.playertwo1.promptlens.agent.ProviderRegistry
 import io.github.playertwo1.promptlens.agent.SessionStore
 import io.github.playertwo1.promptlens.agent.claude.ClaudeAccount
+import io.github.playertwo1.promptlens.agent.claude.ClaudeAccountSnapshot
 import io.github.playertwo1.promptlens.agent.claude.ClaudeAdapter
 import io.github.playertwo1.promptlens.agent.claude.ClaudeEndpoints
 import io.github.playertwo1.promptlens.agent.claude.ClaudeTokens
@@ -885,6 +886,10 @@ class OAuthFallbackCoordinatorTest {
         override suspend fun loadAll(): List<Pair<ClaudeAccount, ClaudeTokens?>> {
             loadAllCalls++
             return store.values.toList()
+        }
+        override suspend fun accountSnapshots(): List<ClaudeAccountSnapshot> {
+            loadAllCalls++
+            return store.values.map { (account, tokens) -> ClaudeAccountSnapshot(account, tokens != null) }
         }
         override suspend fun save(account: ClaudeAccount, tokens: ClaudeTokens) {
             store[account.id] = account to tokens

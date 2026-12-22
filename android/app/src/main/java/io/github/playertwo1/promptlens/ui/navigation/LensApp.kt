@@ -38,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +80,7 @@ import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.navigation.LensDestination
 import io.github.playertwo1.promptlens.navigation.LensRoutes
 import io.github.playertwo1.promptlens.ui.components.LensBrandHeader
+import io.github.playertwo1.promptlens.ui.components.LocalOpenHistory
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
 import io.github.playertwo1.promptlens.ui.components.LensSubHeader
 import io.github.playertwo1.promptlens.project.ProjectRepositoryState
@@ -171,14 +173,16 @@ fun LensApp(
                 LensRail(current = current, onSelect = select)
             }
             Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                LensNavHost(
-                    navController = navController,
-                    graph = graph,
-                    expanded = layout == LensLayout.Expanded,
-                    reduceMotion = reduceMotion,
-                    onSelectArea = select,
-                    modifier = Modifier.weight(1f),
-                )
+                CompositionLocalProvider(LocalOpenHistory provides { openHistory(navController) }) {
+                    LensNavHost(
+                        navController = navController,
+                        graph = graph,
+                        expanded = layout == LensLayout.Expanded,
+                        reduceMotion = reduceMotion,
+                        onSelectArea = select,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 if (layout == LensLayout.Compact) {
                     if (bigFont) {
                         LensAreaMenu(current = current, onSelect = select)
@@ -301,6 +305,7 @@ private fun LensNavHost(
                         useCases = graph.agents,
                         sessionId = entry.arguments?.getString("id").orEmpty(),
                         onOpenAccounts = { openAccounts(navController) },
+                        onClosed = { navController.popBackStack() },
                     )
                 }
             }
@@ -381,6 +386,12 @@ private fun LensNavHost(
             }
         }
     }
+}
+
+/** Abre a lista de conversas, mesmo que a área Agentes tenha parado dentro de uma delas. */
+private fun openHistory(navController: NavHostController) {
+    navigateToArea(navController, LensDestination.Agentes)
+    navController.popBackStack(LensDestination.Agentes.id, inclusive = false)
 }
 
 /** Abre Contas e modelos, dentro de Configurações, com a pilha de Configurações. */

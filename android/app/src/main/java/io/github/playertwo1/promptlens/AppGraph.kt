@@ -13,7 +13,10 @@ import io.github.playertwo1.promptlens.agent.LoginCoordinator
 import io.github.playertwo1.promptlens.agent.LoginFlow
 import io.github.playertwo1.promptlens.agent.ProviderRegistry
 import io.github.playertwo1.promptlens.agent.SessionStore
+import io.github.playertwo1.promptlens.agent.history.SessionHistory
+import io.github.playertwo1.promptlens.agent.history.SqliteSessionRepository
 import io.github.playertwo1.promptlens.agent.simulatedEffectExecutor
+import io.github.playertwo1.promptlens.core.redactSecretsDetailed
 import io.github.playertwo1.promptlens.editor.AttachmentReader
 import io.github.playertwo1.promptlens.editor.ContentResolverAttachmentSource
 import io.github.playertwo1.promptlens.editor.EditorSession
@@ -69,8 +72,19 @@ class AppGraph(
         pausedAccounts = agentPreferences.paused,
         defaultMode = { account, projectId -> autonomyDefaults.defaultFor(account, projectId) },
         effectExecutor = effectExecutor,
+        history = SessionHistory(
+            repository = SqliteSessionRepository(File(context.noBackupFilesDir, SqliteSessionRepository.FILE_NAME)),
+            scope = appScope,
+            mask = { redactSecretsDetailed(it).text },
+        ),
     )
-    val agents: AgentUseCases = AgentUseCases(sessions, agentPreferences, adapters, autonomyDefaults)
+    val agents: AgentUseCases = AgentUseCases(
+        store = sessions,
+        prefs = agentPreferences,
+        adapters = adapters,
+        autonomyDefaults = autonomyDefaults,
+        activeProject = { projects.state.value.activeProject?.let { it.id to it.name } },
+    )
     val attachmentImporter: AttachmentImportCoordinator = AttachmentImportCoordinator(
         scope = appScope,
         reader = AttachmentReader(ContentResolverAttachmentSource(context.applicationContext.contentResolver)),
@@ -95,5 +109,6 @@ class AppGraph(
     init {
         appScope.launch { library.load() }
         appScope.launch { agents.restoration.run() }
+        appScope.launch { sessions.restoreHistory(settings.historyRetentionDays.value) }
     }
 }

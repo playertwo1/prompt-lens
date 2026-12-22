@@ -9,7 +9,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.pluralStringResource
+import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -95,6 +103,7 @@ fun SettingsScreen(
             trailing = { ChevronIcon() },
             onClick = onOpenBubble,
         )
+        if (agents != null) RetentionSection(settings = settings, agents = agents)
         LensSectionTitle(text = stringResource(R.string.settings_section_accounts))
         LensListRow(
             headline = stringResource(R.string.settings_accounts),
@@ -109,6 +118,47 @@ fun SettingsScreen(
         )
         Spacer(Modifier.height(4.dp))
         LensCaption(stringResource(R.string.settings_accounts_note))
+    }
+}
+
+private val RetentionOptions = listOf(0, 30, 90, 365)
+
+/** Prazo das conversas paradas. Encurtar o prazo mostra quantas serão apagadas antes de apagar. */
+@Composable
+private fun RetentionSection(settings: SettingsStore, agents: AgentUseCases) {
+    val days by settings.historyRetentionDays.collectAsStateWithLifecycle()
+    var pending by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    LensSectionTitle(text = stringResource(R.string.settings_section_conversations))
+    LensCaption(stringResource(R.string.settings_retention_note))
+    Spacer(Modifier.height(8.dp))
+    LensSegmented(
+        options = listOf(
+            stringResource(R.string.settings_retention_never),
+            stringResource(R.string.settings_retention_30),
+            stringResource(R.string.settings_retention_90),
+            stringResource(R.string.settings_retention_365),
+        ),
+        selectedIndex = RetentionOptions.indexOf(days).coerceAtLeast(0),
+        onSelect = { index ->
+            val next = RetentionOptions[index]
+            val expired = agents.store.expiredCount(next)
+            if (expired > 0) pending = next to expired else settings.setHistoryRetentionDays(next)
+        },
+    )
+    pending?.let { (next, expired) ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text(stringResource(R.string.settings_retention_confirm_title)) },
+            text = { Text(pluralStringResource(R.plurals.settings_retention_confirm_body, expired, expired)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pending = null
+                    settings.setHistoryRetentionDays(next)
+                    agents.store.applyRetention(next)
+                }) { Text(stringResource(R.string.conversa_delete_confirm)) }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text(stringResource(R.string.action_cancel)) } },
+        )
     }
 }
 

@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,13 +64,15 @@ fun rememberBrandIconPainter(size: Dp = 40.dp): Painter {
     }
 }
 
-/** Cabeçalho da raiz: marca, nome e ações globais. O histórico ainda não existe e fica desabilitado. */
+/** Abre a lista de conversas a partir de qualquer cabeçalho. Nulo fora da navegação do app. */
+val LocalOpenHistory = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/** Cabeçalho da raiz: marca, nome e ações globais. */
 @Composable
 fun LensBrandHeader(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // Histórico ainda não existe: aparece desabilitado com o motivo no nome acessível.
     val colors = LensTheme.colors
     Row(
         modifier = modifier
@@ -92,12 +95,7 @@ fun LensBrandHeader(
             color = colors.text,
             modifier = Modifier.weight(1f),
         )
-        LensIconButton(
-            painter = painterResource(R.drawable.ic_clock),
-            contentDescription = stringResource(R.string.history_unavailable_cd),
-            onClick = {},
-            enabled = false,
-        )
+        HistoryAction()
         LensIconButton(
             painter = painterResource(R.drawable.ic_nav_settings),
             contentDescription = stringResource(R.string.action_open_settings),
@@ -105,6 +103,17 @@ fun LensBrandHeader(
             tint = colors.text,
         )
     }
+}
+
+@Composable
+private fun HistoryAction() {
+    val open = LocalOpenHistory.current ?: return
+    LensIconButton(
+        painter = painterResource(R.drawable.ic_clock),
+        contentDescription = stringResource(R.string.action_open_history),
+        onClick = open,
+        tint = LensTheme.colors.text,
+    )
 }
 
 /** Cabeçalho de tela empilhada: voltar, nome da área e ações. [onBack] sempre volta uma tela. */
@@ -137,6 +146,7 @@ fun LensSubHeader(
             modifier = Modifier.weight(1f).padding(start = 2.dp),
             maxLines = 1,
         )
+        HistoryAction()
         LensIconButton(
             painter = painterResource(R.drawable.ic_nav_settings),
             contentDescription = stringResource(R.string.action_open_settings),

@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -50,18 +50,18 @@ import io.github.playertwo1.promptlens.agent.AccountStatus
 import io.github.playertwo1.promptlens.agent.AgentAccount
 import io.github.playertwo1.promptlens.agent.AgentAdapter
 import io.github.playertwo1.promptlens.agent.AgentUseCases
-import io.github.playertwo1.promptlens.agent.Capability
-import io.github.playertwo1.promptlens.agent.ChatSession
+import io.github.playertwo1.promptlens.agent.canResend
+import io.github.playertwo1.promptlens.agent.history.HistoryStatus
 import io.github.playertwo1.promptlens.agent.ChatTarget
 import io.github.playertwo1.promptlens.agent.LoginCoordinator
 import io.github.playertwo1.promptlens.agent.LoginState
 import io.github.playertwo1.promptlens.agent.ModelsResult
+import io.github.playertwo1.promptlens.agent.Capability
 import io.github.playertwo1.promptlens.agent.PrepareOutcome
 import io.github.playertwo1.promptlens.agent.PreparedChatSend
 import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
 import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.FunctionChoice
-import io.github.playertwo1.promptlens.agent.MessageState
 import io.github.playertwo1.promptlens.agent.SendOutcome
 import io.github.playertwo1.promptlens.agent.UnavailableProvider
 import io.github.playertwo1.promptlens.ui.components.LensCaption
@@ -76,85 +76,8 @@ import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
-import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.launch
-
-/** Área Agentes (tela 05): lista de conversas ou estado vazio honesto. Nenhuma conversa de exemplo. */
-@Composable
-fun AgentesContent(
-    useCases: AgentUseCases,
-    onOpenConversation: (String) -> Unit,
-    onOpenAccounts: () -> Unit,
-) {
-    val sessions by useCases.store.sessions.collectAsStateWithLifecycle()
-    val ready by useCases.readyAccounts().collectAsStateWithLifecycle(initialValue = emptyList())
-    val scope = rememberCoroutineScope()
-    val canChat = ready.isNotEmpty()
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
-    ) {
-        LensScreenTitle(text = stringResource(R.string.area_agentes))
-        if (sessions.isEmpty()) {
-            LensEmptyState(
-                icon = R.drawable.ic_nav_chat,
-                title = stringResource(R.string.agents_empty_title),
-                body = stringResource(R.string.agents_empty_body),
-            )
-        } else {
-            sessions.forEachIndexed { index, session ->
-                if (index > 0) LensRowDivider()
-                SessionRow(session = session, onClick = { onOpenConversation(session.id) })
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        if (canChat) {
-            LensPrimaryButton(
-                text = stringResource(R.string.agents_new_conversation),
-                icon = R.drawable.ic_plus,
-                onClick = {
-                    scope.launch {
-                        val id = useCases.newConversation()
-                        if (id != null) onOpenConversation(id) else onOpenAccounts()
-                    }
-                },
-            )
-        } else {
-            LensPrimaryButton(
-                text = stringResource(R.string.agents_connect_first),
-                icon = R.drawable.ic_user,
-                onClick = onOpenAccounts,
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        LensCaption(stringResource(R.string.agents_ephemeral_note))
-    }
-}
-
-@Composable
-private fun SessionRow(session: ChatSession, onClick: () -> Unit) {
-    val lastState = session.messages.lastOrNull()?.state
-    val note = when {
-        session.activeRequestId != null -> stringResource(R.string.agents_state_running)
-        lastState is MessageState.Failed -> stringResource(R.string.agents_state_failed)
-        lastState == MessageState.Uncertain -> stringResource(R.string.agents_state_uncertain)
-        else -> null
-    }
-    val supporting = listOfNotNull(
-        stringResource(R.string.agents_row_supporting, session.accountName, session.modelName),
-        note,
-    ).joinToString("\n")
-    LensListRow(
-        headline = session.title.ifEmpty { stringResource(R.string.agents_untitled) },
-        supporting = supporting,
-        leading = { LensTile(icon = R.drawable.ic_nav_chat) },
-        trailing = { ChevronIcon() },
-        onClick = onClick,
-    )
-}
 
 /**
  * Conversa (tela 06). Ocupa a altura útil: a lista rola e o campo fica acima do teclado. Sem sessão com
@@ -165,11 +88,19 @@ fun ConversaContent(
     useCases: AgentUseCases,
     sessionId: String,
     onOpenAccounts: () -> Unit,
+    onClosed: () -> Unit = {},
 ) {
     val store = useCases.store
     val sessions by store.sessions.collectAsStateWithLifecycle()
     val session = sessions.firstOrNull { it.id == sessionId }
-    LaunchedEffect(sessionId) { store.select(sessionId) }
+    // A sessão pode chegar depois da tela, quando o histórico termina de abrir.
+    LaunchedEffect(sessionId, session != null) { store.select(sessionId) }
+    val status by store.historyStatus.collectAsStateWithLifecycle()
+    if (session == null && status == HistoryStatus.Loading) {
+        LensProgress(fraction = null)
+        LensCaption(stringResource(R.string.history_loading))
+        return
+    }
     if (session == null) {
         LensEmptyState(
             icon = R.drawable.ic_nav_chat,
@@ -178,7 +109,21 @@ fun ConversaContent(
         )
         return
     }
-    var draft by rememberSaveable(sessionId) { mutableStateOf("") }
+    // O rascunho privado não pode ir ao estado salvo, que o sistema grava em disco: fica no processo.
+    val draftState = if (session.isPrivate) {
+        remember(sessionId) { mutableStateOf(store.privateDraft(sessionId)) }
+    } else {
+        rememberSaveable(sessionId) { mutableStateOf("") }
+    }
+    var draft by draftState
+    val restored by useCases.restored.collectAsStateWithLifecycle()
+    val ready by remember(useCases) { useCases.readyAccounts() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val account = ready.firstOrNull { it.ref == session.account }
+    if (session.isPrivate) {
+        LaunchedEffect(draft) { store.keepPrivateDraft(sessionId, draft) }
+    }
+    var loadFailed by remember(sessionId) { mutableStateOf(false) }
+    LaunchedEffect(sessionId, session.loaded) { loadFailed = !store.load(sessionId) }
     var notice by remember { mutableIntStateOf(0) }
     var preparing by remember(sessionId) { mutableStateOf(false) }
     var pendingAttachSessionId by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
@@ -222,7 +167,7 @@ fun ConversaContent(
     val busy = session.activeRequestId != null
 
     fun submit() {
-        if (preparing) return
+        if (preparing || !session.loaded) return
         if (session.draftAttachments.isEmpty()) {
             when (store.send(sessionId, draft)) {
                 is SendOutcome.Started -> {
@@ -261,21 +206,51 @@ fun ConversaContent(
     }
 
     var showAutonomy by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var showSwitch by rememberSaveable(sessionId) { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        ConversationHeader(
+            session = session,
+            onFavorite = { store.setFavorite(sessionId, !session.favorite) },
+            onDelete = {
+                onClosed()
+                store.deleteSession(sessionId)
+            },
+        )
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
         ) {
-            Text(
-                text = stringResource(R.string.conversa_model_chip, session.accountName, session.modelName),
-                style = LensTheme.type.caption,
-                color = LensTheme.colors.accent,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f).padding(end = 8.dp),
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clickable(
+                        enabled = !busy && session.loaded,
+                        role = Role.Button,
+                        onClickLabel = stringResource(R.string.switch_open),
+                    ) {
+                        showSwitch = !showSwitch
+                        showAutonomy = false
+                    }
+                    .padding(end = 8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.conversa_model_chip, session.accountName, session.modelName),
+                    style = LensTheme.type.caption,
+                    color = LensTheme.colors.accent,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            AutonomyChip(
+                mode = session.autonomy,
+                onClick = {
+                    showAutonomy = !showAutonomy
+                    showSwitch = false
+                },
             )
-            AutonomyChip(mode = session.autonomy, onClick = { showAutonomy = !showAutonomy })
         }
         val activePreview = pendingPreview
         if (showAutonomy) {
@@ -287,6 +262,13 @@ fun ConversaContent(
                     showAutonomy = false
                 },
                 onUseAsDefault = { mode -> useCases.saveAutonomyDefault(sessionId, mode) },
+                modifier = Modifier.weight(1f),
+            )
+        } else if (showSwitch) {
+            SwitchTargetPanel(
+                useCases = useCases,
+                session = session,
+                onDone = { showSwitch = false },
                 modifier = Modifier.weight(1f),
             )
         } else if (activePreview != null) {
@@ -312,7 +294,15 @@ fun ConversaContent(
             val omittedHistory = remember(session.messages, session.revision) {
                 store.omittedHistoryCount(session)
             }
-            LensCaption(stringResource(R.string.conversa_session_note))
+            if (session.isPrivate) LensCaption(stringResource(R.string.conversa_private_note))
+            historyNotice(status)?.takeIf { !session.isPrivate }?.let {
+                LensNote(text = stringResource(it), borderColor = LensTheme.colors.approval)
+            }
+            if (loadFailed) {
+                LensNote(text = stringResource(R.string.history_load_failed), borderColor = LensTheme.colors.error)
+            } else if (!session.loaded) {
+                LensProgress(fraction = null)
+            }
             if (omittedHistory > 0) {
                 LensCaption(stringResource(R.string.conversa_history_omitted, omittedHistory))
             }
@@ -321,12 +311,17 @@ fun ConversaContent(
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                items(session.messages, key = { it.id }) { message ->
+                itemsIndexed(session.messages, key = { _, message -> message.id }) { index, message ->
+                    if (needsTimeHeader(session.messages.getOrNull(index - 1), message)) {
+                        TimeHeader(message.createdAt)
+                        Spacer(Modifier.height(10.dp))
+                    }
                     val canRetry = !busy &&
                         message.id == session.messages.lastOrNull()?.id &&
-                        (message.state == MessageState.Uncertain || message.state is MessageState.Failed)
+                        message.state.canResend()
                     MessageBubble(
                         message = message,
+                        request = session.messages.getOrNull(index - 1),
                         onRetry = if (canRetry) {
                             {
                                 val outcome = store.resend(sessionId)
@@ -357,20 +352,32 @@ fun ConversaContent(
             LensNote(text = stringResource(notice), borderColor = LensTheme.colors.error)
             Spacer(Modifier.height(8.dp))
         }
-        if (session.account.let { !useCases.store.isUsable(it) }) {
+        if (restored && account == null) {
             LensNote(text = stringResource(R.string.conversa_account_unavailable))
             Spacer(Modifier.height(8.dp))
             LensSecondaryButton(text = stringResource(R.string.contas_title), onClick = onOpenAccounts)
             Spacer(Modifier.height(8.dp))
+            if (!showSwitch) {
+                LensSecondaryButton(
+                    text = stringResource(R.string.switch_open),
+                    enabled = session.loaded,
+                    onClick = {
+                        showSwitch = true
+                        showAutonomy = false
+                    },
+                )
+                Spacer(Modifier.height(8.dp))
+            }
         }
         // Com a escolha de autonomia ou prévia abertas o campo some da tela, mas o rascunho fica guardado.
-        if (!showAutonomy && activePreview == null) {
-            val attachSupported = store.canAttachText(session.account)
+        if (!showAutonomy && !showSwitch && activePreview == null) {
+            val attachSupported = account == null || Capability.AttachText in account.capabilities
             AgentComposer(
                 value = draft,
                 onValueChange = { draft = it },
                 busy = busy,
                 preparing = preparing,
+                loading = !session.loaded,
                 onSend = ::submit,
                 onCancel = { store.cancel(sessionId) },
                 attachments = session.draftAttachments,
@@ -677,7 +684,7 @@ fun SendToAgentConfirm(
             Text(text = destination, style = LensTheme.type.action, color = LensTheme.colors.text)
             Spacer(Modifier.height(8.dp))
             LensCaption(stringResource(R.string.send_dialog_project))
-            Text(text = stringResource(R.string.send_dialog_project_none), style = LensTheme.type.action, color = LensTheme.colors.text)
+            Text(text = useCases.activeProjectName() ?: stringResource(R.string.send_dialog_project_none), style = LensTheme.type.action, color = LensTheme.colors.text)
         }
         LensCard {
             LensCaption(stringResource(R.string.send_dialog_content))
@@ -705,7 +712,7 @@ fun SendToAgentConfirm(
             enabled = ready != null && masked != null,
             onClick = {
                 val chosen = ready ?: return@LensPrimaryButton
-                val id = useCases.store.createSession(chosen.account, chosen.model.id, chosen.model.name)
+                val id = useCases.createIn(chosen)
                 if (id == null) {
                     notice = R.string.contas_new_conversation_failed
                     return@LensPrimaryButton
@@ -736,8 +743,11 @@ private fun SmallAction(label: String, onClick: () -> Unit) {
     }
 }
 
+/** Ícone de fim de linha. */
+internal val SmallIcon = Modifier.height(16.dp).width(16.dp)
+
 @Composable
-private fun ChevronIcon() {
+internal fun ChevronIcon() {
     Icon(
         painter = painterResource(R.drawable.ic_arrow_right),
         contentDescription = null,
@@ -747,7 +757,7 @@ private fun ChevronIcon() {
 }
 
 @Composable
-private fun CheckIcon() {
+internal fun CheckIcon() {
     Icon(
         painter = painterResource(R.drawable.ic_check),
         contentDescription = stringResource(R.string.contas_selected),

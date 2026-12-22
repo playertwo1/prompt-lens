@@ -141,6 +141,7 @@ internal fun AgentFailure.toFailureReason(): FailureReason = when (this) {
     AgentFailure.Offline -> FailureReason.Offline
     is AgentFailure.Forbidden -> FailureReason.Forbidden
     AgentFailure.ServiceUnavailable -> FailureReason.ServiceUnavailable
-    AgentFailure.OutcomeUnknown, AgentFailure.Unexpected, AgentFailure.BrowserUnavailable, AgentFailure.LoginTimedOut ->
+    AgentFailure.OutcomeUnknown, AgentFailure.Unexpected, AgentFailure.BrowserUnavailable, AgentFailure.LoginTimedOut,
+    AgentFailure.StorageUnavailable ->
         FailureReason.Unexpected
 }

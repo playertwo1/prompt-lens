@@ -35,7 +35,7 @@ class LensFlowTest {
     @Test
     fun navigatesAcrossAllFiveAreas() {
         tab(R.string.area_agentes).performClick()
-        rule.onNode(hasText(str(R.string.agents_ephemeral_note))).assertIsDisplayed()
+        rule.onNode(hasText(str(R.string.agents_title))).assertIsDisplayed()
 
         tab(R.string.area_projetos).performClick()
         rule.onNode(hasText(str(R.string.projects_empty_title))).assertIsDisplayed()
@@ -55,7 +55,7 @@ class LensFlowTest {
         draftField().performTextInput("corrija a busca")
 
         tab(R.string.area_agentes).performClick()
-        rule.onNode(hasText(str(R.string.agents_ephemeral_note))).assertIsDisplayed()
+        rule.onNode(hasText(str(R.string.agents_title))).assertIsDisplayed()
         tab(R.string.area_inicio).performClick()
 
         draftField().assertTextContains("corrija a busca")

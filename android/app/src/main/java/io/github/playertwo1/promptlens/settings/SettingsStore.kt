@@ -17,6 +17,16 @@ class SettingsStore(context: Context) {
         _themeMode.value = mode
     }
 
+    private val _historyRetentionDays = MutableStateFlow(prefs.getInt(KEY_RETENTION, 0))
+
+    /** Prazo das conversas paradas, em dias. 0 = guardar até apagar. Favoritas nunca vencem. */
+    val historyRetentionDays: StateFlow<Int> = _historyRetentionDays.asStateFlow()
+
+    fun setHistoryRetentionDays(days: Int) {
+        prefs.edit().putInt(KEY_RETENTION, days).apply()
+        _historyRetentionDays.value = days
+    }
+
     private fun readTheme(): ThemeMode {
         val stored = prefs.getString(KEY_THEME, null) ?: return ThemeMode.System
         return ThemeMode.entries.firstOrNull { it.name == stored } ?: ThemeMode.System
@@ -25,5 +35,6 @@ class SettingsStore(context: Context) {
     private companion object {
         const val FILE = "promptlens_settings"
         const val KEY_THEME = "theme_mode"
+        const val KEY_RETENTION = "history_retention_days"
     }
 }
