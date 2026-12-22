@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="swarm_mode_parallel">Paralelo</string>
+    <string name="swarm_mode_boost">Boost</string>
+    <string name="swarm_mode_teamwork">Teamwork</string>
+    <string name="swarm_mode_debate">Debate</string>
+    <string name="swarm_role_worker">Executor</string>
+    <string name="swarm_role_integrator">Integrador</string>
+    <string name="swarm_role_verifier">Verificador</string>
+    <string name="swarm_role_candidate">Autor da proposta</string>
+    <string name="swarm_role_challenger">Contestador</string>
+    <string name="swarm_role_executor">Executor</string>
+    <string name="swarm_role_reviewer">Revisor</string>
+    <string name="swarm_role_debater">Debatedor</string>
+    <string name="swarm_role_critic">Crítico</string>
+    <string name="swarm_role_arbiter">Árbitro</string>
+</resources>

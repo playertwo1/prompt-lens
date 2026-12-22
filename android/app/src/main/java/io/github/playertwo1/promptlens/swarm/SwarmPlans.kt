@@ -84,3 +84,37 @@ fun SwarmPlan.withoutDelivery(id: String): SwarmPlan {
 
 fun SwarmPlan.edit(id: String, change: (SwarmTaskSpec) -> SwarmTaskSpec): SwarmPlan =
     copy(tasks = tasks.map { if (it.id == id) change(it) else it }).relinked()
+
+/** Conta e modelo escolhidos para um papel, com os nomes que a tela mostra. */
+data class SwarmSeat(
+    val account: AccountRef,
+    val modelId: String,
+    val accountName: String = "",
+    val modelName: String = "",
+)
+
+private fun SwarmMode.crew(): List<SwarmRole> = when (this) {
+    SwarmMode.Parallel -> listOf(SwarmRole.Worker, SwarmRole.Worker, SwarmRole.Integrator, SwarmRole.Verifier)
+    SwarmMode.Boost -> listOf(SwarmRole.Candidate, SwarmRole.Challenger, SwarmRole.Verifier)
+    SwarmMode.Teamwork -> listOf(SwarmRole.Executor, SwarmRole.Executor, SwarmRole.Reviewer)
+    SwarmMode.Debate -> listOf(SwarmRole.Debater, SwarmRole.Debater, SwarmRole.Arbiter)
+}
+
+/**
+ * Monta a equipe padrão de [mode] com todos os papéis em [seat]. Objetivo, critérios e contexto de [base]
+ * ficam, então trocar de modo não perde o que a pessoa escreveu. [title] recebe o papel e o número da
+ * entrega entre as do mesmo papel, a partir de 1.
+ */
+fun crewPlan(base: SwarmPlan, mode: SwarmMode, seat: SwarmSeat, newId: () -> String, title: (SwarmRole, Int) -> String): SwarmPlan {
+    val count = HashMap<SwarmRole, Int>()
+    val tasks = mode.crew().map { role ->
+        val number = (count[role] ?: 0) + 1
+        count[role] = number
+        SwarmTaskSpec(
+            id = newId(), title = title(role, number), role = role, account = seat.account, modelId = seat.modelId,
+            accountName = seat.accountName, modelName = seat.modelName,
+        )
+    }
+    val plan = base.copy(mode = mode, tasks = tasks, budget = SwarmBudget(1, 2, 2)).relinked()
+    return plan.copy(budget = plan.budget.copy(maxCalls = estimateCalls(plan)))
+}
