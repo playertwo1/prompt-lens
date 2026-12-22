@@ -4594,7 +4594,7 @@ fn start_ab_compare_stores_distinct_quick_per_slot_for_style_and_structure_modes
 
 #[test]
 fn retry_ab_slot_preserves_slot_quick_for_adopt_ab_slot_state() {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, Read, Write};
 
     let (dir, storage) = make_test_storage("ab-retry-quick");
     let backend = Backend::for_test(storage);
@@ -4604,8 +4604,18 @@ fn retry_ab_slot_preserves_slot_quick_for_adopt_ab_slot_state() {
     let server = std::thread::spawn(move || {
         for _ in 0..2 {
             if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf);
+                // Consome o pedido inteiro: no Windows, fechar com bytes não lidos
+                // reseta a conexão antes de o cliente receber a resposta.
+                let mut reader = std::io::BufReader::new(&stream);
+                let mut content_length = 0;
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_length = v.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let _ = reader.read_exact(&mut vec![0u8; content_length]);
                 let body = r#"{"id":"chatcmpl-test","choices":[{"message":{"role":"assistant","content":"Improved prompt after retry"},"finish_reason":"stop"}]}"#;
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
