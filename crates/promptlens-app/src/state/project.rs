@@ -2,6 +2,12 @@ use super::*;
 
 impl AppState {
     pub(super) fn apply_select_project_state(&mut self, project: Option<Project>) {
+        let project_changed = self.project.as_ref().map(|p| p.key.as_str())
+            != project.as_ref().map(|p| p.key.as_str());
+        if project_changed {
+            let stale_ids = self.agent.project_mcp_server_ids();
+            self.disconnect_mcp_server_ids(stale_ids);
+        }
         self.live_vars_gen = self.live_vars_gen.wrapping_add(1);
         self.live_vars = Variables::default();
         self.prefs.last_project = project.as_ref().map(|p| p.path.clone());
@@ -10,6 +16,7 @@ impl AppState {
             .sync_project(self.project.as_ref().map(|p| p.key.as_str()));
         self.omitted_context.clear();
         self.excluded.clear();
+        self.ephemeral_mentions.clear();
         self.project_files.clear();
         self.ignore_files = IgnoreFilesInfo::default();
         self.undo.clear();
@@ -69,6 +76,8 @@ impl AppState {
         let generation = self.mcp_discovery_gen;
 
         let Some(project) = self.project.clone() else {
+            let stale_ids = self.agent.project_mcp_server_ids();
+            self.disconnect_mcp_server_ids(stale_ids);
             self.agent.clear_project_mcp();
             cx.notify();
             return;
@@ -88,6 +97,8 @@ impl AppState {
                 if state.mcp_discovery_gen != generation {
                     return;
                 }
+                let old_ids = state.agent.project_mcp_server_ids();
+                state.disconnect_mcp_server_ids(old_ids);
                 state.agent.apply_workspace_mcp(discovery);
                 cx.notify();
             },
@@ -128,12 +139,20 @@ impl AppState {
             move |state, results, cx| {
                 let mut imported_total = 0usize;
                 let mut warning_total = 0usize;
+                let mut imported_remote_ids = Vec::new();
                 for (label, content) in results {
                     match content {
                         Ok(raw) => {
                             let report = state.agent.import_global_mcp_json(&raw, &label);
                             imported_total += report.imported.len();
                             warning_total += report.warnings.len();
+                            for cfg in report.imported {
+                                if cfg.transport == McpTransport::HttpsRemote
+                                    && !cfg.scope.is_project()
+                                {
+                                    imported_remote_ids.push(cfg.id);
+                                }
+                            }
                         }
                         Err(err) => {
                             warning_total += 1;
@@ -148,6 +167,9 @@ impl AppState {
                 }
                 if imported_total > 0 {
                     state.save_mcp_config(cx);
+                    for id in imported_remote_ids {
+                        state.connect_mcp_server(&id, cx);
+                    }
                     let count_str = imported_total.to_string();
                     let msg = state
                         .l()
@@ -191,6 +213,7 @@ impl AppState {
             .get(server_id)
             .is_some_and(|srv| !srv.scope.is_project());
         if self.agent.remove_mcp_server(server_id) {
+            self.disconnect_mcp_server_ids(vec![server_id.to_owned()]);
             if was_global {
                 self.save_mcp_config(cx);
             }
@@ -201,9 +224,121 @@ impl AppState {
     /// Alterna o estado desativado de um servidor MCP de workspace (`McpServerScope::Project`),
     /// revoga permissões no `McpGate` ao desativar e persiste o override por projeto.
     pub fn toggle_workspace_mcp_server(&mut self, server_id: &str, cx: &mut Context<Self>) {
-        if self.agent.toggle_workspace_mcp_server(server_id).is_some() {
+        if let Some(disabled) = self.agent.toggle_workspace_mcp_server(server_id) {
+            if disabled {
+                self.disconnect_mcp_server_ids(vec![server_id.to_owned()]);
+            }
             self.save_mcp_config(cx);
             cx.notify();
+        }
+    }
+
+    /// Conecta a um servidor MCP remoto (`HttpsRemote`) e descobre suas ferramentas (`tools/list`)
+    /// em segundo plano no runtime Tokio compartilhado, sem bloquear a thread de UI.
+    pub fn connect_mcp_server(&mut self, server_id: &str, cx: &mut Context<Self>) {
+        const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+        let Some(server) = self.agent.mcp_catalog().get(server_id).cloned() else {
+            return;
+        };
+        if server.transport != McpTransport::HttpsRemote
+            || self.agent.is_mcp_server_disabled(&server)
+        {
+            return;
+        }
+
+        let generation = {
+            let entry = self
+                .mcp_connect_gens
+                .entry(server.id.clone())
+                .and_modify(|g| *g = g.wrapping_add(1))
+                .or_insert(1);
+            *entry
+        };
+
+        if let Some(client) = self.backend.mcp_client_if_initialized() {
+            client.cancel_server_calls(&server.id);
+        }
+
+        if !self.agent.mark_mcp_connecting(&server.id) {
+            return;
+        }
+        cx.notify();
+
+        let backend = self.backend.clone();
+        let id = server.id.clone();
+        cx.spawn(async move |this, cx| {
+            let handle = promptlens_core::runtime::shared().spawn(async move {
+                let client = backend.mcp_client().map_err(|e| e.to_string())?;
+                client
+                    .list_tools(&server, MCP_CONNECT_TIMEOUT)
+                    .await
+                    .map_err(|e| e.to_string())
+            });
+            let outcome = handle.await;
+            let _ = this.update(cx, |state, cx| {
+                if state.mcp_connect_gens.get(&id).copied() != Some(generation) {
+                    return;
+                }
+                match outcome {
+                    Ok(Ok(tools)) => {
+                        state.agent.apply_mcp_discovery_ok(&id, tools);
+                    }
+                    Ok(Err(err)) => {
+                        state.agent.apply_mcp_discovery_err(&id, &err);
+                    }
+                    Err(join_err) => {
+                        state
+                            .agent
+                            .apply_mcp_discovery_err(&id, &join_err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Cancela chamadas em voo, encerra a sessão remota (`DELETE` best-effort) e limpa ferramentas
+    /// descobertas de um servidor MCP.
+    pub fn disconnect_mcp_server(&mut self, server_id: &str, cx: &mut Context<Self>) {
+        self.disconnect_mcp_server_ids(vec![server_id.to_owned()]);
+        self.agent.apply_mcp_disconnected(server_id);
+        cx.notify();
+    }
+
+    /// Alterna a expansão da lista de ferramentas descobertas para um servidor MCP.
+    pub fn toggle_mcp_tools_expanded(&mut self, server_id: &str, cx: &mut Context<Self>) {
+        if self.agent.toggle_mcp_tools_expanded(server_id) {
+            cx.notify();
+        }
+    }
+
+    /// Dispara descoberta remota para servidores MCP globais `HttpsRemote` recém-carregados.
+    /// Servidores de workspace (`.mcp.json`) nunca são conectados automaticamente por segurança.
+    pub(super) fn connect_global_remote_mcp_servers(&mut self, cx: &mut Context<Self>) {
+        for id in self.agent.global_remote_mcp_server_ids() {
+            self.connect_mcp_server(&id, cx);
+        }
+    }
+
+    pub(super) fn disconnect_mcp_server_ids(&mut self, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        let client = self.backend.mcp_client_if_initialized();
+        for id in ids {
+            self.mcp_connect_gens
+                .entry(id.clone())
+                .and_modify(|g| *g = g.wrapping_add(1))
+                .or_insert(1);
+            if let Some(client) = client.as_ref() {
+                client.cancel_server_calls(&id);
+                let client = Arc::clone(client);
+                promptlens_core::runtime::shared().spawn(async move {
+                    client.disconnect(&id).await;
+                });
+            }
         }
     }
 

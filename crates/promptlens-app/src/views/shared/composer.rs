@@ -121,6 +121,56 @@ pub fn composer_card(
                                     ),
                                 )
                         }))
+                        .children(s.ephemeral_mentions.iter().enumerate().map(|(i, mention)| {
+                            let label = match mention {
+                                promptlens_core::context::EphemeralMention::File(path) => {
+                                    path.clone()
+                                }
+                                promptlens_core::context::EphemeralMention::Folder(path) => {
+                                    format!("{path}/")
+                                }
+                                promptlens_core::context::EphemeralMention::GitDiff => {
+                                    "git-diff".to_owned()
+                                }
+                            };
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .border_color(p.primary())
+                                .bg(p.primary_tint())
+                                .child(
+                                    div()
+                                        .text_size(px(TEXT_MICRO))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.primary())
+                                        .child("@"),
+                                )
+                                .child(ui.mono(label, TEXT_MICRO))
+                                .child(
+                                    ui.icon_btn(
+                                        ("rm-mention", i),
+                                        "✕",
+                                        ui.l.t("ui.remove_mention"),
+                                        true,
+                                        this.focus.get(format!("rm-mention:{i}"), cx),
+                                    )
+                                    .hover(move |d| d.bg(p.danger_tint()).text_color(p.danger()))
+                                    .on_activate(
+                                        cx,
+                                        move |this, _window, cx| {
+                                            let draft = this.composer_text(cx);
+                                            this.st.update(cx, |s, cx| {
+                                                s.remove_ephemeral_mention(i, draft, cx)
+                                            });
+                                        },
+                                    ),
+                                )
+                        }))
                         .child(
                             ui.btn_ghost(
                                 "attach",
@@ -161,17 +211,7 @@ pub fn inline_trigger_popover(
     if this.inline_triggers.is_dismissed(&draft, cursor) {
         return None;
     }
-    let lookup = match_inline_triggers_at(
-        &s.quick_lib.prompts,
-        s.project_key().as_deref(),
-        &draft,
-        cursor,
-    )?;
     let p = ui.p;
-    let sel = this
-        .inline_triggers
-        .selected
-        .min(lookup.matches.len().saturating_sub(1));
     let preview_limit = if compact { 36 } else { 64 };
     let (row_px, row_py, row_gap, left_gap) = if compact {
         (8., 5., 6., 6.)
@@ -179,141 +219,241 @@ pub fn inline_trigger_popover(
         (12., 7., 10., 8.)
     };
 
-    let rows: Vec<AnyElement> = lookup
-        .matches
-        .iter()
-        .enumerate()
-        .map(|(i, m)| {
-            let active = sel == i;
-            let armed = this.is_armed(&format!("quick:{}", m.prompt.id));
-            let is_project = !m.prompt.scope.is_global();
-            let preview = if armed {
-                ui.l.t("ui.quick_confirm_armed").to_string()
-            } else {
-                quick_preview_line(&m.prompt.text, preview_limit)
-            };
-            let scope_badge = if is_project {
-                ui.l.t("ui.quick_scope_badge_project")
-            } else {
-                ui.l.t("ui.quick_scope_global")
-            };
+    let (title_key, action_key, rows): (&'static str, &'static str, Vec<AnyElement>) = if let Some(
+        lookup,
+    ) =
+        match_inline_triggers_at(
+            &s.quick_lib.prompts,
+            s.project_key().as_deref(),
+            &draft,
+            cursor,
+        ) {
+        let sel = this
+            .inline_triggers
+            .selected
+            .min(lookup.matches.len().saturating_sub(1));
+        let rows = lookup
+            .matches
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let active = sel == i;
+                let armed = this.is_armed(&format!("quick:{}", m.prompt.id));
+                let is_project = !m.prompt.scope.is_global();
+                let preview = if armed {
+                    ui.l.t("ui.quick_confirm_armed").to_string()
+                } else {
+                    quick_preview_line(&m.prompt.text, preview_limit)
+                };
+                let scope_badge = if is_project {
+                    ui.l.t("ui.quick_scope_badge_project")
+                } else {
+                    ui.l.t("ui.quick_scope_global")
+                };
 
-            let mut badges = div().flex().flex_none().items_center().gap(px(4.));
-            badges = badges.child(ui.status_badge(
-                if is_project { p.primary() } else { p.text2() },
-                if is_project {
-                    p.primary_tint()
-                } else {
-                    p.hover()
-                },
-                scope_badge,
-            ));
-            if m.prompt.confirm_2_clicks {
+                let mut badges = div().flex().flex_none().items_center().gap(px(4.));
                 badges = badges.child(ui.status_badge(
-                    p.danger(),
-                    p.danger_tint(),
-                    ui.l.t("ui.quick_confirm_2_badge"),
+                    if is_project { p.primary() } else { p.text2() },
+                    if is_project {
+                        p.primary_tint()
+                    } else {
+                        p.hover()
+                    },
+                    scope_badge,
                 ));
-            }
-            if m.prompt.delivery_mode == DeliveryMode::Send {
-                badges = badges.child(ui.status_badge(
-                    p.warning(),
-                    p.warning_tint(),
-                    ui.l.t("ui.quick_badge_send"),
-                ));
-            } else if !compact && active && !m.prompt.confirm_2_clicks {
-                badges = badges.child(ui.status_badge(
-                    p.text2(),
-                    p.hover(),
-                    ui.l.t("ui.quick_badge_insert"),
-                ));
-            }
-            if active {
-                badges = badges.child(ui.kbd("↵"));
-            }
+                if m.prompt.confirm_2_clicks {
+                    badges = badges.child(ui.status_badge(
+                        p.danger(),
+                        p.danger_tint(),
+                        ui.l.t("ui.quick_confirm_2_badge"),
+                    ));
+                }
+                if m.prompt.delivery_mode == DeliveryMode::Send {
+                    badges = badges.child(ui.status_badge(
+                        p.warning(),
+                        p.warning_tint(),
+                        ui.l.t("ui.quick_badge_send"),
+                    ));
+                } else if !compact && active && !m.prompt.confirm_2_clicks {
+                    badges = badges.child(ui.status_badge(
+                        p.text2(),
+                        p.hover(),
+                        ui.l.t("ui.quick_badge_insert"),
+                    ));
+                }
+                if active {
+                    badges = badges.child(ui.kbd("↵"));
+                }
 
-            let trig_badge = div()
-                .flex_none()
-                .px(px(6.))
-                .py(px(1.))
-                .rounded(px(RADIUS_SM))
-                .border_1()
-                .border_color(if armed {
-                    p.danger()
-                } else if active {
-                    p.primary()
-                } else {
-                    p.border()
-                })
-                .bg(if armed {
-                    p.danger_tint()
-                } else if active {
-                    p.primary_tint()
-                } else {
-                    p.surface()
-                })
-                .font_family(ui.fonts.mono.clone())
-                .text_size(px(TEXT_MICRO))
-                .line_height(px(15.))
-                .text_color(if armed {
-                    p.danger()
-                } else if active {
-                    p.primary()
-                } else {
-                    p.text2()
-                })
-                .child(m.trigger.to_string());
+                let trig_badge = div()
+                    .flex_none()
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(if armed {
+                        p.danger()
+                    } else if active {
+                        p.primary()
+                    } else {
+                        p.border()
+                    })
+                    .bg(if armed {
+                        p.danger_tint()
+                    } else if active {
+                        p.primary_tint()
+                    } else {
+                        p.surface()
+                    })
+                    .font_family(ui.fonts.mono.clone())
+                    .text_size(px(TEXT_MICRO))
+                    .line_height(px(15.))
+                    .text_color(if armed {
+                        p.danger()
+                    } else if active {
+                        p.primary()
+                    } else {
+                        p.text2()
+                    })
+                    .child(m.trigger.to_string());
 
-            div()
-                .id(("inline-trigger-row", i))
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .gap(px(row_gap))
-                .px(px(row_px))
-                .py(px(row_py))
-                .cursor_pointer()
-                .when(i > 0, |d| d.border_t_1().border_color(p.border()))
-                .when(active && !armed, |d| {
-                    d.bg(p.primary_tint())
-                        .border_l_2()
-                        .border_color(p.primary())
-                })
-                .when(armed, |d| {
-                    d.bg(p.danger_tint()).border_l_2().border_color(p.danger())
-                })
-                .when(!active && !armed, |d| d.hover(move |s| s.bg(p.hover())))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.confirm_inline_trigger(i, window, cx);
-                    }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(left_gap))
-                        .child(trig_badge)
-                        .child(
-                            ui.label(m.prompt.title.clone())
-                                .flex_none()
-                                .text_color(if armed { p.danger() } else { p.text() }),
-                        )
-                        .child(ui.micro(preview).min_w_0().truncate().text_color(if armed {
-                            p.danger()
-                        } else {
-                            p.muted()
-                        })),
-                )
-                .child(badges)
-                .into_any_element()
-        })
-        .collect();
+                div()
+                    .id(("inline-trigger-row", i))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(row_gap))
+                    .px(px(row_px))
+                    .py(px(row_py))
+                    .cursor_pointer()
+                    .when(i > 0, |d| d.border_t_1().border_color(p.border()))
+                    .when(active && !armed, |d| {
+                        d.bg(p.primary_tint())
+                            .border_l_2()
+                            .border_color(p.primary())
+                    })
+                    .when(armed, |d| {
+                        d.bg(p.danger_tint()).border_l_2().border_color(p.danger())
+                    })
+                    .when(!active && !armed, |d| d.hover(move |s| s.bg(p.hover())))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.confirm_inline_trigger(i, window, cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(left_gap))
+                            .child(trig_badge)
+                            .child(
+                                ui.label(m.prompt.title.clone())
+                                    .flex_none()
+                                    .text_color(if armed { p.danger() } else { p.text() }),
+                            )
+                            .child(ui.micro(preview).min_w_0().truncate().text_color(if armed {
+                                p.danger()
+                            } else {
+                                p.muted()
+                            })),
+                    )
+                    .child(badges)
+                    .into_any_element()
+            })
+            .collect();
+        ("ui.trigger_pop_title", "ui.trigger_pop_expand", rows)
+    } else if let Some(lookup) =
+        crate::app::match_mention_triggers_at(&s.project_files, s.project.is_some(), &draft, cursor)
+    {
+        let sel = this
+            .inline_triggers
+            .selected
+            .min(lookup.matches.len().saturating_sub(1));
+        let rows = lookup
+            .matches
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let active = sel == i;
+                let mut badges = div().flex().flex_none().items_center().gap(px(4.));
+                badges = badges.child(ui.status_badge(
+                    if active { p.primary() } else { p.text2() },
+                    if active { p.primary_tint() } else { p.hover() },
+                    ui.l.t(m.kind_key),
+                ));
+                if active {
+                    badges = badges.child(ui.kbd("↵"));
+                }
+                let at_badge = div()
+                    .flex_none()
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .border_color(if active { p.primary() } else { p.border() })
+                    .bg(if active {
+                        p.primary_tint()
+                    } else {
+                        p.surface()
+                    })
+                    .font_family(ui.fonts.mono.clone())
+                    .text_size(px(TEXT_MICRO))
+                    .line_height(px(15.))
+                    .text_color(if active { p.primary() } else { p.text2() })
+                    .child("@");
+                div()
+                    .id(("inline-mention-row", i))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(row_gap))
+                    .px(px(row_px))
+                    .py(px(row_py))
+                    .cursor_pointer()
+                    .when(i > 0, |d| d.border_t_1().border_color(p.border()))
+                    .when(active, |d| {
+                        d.bg(p.primary_tint())
+                            .border_l_2()
+                            .border_color(p.primary())
+                    })
+                    .when(!active, |d| d.hover(move |s| s.bg(p.hover())))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.confirm_inline_trigger(i, window, cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(left_gap))
+                            .child(at_badge)
+                            .child(
+                                ui.mono(m.label.clone(), TEXT_MICRO)
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(p.text()),
+                            ),
+                    )
+                    .child(badges)
+                    .into_any_element()
+            })
+            .collect();
+        ("ui.mention_pop_title", "ui.mention_pop_add", rows)
+    } else {
+        return None;
+    };
 
     let (hdr_px, hdr_py, hdr_gap) = if compact { (8., 4., 6.) } else { (12., 6., 8.) };
     let header = div()
@@ -333,7 +473,7 @@ pub fn inline_trigger_popover(
                 .text_size(px(TEXT_MICRO))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text2())
-                .child(ui.l.t("ui.trigger_pop_title").to_uppercase()),
+                .child(ui.l.t(title_key).to_uppercase()),
         )
         .child(
             div()
@@ -343,10 +483,7 @@ pub fn inline_trigger_popover(
                 .child(ui.kbd("Tab"))
                 .child(ui.micro("/").text_color(p.muted()))
                 .child(ui.kbd("↵"))
-                .child(
-                    ui.micro(ui.l.t("ui.trigger_pop_expand"))
-                        .text_color(p.muted()),
-                )
+                .child(ui.micro(ui.l.t(action_key)).text_color(p.muted()))
                 .child(ui.micro("·").text_color(p.muted()))
                 .child(ui.kbd("Esc"))
                 .child(
