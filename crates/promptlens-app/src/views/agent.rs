@@ -901,7 +901,6 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                         } else {
                             let confirm_key = format!("mcp-del:{server_id}");
                             let armed = this.is_armed(&confirm_key);
-                            let remove_id = server_id.clone();
                             ui.btn_confirm(
                                 ("agent-mcp-remove", i),
                                 ui.l.t("ui.agent_mcp_remove"),
@@ -909,7 +908,7 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                                 this.focus.get(format!("agent-mcp-remove:{i}"), cx),
                             )
                             .on_activate(cx, move |this, _window, cx| {
-                                this.remove_mcp_server_confirmed(&remove_id, cx);
+                                this.remove_mcp_server_confirmed(&server_id, cx);
                             })
                             .into_any_element()
                         };

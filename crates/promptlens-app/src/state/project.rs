@@ -238,6 +238,9 @@ impl AppState {
     pub fn connect_mcp_server(&mut self, server_id: &str, cx: &mut Context<Self>) {
         const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
         let Some(server) = self.agent.mcp_catalog().get(server_id).cloned() else {
             return;
         };
@@ -256,7 +259,7 @@ impl AppState {
             *entry
         };
 
-        if let Some(client) = self.backend.mcp_client_if_initialized() {
+        if let Some(client) = backend.mcp_client_if_initialized() {
             client.cancel_server_calls(&server.id);
         }
 
@@ -265,7 +268,6 @@ impl AppState {
         }
         cx.notify();
 
-        let backend = self.backend.clone();
         let id = server.id.clone();
         cx.spawn(async move |this, cx| {
             let handle = promptlens_core::runtime::shared().spawn(async move {
@@ -326,7 +328,10 @@ impl AppState {
         if ids.is_empty() {
             return;
         }
-        let client = self.backend.mcp_client_if_initialized();
+        let client = self
+            .backend
+            .as_ref()
+            .and_then(|b| b.mcp_client_if_initialized());
         for id in ids {
             self.mcp_connect_gens
                 .entry(id.clone())

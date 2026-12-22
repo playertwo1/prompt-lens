@@ -368,9 +368,13 @@ pub fn inline_trigger_popover(
             })
             .collect();
         ("ui.trigger_pop_title", "ui.trigger_pop_expand", rows)
-    } else if let Some(lookup) =
-        crate::app::match_mention_triggers_at(&s.project_files, s.project.is_some(), &draft, cursor)
-    {
+    } else {
+        let lookup = crate::app::match_mention_triggers_at(
+            &s.project_files,
+            s.project.is_some(),
+            &draft,
+            cursor,
+        )?;
         let sel = this
             .inline_triggers
             .selected
@@ -451,8 +455,6 @@ pub fn inline_trigger_popover(
             })
             .collect();
         ("ui.mention_pop_title", "ui.mention_pop_add", rows)
-    } else {
-        return None;
     };
 
     let (hdr_px, hdr_py, hdr_gap) = if compact { (8., 4., 6.) } else { (12., 6., 8.) };

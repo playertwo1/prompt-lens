@@ -294,9 +294,10 @@ impl AgentHubState {
     /// Quantidade atual de servidores MCP ativos (exclui servidores de workspace desativados).
     #[must_use]
     pub fn mcp_server_count(&self) -> usize {
-        self.mcp_server_views
-            .iter()
-            .filter(|view| !view.is_disabled)
+        self.mcp_catalog
+            .list()
+            .into_iter()
+            .filter(|server| !self.is_mcp_server_disabled(server))
             .count()
     }
 
