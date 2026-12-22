@@ -23,7 +23,7 @@ mod sync;
 mod types;
 
 pub use ab_compare::{AbCompareMode, AbCompareState, AbSlot, AbSlotId, AbSlotPhase, CompareBase};
-pub use agent::{AgentHubState, AgentSubTab, SwarmStatus};
+pub use agent::{ActiveTurnHandle, AgentHubState, AgentSubTab, SwarmStatus};
 use models::attempt_reason;
 #[cfg(test)]
 use models::model_line;
@@ -323,7 +323,7 @@ pub struct AppState {
     pub result: Option<Enhanced>,
     pub undo: VecDeque<UndoEntry>,
     pub(crate) enhance_gen: u64,
-    enhance_agent_session_id: Option<String>,
+    enhance_active_turn: Option<ActiveTurnHandle>,
     cancel: Option<CancellationToken>,
 
     pub history: Vec<EntrySummary>,
@@ -621,7 +621,7 @@ impl AppState {
             result: None,
             undo: VecDeque::new(),
             enhance_gen: 0,
-            enhance_agent_session_id: None,
+            enhance_active_turn: None,
             cancel: None,
             history: Vec::new(),
             history_rows: Vec::new(),
