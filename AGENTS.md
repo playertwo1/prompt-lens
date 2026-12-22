@@ -86,6 +86,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-windows.ps
 
 Tagging `vX.Y.Z` runs `.github/workflows/release.yml`, which verifies `[workspace.package] version` parity in `Cargo.toml`, builds and packages the Windows release binary, and gates publication on the reusable `ci.yml` (skipping the duplicate `windows-release-build`), `lint.yml`, and `hygiene.yml` workflows. Run the local verification commands in [Local Verification Commands (CI Parity)](#local-verification-commands-ci-parity) before tagging a release.
 
+### Android — Gradle Checks (`android-check`)
+
+Run the Android unit tests across all three Gradle modules (`:core`, `:codex`, `:app`), Android lint, and the debug APK build with JDK 21 from `android/`:
+
+```bash
+cd android
+./gradlew :core:test :codex:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --console=plain
+```
+
+On Windows PowerShell, invoke the batch wrapper instead:
+
+```powershell
+cd android
+.\gradlew.bat :core:test :codex:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --console=plain
+```
+
 ## Lint Hygiene Rules
 
 - Workspace lints are configured centrally in `[workspace.lints]` in `Cargo.toml` and inherited via `[lints] workspace = true` in every crate manifest.
@@ -101,4 +117,4 @@ Tagging `vX.Y.Z` runs `.github/workflows/release.yml`, which verifies `[workspac
 ## Notes
 
 - The `avaliar` example (`crates/promptlens-core/examples/avaliar.rs`) runs completely offline with synthetic test cases and requires no network access or API keys.
-- CI runs `linux-core-check`, `windows-test`, and `windows-release-build` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress pull request runs for the same ref. `lint.yml` (fmt + Clippy) and `hygiene.yml` (no tracked binaries, files over 500 KB, or crate-wide `#![allow(...)]` suppressions) run alongside it. All three workflows also expose `workflow_call` so `release.yml` runs the same CI, lint, and hygiene gates on `vX.Y.Z` tags before attesting and publishing a GitHub Release.
+- CI runs `linux-core-check`, `windows-test`, `windows-release-build`, and `android-check` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress pull request runs for the same ref. `lint.yml` (fmt + Clippy) and `hygiene.yml` (no tracked binaries, files over 500 KB, or crate-wide `#![allow(...)]` suppressions) run alongside it. All three workflows also expose `workflow_call` so `release.yml` runs the same CI, lint, and hygiene gates on `vX.Y.Z` tags before attesting and publishing a GitHub Release.
