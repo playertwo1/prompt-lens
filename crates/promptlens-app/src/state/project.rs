@@ -147,6 +147,7 @@ impl AppState {
                     }
                 }
                 if imported_total > 0 {
+                    state.save_mcp_config(cx);
                     let count_str = imported_total.to_string();
                     let msg = state
                         .l()
@@ -161,9 +162,47 @@ impl AppState {
         );
     }
 
-    /// Remove um servidor MCP registrado pelo `server_id` e revoga suas permissões no `McpGate`.
+    /// Persiste servidores MCP globais e overrides de desativação de workspace em `mcp-servers.json`
+    /// fora da thread de UI.
+    pub(super) fn save_mcp_config(&mut self, cx: &mut Context<Self>) {
+        self.mcp_config_gen += 1;
+        self.sync_process_cache(cx);
+        let store = self.agent.export_mcp_config_store();
+        self.run_bg(
+            cx,
+            move |b| {
+                let res = store.save(b.storage.dir()).map_err(SaveError::from);
+                let stamp = FileStamp::read(&b.storage.dir().join(McpConfigStore::FILE));
+                (res, stamp)
+            },
+            |state, (result, stamp), cx| {
+                state.sync_warm_stamps(cx, |stamps| stamps.mcp_servers = stamp);
+                state.report_save(result, cx);
+            },
+        );
+    }
+
+    /// Remove um servidor MCP registrado pelo `server_id`, revoga suas permissões no `McpGate`
+    /// e persiste a remoção em `mcp-servers.json` quando for um servidor global.
     pub fn remove_mcp_server(&mut self, server_id: &str, cx: &mut Context<Self>) {
+        let was_global = self
+            .agent
+            .mcp_catalog()
+            .get(server_id)
+            .is_some_and(|srv| !srv.scope.is_project());
         if self.agent.remove_mcp_server(server_id) {
+            if was_global {
+                self.save_mcp_config(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Alterna o estado desativado de um servidor MCP de workspace (`McpServerScope::Project`),
+    /// revoga permissões no `McpGate` ao desativar e persiste o override por projeto.
+    pub fn toggle_workspace_mcp_server(&mut self, server_id: &str, cx: &mut Context<Self>) {
+        if self.agent.toggle_workspace_mcp_server(server_id).is_some() {
+            self.save_mcp_config(cx);
             cx.notify();
         }
     }

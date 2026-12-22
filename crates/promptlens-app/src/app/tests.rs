@@ -2923,6 +2923,12 @@ fn persistent_entity_deletes_use_confirm_buttons_and_centralized_helpers() {
     assert!(quick_src.contains("this.delete_quick_folder_confirmed(&id_del, cx)"));
     assert!(!quick_src.contains("s.delete_quick_prompt("));
     assert!(!quick_src.contains("s.delete_quick_folder("));
+
+    let agent_src = include_str!("../views/agent.rs");
+    assert!(agent_src.contains("this.remove_mcp_server_confirmed(&server_id, cx)"));
+    assert!(agent_src.contains("s.toggle_workspace_mcp_server(&id, cx)"));
+    assert!(agent_src.contains("ui.agent_mcp_reload_no_project_tip"));
+    assert!(!agent_src.contains("s.remove_mcp_server("));
 }
 
 fn make_ctx_entry(

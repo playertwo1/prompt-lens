@@ -3,7 +3,7 @@
 //! Sem I/O síncrono na renderização: mantém apenas estado reativo em memória e
 //! delega persistência/execução para o núcleo.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::i18n::{Lang, trx, tx};
 use promptlens_core::accounts::AccountRegistry;
@@ -14,8 +14,8 @@ use promptlens_core::handoff::{HandoffBuilder, HandoffDraft, HandoffSource};
 use promptlens_core::quota::QuotaTracker;
 use promptlens_core::storage::retention::RetentionPolicy;
 use promptlens_core::tools_mcp::{
-    McpCatalog, McpGate, McpImportReport, McpImportWarning, McpServerConfig, McpServerOrigin,
-    McpServerScope, McpTransport,
+    McpCatalog, McpConfigStore, McpGate, McpImportReport, McpImportWarning, McpServerConfig,
+    McpServerOrigin, McpServerScope, McpTransport,
 };
 
 const GLOBAL_PROJECT_KEY: &str = "global";
@@ -122,6 +122,7 @@ pub struct McpServerView {
     pub scope: McpServerScope,
     pub origin_label: String,
     pub redacted_preview: String,
+    pub is_disabled: bool,
 }
 
 /// Estado agregado do Hub de Agentes V3 (W1–W7).
@@ -160,6 +161,7 @@ pub struct AgentHubState {
     mcp_server_views: Vec<McpServerView>,
     pub mcp_gate: McpGate,
     pub mcp_warnings: Vec<McpImportWarning>,
+    disabled_workspace_servers: BTreeMap<String, BTreeSet<String>>,
 
     // W7: Enxame (Swarm)
     pub swarm_status: SwarmStatus,
@@ -218,6 +220,7 @@ impl AgentHubState {
             mcp_server_views: Vec::new(),
             mcp_gate: McpGate::new(),
             mcp_warnings: Vec::new(),
+            disabled_workspace_servers: BTreeMap::new(),
             swarm_status: SwarmStatus::Idle,
             swarm_paused: false,
             swarm_task_count: 0,
@@ -276,10 +279,13 @@ impl AgentHubState {
         self.clear_project_mcp();
     }
 
-    /// Quantidade atual de servidores MCP registrados (derivada do `McpCatalog`).
+    /// Quantidade atual de servidores MCP ativos (exclui servidores de workspace desativados).
     #[must_use]
     pub fn mcp_server_count(&self) -> usize {
-        self.mcp_catalog.len()
+        self.mcp_server_views
+            .iter()
+            .filter(|view| !view.is_disabled)
+            .count()
     }
 
     /// Quantidade atual de chamadas MCP bloqueadas (derivada do log de auditoria do `McpGate`).
@@ -289,13 +295,6 @@ impl AgentHubState {
     }
 
     /// Acesso somente leitura ao catálogo MCP subjacente.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read-only catalog accessor retained for inspection and tests"
-        )
-    )]
     #[must_use]
     pub fn mcp_catalog(&self) -> &McpCatalog {
         &self.mcp_catalog
@@ -320,6 +319,103 @@ impl AgentHubState {
         self.mcp_catalog.list()
     }
 
+    /// Retorna `true` se o servidor de workspace está desativado para o seu projeto.
+    #[must_use]
+    pub fn is_mcp_server_disabled(&self, server: &McpServerConfig) -> bool {
+        match &server.scope {
+            McpServerScope::Global => false,
+            McpServerScope::Project(project_key) => {
+                self.is_workspace_server_disabled(project_key, &server.id)
+            }
+        }
+    }
+
+    /// Retorna `true` se `server_id` está marcado como desativado no projeto `project_key`.
+    #[must_use]
+    pub fn is_workspace_server_disabled(&self, project_key: &str, server_id: &str) -> bool {
+        self.disabled_workspace_servers
+            .get(project_key)
+            .is_some_and(|ids| ids.contains(server_id))
+    }
+
+    /// Hidrata servidores globais e overrides de desativação de workspace a partir do `McpConfigStore`.
+    pub fn hydrate_mcp_config(&mut self, store: McpConfigStore) {
+        let removed = self.mcp_catalog.remove_global_servers();
+        for id in removed {
+            self.mcp_gate.revoke_server(&id);
+        }
+        self.disabled_workspace_servers = store.disabled_workspace_servers;
+        self.mcp_warnings.retain(|w| w.scope.is_project());
+
+        for mut cfg in store.global_servers {
+            let source = cfg.origin.source_label();
+            let name = cfg.name.clone();
+            if cfg.scope.is_project() {
+                cfg.scope = McpServerScope::Global;
+            }
+            if let Err(err) = self.mcp_catalog.register(cfg) {
+                self.mcp_warnings.push(McpImportWarning::new(
+                    source,
+                    Some(&name),
+                    err.to_string(),
+                    McpServerScope::Global,
+                ));
+            }
+        }
+
+        let disabled_loaded_ids: Vec<String> = self
+            .mcp_catalog
+            .list()
+            .into_iter()
+            .filter(|srv| self.is_mcp_server_disabled(srv))
+            .map(|srv| srv.id.clone())
+            .collect();
+        for id in disabled_loaded_ids {
+            self.mcp_gate.revoke_server(&id);
+        }
+        self.rebuild_mcp_server_views();
+    }
+
+    /// Exporta os servidores globais atuais e overrides de workspace para persistência em disco.
+    #[must_use]
+    pub fn export_mcp_config_store(&self) -> McpConfigStore {
+        let global_servers = self
+            .mcp_catalog
+            .list()
+            .into_iter()
+            .filter(|srv| !srv.scope.is_project())
+            .cloned()
+            .collect();
+        McpConfigStore {
+            global_servers,
+            disabled_workspace_servers: self.disabled_workspace_servers.clone(),
+        }
+    }
+
+    /// Alterna o estado desativado de um servidor de escopo `Project`.
+    /// Retorna `Some(true)` quando desativado, `Some(false)` quando reativado, ou `None` se não for de projeto.
+    pub fn toggle_workspace_mcp_server(&mut self, server_id: &str) -> Option<bool> {
+        let project_key = match self.mcp_catalog.get(server_id)?.scope {
+            McpServerScope::Project(ref key) => key.clone(),
+            McpServerScope::Global => return None,
+        };
+        let next_disabled = !self.is_workspace_server_disabled(&project_key, server_id);
+        if next_disabled {
+            self.disabled_workspace_servers
+                .entry(project_key)
+                .or_default()
+                .insert(server_id.to_owned());
+            self.mcp_gate.revoke_server(server_id);
+        } else if let Some(ids) = self.disabled_workspace_servers.get_mut(&project_key) {
+            ids.remove(server_id);
+            if ids.is_empty() {
+                self.disabled_workspace_servers.remove(&project_key);
+            }
+        }
+        self.rebuild_mcp_server_views();
+        Some(next_disabled)
+    }
+
     fn rebuild_mcp_server_views(&mut self) {
         self.mcp_server_views = self
             .mcp_catalog
@@ -332,6 +428,7 @@ impl AgentHubState {
                 scope: server.scope.clone(),
                 origin_label: server.origin.display_label(),
                 redacted_preview: server.redacted_detail_preview(),
+                is_disabled: self.is_mcp_server_disabled(server),
             })
             .collect();
     }
@@ -353,10 +450,20 @@ impl AgentHubState {
     }
 
     /// Aplica o resultado da descoberta em segundo plano do workspace ativo, substituindo
-    /// servidores de projeto anteriores e preservando servidores globais.
+    /// servidores de projeto anteriores e preservando servidores globais e overrides desativados.
     pub fn apply_workspace_mcp(&mut self, discovery: WorkspaceMcpDiscovery) {
         let (removed, reg_warnings) = self.mcp_catalog.replace_project_servers(discovery.servers);
         for id in removed {
+            self.mcp_gate.revoke_server(&id);
+        }
+        let disabled_ids: Vec<String> = self
+            .mcp_catalog
+            .list()
+            .into_iter()
+            .filter(|srv| self.is_mcp_server_disabled(srv))
+            .map(|srv| srv.id.clone())
+            .collect();
+        for id in disabled_ids {
             self.mcp_gate.revoke_server(&id);
         }
         self.mcp_warnings.retain(|w| !w.scope.is_project());
@@ -1099,6 +1206,133 @@ mod tests {
         );
     }
 
+    #[test]
+    fn mcp_config_hydration_and_workspace_disable_persist_across_reloads_and_revoke_gate() {
+        use promptlens_core::tools_mcp::{
+            McpPermission, McpPermissionKey, McpServerConfig, McpServerOrigin, McpServerScope,
+            McpTransport,
+        };
+
+        let mut state = AgentHubState::new();
+        let report = state.import_global_mcp_json(
+            r#"{
+                "mcpServers": {
+                    "personal-docs": {
+                        "url": "https://docs.example.com/mcp",
+                        "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }
+                    }
+                }
+            }"#,
+            "claude_desktop_config.json",
+        );
+        assert_eq!(report.imported.len(), 1);
+
+        state.sync_project(Some("proj-a"));
+        let make_workspace_srv = || {
+            let mut srv = McpServerConfig::new(
+                "project:proj-a:repo-fs",
+                "repo-fs",
+                McpTransport::LocalRestricted,
+                "npx",
+            );
+            srv.scope = McpServerScope::Project("proj-a".to_owned());
+            srv.origin = McpServerOrigin::WorkspaceDiscovery(".mcp.json".to_owned());
+            srv
+        };
+
+        state.apply_workspace_mcp(WorkspaceMcpDiscovery {
+            servers: vec![make_workspace_srv()],
+            warnings: Vec::new(),
+        });
+        assert_eq!(state.mcp_server_count(), 2);
+        assert!(!state.is_workspace_server_disabled("proj-a", "project:proj-a:repo-fs"));
+        assert_eq!(
+            state.mcp_server_views(),
+            expected_views_from_catalog(&state)
+        );
+
+        // Grant permission on workspace server, then disable it -> revokes gate and decrements active count.
+        let gate_key = McpPermissionKey::new("project:proj-a:repo-fs", "read_file", "proj-a");
+        state
+            .mcp_gate
+            .set_permission(gate_key.clone(), McpPermission::AllowSession);
+        assert!(state.mcp_gate.check_and_record(&gate_key, "before disable"));
+
+        assert_eq!(
+            state.toggle_workspace_mcp_server("project:proj-a:repo-fs"),
+            Some(true)
+        );
+        assert!(state.is_workspace_server_disabled("proj-a", "project:proj-a:repo-fs"));
+        assert_eq!(state.mcp_server_count(), 1);
+        assert!(!state.mcp_gate.check_and_record(&gate_key, "after disable"));
+        assert_eq!(
+            state.mcp_server_views(),
+            expected_views_from_catalog(&state)
+        );
+        assert!(state.mcp_server_views()[0].is_disabled);
+
+        // Global servers cannot be toggled via workspace disable.
+        assert_eq!(
+            state.toggle_workspace_mcp_server("global:personal-docs"),
+            None
+        );
+
+        // Reloading workspace servers must not re-enable disabled server.
+        state.apply_workspace_mcp(WorkspaceMcpDiscovery {
+            servers: vec![make_workspace_srv()],
+            warnings: Vec::new(),
+        });
+        assert!(state.is_workspace_server_disabled("proj-a", "project:proj-a:repo-fs"));
+        assert_eq!(state.mcp_server_count(), 1);
+        assert_eq!(
+            state.mcp_server_views(),
+            expected_views_from_catalog(&state)
+        );
+
+        // Export -> hydrate into a fresh AgentHubState (simulating cold restart).
+        let exported = state.export_mcp_config_store();
+        assert_eq!(exported.global_servers.len(), 1);
+        assert!(exported.is_workspace_server_disabled("proj-a", "project:proj-a:repo-fs"));
+
+        let mut restarted = AgentHubState::new();
+        restarted.hydrate_mcp_config(exported);
+        assert!(restarted.mcp_catalog.get("global:personal-docs").is_some());
+        assert_eq!(
+            restarted.mcp_server_views(),
+            expected_views_from_catalog(&restarted)
+        );
+        restarted.sync_project(Some("proj-a"));
+        restarted.apply_workspace_mcp(WorkspaceMcpDiscovery {
+            servers: vec![make_workspace_srv()],
+            warnings: Vec::new(),
+        });
+        assert!(restarted.is_workspace_server_disabled("proj-a", "project:proj-a:repo-fs"));
+        assert_eq!(restarted.mcp_server_count(), 1);
+        assert_eq!(
+            restarted.mcp_server_views(),
+            expected_views_from_catalog(&restarted)
+        );
+
+        // Re-enabling clears the override and restores active count.
+        assert_eq!(
+            restarted.toggle_workspace_mcp_server("project:proj-a:repo-fs"),
+            Some(false)
+        );
+        assert!(!restarted.is_workspace_server_disabled("proj-a", "project:proj-a:repo-fs"));
+        assert_eq!(restarted.mcp_server_count(), 2);
+        assert_eq!(
+            restarted.mcp_server_views(),
+            expected_views_from_catalog(&restarted)
+        );
+        assert!(!restarted.mcp_server_views()[0].is_disabled);
+        assert!(
+            restarted
+                .export_mcp_config_store()
+                .disabled_workspace_servers
+                .is_empty()
+        );
+    }
+
     fn expected_views_from_catalog(state: &AgentHubState) -> Vec<McpServerView> {
         state
             .mcp_servers()
@@ -1110,6 +1344,7 @@ mod tests {
                 scope: server.scope.clone(),
                 origin_label: server.origin.display_label(),
                 redacted_preview: server.redacted_detail_preview(),
+                is_disabled: state.is_mcp_server_disabled(server),
             })
             .collect()
     }
