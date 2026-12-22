@@ -11,8 +11,9 @@
 | E3 | CPE3 | BLOCKED no aceite real, código pronto · [Evidências](E3.md) |
 | E4 | CPE4 | BLOCKED no aceite real, código pronto · [Evidências](E4.md) |
 | E5 | CPE5 | BLOCKED no aceite real, código pronto · [Evidências](E5.md) |
-| E6 | CPE6 | Em andamento |
-| E7 a E9 | — | Aguardam o CPE6 |
+| E6 | CPE6 | BLOCKED no aceite real, código pronto · [Evidências](E6.md) |
+| E7 | CPE7 | Em andamento, só o que não depende de credencial |
+| E8 e E9 | — | Aguardam o CPE7 |
 
 ## Decisões
 

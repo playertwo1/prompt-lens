@@ -1,28 +1,28 @@
 # E6 — Orquestração Android
 
-**Estado** · Condicional a CPE5 · **Checkpoint** CPE6 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
+**Estado** · Código pronto, [aceite real BLOCKED](../../qa/evolucao-v1/E6.md) · **Checkpoint** CPE6 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
 
 **Resultado esperado** — Executar quatro modos com passagem explícita de resultados.
 
 **Pré-requisito** — CPE5 aprovado com evidência.
 
-**Onde trabalhar** — SwarmModels, SwarmScheduler, SwarmIntegrator, SwarmPanelState, SwarmPanelCard, QuotaStore e EffectBarrier. [Painel ativo](../../design/android/escuro/09.png) · [Auditoria](../../design/android/escuro/11.png) · [Animação](../../design/android/enxame.gif).
+**Onde trabalhar** — `swarm/` (motor, planos, armazenamento) e `ui/swarm/` (telas). Os módulos SwarmScheduler, QuotaStore e EffectBarrier previstos aqui já não existiam. [Painel ativo](../../design/android/escuro/09.png) · [Auditoria](../../design/android/escuro/11.png) · [Animação](../../design/android/enxame.gif).
 
 ## Fatias em ordem
 
-- [ ] **E6.1 · Plano editável** — Escolher modo no editor ou na sessão. Exibir objetivo, entregas, papéis, fontes, conta, modelo, estimativa de chamadas e limites. Permitir edição antes de executar. Validar ciclos, dependências, capacidade e transferência de contexto antes de reservar cota.
+- [x] **E6.1 · Plano editável** — Escolher modo no editor ou na sessão. Exibir objetivo, entregas, papéis, fontes, conta, modelo, estimativa de chamadas e limites. Permitir edição antes de executar. Validar ciclos, dependências, capacidade e transferência de contexto antes de reservar cota.
 
-- [ ] **E6.2 · Paralelo** — Dividir uma tarefa ampla em entregas independentes, por exemplo requisitos e riscos. Rodar simultaneamente até o limite, publicar resultados identificados em quadro comum e integrar na ordem do plano. Sinalizar contradições e lacunas. Verificador confere cobertura antes da entrega.
+- [x] **E6.2 · Paralelo** — Dividir uma tarefa ampla em entregas independentes, por exemplo requisitos e riscos. Rodar simultaneamente até o limite, publicar resultados identificados em quadro comum e integrar na ordem do plano. Sinalizar contradições e lacunas. Verificador confere cobertura antes da entrega.
 
-- [ ] **E6.3 · Boost** — Para problema difícil, gerar candidato, desafiar com contraexemplos, corrigir e verificar de novo com os mesmos critérios. Limitar iterações e custo no plano. Sem progresso, encerrar com objeções abertas. Não contar repetição da mesma resposta como verificação.
+- [x] **E6.3 · Boost** — Para problema difícil, gerar candidato, desafiar com contraexemplos, corrigir e verificar de novo com os mesmos critérios. Limitar iterações e custo no plano. Sem progresso, encerrar com objeções abertas. Não contar repetição da mesma resposta como verificação.
 
-- [ ] **E6.4 · Teamwork** — Realizar entrevista curta de escopo. Para cada marco passar artefato do executor a um revisor independente com rubrica, ID e versão. Devolver objeções ao executor e reavaliar só a nova versão. Bloquear próximo marco até aceite. Aprovação de agente não autoriza publicação.
+- [x] **E6.4 · Teamwork** — Realizar entrevista curta de escopo. Para cada marco passar artefato do executor a um revisor independente com rubrica, ID e versão. Devolver objeções ao executor e reavaliar só a nova versão. Bloquear próximo marco até aceite. Aprovação de agente não autoriza publicação.
 
-- [ ] **E6.5 · Debate** — Gerar hipóteses independentes para a mesma decisão, trocar críticas e pedir a um árbitro que compare evidência e incerteza. Se faltarem dados, devolver pergunta ao dono. Preservar argumentos minoritários no resumo.
+- [x] **E6.5 · Debate** — Gerar hipóteses independentes para a mesma decisão, trocar críticas e pedir a um árbitro que compare evidência e incerteza. Se faltarem dados, devolver pergunta ao dono. Preservar argumentos minoritários no resumo.
 
-- [ ] **E6.6 · Execução retomável** — Registrar tarefa, tentativa, papel, dependências, orçamento e artefato sanitizado. Ao falhar bloquear descendentes, liberar reservas e deixar independentes seguir se autorizado. Pausar, cancelar ou repetir só o ramo afetado. Revalidar efeitos incertos sem duplicação e invalidar parecer sobre artefato antigo.
+- [x] **E6.6 · Execução retomável** — Registrar tarefa, tentativa, papel, dependências, orçamento e artefato sanitizado. Ao falhar bloquear descendentes, liberar reservas e deixar independentes seguir se autorizado. Pausar, cancelar ou repetir só o ramo afetado. Revalidar efeitos incertos sem duplicação e invalidar parecer sobre artefato antigo.
 
-- [ ] **E6.7 · Consolidação** — Identificar resultado parcial, recusado, interrompido ou completo. Apresentar autoria, fontes, revisão e custo observado. Permitir inserir no editor ou continuar na conversa. Exigir consentimento antes de transferir contexto entre contas.
+- [x] **E6.7 · Consolidação** — Identificar resultado parcial, recusado, interrompido ou completo. Apresentar autoria, fontes, revisão e custo observado. Permitir inserir no editor ou continuar na conversa. Exigir consentimento antes de transferir contexto entre contas.
 
 ## Telas de referência
 
@@ -40,9 +40,9 @@
 
 ## Aceite CPE6
 
-- [ ] Provar concorrência com barreira determinística e limite de cota. Trocar ordem de conclusão sem alterar a ordem de integração.
-- [ ] Boost rejeita o primeiro candidato e verifica a correção. Teamwork exige dois papéis e impede avanço com parecer desatualizado. Debate expõe empate.
-- [ ] Falhar B em A e B → C, constatar C bloqueado, retomar sem repetir A. Cancelar em transmissão, observar zero efeito duplicado.
+- [x] Provar concorrência com barreira determinística e limite de cota. Trocar ordem de conclusão sem alterar a ordem de integração.
+- [x] Boost rejeita o primeiro candidato e verifica a correção. Teamwork exige dois papéis e impede avanço com parecer desatualizado. Debate expõe empate.
+- [x] Falhar B em A e B → C, constatar C bloqueado, retomar sem repetir A. Cancelar em transmissão, observar zero efeito duplicado.
 - [ ] Executar cenário real com Claude disponível e comparar IDs por papel com E5.
 
 Registrar em `docs/qa/evolucao-v1/E6.md` o SHA, plataforma, perfil descartável, comando ou roteiro, esperado, observado e evidência por fatia. Separar PASS, FAIL e NOT_RUN. Falha obrigatória ou teste real ausente mantém CPE6 aberto. Ocultar identificadores e segredos. Para recuar, desativar a nova entrada, conservar dados e confirmar a leitura do formato anterior.
