@@ -220,6 +220,8 @@ fun sendFailureNotice(outcome: SendOutcome): Int = when (outcome) {
     SendOutcome.AttachNotSupported -> R.string.conversa_attach_unsupported
     SendOutcome.SkillUnavailable -> R.string.skill_unavailable
     SendOutcome.ReviewPending -> R.string.skill_review_pending
+    SendOutcome.SourceBlocked -> R.string.source_send_blocked
+    SendOutcome.SourceUnconfirmed -> R.string.source_send_unconfirmed
     else -> R.string.contas_new_conversation_failed
 }
 

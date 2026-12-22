@@ -17,6 +17,9 @@ import io.github.playertwo1.promptlens.agent.history.SessionHistory
 import io.github.playertwo1.promptlens.core.redactAttachmentDetailed
 import io.github.playertwo1.promptlens.core.redactSecretsDetailed
 import io.github.playertwo1.promptlens.editor.Attachment
+import io.github.playertwo1.promptlens.sources.SourceAttachmentId
+import io.github.playertwo1.promptlens.sources.SourceCheck
+import io.github.playertwo1.promptlens.sources.SourceGate
 import io.github.playertwo1.promptlens.editor.MAX_TOTAL_ATTACHMENT_BYTES
 import io.github.playertwo1.promptlens.editor.sanitizeFileName
 import io.github.playertwo1.promptlens.skills.Interview
@@ -181,6 +184,12 @@ sealed interface PrepareOutcome {
     data object RedactionFailed : PrepareOutcome
     data object Stale : PrepareOutcome
     data object AttachNotSupported : PrepareOutcome
+
+    /** Uma fonte do rascunho perdeu o acesso: os trechos dela foram retirados. */
+    data object SourceBlocked : PrepareOutcome
+
+    /** A origem não confirmou o acesso agora. O rascunho fica como está. */
+    data object SourceUnconfirmed : PrepareOutcome
 }
 
 sealed interface SendOutcome {
@@ -203,6 +212,12 @@ sealed interface SendOutcome {
 
     /** Uma decisão mudou e as que dependem dela ainda esperam a pessoa. Nada foi enviado. */
     data object ReviewPending : SendOutcome
+
+    /** Uma fonte dos trechos perdeu o acesso depois da prévia. Nada foi enviado. */
+    data object SourceBlocked : SendOutcome
+
+    /** Não deu para confirmar o acesso a uma fonte agora. Nada foi enviado. */
+    data object SourceUnconfirmed : SendOutcome
 
     /** A decisão foi gravada e não era preciso consultar a IA. */
     data object LocalOnly : SendOutcome
@@ -254,6 +269,7 @@ class SessionStore(
     /** Histórico no aparelho. Nulo = só memória. */
     private val history: SessionHistory? = null,
     private val skills: SessionSkills = SessionSkills.None,
+    private val sourceGate: SourceGate = SourceGate.Open,
 ) {
     private val lock = Any()
     private val sessionsById = LinkedHashMap<String, ChatSession>()
@@ -560,6 +576,17 @@ class SessionStore(
         }
     }
 
+    /** Retira de todos os rascunhos os trechos das fontes informadas. Prévias abertas deixam de valer. */
+    fun dropSources(sourceIds: Set<String>) {
+        synchronized(lock) {
+            sessionsById.values.toList().forEach { session ->
+                session.draftAttachments
+                    .filter { SourceAttachmentId.parse(it.id)?.sourceId in sourceIds }
+                    .forEach { removeDraftAttachment(session.id, it.id) }
+            }
+        }
+    }
+
     /** Remove um anexo do rascunho da sessão e avança a revisão do rascunho. */
     fun removeDraftAttachment(sessionId: String, attachmentId: String) {
         synchronized(lock) {
@@ -601,6 +628,12 @@ class SessionStore(
                 text = text,
                 attachments = session.draftAttachments,
             )
+        }
+
+        when (sourceGate.check(snapshot.attachments.map { it.id })) {
+            SourceCheck.Ok -> Unit
+            SourceCheck.Blocked -> return PrepareOutcome.SourceBlocked
+            SourceCheck.Unconfirmed -> return PrepareOutcome.SourceUnconfirmed
         }
 
         val computed = withContext(prepareDispatcher) {
@@ -709,8 +742,18 @@ class SessionStore(
         ) : PrepareComputed
     }
 
-    /** Confirma e envia exatamente o que foi mostrado na prévia [prepared]. */
-    fun confirmPreparedSend(prepared: PreparedChatSend): SendOutcome {
+    /**
+     * Confirma e envia exatamente o que foi mostrado na prévia [prepared]. A prévia pode ter ficado aberta por
+     * muito tempo, então o acesso às fontes é conferido de novo aqui.
+     */
+    suspend fun confirmPreparedSend(prepared: PreparedChatSend): SendOutcome =
+        when (sourceGate.check(prepared.attachments.map { it.id })) {
+            SourceCheck.Ok -> sendPrepared(prepared)
+            SourceCheck.Blocked -> SendOutcome.SourceBlocked
+            SourceCheck.Unconfirmed -> SendOutcome.SourceUnconfirmed
+        }
+
+    private fun sendPrepared(prepared: PreparedChatSend): SendOutcome {
         return synchronized(lock) {
             val session = sessionsById[prepared.sessionId] ?: return SendOutcome.SessionMissing
             if (!session.loaded || session.activeRequestId != null) return SendOutcome.Busy
@@ -732,7 +775,10 @@ class SessionStore(
             val requestId = newId()
             val userId = newId()
             val assistantId = newId()
-            sentPayloads[userId] = prepared.finalUserPayload
+            // Trecho de fonte não fica guardado para reenvio: o acesso pode acabar até lá e a pessoa revisa de novo.
+            if (prepared.attachments.none { SourceAttachmentId.parse(it.id) != null }) {
+                sentPayloads[userId] = prepared.finalUserPayload
+            }
             val messageAttachments = prepared.attachments.map { MessageAttachment(it.name, it.bytes) }
             val titleCandidate = prepared.maskedUserText.ifEmpty {
                 prepared.attachments.firstOrNull()?.name.orEmpty()

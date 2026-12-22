@@ -1,5 +1,7 @@
 package io.github.playertwo1.promptlens.editor
 
+import io.github.playertwo1.promptlens.sources.SourceAttachmentId
+import io.github.playertwo1.promptlens.sources.SourceCheck
 import java.time.LocalDateTime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -459,5 +461,46 @@ class EditorSessionTest {
         assertEquals(ResultSource.Synthetic, observed.last())
 
         job.cancel()
+    }
+
+    @Test
+    fun droppingASourceInterruptsTheImproveThatUsesIt() = runTest {
+        val improver = ScriptedImprover()
+        val session = EditorSession(
+            scope = this,
+            improver = improver,
+            payloadDispatcher = StandardTestDispatcher(testScheduler),
+            sourceGate = { SourceCheck.Ok },
+        )
+        session.updateText("resuma")
+        session.addAttachment(attachment(SourceAttachmentId("f1", false, "n").encode(), "sigilo"))
+        session.improve()
+        session.dropSources(setOf("f1"))
+        advanceUntilIdle()
+        assertEquals(ImproveState.Failed(FailureReason.SourceBlocked), session.state.value.operation)
+        assertTrue(improver.calls.isEmpty())
+    }
+
+    @Test
+    fun blockedSourceStopsImproveAndExplainsWhy() = runTest {
+        val improver = ScriptedImprover()
+        lateinit var session: EditorSession
+        session = EditorSession(
+            scope = this,
+            improver = improver,
+            payloadDispatcher = StandardTestDispatcher(testScheduler),
+            sourceGate = {
+                session.dropSources(setOf("f1"))
+                SourceCheck.Blocked
+            },
+        )
+        session.updateText("resuma")
+        session.addAttachment(attachment(SourceAttachmentId("f1", false, "n").encode(), "sigilo"))
+        session.addAttachment(attachment("comum", "livre"))
+        session.improve()
+        advanceUntilIdle()
+        assertEquals(ImproveState.Failed(FailureReason.SourceBlocked), session.state.value.operation)
+        assertEquals(listOf("comum"), session.state.value.draft.attachments.map { it.id })
+        assertTrue(improver.calls.isEmpty())
     }
 }

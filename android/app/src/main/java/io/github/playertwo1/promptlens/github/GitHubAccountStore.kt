@@ -40,8 +40,38 @@ class GitHubAccountStore(
     fun currentEpoch(): Long = epochCounter.get()
 
     fun currentToken(): String? {
-        val login = _state.value.account?.login ?: return null
-        return tokenStorage.loadToken(login)
+        return tokenStorage.loadToken((_state.value.account ?: return null).vaultKey)
+    }
+
+    /** Token de uma conta conectada antes, ativa ou não. [key] é o [vaultKey] dela. */
+    fun tokenFor(key: String): String? = tokenStorage.loadToken(key)
+
+    /** Apaga o token de uma conta. As outras seguem conectadas. */
+    fun forget(key: String) {
+        if (_state.value.account?.vaultKey == key) {
+            endPending { GitHubAccountState(operationEpoch = it) }
+        }
+        tokenStorage.clearToken(key)
+    }
+
+    /** Desiste do login em andamento e ignora a resposta tardia dele, sem tocar nas contas conectadas. */
+    fun cancelPending() = endPending { epoch ->
+        _state.value.copy(
+            deviceCodePrompt = null,
+            deviceFlowError = null,
+            isConnecting = false,
+            lastError = null,
+            operationEpoch = epoch,
+        )
+    }
+
+    private fun endPending(next: (Long) -> GitHubAccountState) {
+        val epoch = epochCounter.incrementAndGet()
+        synchronized(pendingJobs) {
+            pendingJobs.forEach { it.cancel() }
+            pendingJobs.clear()
+        }
+        _state.value = next(epoch)
     }
 
     fun registerPendingJob(job: Job) {
@@ -64,7 +94,7 @@ class GitHubAccountStore(
         token: String,
         repos: List<GitHubRepoSummary> = emptyList(),
     ) {
-        tokenStorage.saveToken(account.login, token)
+        tokenStorage.saveToken(account.vaultKey, token)
         _state.update {
             it.copy(
                 account = account,
@@ -100,22 +130,18 @@ class GitHubAccountStore(
      * Desconecta a conta GitHub, limpa o token e invalida todas as operações pendentes.
      */
     fun disconnect() {
-        val currentLogin = _state.value.account?.login
-        if (currentLogin != null) {
-            tokenStorage.clearToken(currentLogin)
-        }
+        _state.value.account?.let { tokenStorage.clearToken(it.vaultKey) }
         tokenStorage.clearAll()
 
-        val newEpoch = epochCounter.incrementAndGet()
-        synchronized(pendingJobs) {
-            pendingJobs.forEach { it.cancel() }
-            pendingJobs.clear()
-        }
-
-        _state.value = GitHubAccountState(operationEpoch = newEpoch)
+        endPending { GitHubAccountState(operationEpoch = it) }
     }
 
     fun isOperationEpochCurrent(epoch: Long): Boolean = epoch == epochCounter.get()
 
     fun isEpochValid(epoch: Long): Boolean = epoch == epochCounter.get() && _state.value.isConnected
 }
+
+/** Chave do token no cofre. O login pode mudar de dono; o id não. */
+val GitHubAccount.vaultKey: String get() = id?.let(::gitHubVaultKey) ?: login
+
+fun gitHubVaultKey(id: Any): String = "id:$id"

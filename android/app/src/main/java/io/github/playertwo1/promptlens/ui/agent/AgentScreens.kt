@@ -82,6 +82,7 @@ import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -134,6 +135,7 @@ fun ConversaContent(
     var pendingAttachSessionId by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
     var pendingAttachRevision by rememberSaveable(sessionId) { mutableStateOf(-1L) }
     var pendingPreview by remember(sessionId) { mutableStateOf<PreparedChatSend?>(null) }
+    var confirming by remember { mutableStateOf<Job?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val feedback by store.attachmentFeedback.collectAsStateWithLifecycle()
@@ -184,7 +186,8 @@ fun ConversaContent(
                 SendOutcome.AccountUnavailable -> notice = R.string.conversa_account_unavailable
                 SendOutcome.RedactionFailed -> notice = R.string.send_dialog_redaction
                 SendOutcome.AttachNotSupported -> notice = R.string.conversa_attach_unsupported
-                SendOutcome.Busy, SendOutcome.SessionMissing, SendOutcome.NothingToResend, SendOutcome.PreviewInvalidated, SendOutcome.AttachmentsNeedReattach, SendOutcome.LocalOnly -> Unit
+                SendOutcome.Busy, SendOutcome.SessionMissing, SendOutcome.NothingToResend, SendOutcome.PreviewInvalidated, SendOutcome.AttachmentsNeedReattach, SendOutcome.LocalOnly,
+                SendOutcome.SourceBlocked, SendOutcome.SourceUnconfirmed -> Unit
                 SendOutcome.SkillUnavailable -> notice = R.string.skill_unavailable
                 SendOutcome.ReviewPending -> notice = R.string.skill_review_pending
             }
@@ -204,6 +207,8 @@ fun ConversaContent(
                     PrepareOutcome.RedactionFailed -> notice = R.string.send_dialog_redaction
                     PrepareOutcome.Stale -> notice = R.string.conversa_preview_stale
                     PrepareOutcome.AttachNotSupported -> notice = R.string.conversa_attach_unsupported
+                    PrepareOutcome.SourceBlocked -> notice = R.string.source_send_blocked
+                    PrepareOutcome.SourceUnconfirmed -> notice = R.string.source_send_unconfirmed
                     PrepareOutcome.Busy, PrepareOutcome.SessionMissing -> Unit
                 }
             } finally {
@@ -287,19 +292,19 @@ fun ConversaContent(
             AttachmentSendPreviewPanel(
                 prepared = activePreview,
                 onConfirm = {
-                    when (val outcome = store.confirmPreparedSend(activePreview)) {
-                        is SendOutcome.Started -> {
+                    if (confirming?.isActive != true) {
+                        confirming = scope.launch {
+                            val outcome = store.confirmPreparedSend(activePreview)
                             pendingPreview = null
-                            draft = ""
-                            notice = 0
-                        }
-                        else -> {
-                            pendingPreview = null
-                            notice = sendFailureNotice(outcome)
+                            if (outcome is SendOutcome.Started) draft = ""
+                            notice = if (outcome is SendOutcome.Started) 0 else sendFailureNotice(outcome)
                         }
                     }
                 },
-                onCancel = { pendingPreview = null },
+                onCancel = {
+                    confirming?.cancel()
+                    pendingPreview = null
+                },
                 modifier = Modifier.weight(1f),
             )
         } else if (showSkills && skillHost != null) {

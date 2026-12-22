@@ -1,5 +1,7 @@
 package io.github.playertwo1.promptlens.agent
 
+import io.github.playertwo1.promptlens.sources.SourceAttachmentId
+import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.agent.FakeAgent.Script
 import io.github.playertwo1.promptlens.agent.autonomy.ActionRequest
 import io.github.playertwo1.promptlens.agent.autonomy.AutonomyMode
@@ -451,5 +453,54 @@ class SessionAttachmentsTest {
 
     private companion object {
         val REF = AccountRef(ProviderRegistry.SIMULATED_PROVIDER_ID, FakeAgent.ACCOUNT_ID)
+    }
+
+    @Test
+    fun revokedSourceNeverLeavesTheDeviceAndUnconfirmedKeepsTheDraft() = runTest {
+        val fake = FakeAgent()
+        var answer = SourceCheck.Unconfirmed
+        lateinit var store: SessionStore
+        store = SessionStore(
+            scope = this,
+            adapters = listOf(fake),
+            newId = { "id-${++counter}" },
+            sourceGate = { ids ->
+                if (answer == SourceCheck.Blocked) store.dropSources(ids.mapNotNull { SourceAttachmentId.parse(it)?.sourceId }.toSet())
+                answer
+            },
+        )
+        val id = store.open()
+        store.addDraftAttachment(id, null, doc(SourceAttachmentId("f1", false, "n").encode(), "fonte.txt", "sigilo"))
+        store.addDraftAttachment(id, null, doc("comum", "comum.txt", "livre"))
+
+        assertEquals(PrepareOutcome.SourceUnconfirmed, store.prepareSend(id, "oi"))
+        assertEquals(2, store.session(id).draftAttachments.size)
+
+        answer = SourceCheck.Ok
+        val open = (store.prepareSend(id, "oi") as PrepareOutcome.Ready).prepared
+        // O acesso acabou com a prévia aberta: a confirmação é a primeira a descobrir e não envia.
+        answer = SourceCheck.Unconfirmed
+        assertEquals(SendOutcome.SourceUnconfirmed, store.confirmPreparedSend(open))
+        answer = SourceCheck.Blocked
+        assertEquals(SendOutcome.SourceBlocked, store.confirmPreparedSend(open))
+        assertEquals(listOf("comum"), store.session(id).draftAttachments.map { it.id })
+        answer = SourceCheck.Ok
+        // Sem o trecho no rascunho, a prévia antiga não vale mais.
+        assertEquals(SendOutcome.PreviewInvalidated, store.confirmPreparedSend(open))
+        assertEquals(0, fake.requestCount.get())
+    }
+
+    @Test
+    fun sourceExcerptIsNotKeptForResend() = runTest {
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.outcomeUnknown())
+        }
+        val store = store(fake)
+        val id = store.open()
+        store.addDraftAttachment(id, null, doc(SourceAttachmentId("f1", false, "n").encode(), "fonte.txt", "sigilo"))
+        store.confirmPreparedSend((store.prepareSend(id, "oi") as PrepareOutcome.Ready).prepared)
+        advanceUntilIdle()
+        assertEquals(SendOutcome.AttachmentsNeedReattach, store.resend(id))
     }
 }

@@ -2,6 +2,9 @@ package io.github.playertwo1.promptlens.editor
 
 import io.github.playertwo1.promptlens.core.appendToDraft
 import io.github.playertwo1.promptlens.core.finishOutput
+import io.github.playertwo1.promptlens.sources.SourceAttachmentId
+import io.github.playertwo1.promptlens.sources.SourceCheck
+import io.github.playertwo1.promptlens.sources.SourceGate
 import java.time.LocalDateTime
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
@@ -41,9 +44,13 @@ class EditorSession(
     private val payloadDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val payloadBuilder: PayloadBuilder = PayloadBuilder(),
     private val clock: () -> LocalDateTime = { LocalDateTime.now() },
+    private val sourceGate: SourceGate = SourceGate.Open,
 ) {
     private val lock = Any()
     private var job: Job? = null
+
+    /** Rascunho que a melhoria em curso está usando. */
+    private var runningDraft: Draft? = null
 
     private val _state = MutableStateFlow(
         EditorUiState(
@@ -99,6 +106,25 @@ class EditorSession(
     fun removeAttachment(id: String) = changeDraft { d ->
         if (d.attachments.none { it.id == id }) null
         else d.copy(attachments = d.attachments.filterNot { it.id == id })
+    }
+
+    /** Retira do rascunho os trechos das fontes informadas e interrompe uma melhoria que os esteja usando. */
+    fun dropSources(sourceIds: Set<String>) {
+        fun uses(d: Draft) = d.attachments.any { SourceAttachmentId.parse(it.id)?.sourceId in sourceIds }
+        synchronized(lock) {
+            val s = _state.value
+            if (s.operation is ImproveState.Running && runningDraft?.let(::uses) == true) {
+                job?.cancel()
+                job = null
+                _state.value = s.copy(operation = ImproveState.Failed(FailureReason.SourceBlocked))
+            }
+            val failed = _state.value.operation as? ImproveState.Failed
+            changeDraft { d ->
+                if (uses(d)) d.copy(attachments = d.attachments.filterNot { SourceAttachmentId.parse(it.id)?.sourceId in sourceIds }) else null
+            }
+            // A mudança do rascunho apagaria o motivo, e a pessoa precisa saber por que nada foi enviado.
+            if (failed?.reason == FailureReason.SourceBlocked) _state.value = _state.value.copy(operation = failed)
+        }
     }
 
     /** Acrescenta um trecho (por exemplo, um prompt rápido) ao rascunho. Não melhora nada. */
@@ -157,6 +183,7 @@ class EditorSession(
                 resultPresented = false,
                 notice = null,
             )
+            runningDraft = snapshot
             job = scope.launch { execute(operationId, snapshot) }
         }
     }
@@ -288,7 +315,11 @@ class EditorSession(
 
     private suspend fun execute(operationId: String, snapshot: Draft) {
         val outcome = try {
-            val prepared = withContext(payloadDispatcher) { payloadBuilder.build(snapshot) }
+            val prepared = when (sourceGate.check(snapshot.attachments.map { it.id })) {
+                SourceCheck.Ok -> withContext(payloadDispatcher) { payloadBuilder.build(snapshot) }
+                SourceCheck.Blocked -> PayloadResult.Blocked(FailureReason.SourceBlocked)
+                SourceCheck.Unconfirmed -> PayloadResult.Blocked(FailureReason.SourceUnconfirmed)
+            }
             when (prepared) {
                 is PayloadResult.Blocked -> Outcome.Failure(prepared.reason)
                 is PayloadResult.Ready -> {
@@ -326,7 +357,9 @@ class EditorSession(
             val running = s.operation as? ImproveState.Running ?: return
             if (running.operationId != operationId) return
             job = null
-            if (s.draft.revision != snapshot.revision) {
+            // A fonte bloqueada tirou os próprios trechos do rascunho; a pessoa precisa saber por que nada foi enviado.
+            val sourceBlocked = (outcome as? Outcome.Failure)?.reason == FailureReason.SourceBlocked
+            if (s.draft.revision != snapshot.revision && !sourceBlocked) {
                 _state.value = s.copy(operation = ImproveState.Idle, notice = EditorNotice.StaleResultDiscarded)
                 return
             }

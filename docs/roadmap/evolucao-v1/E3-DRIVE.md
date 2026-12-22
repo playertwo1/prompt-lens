@@ -1,6 +1,6 @@
 # E3 — Projetos e Google Drive no Android
 
-**Estado** · Condicional a CPE2 · **Checkpoint** CPE3 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
+**Estado** · Código pronto, aceite real BLOCKED ([evidências](../../qa/evolucao-v1/E3.md)) · **Checkpoint** CPE3 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
 
 **Resultado esperado** — Vincular documentos autorizados a um projeto.
 

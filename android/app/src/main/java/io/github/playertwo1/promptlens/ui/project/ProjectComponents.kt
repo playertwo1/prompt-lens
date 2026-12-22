@@ -17,8 +17,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -26,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +61,19 @@ fun ProjectSelectorSection(
     onSelectRecent: (String) -> Unit,
     onForgetProject: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onCreateProject: ((String) -> Unit)? = null,
+    onOpenSources: ((String) -> Unit)? = null,
 ) {
+    var naming by rememberSaveable { mutableStateOf(false) }
+    if (naming && onCreateProject != null) {
+        NewProjectDialog(
+            onCreate = {
+                naming = false
+                onCreateProject(it)
+            },
+            onDismiss = { naming = false },
+        )
+    }
     LensCard(modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -93,11 +108,29 @@ fun ProjectSelectorSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                LensPrimaryButton(
+                if (hasActiveProject && onOpenSources != null) {
+                    LensPrimaryButton(
+                        text = stringResource(R.string.sources_open),
+                        onClick = { state.activeProject?.let { onOpenSources(it.id) } },
+                        icon = R.drawable.ic_file,
+                    )
+                }
+                if (hasActiveProject && onOpenSources != null) LensSecondaryButton(
+                    text = stringResource(R.string.project_open_folder),
+                    onClick = onOpenFolder,
+                    fillMaxWidth = false,
+                ) else LensPrimaryButton(
                     text = stringResource(R.string.project_open_folder),
                     onClick = onOpenFolder,
                     fillMaxWidth = !hasActiveProject,
                 )
+                if (onCreateProject != null) {
+                    LensSecondaryButton(
+                        text = stringResource(R.string.project_create),
+                        onClick = { naming = true },
+                        fillMaxWidth = !hasActiveProject,
+                    )
+                }
                 if (hasActiveProject) {
                     LensSecondaryButton(
                         text = stringResource(R.string.project_none),
@@ -127,7 +160,7 @@ fun ProjectSelectorSection(
                         )
                         TextButton(onClick = { onForgetProject(project.id) }) {
                             Text(
-                                text = stringResource(R.string.project_forget),
+                                text = stringResource(if (project.hasFolder) R.string.project_forget else R.string.project_forget_local),
                                 style = LensTheme.type.caption,
                             )
                         }
@@ -136,6 +169,28 @@ fun ProjectSelectorSection(
             }
         }
     }
+}
+
+@Composable
+private fun NewProjectDialog(onCreate: (String) -> Unit, onDismiss: () -> Unit) {
+    var name by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.project_create_title)) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text(stringResource(R.string.project_create_label)) },
+                supportingText = { Text(stringResource(R.string.project_create_body)) },
+                singleLine = true,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onCreate(name) }, enabled = name.isNotBlank()) { Text(stringResource(R.string.project_create_confirm)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
+    )
 }
 
 /**

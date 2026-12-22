@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -45,6 +46,7 @@ class ProjectRepository internal constructor(
     private val resolveDisplayName: (String) -> String,
     private val fallbackDisplayName: (String) -> String,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val newId: () -> String = { UUID.randomUUID().toString() },
 ) {
     constructor(
         context: Context,
@@ -93,7 +95,7 @@ class ProjectRepository internal constructor(
     private var currentStore: ProjectStore? = null
 
     init {
-        _state.value.activeProject?.let { active ->
+        _state.value.activeProject?.takeIf { it.hasFolder }?.let { active ->
             currentStore = createStore(active.treeUri)
         }
     }
@@ -130,8 +132,7 @@ class ProjectRepository internal constructor(
             )
             currentStore = if (accessible) store else null
             _state.update { prev ->
-                val updatedRecents = (listOf(ref) + prev.recentProjects.filterNot { it.id == treeUriString })
-                    .take(MAX_RECENTS)
+                val updatedRecents = withRecent(ref, prev.recentProjects)
                 prev.copy(
                     activeProject = ref,
                     recentProjects = updatedRecents,
@@ -142,11 +143,32 @@ class ProjectRepository internal constructor(
         }
     }
 
+    /** Cria e ativa um projeto só com nome, sem pasta no aparelho. */
+    fun createProject(name: String) {
+        val trimmed = name.trim().take(MAX_NAME_CHARS)
+        if (trimmed.isEmpty()) return
+        enqueue {
+            val ref = ProjectRef(id = LOCAL_PREFIX + newId(), name = trimmed, treeUri = "", lastAccessedAt = clock())
+            currentStore = null
+            _state.update { prev ->
+                prev.copy(activeProject = ref, recentProjects = withRecent(ref, prev.recentProjects), accessRevokedWarning = null)
+            }
+            persistState()
+        }
+    }
+
+    /** O limite de recentes só descarta pastas: um projeto só com nome não teria como voltar. */
+    private fun withRecent(ref: ProjectRef, recents: List<ProjectRef>): List<ProjectRef> {
+        val all = listOf(ref) + recents.filterNot { it.id == ref.id }
+        val folders = all.filter { it.hasFolder }.take(MAX_RECENTS)
+        return all.filter { !it.hasFolder || it in folders }
+    }
+
     fun selectRecentProject(projectId: String) {
         enqueue {
             val target = _state.value.recentProjects.firstOrNull { it.id == projectId } ?: return@enqueue
-            val store = createStore(target.treeUri)
-            val accessible = store.isAccessible()
+            val store = if (target.hasFolder) createStore(target.treeUri) else null
+            val accessible = store?.isAccessible() ?: true
             val updated = target.copy(
                 lastAccessedAt = clock(),
                 accessible = accessible,
@@ -176,7 +198,7 @@ class ProjectRepository internal constructor(
         enqueue {
             val target = _state.value.recentProjects.firstOrNull { it.id == projectId }
                 ?: _state.value.activeProject?.takeIf { it.id == projectId }
-            if (target != null) {
+            if (target != null && target.hasFolder) {
                 releasePersistentPermissions(target.treeUri)
             }
             if (_state.value.activeProject?.id == projectId) {
@@ -195,7 +217,7 @@ class ProjectRepository internal constructor(
 
     fun verifyAccessOnResume() {
         enqueue {
-            val active = _state.value.activeProject ?: return@enqueue
+            val active = _state.value.activeProject?.takeIf { it.hasFolder } ?: return@enqueue
             val store = currentStore?.takeIf { it.projectId == active.id }
                 ?: createStore(active.treeUri)
             val accessible = store.isAccessible()
@@ -301,6 +323,8 @@ class ProjectRepository internal constructor(
         private const val KEY_ACTIVE_ID = "active_project_id"
         private const val KEY_RECENTS = "recent_projects"
         private const val MAX_RECENTS = 8
+        private const val MAX_NAME_CHARS = 60
+        private const val LOCAL_PREFIX = "local:"
 
         private fun resolveTreeDisplayName(context: Context, treeUri: Uri): String {
             return try {

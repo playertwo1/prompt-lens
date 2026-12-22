@@ -1,0 +1,333 @@
+package io.github.playertwo1.promptlens.sources
+
+import android.content.Intent
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/** Jornada das fontes do Drive contra um servidor HTTP local: a rede e o cliente são os de produção. */
+class ProjectSourcesTest {
+    private class Doc(var version: Int, var text: String, val mime: String = DriveClient.MIME_GOOGLE_DOC)
+
+    /** Drive de mentira, com permissão por token. */
+    private class FakeDrive : Dispatcher() {
+        val docs = ConcurrentHashMap<String, Doc>()
+        val valid = ConcurrentHashMap.newKeySet<String>()
+        var user = "conta-1"
+        var cut = false
+        val downloads = CopyOnWriteArrayList<String>()
+
+        override fun dispatch(request: RecordedRequest): MockResponse {
+            if (cut) return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+            val token = request.getHeader("Authorization").orEmpty().removePrefix("Bearer ")
+            if (token !in valid) return MockResponse().setResponseCode(401)
+            val path = request.requestUrl!!.encodedPath
+            if (path.endsWith("/about")) {
+                return MockResponse().setBody("""{"user":{"permissionId":"$user","displayName":"Trabalho","emailAddress":"teste@example.com"}}""")
+            }
+            val id = path.substringAfter("/files/").substringBefore('/')
+            val doc = docs[id] ?: return MockResponse().setResponseCode(404)
+            if (path.endsWith("/export")) {
+                downloads += id
+                return MockResponse().setBody(doc.text)
+            }
+            return MockResponse().setBody("""{"id":"$id","name":"Doc $id","mimeType":"${doc.mime}","version":"${doc.version}","capabilities":{"canDownload":true}}""")
+        }
+    }
+
+    private inner class FakeAuthorizer : DriveAuthorizer {
+        var onPick: DriveAuth = DriveAuth.NeedsUser(ConsentPrompt(null))
+        var onFinish: DriveAuth = DriveAuth.Cancelled
+        var onSilent: DriveAuth = DriveAuth.NeedsUser(ConsentPrompt(null))
+        val picks = CopyOnWriteArrayList<Pair<String?, List<String>>>()
+        val cleared = CopyOnWriteArrayList<String>()
+        var revoked: String? = null
+
+        override suspend fun pick(email: String?, fileIds: List<String>): DriveAuth = onPick.also { picks += email to fileIds }
+        override fun finish(data: Intent?): DriveAuth = onFinish
+        override suspend fun silent(email: String): DriveAuth = onSilent
+        override suspend fun clear(token: String) { cleared += token }
+        override suspend fun revoke(email: String): Boolean {
+            revoked = email
+            return true
+        }
+    }
+
+    private class MemoryAccounts : DriveAccounts {
+        private val list = CopyOnWriteArrayList<DriveAccount>()
+        override suspend fun all(): List<DriveAccount> = list.toList()
+        override suspend fun save(account: DriveAccount) {
+            list.removeAll { it.id == account.id }
+            list += account
+        }
+        override suspend fun remove(id: String) { list.removeAll { it.id == id } }
+    }
+
+    private val cipher = object : SourceCipher {
+        override fun seal(plain: ByteArray) = plain.map { (it.toInt() xor 0x5A).toByte() }.toByteArray()
+        override fun open(sealed: ByteArray) = seal(sealed)
+    }
+
+    private lateinit var server: MockWebServer
+    private lateinit var dir: File
+    private val drive = FakeDrive()
+    private val auth = FakeAuthorizer()
+    private val accounts = MemoryAccounts()
+    private val blocked = CopyOnWriteArrayList<String>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    @Before
+    fun setUp() {
+        dir = Files.createTempDirectory("project-sources-").toFile()
+        server = MockWebServer().apply { dispatcher = drive; start() }
+        drive.valid += "t1"
+        drive.docs["docA"] = Doc(12, "Primeiro parágrafo.\n\nSegundo parágrafo.")
+        auth.onFinish = DriveAuth.Granted("t1", listOf("docA"))
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        runCatching { server.shutdown() }
+        dir.deleteRecursively()
+    }
+
+    /** Uma instância nova sobre os mesmos arquivos equivale a reabrir o aplicativo. */
+    private fun open(): ProjectSources {
+        val base = server.url("/drive/v3").toString()
+        return ProjectSources(
+            scope = scope,
+            store = SourceStore(File(dir, "sources.json")),
+            cache = SourceCache(File(dir, "cache"), cipher),
+            accounts = accounts,
+            authorizer = auth,
+            driveClient = { token -> DriveClient(token, baseUrl = base) },
+            onBlocked = { blocked += it },
+        )
+    }
+
+    private suspend inline fun <reified T : DriveFlow> ProjectSources.await(): T =
+        withTimeout(10_000) { flow.first { it is T } as T }
+
+    private fun ProjectSources.ticket(): String? = (flow.value as? DriveFlow.Working)?.ticket
+
+    private suspend fun ProjectSources.link(projectId: String): SourceRef {
+        connect(projectId)
+        withTimeout(10_000) { flow.first { it is DriveFlow.Working && it.prompt != null } }
+        promptShown()
+        finish(projectId, null, ticket())
+        val choosing = await<DriveFlow.Choosing>()
+        assertTrue(state.value.sources.none { it.projectId == projectId })
+        assertTrue(choosing.choices.all { it.selected })
+        linkChosen()
+        await<DriveFlow.Idle>()
+        return state.value.sources.single { it.projectId == projectId }
+    }
+
+    private fun attachment(source: SourceRef, stale: Boolean = false) = SourceAttachmentId(source.id, stale, "n").encode()
+
+    @Test
+    fun linkSurvivesRestartAndShowsNewRevisionAfterRemoteEdit() = runBlocking {
+        val source = open().link("atlas")
+        val reopened = open()
+        val persisted = reopened.state.value.sources.single()
+        assertEquals(source.id, persisted.id)
+        auth.onSilent = DriveAuth.Granted("t1")
+
+        val first = reopened.read(persisted)
+        assertEquals("12", first.source.revision)
+        assertFalse(first.revisionChanged)
+
+        drive.docs["docA"] = Doc(13, "Texto editado na origem.")
+        val second = reopened.read(reopened.state.value.sources.single())
+        assertTrue(second.revisionChanged)
+        assertEquals("Texto editado na origem.", second.content)
+        assertEquals("13", reopened.state.value.sources.single().revision)
+    }
+
+    @Test
+    fun otherProjectNeverSeesTheLink() = runBlocking {
+        val sources = open()
+        sources.link("atlas")
+        assertTrue(sources.state.value.sources.none { it.projectId == "boreal" })
+        val file = File(dir, "sources.json").readText()
+        assertFalse(file.contains("t1") || file.contains("example.com"))
+    }
+
+    @Test
+    fun remoteRevocationBlocksSendAndErasesTheCopyEvenOffline() = runBlocking {
+        val sources = open()
+        val source = sources.link("atlas")
+        assertNotNull(sources.read(source).content)
+        assertEquals(SourceCheck.Ok, sources.check(listOf(attachment(source))))
+
+        // Revogado no site do Google: o token cai e a renovação silenciosa exige a pessoa.
+        drive.valid.clear()
+        assertEquals(SourceCheck.Blocked, sources.check(listOf(attachment(source), "anexo-comum")))
+        assertEquals(listOf(source.id), blocked.distinct())
+        assertEquals(listOf("t1"), auth.cleared.toList())
+
+        server.shutdown()
+        val offline = open().read(source, allowStale = true)
+        assertNull(offline.content)
+        assertTrue(File(dir, "cache").walkTopDown().none { it.isFile })
+    }
+
+    @Test
+    fun offlineAsksBeforeUsingTheCopyAndNeverConfirmsFreshExcerpts() = runBlocking {
+        val sources = open()
+        val source = sources.link("atlas")
+        sources.read(source)
+        server.shutdown()
+
+        val asked = sources.read(source)
+        assertTrue((asked.state as SourceState.Offline).copiaDe != null)
+        assertNull(asked.content)
+        assertNotNull(sources.read(source, allowStale = true).content)
+        assertEquals(SourceCheck.Unconfirmed, sources.check(listOf(attachment(source))))
+        assertEquals(SourceCheck.Ok, sources.check(listOf(attachment(source, stale = true))))
+        assertTrue(blocked.isEmpty())
+    }
+
+    @Test
+    fun disconnectRevokesErasesAndReconnectKeepsTheLink() = runBlocking {
+        val sources = open()
+        val source = sources.link("atlas")
+        sources.read(source)
+        assertEquals(DriveDisconnect.Done, sources.disconnect(sources.driveAccounts.first { it.isNotEmpty() }.single()))
+        assertEquals("teste@example.com", auth.revoked)
+        assertTrue(accounts.all().isEmpty())
+        assertEquals(SourceCheck.Blocked, sources.check(listOf(attachment(source))))
+
+        sources.connect("atlas", source.account)
+        withTimeout(10_000) { sources.flow.first { it is DriveFlow.Working && it.prompt != null } }
+        assertEquals(listOf("docA"), auth.picks.last().second)
+        auth.onFinish = DriveAuth.Granted("t1")
+        sources.finish("atlas", null, sources.ticket())
+        sources.await<DriveFlow.Idle>()
+        assertEquals("Primeiro parágrafo.\n\nSegundo parágrafo.", sources.read(source).content)
+    }
+
+    @Test
+    fun lostAccessBlocksTheSameDocumentInEveryProject() = runBlocking {
+        val sources = open()
+        val atlas = sources.link("atlas")
+        val boreal = sources.link("boreal")
+        sources.read(atlas)
+        sources.read(boreal)
+        drive.docs.clear()
+        assertEquals(SourceState.Removed, sources.read(atlas).state)
+        assertEquals(setOf(atlas.id, boreal.id), blocked.toSet())
+        assertTrue(File(dir, "cache").walkTopDown().none { it.isFile })
+    }
+
+    @Test
+    fun onlyMissingNetworkAllowsAnAcceptedCopy() = runBlocking {
+        val sources = open()
+        val source = sources.link("atlas")
+        sources.read(source)
+        // A origem recusou o token e o Play Services falhou: a rede existe, então a cópia não serve.
+        drive.valid.clear()
+        auth.onSilent = DriveAuth.Unavailable
+        assertEquals(SourceCheck.Unconfirmed, sources.check(listOf(attachment(source, stale = true))))
+    }
+
+    @Test
+    fun timeoutAndTlsDoNotFreeAnAcceptedCopy() = runBlocking {
+        val sources = open()
+        val source = sources.link("atlas")
+        sources.read(source)
+        drive.cut = true
+        assertEquals(SourceCheck.Unconfirmed, sources.check(listOf(attachment(source, stale = true))))
+    }
+
+    @Test
+    fun answerToACancelledConsentIsIgnoredAndTheExpectedAccountSurvivesRestart() = runBlocking {
+        val sources = open()
+        val source = sources.link("atlas")
+        sources.disconnect(sources.driveAccounts.first { it.isNotEmpty() }.single())
+        sources.connect("atlas", source.account)
+        withTimeout(10_000) { sources.flow.first { it is DriveFlow.Working && it.prompt != null } }
+        val ticket = sources.ticket()
+        sources.cancelFlow()
+        sources.finish("atlas", null, ticket)
+        assertEquals(DriveFlow.Idle, sources.flow.value)
+        assertTrue(accounts.all().isEmpty())
+
+        drive.user = "conta-2"
+        val reopened = open()
+        reopened.finish("atlas", null, ticket)
+        assertEquals(DriveFailure.WrongAccount, reopened.await<DriveFlow.Failed>().reason)
+        assertTrue(accounts.all().isEmpty())
+    }
+
+    @Test
+    fun reconnectWithAnotherAccountIsRefused() = runBlocking {
+        val sources = open()
+        val source = sources.link("atlas")
+        drive.user = "conta-2"
+        sources.connect("atlas", source.account)
+        withTimeout(10_000) { sources.flow.first { it is DriveFlow.Working && it.prompt != null } }
+        sources.finish("atlas", null, sources.ticket())
+        assertEquals(DriveFailure.WrongAccount, sources.await<DriveFlow.Failed>().reason)
+        assertEquals(1, accounts.all().size)
+    }
+
+    @Test
+    fun unlinkDropsDraftsAndBlocksLaterSend() = runBlocking {
+        val sources = open()
+        val source = sources.link("atlas")
+        sources.read(source)
+        assertTrue(sources.unlink(source))
+        assertEquals(listOf(source.id), blocked.toList())
+        assertEquals(SourceCheck.Blocked, sources.check(listOf(attachment(source))))
+        assertTrue(drive.docs.containsKey("docA"))
+    }
+
+    @Test
+    fun unreadableTypesAreShownButCannotBeLinked() = runBlocking {
+        drive.docs["foto"] = Doc(1, "", "image/png")
+        auth.onFinish = DriveAuth.Granted("t1", listOf("foto", "sumiu"))
+        val sources = open()
+        sources.connect("atlas")
+        withTimeout(10_000) { sources.flow.first { it is DriveFlow.Working && it.prompt != null } }
+        sources.finish("atlas", null, sources.ticket())
+        val choosing = sources.await<DriveFlow.Choosing>()
+        assertEquals(listOf(SourceState.Unsupported, SourceState.Removed), choosing.choices.map { it.state })
+        sources.toggle("foto")
+        assertTrue((sources.flow.value as DriveFlow.Choosing).choices.none { it.selected })
+    }
+
+    @Test
+    fun missingRegistrationAndCancelAreTyped() = runBlocking {
+        val sources = open()
+        auth.onPick = DriveAuth.NotConfigured
+        sources.connect("atlas")
+        assertEquals(DriveFailure.NotConfigured, sources.await<DriveFlow.Failed>().reason)
+        auth.onPick = DriveAuth.Cancelled
+        sources.connect("atlas")
+        sources.await<DriveFlow.Idle>()
+        assertTrue(sources.state.value.sources.isEmpty())
+    }
+}

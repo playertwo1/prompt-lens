@@ -8,8 +8,10 @@
 | E0 | CPE0 | PASS · [Evidências](E0.md) |
 | E1 | CPE1 | PASS · [Evidências](E1.md) |
 | E2 | CPE2 | PASS · [Evidências](E2.md) |
-| E3 | CPE3 | Em andamento |
-| E4 a E9 | — | Núcleos de E5 e E6 prontos e testados fora do app, ainda sem tela |
+| E3 | CPE3 | BLOCKED no aceite real, código pronto · [Evidências](E3.md) |
+| E4 | CPE4 | BLOCKED no aceite real, código pronto · [Evidências](E4.md) |
+| E5 | CPE5 | Em andamento |
+| E6 a E9 | — | Núcleo da E6 pronto e testado fora do app, ainda sem tela |
 
 ## Decisões
 
@@ -21,6 +23,6 @@
 
 | Checkpoint | O que falta |
 |---|---|
-| CPE3 | Cliente OAuth Android no Google Cloud (pacote e certificado) e uma conta Google de teste para o consentimento |
-| CPE4 | `GITHUB_OAUTH_CLIENT_ID` público com device flow habilitado e um repositório privado de teste |
+| CPE3 | Projeto no Google Cloud com Drive API e Picker, cliente OAuth Android (pacote e SHA-1 do certificado) e uma conta Google de teste para o consentimento |
+| CPE4 | `GITHUB_OAUTH_CLIENT_ID` público com device flow habilitado, ou token refinado de leitura, e um repositório privado de teste |
 | CPE5, CPE6 | Chave da API Anthropic e autorização para uma mensagem mínima por modelo |

@@ -1,5 +1,6 @@
 package io.github.playertwo1.promptlens.navigation
 
+import android.net.Uri
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import io.github.playertwo1.promptlens.R
@@ -56,6 +57,15 @@ object LensRoutes {
 
     /** Contas e modelos (tela 26), dentro de Configurações. */
     const val CONTAS = "configuracoes/contas"
+
+    /** Fontes de um projeto (A08) e prévia de uma fonte (A10). O id do projeto pode ser uma URI: vai codificado. */
+    const val PROJETO_FONTES = "projetos/fontes/{project}"
+    const val PROJETO_FONTE = "projetos/fontes/{project}/{source}"
+
+    fun projectSourcesRoute(projectId: String): String = "projetos/fontes/${Uri.encode(projectId)}"
+
+    fun projectSourceRoute(projectId: String, sourceId: String): String =
+        "${projectSourcesRoute(projectId)}/${Uri.encode(sourceId)}"
 
     fun conversaRoute(sessionId: String): String = CONVERSA_PREFIX + sessionId
 }

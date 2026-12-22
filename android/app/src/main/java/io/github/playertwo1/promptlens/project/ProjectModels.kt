@@ -11,7 +11,10 @@ data class ProjectRef(
     val treeUri: String,
     val lastAccessedAt: Long,
     val accessible: Boolean = true,
-)
+) {
+    /** Falso num projeto criado só com nome, que reúne conversas e fontes remotas. */
+    val hasFolder: Boolean get() = treeUri.isNotEmpty()
+}
 
 /**
  * Entrada (arquivo ou pasta) dentro da árvore do projeto.

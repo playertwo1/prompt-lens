@@ -428,4 +428,6 @@ internal fun failureMessage(reason: FailureReason): Int = when (reason) {
     FailureReason.ServiceUnavailable -> R.string.failure_service
     FailureReason.ModelRemoved -> R.string.contas_model_removed
     FailureReason.ChosenUnavailable -> R.string.failure_chosen_unavailable
+    FailureReason.SourceBlocked -> R.string.source_send_blocked
+    FailureReason.SourceUnconfirmed -> R.string.source_send_unconfirmed
 }

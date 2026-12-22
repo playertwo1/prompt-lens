@@ -535,4 +535,43 @@ class ProjectRepositoryTest {
         )
         assertEquals(RootProbeResult(accessible = false, displayName = null), secError)
     }
+
+    @Test
+    fun `project without folder survives restart and is never pushed out by folders`() = runTest {
+        val storage = MemoryStateStorage()
+        var backends = 0
+        fun repository() = newRepository(
+            storage = storage,
+            backendFactory = { uri ->
+                backends++
+                FakeRootProbingBackend(projectId = uri, accessible = true, probedDisplayName = uri)
+            },
+        )
+        val repo = repository()
+        repo.createProject("  Atlas ")
+        repo.createProject("   ")
+        advanceUntilIdle()
+        val atlas = repo.state.value.activeProject!!
+        assertEquals("Atlas", atlas.name)
+        assertFalse(atlas.hasFolder)
+        assertNull(repo.activeStore())
+
+        repeat(10) { repo.openProjectUri("content://p/tree/$it") }
+        advanceUntilIdle()
+        assertEquals(9, repo.state.value.recentProjects.size)
+
+        repo.selectRecentProject(atlas.id)
+        advanceUntilIdle()
+        backends = 0
+        val reopened = repository()
+        reopened.verifyAccessOnResume()
+        advanceUntilIdle()
+        assertEquals(atlas.id, reopened.state.value.activeProject?.id)
+        assertEquals(0, backends)
+        assertNull(reopened.state.value.accessRevokedWarning)
+
+        reopened.forgetProject(atlas.id)
+        advanceUntilIdle()
+        assertTrue(reopened.state.value.recentProjects.none { it.id == atlas.id })
+    }
 }

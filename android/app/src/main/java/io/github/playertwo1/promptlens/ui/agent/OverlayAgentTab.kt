@@ -38,6 +38,7 @@ import io.github.playertwo1.promptlens.overlay.OverlayDocumentPickerActivity
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
 import io.github.playertwo1.promptlens.ui.components.LensNote
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** Quantas mensagens recentes o balão mostra. A conversa completa abre em "Expandir". */
@@ -84,6 +85,7 @@ fun OverlayAgentTab(
         loadFailed = session != null && !store.load(session.id)
     }
     var pendingPreview by remember(currentId) { mutableStateOf<PreparedChatSend?>(null) }
+    var confirming by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(feedback) {
         val item = feedback ?: return@LaunchedEffect
@@ -153,19 +155,19 @@ fun OverlayAgentTab(
             AttachmentSendPreviewPanel(
                 prepared = activePreview,
                 onConfirm = {
-                    when (val outcome = store.confirmPreparedSend(activePreview)) {
-                        is SendOutcome.Started -> {
+                    if (confirming?.isActive != true) {
+                        confirming = scope.launch {
+                            val outcome = store.confirmPreparedSend(activePreview)
                             pendingPreview = null
-                            store.updateOverlayDraft("")
-                            notice = 0
-                        }
-                        else -> {
-                            pendingPreview = null
-                            notice = sendFailureNotice(outcome)
+                            if (outcome is SendOutcome.Started) store.updateOverlayDraft("")
+                            notice = if (outcome is SendOutcome.Started) 0 else sendFailureNotice(outcome)
                         }
                     }
                 },
-                onCancel = { pendingPreview = null },
+                onCancel = {
+                    confirming?.cancel()
+                    pendingPreview = null
+                },
                 compact = true,
                 scrollMaxHeight = scrollMax,
             )
@@ -305,6 +307,8 @@ fun OverlayAgentTab(
                             PrepareOutcome.TooLarge -> notice = R.string.conversa_too_large
                             PrepareOutcome.Stale -> notice = R.string.conversa_preview_stale
                             PrepareOutcome.AttachNotSupported -> notice = R.string.conversa_attach_unsupported
+                            PrepareOutcome.SourceBlocked -> notice = R.string.source_send_blocked
+                            PrepareOutcome.SourceUnconfirmed -> notice = R.string.source_send_unconfirmed
                             PrepareOutcome.Busy, PrepareOutcome.SessionMissing -> Unit
                         }
                     } finally {

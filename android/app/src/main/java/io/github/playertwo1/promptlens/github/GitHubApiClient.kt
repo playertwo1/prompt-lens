@@ -220,6 +220,7 @@ class OkHttpGitHubApiClient(
             name = obj.optStr("name"),
             avatarUrl = obj.optStr("avatar_url"),
             scopes = scopes,
+            id = obj["id"]?.jsonPrimitive?.longOrNull,
         )
     }
 

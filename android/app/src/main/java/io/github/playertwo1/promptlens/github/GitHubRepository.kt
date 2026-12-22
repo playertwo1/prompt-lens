@@ -178,7 +178,14 @@ class GitHubRepository(
                     throw err
                 }
 
-                when (val result = api.pollDeviceAccessToken(trimmedClientId, prompt.deviceCode)) {
+                val result = try {
+                    api.pollDeviceAccessToken(trimmedClientId, prompt.deviceCode)
+                } catch (_: GitHubError.NetworkTimeout) {
+                    // Sem rede enquanto a pessoa está no navegador: espera mais e tenta até o código expirar.
+                    intervalSeconds = (intervalSeconds * 2).coerceAtMost(MAX_OFFLINE_INTERVAL_SECONDS)
+                    continue
+                }
+                when (result) {
                     is DeviceTokenPollResult.Authorized -> {
                         val token = result.accessToken
                         if (!accountStore.isOperationEpochCurrent(epoch)) {
@@ -277,9 +284,7 @@ class GitHubRepository(
         return awaitDeviceFlowAuthorization(prompt, clientId)
     }
 
-    fun cancelDeviceFlow() {
-        disconnect()
-    }
+    fun cancelDeviceFlow() = accountStore.cancelPending()
 
     fun disconnect() {
         accountStore.disconnect()
@@ -460,5 +465,6 @@ class GitHubRepository(
     companion object {
         const val DEFAULT_MAX_CONCURRENT_FETCHES = 4
         const val SLOW_DOWN_INCREMENT_SECONDS = 5
+        private const val MAX_OFFLINE_INTERVAL_SECONDS = 60
     }
 }

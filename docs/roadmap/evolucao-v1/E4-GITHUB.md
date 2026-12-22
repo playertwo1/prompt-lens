@@ -1,6 +1,6 @@
 # E4 — Projetos e GitHub no Android
 
-**Estado** · Condicional a CPE3 · **Checkpoint** CPE4 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
+**Estado** · Código pronto, aceite real BLOCKED ([evidências](../../qa/evolucao-v1/E4.md)) · **Checkpoint** CPE4 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
 
 **Resultado esperado** — Selecionar arquivos de uma revisão identificável.
 

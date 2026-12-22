@@ -34,6 +34,20 @@ import io.github.playertwo1.promptlens.settings.SettingsStore
 import io.github.playertwo1.promptlens.skills.SkillCatalog
 import io.github.playertwo1.promptlens.skills.SkillRuntime
 import io.github.playertwo1.promptlens.skills.SkillSessions
+import io.github.playertwo1.promptlens.sources.DriveAuthorizer
+import io.github.playertwo1.promptlens.sources.DriveClient
+import io.github.playertwo1.promptlens.sources.GitHubAccess
+import io.github.playertwo1.promptlens.sources.GitHubLinker
+import io.github.playertwo1.promptlens.sources.GoogleDriveAuthorizer
+import io.github.playertwo1.promptlens.sources.KeystoreDriveAccounts
+import io.github.playertwo1.promptlens.sources.KeystoreGitHubSourceAccounts
+import io.github.playertwo1.promptlens.sources.KeystoreSourceCipher
+import io.github.playertwo1.promptlens.sources.ProjectSources
+import io.github.playertwo1.promptlens.sources.SourceAttachmentId
+import io.github.playertwo1.promptlens.sources.SourceCache
+import io.github.playertwo1.promptlens.sources.SourceCheck
+import io.github.playertwo1.promptlens.sources.SourceGate
+import io.github.playertwo1.promptlens.sources.SourceStore
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +63,7 @@ class AppGraph(
     context: Context,
     val adapters: List<AgentAdapter> = ProviderRegistry.adapters(context),
     appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    driveAuthorizer: (Context) -> DriveAuthorizer = ::GoogleDriveAuthorizer,
 ) {
     val settings: SettingsStore = SettingsStore(context)
     val projects: ProjectRepository = ProjectRepository(context, scope = appScope)
@@ -74,6 +89,26 @@ class AppGraph(
         mask = { redactSecretsDetailed(it).text },
     )
     private val skillRuntime = SkillRuntime(skillCatalog, mask = { redactSecretsDetailed(it).text })
+    private val githubAccess by lazy { GitHubAccess({ github }, KeystoreGitHubSourceAccounts(context.noBackupFilesDir)) }
+    val githubLinker: GitHubLinker by lazy { GitHubLinker(appScope, githubAccess, sources) }
+    /** Fontes remotas dos projetos. Criadas no primeiro uso; o portão de envio passa por elas. */
+    val sources: ProjectSources by lazy {
+        val dir = File(context.noBackupFilesDir, "sources")
+        ProjectSources(
+            scope = appScope,
+            store = SourceStore(File(dir, "sources.json")),
+            cache = SourceCache(File(dir, "cache"), KeystoreSourceCipher()),
+            accounts = KeystoreDriveAccounts(context.noBackupFilesDir),
+            authorizer = driveAuthorizer(context),
+            driveClient = { token -> DriveClient(token) },
+            github = githubAccess,
+            onBlocked = { ids ->
+                sessions.dropSources(ids)
+                editor.dropSources(ids)
+            },
+        )
+    }
+    private val sourceGate = SourceGate { ids -> if (ids.any { SourceAttachmentId.parse(it) != null }) sources.check(ids) else SourceCheck.Ok }
     val sessions: SessionStore = SessionStore(
         scope = appScope,
         adapters = adapters,
@@ -86,6 +121,7 @@ class AppGraph(
             mask = { redactSecretsDetailed(it).text },
         ),
         skills = skillRuntime,
+        sourceGate = sourceGate,
     )
     val skills: SkillSessions = SkillSessions(sessions, skillCatalog)
     val agents: AgentUseCases = AgentUseCases(
@@ -114,6 +150,7 @@ class AppGraph(
             pausedFlow = agentPreferences.paused,
         ),
         payloadBuilder = PayloadBuilder(rules = { library.state.value.rules }),
+        sourceGate = sourceGate,
     )
 
     init {

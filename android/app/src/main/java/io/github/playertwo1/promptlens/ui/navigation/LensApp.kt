@@ -97,6 +97,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.ui.project.ProjectSelectorSection
+import io.github.playertwo1.promptlens.ui.project.ProjectSourcesContent
+import io.github.playertwo1.promptlens.ui.project.SourcePreviewContent
+import io.github.playertwo1.promptlens.ui.project.rememberSourcesBack
 import io.github.playertwo1.promptlens.ui.library.libraryRoutes
 import io.github.playertwo1.promptlens.ui.overlay.BUBBLE_ROUTE
 import io.github.playertwo1.promptlens.ui.overlay.BubbleSettingsScreen
@@ -347,7 +350,52 @@ private fun LensNavHost(
                         onOpenFolder = { treeLauncher.launch(null) },
                         onSelectNone = { graph.projects.clearActiveProject() },
                         onSelectRecent = { graph.projects.selectRecentProject(it) },
-                        onForgetProject = { graph.projects.forgetProject(it) },
+                        onForgetProject = {
+                            graph.sources.forgetProject(it)
+                            graph.projects.forgetProject(it)
+                        },
+                        onCreateProject = { graph.projects.createProject(it) },
+                        onOpenSources = { navController.navigate(LensRoutes.projectSourcesRoute(it)) { launchSingleTop = true } },
+                    )
+                }
+            }
+            composable(LensRoutes.PROJETO_FONTES) { entry ->
+                val projectId = entry.arguments?.getString("project").orEmpty()
+                val projectState by graph.projects.state.collectAsStateWithLifecycle()
+                val back = rememberSourcesBack(graph.sources, graph.githubLinker, onLeave = { navController.popBackStack() })
+                DetailFrame(title = stringResource(R.string.area_projetos), onBack = back, onOpenSettings = openSettings) {
+                    ProjectSourcesContent(
+                        sources = graph.sources,
+                        gitHub = graph.githubLinker,
+                        project = projectState.recentProjects.firstOrNull { it.id == projectId },
+                        projectId = projectId,
+                        onOpenSource = { navController.navigate(LensRoutes.projectSourceRoute(projectId, it)) { launchSingleTop = true } },
+                    )
+                }
+            }
+            composable(LensRoutes.PROJETO_FONTE) { entry ->
+                val projectId = entry.arguments?.getString("project").orEmpty()
+                ConversaFrame(
+                    title = stringResource(R.string.area_projetos),
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = openSettings,
+                ) {
+                    SourcePreviewContent(
+                        sources = graph.sources,
+                        gitHub = graph.githubLinker,
+                        sessions = graph.sessions,
+                        editor = graph.editor,
+                        projectId = projectId,
+                        sourceId = entry.arguments?.getString("source").orEmpty(),
+                        onUsed = { conversationId ->
+                            if (conversationId == null) {
+                                onSelectArea(LensDestination.Inicio)
+                            } else {
+                                openHistory(navController)
+                                navController.navigate(LensRoutes.conversaRoute(conversationId)) { launchSingleTop = true }
+                            }
+                        },
+                        onClosed = { navController.popBackStack() },
                     )
                 }
             }
@@ -476,6 +524,8 @@ internal fun ProjetosContent(
     onSelectRecent: (String) -> Unit,
     onForgetProject: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onCreateProject: ((String) -> Unit)? = null,
+    onOpenSources: ((String) -> Unit)? = null,
 ) {
     Column(
         modifier = modifier
@@ -491,6 +541,8 @@ internal fun ProjetosContent(
             onSelectNone = onSelectNone,
             onSelectRecent = onSelectRecent,
             onForgetProject = onForgetProject,
+            onCreateProject = onCreateProject,
+            onOpenSources = onOpenSources,
         )
     }
 }

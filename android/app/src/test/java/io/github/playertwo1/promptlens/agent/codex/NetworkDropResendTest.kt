@@ -98,7 +98,7 @@ class NetworkDropResendTest {
         val body = "conteudo_antes_headers"
         store.addDraftAttachment(id, 0L, Attachment("a1", "nota.txt", AttachmentKind.File, body))
         val prepared = runBlocking { (store.prepareSend(id, "ola") as PrepareOutcome.Ready).prepared }
-        assertIs<SendOutcome.Started>(store.confirmPreparedSend(prepared))
+        assertIs<SendOutcome.Started>(runBlocking { store.confirmPreparedSend(prepared) })
         awaitIdle(id)
 
         assertEquals(1, server.requestCount)
@@ -143,7 +143,7 @@ class NetworkDropResendTest {
         val body = "CONTEUDO_REDE_MID_STREAM"
         store.addDraftAttachment(id, 0L, Attachment("a1", "rede.txt", AttachmentKind.File, body))
         val prepared = runBlocking { (store.prepareSend(id, "analise") as PrepareOutcome.Ready).prepared }
-        assertIs<SendOutcome.Started>(store.confirmPreparedSend(prepared))
+        assertIs<SendOutcome.Started>(runBlocking { store.confirmPreparedSend(prepared) })
         awaitIdle(id)
 
         val sessionAfterDrop = store.sessions.value.first { it.id == id }

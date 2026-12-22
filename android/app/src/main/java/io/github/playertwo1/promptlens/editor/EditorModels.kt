@@ -68,6 +68,12 @@ enum class FailureReason {
     ModelRemoved,
     /** A conta escolhida está pausada ou desconectada: pede nova escolha, sem trocar em silêncio. */
     ChosenUnavailable,
+
+    /** Uma fonte do rascunho perdeu o acesso: nada foi enviado e os trechos dela saíram. */
+    SourceBlocked,
+
+    /** A origem de uma fonte não confirmou o acesso agora. Nada foi enviado. */
+    SourceUnconfirmed,
 }
 
 sealed interface ImproveState {

@@ -9,6 +9,8 @@ data class GitHubAccount(
     val avatarUrl: String? = null,
     val scopes: List<String> = emptyList(),
     val authMethod: GitHubAuthMethod = GitHubAuthMethod.PERSONAL_ACCESS_TOKEN,
+    /** Identificador estável: o login pode mudar. */
+    val id: Long? = null,
 )
 
 enum class GitHubAuthMethod {

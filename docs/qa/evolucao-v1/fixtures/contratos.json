@@ -567,6 +567,31 @@
   },
   {
    "contract": "source",
+   "name": "github-com-repositorio-e-branch",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "id": "f2",
+    "projectId": "proj-atlas",
+    "kind": "github",
+    "account": {
+     "provider": "github",
+     "account": "conta-a",
+     "organization": null
+    },
+    "itemId": "123456",
+    "container": "atlas/mobile",
+    "branch": "main",
+    "name": "README.md",
+    "path": "README.md",
+    "revision": "0a1b2c3d",
+    "mimeType": "text/markdown",
+    "linkedAt": 1000,
+    "readAt": 2000
+   }
+  },
+  {
+   "contract": "source",
    "name": "campos-extras",
    "expect": "ok",
    "value": {

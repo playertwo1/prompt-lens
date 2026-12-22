@@ -32,6 +32,7 @@ import io.github.playertwo1.promptlens.agent.ChatSession
 import io.github.playertwo1.promptlens.agent.SendOutcome
 import io.github.playertwo1.promptlens.agent.SessionStore
 import io.github.playertwo1.promptlens.skills.DiffKind
+import io.github.playertwo1.promptlens.skills.DiffLine
 import io.github.playertwo1.promptlens.skills.Interview
 import io.github.playertwo1.promptlens.skills.lineDiff
 import io.github.playertwo1.promptlens.ui.components.LensCaption
@@ -175,30 +176,37 @@ private fun OriginalAndDiff(original: String, proposal: String) {
     Text(text = original, style = LensTheme.type.body, color = colors.text)
     LensCard {
         LensCaption(stringResource(R.string.proposal_changes))
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            diff.filter { it.kind == DiffKind.Same || it.text.isNotBlank() }.forEach { line ->
-                val label = when (line.kind) {
-                    DiffKind.Added -> stringResource(R.string.diff_added, line.text)
-                    DiffKind.Removed -> stringResource(R.string.diff_removed, line.text)
-                    DiffKind.Same -> line.text
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) { contentDescription = label },
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = when (line.kind) { DiffKind.Added -> "+"; DiffKind.Removed -> "−"; DiffKind.Same -> " " },
-                        style = LensTheme.type.code,
-                        fontWeight = FontWeight.Bold,
-                        color = if (line.kind == DiffKind.Added) colors.success else colors.error,
-                    )
-                    Text(
-                        text = line.text,
-                        style = LensTheme.type.caption,
-                        color = if (line.kind == DiffKind.Same) colors.textSecondary else colors.text,
-                        textDecoration = if (line.kind == DiffKind.Removed) TextDecoration.LineThrough else null,
-                    )
-                }
+        DiffLines(diff.filter { it.kind == DiffKind.Same || it.text.isNotBlank() })
+    }
+}
+
+/** Mudanças linha a linha, com sinal e descrição além da cor. */
+@Composable
+internal fun DiffLines(lines: List<DiffLine>) {
+    val colors = LensTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        lines.forEach { line ->
+            val label = when (line.kind) {
+                DiffKind.Added -> stringResource(R.string.diff_added, line.text)
+                DiffKind.Removed -> stringResource(R.string.diff_removed, line.text)
+                DiffKind.Same -> line.text
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) { contentDescription = label },
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = when (line.kind) { DiffKind.Added -> "+"; DiffKind.Removed -> "−"; DiffKind.Same -> " " },
+                    style = LensTheme.type.code,
+                    fontWeight = FontWeight.Bold,
+                    color = if (line.kind == DiffKind.Added) colors.success else colors.error,
+                )
+                Text(
+                    text = line.text,
+                    style = LensTheme.type.caption,
+                    color = if (line.kind == DiffKind.Same) colors.textSecondary else colors.text,
+                    textDecoration = if (line.kind == DiffKind.Removed) TextDecoration.LineThrough else null,
+                )
             }
         }
     }
