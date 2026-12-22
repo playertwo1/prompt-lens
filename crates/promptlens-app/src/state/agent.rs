@@ -288,6 +288,18 @@ impl AgentHubState {
             .count()
     }
 
+    /// Quantidade atual de servidores MCP conectados (derivada do `McpCatalog`).
+    #[must_use]
+    pub fn mcp_connected_count(&self) -> usize {
+        self.mcp_catalog.connected_server_count()
+    }
+
+    /// Quantidade total de ferramentas MCP descobertas (derivada do `McpCatalog`).
+    #[must_use]
+    pub fn mcp_discovered_tool_count(&self) -> usize {
+        self.mcp_catalog.total_discovered_tool_count()
+    }
+
     /// Quantidade atual de chamadas MCP bloqueadas (derivada do log de auditoria do `McpGate`).
     #[must_use]
     pub fn mcp_denied_count(&self) -> usize {
@@ -917,6 +929,54 @@ mod tests {
         assert!(handoff_en.contains("Project continuity for prompt-lens"));
         assert!(!handoff_en.contains("sk-1234567890abcdef1234567890abcdef"));
         assert!(state.last_handoff_preview.is_some());
+    }
+
+    #[test]
+    fn mcp_summary_reflects_connected_servers_and_discovered_tools() {
+        use promptlens_core::tools_mcp::{
+            McpPermission, McpPermissionKey, McpServerState, McpToolDescriptor, McpTransport,
+        };
+
+        let mut state = AgentHubState::new();
+        state
+            .mcp_catalog
+            .register(McpServerConfig::new(
+                "srv-1",
+                "Notion",
+                McpTransport::HttpsRemote,
+                "https://mcp.example.com/rpc",
+            ))
+            .unwrap();
+        state
+            .mcp_catalog
+            .update_discovered_tools(
+                "srv-1",
+                vec![
+                    McpToolDescriptor {
+                        name: "search_notes".to_owned(),
+                        description: "Search notes".to_owned(),
+                        is_write_operation: false,
+                    },
+                    McpToolDescriptor {
+                        name: "create_task".to_owned(),
+                        description: "Create task".to_owned(),
+                        is_write_operation: true,
+                    },
+                ],
+                McpServerState::Connected,
+            )
+            .unwrap();
+
+        let denied_key = McpPermissionKey::new("srv-1", "create_task", "proj-1");
+        state
+            .mcp_gate
+            .set_permission(denied_key.clone(), McpPermission::Deny);
+        assert!(!state.mcp_gate.check_and_record(&denied_key, "blocked call"));
+
+        assert_eq!(state.mcp_server_count(), 1);
+        assert_eq!(state.mcp_connected_count(), 1);
+        assert_eq!(state.mcp_discovered_tool_count(), 2);
+        assert_eq!(state.mcp_denied_count(), 1);
     }
 
     #[test]
