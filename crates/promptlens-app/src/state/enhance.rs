@@ -232,6 +232,11 @@ impl AppState {
                         st.truncated = false;
                         changed = true;
                     }
+                    if let Some(handle) = self.enhance_active_turn.as_ref()
+                        && self.agent.reset_active_turn_content(handle)
+                    {
+                        changed = true;
+                    }
                 }
                 StreamEvent::Truncated => {
                     if let Some(st) = &mut self.stream {
