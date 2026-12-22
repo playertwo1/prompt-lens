@@ -240,6 +240,37 @@ class SwarmFlowTest {
         assertEquals(0, again.requestCount.get())
     }
 
+    @Test
+    fun reviewedResultSavesPromptOnce() {
+        val app = open(agent)
+        val reject = """{"verdict":"reject","objections":["Falta o produto esgotado."]}"""
+        agent.enqueue(reply("Plano v1"), reply(reject), reply("Plano v2"), reply(approve), reply("Casos"), reply(approve))
+        start(
+            app,
+            plan(app, SwarmMode.Teamwork, "Plano revisado").copy(
+                projectName = "Atlas",
+                context = (1..3).map { SwarmContext("c$it", "Nota $it", "x") },
+            ),
+        )
+        waitDone(app)
+        openFromList("Plano revisado")
+        waitText(base.resources.getQuantityString(R.plurals.swarm_milestones_approved, 2, 2))
+        waitText(str(R.string.swarm_run_version_reviewed, 2))
+        waitText("Falta o produto esgotado.")
+        waitText(str(R.string.swarm_run_open_review))
+        shot("A19")
+        tap("swarm_sources")
+        waitText("Nota 3")
+        tap("swarm_save_prompt")
+        tap("swarm_save_prompt")
+        waitText(str(R.string.swarm_run_saved_note))
+        val prompts = app.library.state.value.quick.prompts.filter { it.title == "Plano revisado" }
+        assertEquals(1, prompts.size)
+        assertEquals("Plano v2\n\nCasos", prompts.single().text)
+        tap("swarm_insert")
+        rule.waitUntil(WAIT) { app.editor.state.value.draft.text == "Plano v2\n\nCasos" }
+    }
+
     /** Capturas das telas A14 a A18 nos dois temas, com dados que imitam a referência. */
     @Test
     fun screenshots() {

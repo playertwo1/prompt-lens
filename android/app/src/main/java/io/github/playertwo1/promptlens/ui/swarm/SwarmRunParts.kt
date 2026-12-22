@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -35,6 +36,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
@@ -52,6 +57,7 @@ import io.github.playertwo1.promptlens.swarm.Verdict
 import io.github.playertwo1.promptlens.swarm.VerdictParser
 import io.github.playertwo1.promptlens.swarm.produces
 import io.github.playertwo1.promptlens.ui.agent.ChevronIcon
+import io.github.playertwo1.promptlens.ui.agent.clockTime
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensListRow
@@ -299,6 +305,40 @@ internal fun boostStages(run: SwarmRun): List<BoostStage> {
 internal fun boostFraction(run: SwarmRun, stages: List<BoostStage>): Float =
     if (run.outcome == SwarmOutcome.Complete) 1f else stages.count { it.state == StageState.Done } / stages.size.toFloat()
 
+/** Resultado revisado: só o Teamwork que terminou com todos os marcos aprovados. */
+internal fun isRevised(run: SwarmRun): Boolean =
+    run.plan.mode == SwarmMode.Teamwork && runState(run) == RunState.Complete
+
+internal fun approvedMilestones(run: SwarmRun): Int = milestones(run).count { isAccepted(run, it.id) }
+
+/** Maior versão entregue entre os marcos. */
+internal fun deliveredVersion(run: SwarmRun): Int =
+    milestones(run).maxOfOrNull { latestArtifact(run, it.id)?.version ?: 0 } ?: 0
+
+/**
+ * Pedidos do revisor sobre versões anteriores à aceita. A versão nova invalida o parecer antigo, então a
+ * lista vem dos pareceres; o que declarou outra versão que não a recebida fica fora.
+ */
+internal fun fixedObjections(run: SwarmRun): List<String> = run.reviews.filter { review ->
+    val accepted = latestArtifact(run, review.targetArtifactId)?.takeIf { isAccepted(run, it.id) }
+    val target = ArtifactRef(review.targetArtifactId, review.targetArtifactVersion)
+    accepted != null && target.version < accepted.version && review.verdict != Verdict.Approve &&
+        run.artifacts.any { "${it.id}@${it.version}" == review.id && target in it.inputRefs }
+}.flatMap { it.objections }.distinct()
+
+internal fun lastReview(run: SwarmRun): SwarmReview? = run.reviews.lastOrNull {
+    !it.invalidated && (it.reviewerRole == SwarmRole.Reviewer || it.reviewerRole == SwarmRole.Verifier)
+}
+
+private const val PROMPT_TITLE_CHARS = 60
+
+/** Objetivo em uma linha, para o título do prompt salvo. */
+internal fun promptTitle(goal: String): String {
+    val line = goal.replace(Regex("\\s+"), " ").trim().take(PROMPT_TITLE_CHARS)
+    // Não corta um emoji ao meio.
+    return (if (line.lastOrNull()?.isHighSurrogate() == true) line.dropLast(1) else line).trimEnd()
+}
+
 private val RingSize = 84.dp
 private val RingStroke = 7.dp
 private const val PREVIEW_LINES = 8
@@ -313,8 +353,12 @@ private fun Progress(fraction: Float, title: String, subtitle: String) {
     )
     // O anel cresce com a fonte para o percentual não ser cortado.
     val scale = LocalDensity.current.fontScale.coerceIn(1f, 2f)
+    val description = stringResource(R.string.swarm_run_progress, (fraction * 100).toInt())
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Box(modifier = Modifier.size(RingSize * scale), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier.size(RingSize * scale).clearAndSetSemantics { contentDescription = description },
+            contentAlignment = Alignment.Center,
+        ) {
             Canvas(Modifier.fillMaxSize()) {
                 val stroke = Stroke(width = RingStroke.toPx(), cap = StrokeCap.Round)
                 val inset = stroke.width / 2
@@ -537,6 +581,69 @@ internal fun TeamworkBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
     }
     if (index < list.lastIndex && !isAccepted(run, executorId)) LensNote(text = stringResource(R.string.swarm_run_next_waits))
     LensCaption(stringResource(R.string.swarm_run_not_publish))
+}
+
+/** Resultado revisado (A19): anel, o que mudou, parecer e fontes. Os botões vêm logo abaixo. */
+@Composable
+internal fun RevisedBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
+    val colors = LensTheme.colors
+    val approved = approvedMilestones(run)
+    val version = deliveredVersion(run)
+    Progress(
+        fraction = 1f,
+        title = pluralStringResource(R.plurals.swarm_milestones_approved, approved, approved),
+        subtitle = stringResource(R.string.swarm_run_version_reviewed, version),
+    )
+    val changes = fixedObjections(run)
+    LensCard {
+        Text(text = stringResource(R.string.swarm_run_changes), style = LensTheme.type.action, color = colors.text)
+        Spacer(Modifier.height(8.dp))
+        if (changes.isEmpty()) {
+            // Com mais de uma versão houve correção, mesmo que o revisor não tenha dito qual.
+            val none = if (version <= 1) R.string.swarm_run_first_approved else R.string.swarm_run_final_approved
+            Text(text = stringResource(none), style = LensTheme.type.body, color = colors.text)
+        } else {
+            LensCaption(stringResource(R.string.swarm_run_fixed_points))
+            changes.forEach { Text(text = "• $it", style = LensTheme.type.body, color = colors.text) }
+        }
+    }
+    Column {
+        lastReview(run)?.let { review ->
+            val response = run.artifacts.firstOrNull { "${it.id}@${it.version}" == review.id }
+            Item(
+                headline = stringResource(R.string.swarm_run_open_review),
+                supporting = stringResource(
+                    R.string.swarm_run_review_line,
+                    run.spec(review.taskId)?.model() ?: review.modelId,
+                    review.targetArtifactVersion,
+                    clockTime(review.createdAt),
+                ),
+                icon = R.drawable.ic_eye,
+                onClick = response?.let { { onOpen(it.ref()) } },
+            )
+        }
+        val names = run.plan.context.map { it.name }
+        if (names.isNotEmpty()) {
+            var expanded by rememberSaveable(run.id) { mutableStateOf(false) }
+            val state = stringResource(if (expanded) R.string.swarm_run_expanded else R.string.swarm_run_collapsed)
+            LensListRow(
+                headline = stringResource(R.string.swarm_run_check_sources),
+                supporting = pluralStringResource(
+                    R.plurals.swarm_source_files, names.size, names.joinToString(", "), names.size,
+                ),
+                leading = { LensTile(icon = R.drawable.ic_file) },
+                trailing = { ChevronIcon() },
+                onClick = { expanded = !expanded },
+                horizontalPadding = 0.dp,
+                modifier = Modifier.testTag("swarm_sources").semantics { stateDescription = state },
+            )
+            if (expanded) {
+                names.forEach {
+                    Text(text = it, style = LensTheme.type.body, color = colors.text, modifier = Modifier.padding(vertical = 4.dp))
+                }
+            }
+        }
+    }
 }
 
 @Composable

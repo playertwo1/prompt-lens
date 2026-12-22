@@ -40,6 +40,22 @@
     <string name="swarm_run_final">Final text</string>
     <string name="swarm_run_sources">Material used: %1$s</string>
     <string name="swarm_run_authors">Written by %1$s</string>
+    <string name="swarm_run_continue_editor">Continue in editor</string>
+    <string name="swarm_run_save_prompt">Save as prompt</string>
+    <string name="swarm_run_prompt_saved">Prompt saved</string>
+    <string name="swarm_run_saved_note">Saved to the Library.</string>
+    <string name="swarm_run_save_failed">Could not save. The Library may be unavailable or the text is too long.</string>
+    <string name="swarm_run_version_reviewed">Version %1$d · review finished</string>
+    <string name="swarm_run_progress">%1$d%% done</string>
+    <string name="swarm_run_changes">What changed</string>
+    <string name="swarm_run_fixed_points">Points fixed after the review</string>
+    <string name="swarm_run_first_approved">The first version was approved with no fixes.</string>
+    <string name="swarm_run_final_approved">The final version was approved. Open the review for details.</string>
+    <string name="swarm_run_open_review">Open review</string>
+    <string name="swarm_run_review_line">%1$s · version %2$d · %3$s</string>
+    <string name="swarm_run_check_sources">Check sources</string>
+    <string name="swarm_run_expanded">List open</string>
+    <string name="swarm_run_collapsed">List closed</string>
     <string name="swarm_run_pause">Pause swarm</string>
     <string name="swarm_run_resume">Resume swarm</string>
     <string name="swarm_run_cancel">Cancel swarm</string>
@@ -114,6 +130,14 @@
     <string name="swarm_art_resolved">Resolved</string>
     <string name="swarm_art_stale">From an old version</string>
     <string name="swarm_art_missing">This version was not found.</string>
+    <plurals name="swarm_milestones_approved">
+        <item quantity="one">%1$d milestone approved</item>
+        <item quantity="other">%1$d milestones approved</item>
+    </plurals>
+    <plurals name="swarm_source_files">
+        <item quantity="one">%1$s · %2$d file</item>
+        <item quantity="other">%1$s · %2$d files</item>
+    </plurals>
     <plurals name="swarm_tasks_done">
         <item quantity="one">%1$d of %2$d task completed</item>
         <item quantity="other">%1$d of %2$d tasks completed</item>

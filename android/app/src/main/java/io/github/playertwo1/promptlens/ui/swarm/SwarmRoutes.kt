@@ -17,6 +17,8 @@ import io.github.playertwo1.promptlens.AppGraph
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.agent.ModelsResult
+import io.github.playertwo1.promptlens.core.MAX_QUICK_TEXT_CHARS
+import io.github.playertwo1.promptlens.library.LibraryRepository
 import io.github.playertwo1.promptlens.navigation.LensDestination
 import io.github.playertwo1.promptlens.navigation.LensRoutes
 import io.github.playertwo1.promptlens.swarm.ArtifactRef
@@ -106,7 +108,7 @@ internal fun NavGraphBuilder.swarmRoutes(
 
     composable(LensRoutes.ENXAME) { entry ->
         val id = entry.arguments?.getString("id").orEmpty()
-        RunScreen(navController, graph, id, onOpenSettings, onOpenEditor) { run, onInsert, onContinue ->
+        RunScreen(navController, graph, id, onOpenSettings, onOpenEditor) { run, onInsert, onContinue, save ->
             SwarmRunContent(
                 run = run,
                 isPrivate = hub.isPrivate(id),
@@ -122,6 +124,7 @@ internal fun NavGraphBuilder.swarmRoutes(
                 onOpenArtifact = { navController.openArtifact(id, it) },
                 onInsert = onInsert,
                 onContinue = onContinue,
+                save = save,
                 onBack = back,
                 onOpenSettings = onOpenSettings,
             )
@@ -134,13 +137,14 @@ internal fun NavGraphBuilder.swarmRoutes(
             entry.arguments?.getString("artefato").orEmpty(),
             entry.arguments?.getString("versao")?.toIntOrNull() ?: 0,
         )
-        RunScreen(navController, graph, id, onOpenSettings, onOpenEditor) { run, onInsert, onContinue ->
+        RunScreen(navController, graph, id, onOpenSettings, onOpenEditor) { run, onInsert, onContinue, save ->
             SwarmArtifactContent(
                 run = run,
                 ref = ref,
                 onOpenArtifact = { navController.openArtifact(id, it) },
                 onInsert = onInsert,
                 onContinue = onContinue,
+                save = save,
                 onBack = back,
                 onOpenSettings = onOpenSettings,
             )
@@ -159,12 +163,18 @@ private fun RunScreen(
     runId: String,
     onOpenSettings: () -> Unit,
     onOpenEditor: () -> Unit,
-    content: @Composable (run: SwarmRun, onInsert: (String) -> Unit, onContinue: ((String) -> Unit)?) -> Unit,
+    content: @Composable (
+        run: SwarmRun,
+        onInsert: (String) -> Unit,
+        onContinue: ((String) -> Unit)?,
+        save: SwarmSave,
+    ) -> Unit,
 ) {
     val runs by graph.swarm.runs.collectAsStateWithLifecycle()
     val loaded by graph.swarm.loaded.collectAsStateWithLifecycle()
     val run = runs[runId]
     var continuing by remember { mutableStateOf<String?>(null) }
+    val library by graph.library.state.collectAsStateWithLifecycle()
     // Apagada ou desconhecida: volta para Agentes.
     LaunchedEffect(loaded, run == null) {
         if (loaded && run == null) navController.popBackStack(LensDestination.Agentes.id, inclusive = false)
@@ -197,7 +207,16 @@ private fun RunScreen(
             onOpenEditor()
         },
         if (graph.swarm.isPrivate(runId)) null else ({ result -> continuing = result }),
+        SwarmSave(save = { text -> saveAsPrompt(graph.library, run.plan.goal, text) }, diskFailed = library.saveFailed),
     )
+}
+
+/** Ação explícita da pessoa, por isso vale também na execução privada. */
+private fun saveAsPrompt(library: LibraryRepository, goal: String, text: String): Boolean {
+    // A Biblioteca cortaria um texto longo demais sem avisar.
+    if (text.length > MAX_QUICK_TEXT_CHARS) return false
+    val id = library.savePrompt(null, promptTitle(goal), text) ?: return false
+    return library.state.value.quick.prompts.any { it.id == id }
 }
 
 /**

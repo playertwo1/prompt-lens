@@ -67,7 +67,6 @@
     <string name="modes_title">Como melhorar?</string>
     <string name="notice_stale_result">O texto mudou durante a melhoria. O resultado antigo foi descartado.</string>
     <string name="notice_attachments_lost">O app foi reiniciado e os anexos saíram do rascunho. Adicione os arquivos de novo.</string>
-    <string name="projects_empty_title">Nenhum projeto ainda</string>
     <string name="remove_attachment_cd">Remover %1$s</string>
     <string name="result_empty_body">Melhore o prompt para ver o resultado lado a lado com o original.</string>
     <string name="result_empty_title">Nenhum resultado ainda</string>

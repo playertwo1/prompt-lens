@@ -1,10 +1,13 @@
 package io.github.playertwo1.promptlens.ui.swarm
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -23,8 +27,11 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -60,6 +67,9 @@ class SwarmRunActions(
     val onDelete: () -> Unit,
 )
 
+/** Salvar o texto na Biblioteca. [diskFailed] avisa que a gravação no aparelho não deu certo. */
+class SwarmSave(val save: (text: String) -> Boolean, val diskFailed: Boolean = false)
+
 internal val Gap = 12.dp
 
 /** Linha de uma execução para listas: modo, objetivo e estado. */
@@ -83,16 +93,18 @@ fun SwarmRunContent(
     onOpenArtifact: (ArtifactRef) -> Unit,
     onInsert: (String) -> Unit,
     onContinue: ((String) -> Unit)?,
+    save: SwarmSave,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenSettings: () -> Unit = {},
 ) {
     val state = runState(run)
+    val revised = isRevised(run)
     Screen(onBack, onOpenSettings, modifier.testTag("swarm_run")) {
         Chips(run)
         LensScreenTitle(text = run.plan.goal)
         if (isPrivate) LensCaption(stringResource(R.string.swarm_run_private))
-        state.note?.let {
+        state.note?.takeUnless { revised }?.let {
             LensNote(
                 text = stringResource(it),
                 borderColor = when (state) {
@@ -105,11 +117,11 @@ fun SwarmRunContent(
         when (run.plan.mode) {
             SwarmMode.Parallel -> ParallelBody(run, onOpenArtifact)
             SwarmMode.Boost -> BoostBody(run, onOpenArtifact)
-            SwarmMode.Teamwork -> TeamworkBody(run, onOpenArtifact)
+            SwarmMode.Teamwork -> if (revised) RevisedBody(run, onOpenArtifact) else TeamworkBody(run, onOpenArtifact)
             SwarmMode.Debate -> DebateBody(run, isPrivate, actions, onOpenArtifact)
         }
         Problems(run, actions.onRetry)
-        FinalResult(run, onInsert, onContinue)
+        FinalResult(run, onInsert, onContinue, save)
         if (canAddRound(run)) {
             val teamwork = run.plan.mode == SwarmMode.Teamwork
             LensPrimaryButton(
@@ -130,6 +142,7 @@ fun SwarmArtifactContent(
     onOpenArtifact: (ArtifactRef) -> Unit,
     onInsert: (String) -> Unit,
     onContinue: ((String) -> Unit)?,
+    save: SwarmSave,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenSettings: () -> Unit = {},
@@ -200,7 +213,7 @@ fun SwarmArtifactContent(
                     }
                 }
             }
-            if (verdict == null && artifact.content.isNotBlank()) UseButtons(artifact.content, R.string.swarm_run_insert, onInsert, onContinue)
+            if (verdict == null && artifact.content.isNotBlank()) UseButtons(artifact.content, R.string.swarm_run_insert, onInsert, onContinue, save)
         }
     }
 }
@@ -224,6 +237,15 @@ private fun Screen(onBack: () -> Unit, onOpenSettings: () -> Unit, modifier: Mod
 
 @Composable
 private fun Chips(run: SwarmRun) {
+    if (isRevised(run)) {
+        // Na A19 o modo vem destacado à esquerda e o projeto à direita.
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Gap)) {
+            ModeChip(run.plan.mode)
+            Spacer(Modifier.weight(1f))
+            run.plan.projectName?.let { LensChip(label = it, icon = R.drawable.ic_nav_folder) }
+        }
+        return
+    }
     // As referências A16 e A18 não têm chips; Paralelo mostra o modo e Teamwork, o marco.
     val total = milestones(run).size
     val side = when {
@@ -237,6 +259,25 @@ private fun Chips(run: SwarmRun) {
         Spacer(Modifier.weight(1f))
         // Nas referências o marco usa o mesmo ícone do Enxame.
         LensChip(label = side, icon = R.drawable.ic_grid)
+    }
+}
+
+@Composable
+private fun ModeChip(mode: SwarmMode) {
+    val accent = LensTheme.colors.accent
+    val shape = LensTheme.shapes.control
+    Row(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(shape)
+            .background(accent.copy(alpha = 0.16f))
+            .border(1.dp, accent.copy(alpha = 0.5f), shape)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(painterResource(R.drawable.ic_grid), contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+        Text(text = stringResource(mode.label), style = LensTheme.type.action, color = accent)
     }
 }
 
@@ -280,37 +321,76 @@ private fun Problems(run: SwarmRun, onRetry: (String) -> Unit) {
 }
 
 @Composable
-private fun FinalResult(run: SwarmRun, onInsert: (String) -> Unit, onContinue: ((String) -> Unit)?) {
+private fun FinalResult(run: SwarmRun, onInsert: (String) -> Unit, onContinue: ((String) -> Unit)?, save: SwarmSave) {
     val text = run.finalSummary?.takeIf { it.isNotBlank() && run.status != SwarmTaskStatus.Running } ?: return
     val authors = finalAuthors(run).map { roleName(it.role, it.model()) }
     val debate = run.plan.mode == SwarmMode.Debate
+    val revised = isRevised(run)
+    val decided = debate && runState(run) != RunState.NeedsInput
+    val minority = run.minorityArguments.takeIf { it.isNotEmpty() }
+        ?.let { "\n\n${stringResource(R.string.swarm_run_minority)}:\n" + it.joinToString("\n") { line -> "- $line" } }
+    val usable = text.trimEnd() + minority.orEmpty()
+    val label = when {
+        revised -> R.string.swarm_run_continue_editor
+        decided -> R.string.swarm_run_decision
+        else -> R.string.swarm_run_insert
+    }
+    // No resultado revisado os botões vêm antes do texto, como na A19.
+    if (revised) UseButtons(usable, label, onInsert, onContinue, save, R.drawable.ic_arrow_right)
     // No Debate o parecer já está na tela; aqui só entram autoria e botões.
     if (!debate) {
         LensSectionTitle(stringResource(R.string.swarm_run_final))
         SelectionContainer { Text(text = text, style = LensTheme.type.body, color = LensTheme.colors.text) }
     }
     if (authors.isNotEmpty()) LensCaption(stringResource(R.string.swarm_run_authors, authors.joinToString(", ")))
-    val sources = run.plan.context.map { it.name }
-    if (sources.isNotEmpty()) LensCaption(stringResource(R.string.swarm_run_sources, sources.joinToString(", ")))
-    val decided = debate && runState(run) != RunState.NeedsInput
-    val minority = run.minorityArguments.takeIf { it.isNotEmpty() }
-        ?.let { "\n\n${stringResource(R.string.swarm_run_minority)}:\n" + it.joinToString("\n") { line -> "- $line" } }
-    UseButtons(text.trimEnd() + minority.orEmpty(), if (decided) R.string.swarm_run_decision else R.string.swarm_run_insert, onInsert, onContinue)
+    if (!revised) {
+        val sources = run.plan.context.map { it.name }
+        if (sources.isNotEmpty()) LensCaption(stringResource(R.string.swarm_run_sources, sources.joinToString(", ")))
+        UseButtons(usable, label, onInsert, onContinue, save)
+    }
 }
 
 @Composable
-private fun UseButtons(text: String, insertLabel: Int, onInsert: (String) -> Unit, onContinue: ((String) -> Unit)?) {
+private fun UseButtons(
+    text: String,
+    insertLabel: Int,
+    onInsert: (String) -> Unit,
+    onContinue: ((String) -> Unit)?,
+    save: SwarmSave,
+    insertIcon: Int = R.drawable.ic_check,
+) {
     LensPrimaryButton(
         text = stringResource(insertLabel),
         onClick = { onInsert(text) },
-        icon = R.drawable.ic_check,
+        icon = insertIcon,
         modifier = Modifier.testTag("swarm_insert"),
     )
+    SavePrompt(text, save)
     if (onContinue != null) {
         LensSecondaryButton(
             text = stringResource(R.string.swarm_run_continue),
             onClick = { onContinue(text) },
             icon = R.drawable.ic_nav_chat,
+        )
+    }
+}
+
+@Composable
+private fun SavePrompt(text: String, save: SwarmSave) {
+    // Nulo: ainda não tocou. Depois de salvo o botão desliga, para não gravar duas vezes.
+    var saved by rememberSaveable(text) { mutableStateOf<Boolean?>(null) }
+    LensSecondaryButton(
+        text = stringResource(if (saved == true) R.string.swarm_run_prompt_saved else R.string.swarm_run_save_prompt),
+        onClick = { if (saved != true) saved = save.save(text) },
+        enabled = saved != true,
+        icon = R.drawable.ic_nav_book,
+        modifier = Modifier.testTag("swarm_save_prompt"),
+    )
+    val failed = saved == false || (saved == true && save.diskFailed)
+    if (failed || saved == true) {
+        LensNote(
+            text = stringResource(if (failed) R.string.swarm_run_save_failed else R.string.swarm_run_saved_note),
+            borderColor = if (failed) LensTheme.colors.error else LensTheme.colors.success,
         )
     }
 }

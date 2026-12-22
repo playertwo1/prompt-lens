@@ -40,6 +40,22 @@
     <string name="swarm_run_final">Texto final</string>
     <string name="swarm_run_sources">Material usado: %1$s</string>
     <string name="swarm_run_authors">Escrito por %1$s</string>
+    <string name="swarm_run_continue_editor">Continuar no editor</string>
+    <string name="swarm_run_save_prompt">Salvar como prompt</string>
+    <string name="swarm_run_prompt_saved">Prompt salvo</string>
+    <string name="swarm_run_saved_note">Salvo na Biblioteca.</string>
+    <string name="swarm_run_save_failed">Não foi possível salvar. A Biblioteca pode não estar disponível ou o texto é longo demais.</string>
+    <string name="swarm_run_version_reviewed">Versão %1$d · revisão concluída</string>
+    <string name="swarm_run_progress">%1$d%% concluído</string>
+    <string name="swarm_run_changes">O que mudou</string>
+    <string name="swarm_run_fixed_points">Pontos corrigidos depois da revisão</string>
+    <string name="swarm_run_first_approved">A primeira versão foi aprovada sem correções.</string>
+    <string name="swarm_run_final_approved">A versão final foi aprovada. Veja o parecer para os detalhes.</string>
+    <string name="swarm_run_open_review">Abrir parecer</string>
+    <string name="swarm_run_review_line">%1$s · versão %2$d · %3$s</string>
+    <string name="swarm_run_check_sources">Conferir fontes</string>
+    <string name="swarm_run_expanded">Lista aberta</string>
+    <string name="swarm_run_collapsed">Lista fechada</string>
     <string name="swarm_run_pause">Pausar enxame</string>
     <string name="swarm_run_resume">Retomar enxame</string>
     <string name="swarm_run_cancel">Cancelar enxame</string>
@@ -114,6 +130,14 @@
     <string name="swarm_art_resolved">Resolvida</string>
     <string name="swarm_art_stale">De versão antiga</string>
     <string name="swarm_art_missing">Esta versão não foi encontrada.</string>
+    <plurals name="swarm_milestones_approved">
+        <item quantity="one">%1$d marco aprovado</item>
+        <item quantity="other">%1$d marcos aprovados</item>
+    </plurals>
+    <plurals name="swarm_source_files">
+        <item quantity="one">%1$s · %2$d arquivo</item>
+        <item quantity="other">%1$s · %2$d arquivos</item>
+    </plurals>
     <plurals name="swarm_tasks_done">
         <item quantity="one">%1$d de %2$d tarefa concluída</item>
         <item quantity="other">%1$d de %2$d tarefas concluídas</item>

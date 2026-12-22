@@ -2,6 +2,7 @@ package io.github.playertwo1.promptlens.ui.swarm
 
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AccountRef
+import io.github.playertwo1.promptlens.swarm.ArtifactRef
 import io.github.playertwo1.promptlens.swarm.SwarmArtifact
 import io.github.playertwo1.promptlens.swarm.SwarmBudget
 import io.github.playertwo1.promptlens.swarm.SwarmMode
@@ -139,6 +140,58 @@ class SwarmRunViewTest {
         assertEquals(0, currentMilestone(accepted.copy(reviews = emptyList())))
         assertTrue(isStale(accepted, v1))
         assertFalse(isStale(accepted, v2))
+    }
+
+    @Test
+    fun resultadoRevisadoContaMarcosEPegaAMaiorVersao() {
+        val tasks = listOf(task("a", SwarmRole.Executor), task("b", SwarmRole.Executor), task("r", SwarmRole.Reviewer))
+        val a2 = artifact("a", 2, "execute:a:2")
+        val b1 = artifact("b", 1, "execute:b:1")
+        val first = artifact("r", 1, "review:a:2")
+        val second = artifact("r", 2, "review:b:1")
+        val done = run(
+            SwarmMode.Teamwork, tasks,
+            artifacts = listOf(artifact("a", 1, "execute:a:1").copy(invalidated = true), a2, b1, first, second),
+            reviews = listOf(review(first, a2, Verdict.Approve), review(second, b1, Verdict.Approve)),
+        )
+
+        assertTrue(isRevised(done))
+        assertEquals(2, approvedMilestones(done))
+        assertEquals(2, deliveredVersion(done))
+        assertEquals("r@2", lastReview(done)?.id)
+        assertFalse(isRevised(done.copy(outcome = SwarmOutcome.Partial)))
+        assertFalse(isRevised(done.copy(plan = done.plan.copy(mode = SwarmMode.Boost))))
+    }
+
+    @Test
+    fun oQueMudouVemDosPareceresSobreVersoesAnterioresAAceita() {
+        fun asked(number: Int, received: Int, declared: Int, verdict: Verdict, vararg objections: String): Pair<SwarmArtifact, SwarmReview> {
+            val answer = artifact("r", number, "review:a:$number").copy(inputRefs = listOf(ArtifactRef("a", received)))
+            val stale = declared < 3
+            return answer to review(answer, artifact("a", declared, ""), verdict)
+                .copy(objections = objections.toList(), invalidated = stale)
+        }
+        val answers = listOf(
+            asked(1, 1, 1, Verdict.Reject, "falta X", "falta Y"),
+            // Recebeu a versão 2 e disse avaliar a 1: não vale como pedido.
+            asked(2, 2, 1, Verdict.Reject, "engano"),
+            asked(3, 3, 3, Verdict.Approve),
+        )
+        val done = run(
+            SwarmMode.Teamwork, listOf(task("a", SwarmRole.Executor), task("r", SwarmRole.Reviewer)),
+            artifacts = (1..3).map { artifact("a", it, "execute:a:$it").copy(invalidated = it < 3) } + answers.map { it.first },
+            reviews = answers.map { it.second },
+        )
+        assertEquals(listOf("falta X", "falta Y"), fixedObjections(done))
+        assertTrue(fixedObjections(done.copy(reviews = done.reviews.dropLast(1))).isEmpty())
+    }
+
+    @Test
+    fun tituloDoPromptEmUmaLinhaDeAte60Caracteres() {
+        assertEquals("Plano de busca", promptTitle("  Plano de\n\n busca "))
+        assertEquals("a".repeat(60), promptTitle("a".repeat(90)))
+        assertEquals("a".repeat(59), promptTitle("a".repeat(59) + " resto"))
+        assertEquals("a".repeat(59), promptTitle("a".repeat(59) + "\uD83D\uDE00"))
     }
 
     @Test

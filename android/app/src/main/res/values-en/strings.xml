@@ -67,7 +67,6 @@
     <string name="modes_title">How to improve?</string>
     <string name="notice_attachments_lost">The app was restarted and the attachments left the draft. Attach the files again.</string>
     <string name="notice_stale_result">The text changed during the improvement. The old result was discarded.</string>
-    <string name="projects_empty_title">No project yet</string>
     <string name="remove_attachment_cd">Remove %1$s</string>
     <string name="result_empty_body">Improve the prompt to see the result side by side with the original.</string>
     <string name="result_empty_title">No result yet</string>
