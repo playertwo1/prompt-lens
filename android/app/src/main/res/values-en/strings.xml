@@ -69,7 +69,6 @@
     <string name="modes_title">How to improve?</string>
     <string name="notice_attachments_lost">The app was restarted and the attachments left the draft. Attach the files again.</string>
     <string name="notice_stale_result">The text changed during the improvement. The old result was discarded.</string>
-    <string name="projects_empty_body">Local and GitHub projects appear here once they are connected.</string>
     <string name="projects_empty_title">No project yet</string>
     <string name="remove_attachment_cd">Remove %1$s</string>
     <string name="result_empty_body">Improve the prompt to see the result side by side with the original.</string>
@@ -306,7 +305,6 @@
     <string name="cap_attach_text">attach text</string>
     <string name="contas_disabled_mobile_label">Unavailable on mobile: %1$s</string>
     <string name="contas_disabled_tools_reason">tools, file writes, execution, and desktop CLI require a computer or bridge</string>
-    <string name="conversa_attach">Attach</string>
     <string name="conversa_attach_cd">Attach text file</string>
     <string name="conversa_attach_history_note">Attachment content is sent in this turn only; later turns keep only name and size.</string>
     <string name="conversa_preview_title">Preview before sending</string>
@@ -332,31 +330,11 @@
     <string name="project_recents">Recent</string>
     <string name="project_forget">Forget folder</string>
     <string name="project_active_label">Active project</string>
-    <string name="project_access_revoked">Folder access was revoked. Open the folder again to continue.</string>
     <string name="project_diff_title">Review changes (%1$d)</string>
     <string name="project_diff_reject">Reject</string>
     <string name="project_diff_rejected">Rejected</string>
     <string name="project_diff_expand">Fullscreen</string>
     <string name="project_diff_apply">Apply selected</string>
-    <string name="project_backup_restore">Restore backup</string>
-    <string name="project_backup_save_copy">Save copy</string>
-    <string name="project_backup_later_work">The file was modified after writing. Save a copy to avoid overwriting later work.</string>
-
-    <!-- A4b / A4c: Agent Hub, Usage and Routing -->
-    <string name="agent_alias_action">Rename</string>
-    <string name="agent_test_action">Test</string>
-    <string name="agent_quota_title">Usage</string>
-    <string name="agent_quota_unavailable">Unavailable</string>
-    <string name="agent_quota_stale">Stale</string>
-    <string name="agent_quota_shared">Shared quota</string>
-    <string name="agent_quota_local_usage">Local usage: %1$d request(s)</string>
-    <string name="agent_routing_title">Routing</string>
-    <string name="agent_routing_simulator">Local simulator</string>
-    <string name="agent_routing_cancel_queue">Cancel queue</string>
-    <string name="agent_routing_choose_dest">Choose destination</string>
-    <string name="agent_routing_view_details">View details</string>
-    <string name="agent_choice_session_only">This session only</string>
-    <string name="agent_choice_save_project">Save for this project</string>
 
     <!-- Marco 4: Android Integration (A2a, A2b, A3b) -->
     <string name="cap_attach_image">Attach image</string>
@@ -367,13 +345,4 @@
     <string name="ime_password_blocked">Protected field: AI actions blocked.</string>
     <string name="ime_ready_hint">PromptLens ready: select text and confirm before replacing.</string>
     <string name="ime_switch_keyboard">Switch to default keyboard</string>
-
-    <!-- Marco 5: Memory and continuity (A4d, A4l, A4e) -->
-    <string name="memory_private_mode">Private mode</string>
-    <string name="memory_private_mode_hint">Volatile session: nothing is written to disk and everything is discarded on exit.</string>
-    <string name="memory_retention_title">Memory retention</string>
-    <string name="memory_pinned_protected">Favorites protected against automatic expiration</string>
-    <string name="memory_selective_cleanup">Selective cleanup</string>
-    <string name="memory_handoff_title">Continue with another agent</string>
-    <string name="memory_handoff_confirm">Confirm summary dispatch</string>
 </resources>
