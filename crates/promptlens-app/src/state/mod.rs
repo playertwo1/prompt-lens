@@ -89,7 +89,7 @@ use promptlens_core::storage::{
     write_text_atomic,
 };
 use promptlens_core::stream::stream_channel;
-use promptlens_core::tools_mcp::{McpImportWarning, McpServerScope};
+use promptlens_core::tools_mcp::{McpConfigStore, McpImportWarning, McpServerScope};
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
 use promptlens_platform::autostart::{AutostartError, is_autostart_enabled, set_autostart};
 use promptlens_platform::opener::OpenRequest;
@@ -371,6 +371,7 @@ pub struct AppState {
     pub live_vars: Variables,
     live_vars_gen: u64,
     mcp_discovery_gen: u64,
+    mcp_config_gen: u64,
     /// Última seleção capturada de outra janela para expandir `{{selection}}`.
     pub captured_selection: Option<String>,
     /// Marca quando a sessão em memória já restaurou projeto/nível/modo rápido antes do `load()` terminar.
@@ -558,6 +559,7 @@ struct RevalidationGens {
     profiles: u64,
     synced: u64,
     eval_cases: u64,
+    mcp_config: u64,
 }
 
 impl EventEmitter<StateEvent> for AppState {}
@@ -665,6 +667,7 @@ impl AppState {
             live_vars: Variables::default(),
             live_vars_gen: 0,
             mcp_discovery_gen: 0,
+            mcp_config_gen: 0,
             captured_selection: None,
             session_hydrated: false,
             paste_recovery: None,

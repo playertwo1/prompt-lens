@@ -1,10 +1,14 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::Path;
 
 use reqwest::Url;
+use serde::{Deserialize, Serialize};
 
 use crate::context::secrets::redact_secrets;
+use crate::storage::{
+    SecretGuardTarget, StorageError, backup_corrupt_file, read_json_optional, write_json_atomic,
+};
 
 /// Maximum allowed size in bytes for a skill's markdown content.
 pub const MAX_SKILL_CONTENT_BYTES: usize = 64 * 1024;
@@ -165,7 +169,7 @@ impl SkillLibrary {
 }
 
 /// Transport mechanism for an MCP server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum McpTransport {
     /// Remote HTTPS endpoint (or loopback HTTP for local testing).
     HttpsRemote,
@@ -174,7 +178,7 @@ pub enum McpTransport {
 }
 
 /// Visibility scope for a registered MCP server.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum McpServerScope {
     /// Available across all projects (e.g. manual JSON import).
     #[default]
@@ -192,7 +196,7 @@ impl McpServerScope {
 }
 
 /// Origin metadata describing how an MCP server was registered.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum McpServerOrigin {
     /// Registered programmatically or manually.
     #[default]
@@ -231,18 +235,141 @@ impl McpServerOrigin {
 }
 
 /// Configuration for a registered MCP server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerConfig {
     pub id: String,
     pub name: String,
     pub transport: McpTransport,
     pub endpoint: String,
+    #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default)]
     pub env: BTreeMap<String, String>,
+    #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    #[serde(default)]
     pub env_file: Option<String>,
+    #[serde(default)]
     pub origin: McpServerOrigin,
+    #[serde(default)]
     pub scope: McpServerScope,
+}
+
+/// Persisted MCP server configuration store (`mcp-servers.json`).
+///
+/// Stores user-imported global MCP servers and per-project opt-out overrides for
+/// workspace-discovered MCP servers without modifying repository config files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpConfigStore {
+    /// Persisted globally-scoped MCP server configurations.
+    #[serde(default)]
+    pub global_servers: Vec<McpServerConfig>,
+    /// Per-project disabled workspace MCP server IDs (`project_key -> set of server IDs`).
+    #[serde(default)]
+    pub disabled_workspace_servers: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl McpConfigStore {
+    /// Filename inside the PromptLens data directory.
+    pub const FILE: &'static str = "mcp-servers.json";
+
+    /// Loads `mcp-servers.json` from `dir`, returning an empty store when absent.
+    pub fn load(dir: &Path) -> crate::storage::Result<Self> {
+        let path = dir.join(Self::FILE);
+        Ok(read_json_optional(&path)?.unwrap_or_default())
+    }
+
+    /// Loads `mcp-servers.json` from `dir`, backing up corrupt files to `.corrupt.bak`
+    /// and returning an empty store alongside the load error for user-visible warnings.
+    #[must_use]
+    pub fn load_with_backup(dir: &Path) -> (Self, Option<StorageError>) {
+        let path = dir.join(Self::FILE);
+        match read_json_optional(&path) {
+            Ok(Some(store)) => (store, None),
+            Ok(None) => (Self::default(), None),
+            Err(err) => {
+                backup_corrupt_file(&path);
+                (Self::default(), Some(err))
+            }
+        }
+    }
+
+    /// Atomically persists `mcp-servers.json` after validating every global server config
+    /// and running secret-guard checks before touching disk.
+    pub fn save(&self, dir: &Path) -> crate::storage::Result<()> {
+        for cfg in &self.global_servers {
+            if let Err(err) = McpCatalog::validate_config(cfg) {
+                return match err {
+                    McpCatalogError::HardcodedSecret(_) => {
+                        Err(StorageError::SecretDetected(SecretGuardTarget::McpServers))
+                    }
+                    other => Err(StorageError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        other.to_string(),
+                    ))),
+                };
+            }
+            let origin_raw = match &cfg.origin {
+                McpServerOrigin::Manual => "",
+                McpServerOrigin::JsonImport(p) | McpServerOrigin::WorkspaceDiscovery(p) => {
+                    p.as_str()
+                }
+            };
+            let scope_raw = match &cfg.scope {
+                McpServerScope::Global => "",
+                McpServerScope::Project(k) => k.as_str(),
+            };
+            if crate::context::secrets::contains_secret(&cfg.id)
+                || crate::context::secrets::contains_secret(origin_raw)
+                || crate::context::secrets::contains_secret(scope_raw)
+            {
+                return Err(StorageError::SecretDetected(SecretGuardTarget::McpServers));
+            }
+        }
+        for (project_key, server_ids) in &self.disabled_workspace_servers {
+            if crate::context::secrets::contains_secret(project_key)
+                || server_ids
+                    .iter()
+                    .any(|id| crate::context::secrets::contains_secret(id))
+            {
+                return Err(StorageError::SecretDetected(SecretGuardTarget::McpServers));
+            }
+        }
+        write_json_atomic(&dir.join(Self::FILE), self, None)
+    }
+
+    /// Returns `true` when `server_id` is disabled for `project_key`.
+    #[must_use]
+    pub fn is_workspace_server_disabled(&self, project_key: &str, server_id: &str) -> bool {
+        self.disabled_workspace_servers
+            .get(project_key)
+            .is_some_and(|ids| ids.contains(server_id))
+    }
+
+    /// Updates the disabled override for `server_id` under `project_key`.
+    /// Returns `true` if the override changed.
+    pub fn set_workspace_server_disabled(
+        &mut self,
+        project_key: &str,
+        server_id: &str,
+        disabled: bool,
+    ) -> bool {
+        if disabled {
+            self.disabled_workspace_servers
+                .entry(project_key.to_owned())
+                .or_default()
+                .insert(server_id.to_owned())
+        } else if let Some(ids) = self.disabled_workspace_servers.get_mut(project_key) {
+            let removed = ids.remove(server_id);
+            if ids.is_empty() {
+                self.disabled_workspace_servers.remove(project_key);
+            }
+            removed
+        } else {
+            false
+        }
+    }
 }
 
 impl McpServerConfig {
@@ -561,6 +688,21 @@ impl McpCatalog {
             .servers
             .iter()
             .filter(|(_, cfg)| cfg.scope.is_project())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &removed {
+            self.servers.remove(id);
+        }
+        removed
+    }
+
+    /// Removes all globally scoped servers, returning the removed server IDs, while preserving
+    /// all project-scoped servers.
+    pub fn remove_global_servers(&mut self) -> Vec<String> {
+        let removed: Vec<String> = self
+            .servers
+            .iter()
+            .filter(|(_, cfg)| !cfg.scope.is_project())
             .map(|(id, _)| id.clone())
             .collect();
         for id in &removed {
@@ -1593,5 +1735,114 @@ mod tests {
         for record in gate.audit_log() {
             assert!(!record.summary.contains(secret));
         }
+    }
+
+    #[test]
+    fn mcp_config_store_round_trips_atomically_and_defaults_missing_fields() {
+        let dir =
+            std::env::temp_dir().join(format!("promptlens-mcp-store-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut srv = McpServerConfig::new(
+            "global:docs",
+            "docs",
+            McpTransport::HttpsRemote,
+            "https://docs.example.com/mcp",
+        );
+        srv.headers.insert(
+            "Authorization".to_owned(),
+            "Bearer ${DOCS_TOKEN}".to_owned(),
+        );
+        srv.origin = McpServerOrigin::JsonImport("claude_desktop_config.json".to_owned());
+
+        let mut store = McpConfigStore::default();
+        store.global_servers.push(srv);
+        assert!(store.set_workspace_server_disabled("proj-a", "project:proj-a:repo-fs", true));
+        assert!(store.is_workspace_server_disabled("proj-a", "project:proj-a:repo-fs"));
+        assert!(!store.is_workspace_server_disabled("proj-b", "project:proj-a:repo-fs"));
+
+        store.save(&dir).unwrap();
+        let loaded = McpConfigStore::load(&dir).unwrap();
+        assert_eq!(loaded, store);
+
+        // Forward-compatible: missing fields default cleanly.
+        std::fs::write(dir.join(McpConfigStore::FILE), "{}").unwrap();
+        let partial = McpConfigStore::load(&dir).unwrap();
+        assert_eq!(partial, McpConfigStore::default());
+
+        // Re-enabling cleans up empty project entry.
+        let mut updated = loaded;
+        assert!(updated.set_workspace_server_disabled("proj-a", "project:proj-a:repo-fs", false));
+        assert!(updated.disabled_workspace_servers.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_config_store_rejects_hardcoded_secrets_without_writing() {
+        let dir =
+            std::env::temp_dir().join(format!("promptlens-mcp-store-sec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut srv = McpServerConfig::new(
+            "global:leaky",
+            "leaky",
+            McpTransport::HttpsRemote,
+            "https://api.example.com/mcp",
+        );
+        let fake_secret = concat!("sk-", "1234567890abcdefghijklmnop");
+        srv.headers
+            .insert("Authorization".to_owned(), format!("Bearer {fake_secret}"));
+
+        let store = McpConfigStore {
+            global_servers: vec![srv],
+            disabled_workspace_servers: BTreeMap::new(),
+        };
+
+        let err = store.save(&dir).unwrap_err();
+        assert!(matches!(
+            err,
+            StorageError::SecretDetected(SecretGuardTarget::McpServers)
+        ));
+        assert!(!dir.join(McpConfigStore::FILE).exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_config_store_backs_up_corrupt_file_and_falls_back_to_empty() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-mcp-store-corrupt-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let path = dir.join(McpConfigStore::FILE);
+        std::fs::write(&path, "{not valid json").unwrap();
+
+        let (loaded, err) = McpConfigStore::load_with_backup(&dir);
+        assert_eq!(loaded, McpConfigStore::default());
+        assert!(matches!(err, Some(StorageError::Json(_))));
+
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.starts_with("mcp-servers.json.") && n.ends_with(".corrupt.bak")
+                })
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&backups[0]).unwrap(),
+            "{not valid json"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

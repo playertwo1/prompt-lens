@@ -5271,3 +5271,215 @@ fn quick_import_warnings_lifecycle_tracks_fixes_deletes_clean_imports_and_dismis
     assert!(state.clear_quick_import_warnings());
     assert!(state.quick_import_warnings.is_none());
 }
+
+#[test]
+fn mcp_import_removal_and_workspace_disable_persist_across_reload_and_restart() {
+    let data_dir = std::env::temp_dir().join(format!(
+        "promptlens-mcp-persist-data-{}",
+        std::process::id()
+    ));
+    let proj_dir = std::env::temp_dir().join(format!(
+        "promptlens-mcp-persist-proj-{}",
+        std::process::id()
+    ));
+    let import_file =
+        std::env::temp_dir().join(format!("promptlens-mcp-import-{}.json", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data_dir);
+    let _ = std::fs::remove_dir_all(&proj_dir);
+    let _ = std::fs::remove_file(&import_file);
+    std::fs::create_dir_all(&proj_dir).unwrap();
+
+    std::fs::write(
+        &import_file,
+        r#"{
+            "mcpServers": {
+                "global-docs": {
+                    "url": "https://docs.example.com/mcp",
+                    "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        proj_dir.join(".mcp.json"),
+        r#"{
+            "mcpServers": {
+                "repo-fs": {
+                    "command": "npx",
+                    "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let storage = Storage::open(&data_dir).unwrap();
+    let project = storage.touch_project(&proj_dir).unwrap();
+    let project_key = project.key.clone();
+    let prefs = crate::prefs::Prefs {
+        last_project: Some(project.path.clone()),
+        ..Default::default()
+    };
+    prefs.save(storage.dir()).unwrap();
+    let backend = Backend::for_test(storage);
+    let initial_snap = backend.snapshot();
+
+    let import_path_for_test = import_file.clone();
+    let data_dir_for_test = data_dir.clone();
+    let project_key_for_test = project_key.clone();
+
+    run_headless_gpui_test(move |mut cx| async move {
+        let entity = cx.new(|_| AppState::new());
+        cx.update(|cx| {
+            entity.update(cx, |state, cx| {
+                state.hydrate_loaded(backend.clone(), initial_snap, String::new(), cx);
+            });
+        });
+
+        // Wait for initial workspace MCP discovery to complete.
+        let workspace_id = format!("project:{project_key_for_test}:repo-fs");
+        for _ in 0..200 {
+            let discovered = cx.update(|cx| {
+                entity
+                    .read(cx)
+                    .agent
+                    .mcp_catalog
+                    .get(&workspace_id)
+                    .is_some()
+            });
+            if discovered {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        assert!(cx.update(|cx| {
+            entity
+                .read(cx)
+                .agent
+                .mcp_catalog
+                .get(&workspace_id)
+                .is_some()
+        }));
+
+        // Import global MCP JSON -> persists to mcp-servers.json.
+        cx.update(|cx| {
+            entity.update(cx, |state, cx| {
+                state.import_mcp_json_paths(vec![import_path_for_test.clone()], cx);
+            });
+        });
+
+        for _ in 0..200 {
+            let saved = McpConfigStore::load(&data_dir_for_test)
+                .ok()
+                .is_some_and(|s| {
+                    s.global_servers
+                        .iter()
+                        .any(|g| g.id == "global:global-docs")
+                });
+            if saved {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        let persisted = McpConfigStore::load(&data_dir_for_test).unwrap();
+        assert_eq!(persisted.global_servers.len(), 1);
+        assert_eq!(persisted.global_servers[0].id, "global:global-docs");
+
+        // Disable workspace server -> persists override and survives refresh_workspace_mcp.
+        cx.update(|cx| {
+            entity.update(cx, |state, cx| {
+                state.toggle_workspace_mcp_server(&workspace_id, cx);
+            });
+        });
+        for _ in 0..200 {
+            let saved = McpConfigStore::load(&data_dir_for_test)
+                .ok()
+                .is_some_and(|s| {
+                    s.is_workspace_server_disabled(&project_key_for_test, &workspace_id)
+                });
+            if saved {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+
+        // Trigger Reload workspace -> disabled workspace server stays disabled.
+        cx.update(|cx| {
+            entity.update(cx, |state, cx| {
+                state.refresh_workspace_mcp(cx);
+            });
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(80))
+            .await;
+        assert!(cx.update(|cx| {
+            entity
+                .read(cx)
+                .agent
+                .is_workspace_server_disabled(&project_key_for_test, &workspace_id)
+        }));
+
+        // Cold restart into a new AppState -> restores global server and keeps workspace server disabled.
+        let restarted_snap = backend.snapshot();
+        let restarted = cx.new(|_| AppState::new());
+        cx.update(|cx| {
+            restarted.update(cx, |state, cx| {
+                state.hydrate_loaded(backend.clone(), restarted_snap, String::new(), cx);
+            });
+        });
+        for _ in 0..200 {
+            let ready = cx.update(|cx| {
+                let s = restarted.read(cx);
+                s.agent.mcp_catalog.get("global:global-docs").is_some()
+                    && s.agent.mcp_catalog.get(&workspace_id).is_some()
+            });
+            if ready {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        cx.update(|cx| {
+            let s = restarted.read(cx);
+            assert!(s.agent.mcp_catalog.get("global:global-docs").is_some());
+            assert!(
+                s.agent
+                    .is_workspace_server_disabled(&project_key_for_test, &workspace_id)
+            );
+            assert_eq!(s.agent.mcp_server_count(), 1);
+        });
+
+        // Removing global server persists removal to disk.
+        cx.update(|cx| {
+            restarted.update(cx, |state, cx| {
+                state.remove_mcp_server("global:global-docs", cx);
+            });
+        });
+        for _ in 0..200 {
+            let removed = McpConfigStore::load(&data_dir_for_test)
+                .ok()
+                .is_some_and(|s| s.global_servers.is_empty());
+            if removed {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        let after_delete = McpConfigStore::load(&data_dir_for_test).unwrap();
+        assert!(after_delete.global_servers.is_empty());
+        assert!(after_delete.is_workspace_server_disabled(&project_key_for_test, &workspace_id));
+    });
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+    let _ = std::fs::remove_dir_all(&proj_dir);
+    let _ = std::fs::remove_file(&import_file);
+}

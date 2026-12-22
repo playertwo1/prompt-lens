@@ -890,7 +890,15 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Recarregar workspace",
         "Reload workspace",
     ),
+    (
+        "ui.agent_mcp_reload_no_project_tip",
+        "Selecione um projeto para recarregar os servidores MCP do workspace",
+        "Select a project first to reload workspace MCP servers",
+    ),
     ("ui.agent_mcp_remove", "Remover", "Remove"),
+    ("ui.agent_mcp_disable", "Desativar", "Disable"),
+    ("ui.agent_mcp_enable", "Ativar", "Enable"),
+    ("ui.agent_mcp_disabled_badge", "Desativado", "Disabled"),
     (
         "ui.agent_mcp_empty",
         "Nenhum servidor MCP registrado. Importe um arquivo JSON ou abra um projeto com .mcp.json.",
@@ -2012,6 +2020,7 @@ fn format_secret_guard_target(lang: Lang, target: SecretGuardTarget) -> &'static
         SecretGuardTarget::Prefs => pick(lang, "preferências", "preferences"),
         SecretGuardTarget::SyncFile => pick(lang, "arquivo de sync", "sync file"),
         SecretGuardTarget::SessionDraft => pick(lang, "rascunho da sessão", "session draft"),
+        SecretGuardTarget::McpServers => pick(lang, "servidores MCP", "MCP servers"),
     }
 }
 
@@ -2027,6 +2036,7 @@ fn format_storage_domain(lang: Lang, domain: StorageDomain) -> &'static str {
         StorageDomain::Quick => pick(lang, "Quick Prompts", "Quick Prompts"),
         StorageDomain::Telemetry => pick(lang, "Estatísticas locais", "Local telemetry"),
         StorageDomain::History => pick(lang, "Histórico em SQLite", "SQLite history"),
+        StorageDomain::McpServers => pick(lang, "Servidores MCP", "MCP servers"),
     }
 }
 
@@ -2866,6 +2876,7 @@ mod tests {
             StorageError::SecretDetected(SecretGuardTarget::Prefs),
             StorageError::SecretDetected(SecretGuardTarget::SyncFile),
             StorageError::SecretDetected(SecretGuardTarget::SessionDraft),
+            StorageError::SecretDetected(SecretGuardTarget::McpServers),
             StorageError::InvalidProfile("RAW_OS_ERR_SENTINEL".into()),
             StorageError::NotFound,
             StorageError::UnsupportedSyncVersion(99),
@@ -2915,6 +2926,7 @@ mod tests {
             StorageDomain::Quick,
             StorageDomain::Telemetry,
             StorageDomain::History,
+            StorageDomain::McpServers,
         ] {
             for kind in [
                 StorageWarningKind::Io,

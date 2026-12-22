@@ -623,7 +623,8 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                 this.pick_mcp_json_files(cx);
             }),
         )
-        .child(
+        .child({
+            let reload_tip = ui.l.t("ui.agent_mcp_reload_no_project_tip");
             ui.btn_secondary_state(
                 "agent-mcp-reload",
                 ui.l.t("ui.agent_mcp_reload"),
@@ -636,8 +637,13 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                         s.refresh_workspace_mcp(cx);
                     });
                 })
-            }),
-        );
+            })
+            .when(!has_project, |btn| {
+                btn.tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(reload_tip.clone()).build(window, cx)
+                })
+            })
+        });
 
     let header_card = ui
         .card()
@@ -747,6 +753,7 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                         };
                         let origin_label = server.origin.display_label();
                         let preview = server.redacted_detail_preview();
+                        let is_disabled = agent.is_mcp_server_disabled(server);
 
                         let transport_badge = div()
                             .px(px(6.))
@@ -770,6 +777,53 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                             })
                             .child(ui.micro(scope_label).text_color(p.text2()));
 
+                        let disabled_badge = is_disabled.then(|| {
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(RADIUS_SM))
+                                .bg(p.warning_tint())
+                                .border_1()
+                                .border_color(p.warning())
+                                .child(
+                                    ui.micro(ui.l.t("ui.agent_mcp_disabled_badge"))
+                                        .text_color(p.warning()),
+                                )
+                        });
+
+                        let action_btn = if is_workspace {
+                            let label = if is_disabled {
+                                ui.l.t("ui.agent_mcp_enable")
+                            } else {
+                                ui.l.t("ui.agent_mcp_disable")
+                            };
+                            ui.btn_secondary(
+                                ("agent-mcp-toggle", i),
+                                label,
+                                this.focus.get(format!("agent-mcp-toggle:{i}"), cx),
+                            )
+                            .on_activate(cx, move |this, _window, cx| {
+                                let id = server_id.clone();
+                                this.st.update(cx, |s, cx| {
+                                    s.toggle_workspace_mcp_server(&id, cx);
+                                });
+                            })
+                            .into_any_element()
+                        } else {
+                            let confirm_key = format!("mcp-del:{server_id}");
+                            let armed = this.is_armed(&confirm_key);
+                            ui.btn_confirm(
+                                ("agent-mcp-remove", i),
+                                ui.l.t("ui.agent_mcp_remove"),
+                                armed,
+                                this.focus.get(format!("agent-mcp-remove:{i}"), cx),
+                            )
+                            .on_activate(cx, move |this, _window, cx| {
+                                this.remove_mcp_server_confirmed(&server_id, cx);
+                            })
+                            .into_any_element()
+                        };
+
                         div()
                             .id(("agent-mcp-server", i))
                             .p(px(10.))
@@ -777,6 +831,7 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                             .bg(p.surface())
                             .border_1()
                             .border_color(p.border())
+                            .when(is_disabled, |d| d.opacity(0.72))
                             .flex()
                             .flex_col()
                             .gap(px(6.))
@@ -793,27 +848,16 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                                             .flex_wrap()
                                             .items_center()
                                             .gap(px(6.))
-                                            .child(ui.title_md(server.name.clone()))
+                                            .child(
+                                                ui.title_md(server.name.clone())
+                                                    .when(is_disabled, |t| t.text_color(p.muted())),
+                                            )
                                             .child(transport_badge)
                                             .child(scope_badge)
+                                            .when_some(disabled_badge, |d, badge| d.child(badge))
                                             .child(ui.micro(origin_label).text_color(p.muted())),
                                     )
-                                    .child(
-                                        ui.btn_danger(
-                                            ("agent-mcp-remove", i),
-                                            ui.l.t("ui.agent_mcp_remove"),
-                                            this.focus.get(format!("agent-mcp-remove:{i}"), cx),
-                                        )
-                                        .on_activate(
-                                            cx,
-                                            move |this, _window, cx| {
-                                                let id = server_id.clone();
-                                                this.st.update(cx, |s, cx| {
-                                                    s.remove_mcp_server(&id, cx);
-                                                });
-                                            },
-                                        ),
-                                    ),
+                                    .child(action_btn),
                             )
                             .child(ui.mono(preview, TEXT_SMALL).text_color(p.text2()))
                     }))

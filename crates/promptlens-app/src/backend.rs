@@ -21,6 +21,7 @@ use promptlens_core::storage::{
     Project, ProjectFilters, Settings, Storage, StorageError, SyncScope, backup_corrupt_file,
     canonical_project_key,
 };
+use promptlens_core::tools_mcp::McpConfigStore;
 use promptlens_platform::autostart::is_autostart_enabled;
 use promptlens_platform::secrets::WindowsSecretStore;
 use promptlens_platform::traits::SecretStore;
@@ -102,6 +103,7 @@ pub struct StorageFileStamps {
     pub eval_cases: Option<FileStamp>,
     pub quick: Option<FileStamp>,
     pub telemetry: Option<FileStamp>,
+    pub mcp_servers: Option<FileStamp>,
 }
 
 impl StorageFileStamps {
@@ -117,6 +119,7 @@ impl StorageFileStamps {
             eval_cases: FileStamp::read(&dir.join("eval_cases.json")),
             quick: FileStamp::read(&dir.join("quick.json")),
             telemetry: FileStamp::read(&dir.join("telemetry.json")),
+            mcp_servers: FileStamp::read(&dir.join(McpConfigStore::FILE)),
         }
     }
 }
@@ -141,6 +144,7 @@ pub enum StorageDomain {
     Quick,
     Telemetry,
     History,
+    McpServers,
 }
 
 /// Categoria técnica do aviso ao carregar um domínio local (a causa bruta é registrada em `stderr`).
@@ -188,6 +192,7 @@ pub struct Snapshot {
     pub quick: QuickLibrary,
     pub clis: Vec<DetectedCli>,
     pub telemetry: Telemetry,
+    pub mcp_config: McpConfigStore,
     pub key_sources: HashMap<String, KeySource>,
     pub detected_env_vars: Vec<&'static str>,
     pub history_count: i64,
@@ -210,6 +215,7 @@ pub struct RevalidationDelta {
     pub eval_cases: Option<Vec<EvalCase>>,
     pub quick: Option<QuickLibrary>,
     pub telemetry: Option<Telemetry>,
+    pub mcp_config: Option<McpConfigStore>,
     pub clis: Vec<DetectedCli>,
     pub file_stamps: StorageFileStamps,
     pub warnings: Vec<StorageLoadWarning>,
@@ -369,6 +375,14 @@ impl Backend {
                 Some("telemetry.json"),
                 StorageDomain::Telemetry,
                 || self.storage.telemetry(),
+                &mut delta.warnings,
+            ));
+        }
+        if file_stamps.mcp_servers != prev_stamps.mcp_servers {
+            delta.mcp_config = Some(self.load_store(
+                Some(McpConfigStore::FILE),
+                StorageDomain::McpServers,
+                || McpConfigStore::load(self.storage.dir()),
                 &mut delta.warnings,
             ));
         }
@@ -538,6 +552,12 @@ impl Backend {
             || self.storage.telemetry(),
             &mut warnings,
         );
+        let mcp_config = self.load_store(
+            Some(McpConfigStore::FILE),
+            StorageDomain::McpServers,
+            || McpConfigStore::load(self.storage.dir()),
+            &mut warnings,
+        );
         let history_count = self.load_store(
             None,
             StorageDomain::History,
@@ -554,6 +574,7 @@ impl Backend {
             quick: synced.quick.unwrap_or_default(),
             clis: detect_installed_clis(),
             telemetry,
+            mcp_config,
             history_count,
             settings,
             profiles,
@@ -1172,6 +1193,57 @@ mod tests {
         assert!(rules_only.structures.is_none());
         assert!(rules_only.quick.is_none());
         assert!(rules_only.project_filters.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_loads_persisted_mcp_config_and_backs_up_corrupt_file() {
+        use promptlens_core::tools_mcp::{McpServerConfig, McpTransport};
+
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-backend-mcp-config-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::open(&dir).unwrap();
+
+        let mut store = McpConfigStore::default();
+        store.global_servers.push(McpServerConfig::new(
+            "global:docs",
+            "docs",
+            McpTransport::HttpsRemote,
+            "https://docs.example.com/mcp",
+        ));
+        store.set_workspace_server_disabled("proj-a", "project:proj-a:repo-fs", true);
+        store.save(storage.dir()).unwrap();
+
+        let backend = Backend::for_test(storage);
+        let snap = backend.snapshot();
+        assert!(snap.warnings.is_empty());
+        assert_eq!(snap.mcp_config, store);
+
+        // Corrupt mcp-servers.json -> creates .corrupt.bak, falls back to empty, emits warning.
+        std::fs::write(
+            backend.storage.dir().join(McpConfigStore::FILE),
+            "{bad json",
+        )
+        .unwrap();
+        let corrupt_snap = backend.snapshot();
+        assert_eq!(corrupt_snap.mcp_config, McpConfigStore::default());
+        assert!(corrupt_snap.warnings.contains(&StorageLoadWarning {
+            domain: StorageDomain::McpServers,
+            kind: StorageWarningKind::Json,
+        }));
+        let has_backup = std::fs::read_dir(backend.storage.dir())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| {
+                e.file_name().to_str().is_some_and(|n| {
+                    n.starts_with("mcp-servers.json.") && n.ends_with(".corrupt.bak")
+                })
+            });
+        assert!(has_backup);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
