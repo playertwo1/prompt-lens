@@ -187,7 +187,7 @@ impl AppState {
     pub fn remove_mcp_server(&mut self, server_id: &str, cx: &mut Context<Self>) {
         let was_global = self
             .agent
-            .mcp_catalog
+            .mcp_catalog()
             .get(server_id)
             .is_some_and(|srv| !srv.scope.is_project());
         if self.agent.remove_mcp_server(server_id) {

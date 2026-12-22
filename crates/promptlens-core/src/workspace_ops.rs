@@ -1,9 +1,10 @@
+use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread::JoinHandle;
+use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -491,10 +492,15 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+struct BoundedReader {
+    rx: mpsc::Receiver<Vec<u8>>,
+}
+
 fn spawn_bounded_reader<R: Read + Send + 'static>(
     mut reader: R,
     max_bytes: usize,
-) -> JoinHandle<Vec<u8>> {
+) -> BoundedReader {
+    let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut captured = Vec::new();
         let mut chunk = [0u8; 8192];
@@ -512,12 +518,224 @@ fn spawn_bounded_reader<R: Read + Send + 'static>(
                 Err(_) => break,
             }
         }
-        captured
-    })
+        let _ = tx.send(captured);
+    });
+    BoundedReader { rx }
 }
 
-fn join_reader(handle: Option<JoinHandle<Vec<u8>>>) -> Vec<u8> {
-    handle.and_then(|h| h.join().ok()).unwrap_or_default()
+#[cfg(test)]
+fn join_reader(handle: Option<BoundedReader>) -> Vec<u8> {
+    handle
+        .and_then(|reader| reader.rx.recv().ok())
+        .unwrap_or_default()
+}
+
+fn collect_reader_until(reader: Option<BoundedReader>, deadline: Instant) -> Option<Vec<u8>> {
+    let Some(reader) = reader else {
+        return Some(Vec::new());
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    match reader.rx.recv_timeout(remaining) {
+        Ok(bytes) => Some(bytes),
+        Err(mpsc::RecvTimeoutError::Timeout) => None,
+        Err(mpsc::RecvTimeoutError::Disconnected) => Some(Vec::new()),
+    }
+}
+
+#[cfg(unix)]
+struct ProcessTreeGuard {
+    pgid: Option<i32>,
+}
+
+#[cfg(unix)]
+impl ProcessTreeGuard {
+    fn configure_command(command: &mut Command) {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+
+    fn attach(child: &Child) -> Self {
+        let pgid = i32::try_from(child.id()).ok().filter(|&pid| pid > 0);
+        Self { pgid }
+    }
+
+    fn terminate_group(&self) {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGKILL: i32 = 9;
+        if let Some(pgid) = self.pgid {
+            // SAFETY: `pgid` is the dedicated process group ID created via
+            // `CommandExt::process_group(0)` for this child process tree.
+            unsafe {
+                kill(-pgid, SIGKILL);
+            }
+        }
+    }
+
+    fn terminate(&self, child: &mut Child) {
+        self.terminate_group();
+        let _ = child.kill();
+    }
+}
+
+#[cfg(windows)]
+struct ProcessTreeGuard {
+    job: *mut std::ffi::c_void,
+}
+
+#[cfg(windows)]
+impl ProcessTreeGuard {
+    fn configure_command(_command: &mut Command) {}
+
+    fn attach(child: &Child) -> Self {
+        use std::ffi::c_void;
+        use std::os::windows::io::AsRawHandle as _;
+        use std::ptr::{null, null_mut};
+
+        const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+        const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct JobObjectBasicLimitInformation {
+            _per_process_user_time_limit: i64,
+            _per_job_user_time_limit: i64,
+            limit_flags: u32,
+            _minimum_working_set_size: usize,
+            _maximum_working_set_size: usize,
+            _active_process_limit: u32,
+            _affinity: usize,
+            _priority_class: u32,
+            _scheduling_class: u32,
+        }
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct JobObjectExtendedLimitInformation {
+            basic_limit_information: JobObjectBasicLimitInformation,
+            _io_info: [u64; 6],
+            _process_memory_limit: usize,
+            _job_memory_limit: usize,
+            _peak_process_memory_used: usize,
+            _peak_job_memory_used: usize,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateJobObjectW(
+                lp_job_attributes: *const c_void,
+                lp_name: *const u16,
+            ) -> *mut c_void;
+            fn SetInformationJobObject(
+                h_job: *mut c_void,
+                job_object_information_class: u32,
+                lp_job_object_information: *const c_void,
+                cb_job_object_information_length: u32,
+            ) -> i32;
+            fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
+            fn CloseHandle(h_object: *mut c_void) -> i32;
+        }
+
+        // SAFETY: Creating an unnamed job object with default security attributes.
+        let job = unsafe { CreateJobObjectW(null(), null()) };
+        if job.is_null() {
+            return Self { job: null_mut() };
+        }
+
+        let mut info = JobObjectExtendedLimitInformation::default();
+        info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+        // SAFETY: `job` is a valid Job Object handle and `info` matches
+        // `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` layout and size.
+        let configured = unsafe {
+            SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                (&raw const info).cast::<c_void>(),
+                size_of::<JobObjectExtendedLimitInformation>() as u32,
+            )
+        };
+        if configured == 0 {
+            // SAFETY: `job` is an open handle owned by this guard.
+            unsafe {
+                CloseHandle(job);
+            }
+            return Self { job: null_mut() };
+        }
+
+        // SAFETY: `job` is a valid Job Object handle and `child.as_raw_handle()` is the
+        // live process handle owned by `child`.
+        let assigned = unsafe { AssignProcessToJobObject(job, child.as_raw_handle()) };
+        if assigned == 0 {
+            // SAFETY: `job` is an open handle owned by this guard.
+            unsafe {
+                CloseHandle(job);
+            }
+            return Self { job: null_mut() };
+        }
+
+        Self { job }
+    }
+
+    fn terminate_group(&self) {
+        use std::ffi::c_void;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn TerminateJobObject(h_job: *mut c_void, u_exit_code: u32) -> i32;
+        }
+
+        if !self.job.is_null() {
+            // SAFETY: `self.job` is a valid Job Object handle owned by this guard.
+            unsafe {
+                TerminateJobObject(self.job, 1);
+            }
+        }
+    }
+
+    fn terminate(&self, child: &mut Child) {
+        self.terminate_group();
+        let _ = child.kill();
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessTreeGuard {
+    fn drop(&mut self) {
+        use std::ffi::c_void;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CloseHandle(h_object: *mut c_void) -> i32;
+        }
+
+        if !self.job.is_null() {
+            // SAFETY: `self.job` is a valid Job Object handle owned by this guard.
+            unsafe {
+                CloseHandle(self.job);
+            }
+            self.job = std::ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+struct ProcessTreeGuard;
+
+#[cfg(not(any(unix, windows)))]
+impl ProcessTreeGuard {
+    fn configure_command(_command: &mut Command) {}
+
+    fn attach(_child: &Child) -> Self {
+        Self
+    }
+
+    fn terminate_group(&self) {}
+
+    fn terminate(&self, child: &mut Child) {
+        let _ = child.kill();
+    }
 }
 
 fn run_command_with_timeout(
@@ -525,9 +743,12 @@ fn run_command_with_timeout(
     program: &str,
     timeout_ms: u64,
 ) -> Result<TaskOutput, TaskError> {
+    ProcessTreeGuard::configure_command(&mut command);
+
     let mut child = command
         .spawn()
         .map_err(|err| TaskError::IoError(format!("failed to spawn {program}: {err}")))?;
+    let process_tree = ProcessTreeGuard::attach(&child);
 
     let stdout_handle = child
         .stdout
@@ -540,12 +761,19 @@ fn run_command_with_timeout(
 
     let timeout = Duration::from_millis(timeout_ms.max(1));
     let start = Instant::now();
+    let deadline = start + timeout;
 
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let stdout_bytes = join_reader(stdout_handle);
-                let stderr_bytes = join_reader(stderr_handle);
+                let Some(stdout_bytes) = collect_reader_until(stdout_handle, deadline) else {
+                    process_tree.terminate_group();
+                    return Err(TaskError::Timeout { timeout_ms });
+                };
+                let Some(stderr_bytes) = collect_reader_until(stderr_handle, deadline) else {
+                    process_tree.terminate_group();
+                    return Err(TaskError::Timeout { timeout_ms });
+                };
                 let stdout_raw = String::from_utf8_lossy(&stdout_bytes);
                 let stderr_raw = String::from_utf8_lossy(&stderr_bytes);
 
@@ -558,24 +786,247 @@ fn run_command_with_timeout(
             }
             Ok(None) => {
                 if start.elapsed() >= timeout {
-                    let _ = child.kill();
+                    process_tree.terminate(&mut child);
                     let _ = child.wait();
-                    let _ = join_reader(stdout_handle);
-                    let _ = join_reader(stderr_handle);
+                    drop(stdout_handle);
+                    drop(stderr_handle);
                     return Err(TaskError::Timeout { timeout_ms });
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(err) => {
-                let _ = child.kill();
+                process_tree.terminate(&mut child);
                 let _ = child.wait();
-                let _ = join_reader(stdout_handle);
-                let _ = join_reader(stderr_handle);
+                drop(stdout_handle);
+                drop(stderr_handle);
                 return Err(TaskError::IoError(format!(
                     "failed waiting for {program}: {err}"
                 )));
             }
         }
+    }
+}
+
+fn blocked_arg_error(tool: &str, arg: &str) -> TaskError {
+    TaskError::CommandBlocked {
+        command: format!("{tool} {arg}"),
+    }
+}
+
+fn is_safe_package_spec(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && !value.contains("..")
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'@' | b':'))
+}
+
+fn is_safe_target_name(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn is_safe_features_list(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && !value.contains("..")
+        && value.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b',' | b' ' | b'/' | b'+')
+        })
+}
+
+fn is_positive_integer(value: &str) -> bool {
+    !value.is_empty()
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && value.parse::<usize>().is_ok_and(|n| n > 0)
+}
+
+fn is_safe_color(value: &str) -> bool {
+    matches!(value, "auto" | "always" | "never")
+}
+
+fn is_safe_message_format(value: &str) -> bool {
+    matches!(
+        value,
+        "human"
+            | "short"
+            | "json"
+            | "json-diagnostic-short"
+            | "json-diagnostic-rendered-ansi"
+            | "json-render-diagnostics"
+    )
+}
+
+fn is_safe_test_filter(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && !value.starts_with('+')
+        && !value.contains("..")
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'))
+}
+
+fn validate_cargo_flag_value(flag: &str, value: &str) -> bool {
+    match flag {
+        "-p" | "--package" => is_safe_package_spec(value),
+        "--bin" | "--example" | "--test" | "--bench" => is_safe_target_name(value),
+        "-F" | "--features" => is_safe_features_list(value),
+        "-j" | "--jobs" => is_positive_integer(value),
+        "--message-format" => is_safe_message_format(value),
+        "--color" => is_safe_color(value),
+        _ => false,
+    }
+}
+
+fn validate_libtest_flag_value(flag: &str, value: &str) -> bool {
+    match flag {
+        "--test-threads" => is_positive_integer(value),
+        "--skip" => is_safe_test_filter(value),
+        "--color" => is_safe_color(value),
+        "--format" => matches!(value, "pretty" | "terse"),
+        _ => false,
+    }
+}
+
+fn validate_task_args(tool: &str, args: &[String]) -> Result<Vec<OsString>, TaskError> {
+    match tool {
+        "format_check" => {
+            if args.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut validated = Vec::with_capacity(args.len() + 1);
+            validated.push(OsString::from("--"));
+            for arg in args {
+                if arg.starts_with('-') {
+                    return Err(blocked_arg_error(tool, arg));
+                }
+                let normalized =
+                    normalize_relative_path(arg).map_err(|_| blocked_arg_error(tool, arg))?;
+                validated.push(normalized.into_os_string());
+            }
+            Ok(validated)
+        }
+        "syntax_check" | "assertion_check" => {
+            let is_assertion = tool == "assertion_check";
+            let mut validated = Vec::with_capacity(args.len());
+            let mut in_libtest = false;
+            let mut i = 0;
+
+            while i < args.len() {
+                let arg = &args[i];
+                if arg.contains('\0') {
+                    return Err(blocked_arg_error(tool, arg));
+                }
+
+                if in_libtest {
+                    if let Some((flag, value)) = arg.split_once('=') {
+                        if !validate_libtest_flag_value(flag, value) {
+                            return Err(blocked_arg_error(tool, arg));
+                        }
+                        validated.push(OsString::from(arg));
+                        i += 1;
+                        continue;
+                    }
+
+                    match arg.as_str() {
+                        "--nocapture" | "--exact" | "--ignored" | "--include-ignored"
+                        | "--list" | "--quiet" | "-q" | "--show-output" => {
+                            validated.push(OsString::from(arg));
+                            i += 1;
+                        }
+                        "--test-threads" | "--skip" | "--color" | "--format" => {
+                            let Some(value) = args.get(i + 1) else {
+                                return Err(blocked_arg_error(tool, arg));
+                            };
+                            if !validate_libtest_flag_value(arg, value) {
+                                return Err(blocked_arg_error(tool, value));
+                            }
+                            validated.push(OsString::from(arg));
+                            validated.push(OsString::from(value));
+                            i += 2;
+                        }
+                        _ if !arg.starts_with('-') && is_safe_test_filter(arg) => {
+                            validated.push(OsString::from(arg));
+                            i += 1;
+                        }
+                        _ => return Err(blocked_arg_error(tool, arg)),
+                    }
+                    continue;
+                }
+
+                if arg == "--" {
+                    if !is_assertion {
+                        return Err(blocked_arg_error(tool, arg));
+                    }
+                    in_libtest = true;
+                    validated.push(OsString::from(arg));
+                    i += 1;
+                    continue;
+                }
+
+                if let Some((flag, value)) = arg.split_once('=') {
+                    if !validate_cargo_flag_value(flag, value) {
+                        return Err(blocked_arg_error(tool, arg));
+                    }
+                    validated.push(OsString::from(arg));
+                    i += 1;
+                    continue;
+                }
+
+                match arg.as_str() {
+                    "--workspace"
+                    | "--all-targets"
+                    | "--lib"
+                    | "--bins"
+                    | "--tests"
+                    | "--examples"
+                    | "--benches"
+                    | "--all-features"
+                    | "--no-default-features"
+                    | "--release"
+                    | "--locked"
+                    | "--frozen"
+                    | "--quiet"
+                    | "-q"
+                    | "--verbose"
+                    | "-v" => {
+                        validated.push(OsString::from(arg));
+                        i += 1;
+                    }
+                    "--no-fail-fast" | "--no-run" | "--doc" if is_assertion => {
+                        validated.push(OsString::from(arg));
+                        i += 1;
+                    }
+                    "-p" | "--package" | "--bin" | "--example" | "--test" | "--bench" | "-F"
+                    | "--features" | "-j" | "--jobs" | "--message-format" | "--color" => {
+                        let Some(value) = args.get(i + 1) else {
+                            return Err(blocked_arg_error(tool, arg));
+                        };
+                        if !validate_cargo_flag_value(arg, value) {
+                            return Err(blocked_arg_error(tool, value));
+                        }
+                        validated.push(OsString::from(arg));
+                        validated.push(OsString::from(value));
+                        i += 2;
+                    }
+                    _ if is_assertion && !arg.starts_with('-') && is_safe_test_filter(arg) => {
+                        validated.push(OsString::from(arg));
+                        i += 1;
+                    }
+                    _ => return Err(blocked_arg_error(tool, arg)),
+                }
+            }
+
+            Ok(validated)
+        }
+        _ => Err(TaskError::CommandBlocked {
+            command: tool.to_owned(),
+        }),
     }
 }
 
@@ -607,12 +1058,13 @@ impl RestrictedTaskRunner {
             }
         };
 
+        let validated_args = validate_task_args(&spec.tool, &spec.args)?;
         let sandbox = DisposableWorkspace::from_dir(&self.source_dir)?;
 
         let mut command = Command::new(program);
         command
             .args(&fixed_args)
-            .args(&spec.args)
+            .args(&validated_args)
             .current_dir(&sandbox.path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -956,5 +1408,174 @@ fn sleeps_past_timeout() {
             timeout_ms: 100,
         });
         assert_eq!(result, Err(TaskError::Timeout { timeout_ms: 100 }));
+    }
+
+    #[test]
+    fn restricted_runner_blocks_dangerous_cargo_flags_before_copying_workspace() {
+        let missing_dir = std::env::temp_dir().join("promptlens-nonexistent-source-cargo");
+        let runner = RestrictedTaskRunner::new(&missing_dir);
+
+        let blocked_cases: &[(&str, &[&str])] = &[
+            (
+                "syntax_check",
+                &["--config", "build.rustc-wrapper=\"/bin/sh\""],
+            ),
+            ("syntax_check", &["--config=build.rustc-wrapper=/bin/sh"]),
+            ("syntax_check", &["--manifest-path", "../Cargo.toml"]),
+            ("syntax_check", &["--manifest-path=/etc/Cargo.toml"]),
+            ("syntax_check", &["--target-dir", "/tmp/outside-target"]),
+            ("syntax_check", &["--target-dir=/tmp/outside-target"]),
+            ("syntax_check", &["--package", "-evil"]),
+            ("syntax_check", &["--package=-evil"]),
+            ("syntax_check", &["--package"]),
+            ("syntax_check", &["-Z", "unstable-options"]),
+            ("syntax_check", &["+nightly"]),
+            ("syntax_check", &["--", "--nocapture"]),
+            (
+                "assertion_check",
+                &["--config=target.x86_64-unknown-linux-gnu.runner=/bin/sh"],
+            ),
+            ("assertion_check", &["--manifest-path", "/tmp/Cargo.toml"]),
+            ("assertion_check", &["--target-dir", "/tmp/target"]),
+            ("assertion_check", &["-p", "-bad"]),
+            ("assertion_check", &["--", "--logfile", "/tmp/out.log"]),
+            ("assertion_check", &["--", "--test-threads=0"]),
+        ];
+
+        for (tool, args) in blocked_cases {
+            let result = runner.run(&LocalTaskSpec {
+                tool: (*tool).to_owned(),
+                args: args.iter().map(|s| (*s).to_owned()).collect(),
+                timeout_ms: 1_000,
+            });
+            assert!(
+                matches!(result, Err(TaskError::CommandBlocked { .. })),
+                "expected CommandBlocked for {tool} {args:?}, got {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn restricted_runner_blocks_rustfmt_flags_and_traversal_before_copying_workspace() {
+        let missing_dir = std::env::temp_dir().join("promptlens-nonexistent-source-rustfmt");
+        let runner = RestrictedTaskRunner::new(&missing_dir);
+
+        let blocked_args = [
+            "--config",
+            "--config-path=/tmp/rustfmt.toml",
+            "--edition=2021",
+            "-v",
+            "-",
+            "--",
+            "../escape.rs",
+            "..\\escape.rs",
+            "/etc/passwd",
+            "C:\\Windows\\system.ini",
+            ".",
+            "",
+            "src/\0lib.rs",
+        ];
+
+        for arg in blocked_args {
+            let result = runner.run(&LocalTaskSpec {
+                tool: "format_check".to_owned(),
+                args: vec![arg.to_owned()],
+                timeout_ms: 1_000,
+            });
+            assert!(
+                matches!(result, Err(TaskError::CommandBlocked { .. })),
+                "expected CommandBlocked for format_check {arg:?}, got {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_task_args_accepts_allowed_arguments() {
+        let fmt_args = validate_task_args(
+            "format_check",
+            &["sample.rs".to_owned(), "./src\\lib.rs".to_owned()],
+        )
+        .expect("format_check paths should be allowed");
+        assert_eq!(
+            fmt_args,
+            vec![
+                OsString::from("--"),
+                OsString::from("sample.rs"),
+                PathBuf::from("src").join("lib.rs").into_os_string(),
+            ]
+        );
+
+        let syntax_args = validate_task_args(
+            "syntax_check",
+            &[
+                "--workspace".to_owned(),
+                "--all-targets".to_owned(),
+                "--package".to_owned(),
+                "promptlens-core".to_owned(),
+                "--features=serde,tokio".to_owned(),
+                "--jobs".to_owned(),
+                "2".to_owned(),
+                "--locked".to_owned(),
+            ],
+        )
+        .expect("syntax_check safe flags should be allowed");
+        assert_eq!(syntax_args.len(), 8);
+
+        let assertion_args = validate_task_args(
+            "assertion_check",
+            &[
+                "--lib".to_owned(),
+                "--package=promptlens-core".to_owned(),
+                "workspace_ops::tests".to_owned(),
+                "--".to_owned(),
+                "--nocapture".to_owned(),
+                "--test-threads=1".to_owned(),
+                "--exact".to_owned(),
+            ],
+        )
+        .expect("assertion_check safe flags and libtest args should be allowed");
+        assert_eq!(assertion_args.len(), 7);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_kills_sleeping_grandchild_holding_stdout_and_stderr_open() {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 30 & sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let start = Instant::now();
+        let result = run_command_with_timeout(command, "sh", 200);
+        let elapsed = start.elapsed();
+
+        assert_eq!(result, Err(TaskError::Timeout { timeout_ms: 200 }));
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "timeout with sleeping grandchild should return promptly, took {elapsed:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn normal_exit_with_leaked_grandchild_does_not_hang_pipe_drain() {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 30 & exit 0"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let start = Instant::now();
+        let result = run_command_with_timeout(command, "sh", 200);
+        let elapsed = start.elapsed();
+
+        assert_eq!(result, Err(TaskError::Timeout { timeout_ms: 200 }));
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "pipe draining with leaked grandchild should be bounded, took {elapsed:?}"
+        );
     }
 }

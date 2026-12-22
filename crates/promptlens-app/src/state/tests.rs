@@ -5344,7 +5344,7 @@ fn mcp_import_removal_and_workspace_disable_persist_across_reload_and_restart() 
                 entity
                     .read(cx)
                     .agent
-                    .mcp_catalog
+                    .mcp_catalog()
                     .get(&workspace_id)
                     .is_some()
             });
@@ -5359,7 +5359,7 @@ fn mcp_import_removal_and_workspace_disable_persist_across_reload_and_restart() 
             entity
                 .read(cx)
                 .agent
-                .mcp_catalog
+                .mcp_catalog()
                 .get(&workspace_id)
                 .is_some()
         }));
@@ -5437,8 +5437,8 @@ fn mcp_import_removal_and_workspace_disable_persist_across_reload_and_restart() 
         for _ in 0..200 {
             let ready = cx.update(|cx| {
                 let s = restarted.read(cx);
-                s.agent.mcp_catalog.get("global:global-docs").is_some()
-                    && s.agent.mcp_catalog.get(&workspace_id).is_some()
+                s.agent.mcp_catalog().get("global:global-docs").is_some()
+                    && s.agent.mcp_catalog().get(&workspace_id).is_some()
             });
             if ready {
                 break;
@@ -5449,7 +5449,7 @@ fn mcp_import_removal_and_workspace_disable_persist_across_reload_and_restart() 
         }
         cx.update(|cx| {
             let s = restarted.read(cx);
-            assert!(s.agent.mcp_catalog.get("global:global-docs").is_some());
+            assert!(s.agent.mcp_catalog().get("global:global-docs").is_some());
             assert!(
                 s.agent
                     .is_workspace_server_disabled(&project_key_for_test, &workspace_id)
