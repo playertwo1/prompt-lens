@@ -86,7 +86,7 @@ private fun LibraryNotice(state: LibraryState) {
 
 /** Início da Biblioteca: Prompts rápidos e Regras são ativos; o restante ainda não existe nesta versão. */
 @Composable
-fun LibraryHomeContent(state: LibraryState, onOpenPrompts: () -> Unit, onOpenRules: () -> Unit) {
+fun LibraryHomeContent(state: LibraryState, onOpenPrompts: () -> Unit, onOpenRules: () -> Unit, onOpenSkills: () -> Unit) {
     val colors = LensTheme.colors
     LensScreenTitle(text = stringResource(R.string.area_biblioteca))
     LibraryNotice(state)
@@ -106,8 +106,9 @@ fun LibraryHomeContent(state: LibraryState, onOpenPrompts: () -> Unit, onOpenRul
     )
     LensListRow(
         headline = stringResource(R.string.library_skills_title),
-        supporting = stringResource(R.string.library_unavailable_detail),
-        leading = { LensTile(icon = R.drawable.ic_nav_book, tint = colors.textSecondary) },
+        supporting = stringResource(R.string.library_skills_detail),
+        leading = { LensTile(icon = R.drawable.ic_bolt, tint = colors.accent) },
+        onClick = onOpenSkills,
         horizontalPadding = 0.dp,
     )
     LensListRow(

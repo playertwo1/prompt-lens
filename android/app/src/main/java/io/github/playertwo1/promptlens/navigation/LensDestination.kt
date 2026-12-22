@@ -39,6 +39,12 @@ object LensRoutes {
 
     /** Editor de um prompt. `id` é [NEW_PROMPT_ID] para criar; `slot` 0 significa sem slot. */
     const val BIBLIOTECA_PROMPT = "biblioteca/prompt/{id}/{slot}"
+    /** Catálogo de skills e uma skill (A03). */
+    const val BIBLIOTECA_SKILLS = "biblioteca/skills"
+    const val BIBLIOTECA_SKILL = "biblioteca/skill/{id}"
+
+    fun skillRoute(id: String): String = "biblioteca/skill/$id"
+
     const val BIBLIOTECA_REGRAS = "biblioteca/regras"
     const val NEW_PROMPT_ID = "novo"
 

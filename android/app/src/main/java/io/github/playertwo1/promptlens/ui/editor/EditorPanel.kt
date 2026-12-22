@@ -1,5 +1,10 @@
 package io.github.playertwo1.promptlens.ui.editor
 
+import io.github.playertwo1.promptlens.ui.components.LensCaption
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Row
+import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -69,6 +74,7 @@ fun EditorPanel(
     onOpenAccounts: () -> Unit = {},
     connectFirst: Boolean = false,
 ) {
+    val skillHost = LocalSkillHost.current
     val state by session.state.collectAsStateWithLifecycle()
     val source by session.sourceFlow.collectAsStateWithLifecycle()
     val draft = state.draft
@@ -210,9 +216,9 @@ fun EditorPanel(
                 )
                 LensIconButton(
                     painter = painterResource(R.drawable.ic_bolt),
-                    contentDescription = stringResource(R.string.action_skills_unavailable),
-                    onClick = {},
-                    enabled = false,
+                    contentDescription = stringResource(R.string.skill_choose),
+                    onClick = { skillHost?.openCatalog?.invoke() },
+                    enabled = skillHost != null,
                 )
             },
             trailing = {
@@ -238,6 +244,18 @@ fun EditorPanel(
             },
         )
         attachmentError?.let { LensNote(stringResource(it)) }
+        if (state.undo != null && state.undo?.acceptedText == draft.text) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LensCaption(stringResource(R.string.draft_replaced), modifier = Modifier.weight(1f))
+                TextButton(onClick = session::undo) {
+                    Text(text = stringResource(R.string.action_undo), style = LensTheme.type.caption, color = LensTheme.colors.accent)
+                }
+            }
+        }
         if (missing.isNotEmpty()) {
             LensNote(
                 text = stringResource(

@@ -220,7 +220,7 @@ internal fun clipFor(label: String, text: String, sensitive: Boolean): ClipData 
 }
 
 @Composable
-private fun ResultSections(text: String) {
+internal fun ResultSections(text: String) {
     val colors = LensTheme.colors
     val sections = parseResultSections(text)
     var numbered = 0
@@ -243,7 +243,7 @@ private fun ResultSections(text: String) {
                 Column(modifier = Modifier.weight(1f)) {
                     if (section.heading != null) {
                         Text(
-                            text = section.heading,
+                            text = section.heading.trimStart('#', ' '),
                             style = LensTheme.type.action,
                             color = colors.text,
                         )

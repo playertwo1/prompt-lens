@@ -1,5 +1,6 @@
 package io.github.playertwo1.promptlens.ui.screens
 
+import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -327,7 +328,8 @@ private fun ShortcutsRow() {
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             ShortcutButton(stringResource(R.string.shortcut_capture), R.drawable.ic_scan, reason)
-            ShortcutButton(stringResource(R.string.shortcut_skills), R.drawable.ic_bolt, reason)
+            val host = LocalSkillHost.current
+            ShortcutButton(stringResource(R.string.shortcut_skills), R.drawable.ic_bolt, reason, onClick = host?.openCatalog)
             ShortcutButton(stringResource(R.string.shortcut_swarm), R.drawable.ic_grid, reason)
         }
         Spacer(Modifier.height(8.dp))
@@ -336,21 +338,28 @@ private fun ShortcutsRow() {
 }
 
 @Composable
-private fun RowScope.ShortcutButton(label: String, icon: Int, reason: String) {
+private fun RowScope.ShortcutButton(label: String, icon: Int, reason: String, onClick: (() -> Unit)? = null) {
     val colors = LensTheme.colors
+    val tint = if (onClick == null) colors.control else colors.text
     val largeFont = LocalConfiguration.current.fontScale >= LARGE_FONT_SCALE
     val modifier = Modifier
         .weight(1f)
         .heightIn(min = 49.dp)
         .clip(RoundedCornerShape(14.dp))
         .background(colors.surface)
+        .then(
+            if (onClick == null) {
+                Modifier.semantics { contentDescription = "$label. $reason"; disabled() }
+            } else {
+                Modifier.clickable(role = Role.Button, onClick = onClick)
+            },
+        )
         .padding(horizontal = 8.dp, vertical = 6.dp)
-        .semantics { contentDescription = "$label. $reason"; disabled() }
     val iconView: @Composable () -> Unit = {
         Icon(
             painter = painterResource(icon),
             contentDescription = null,
-            tint = colors.control,
+            tint = tint,
             modifier = Modifier.size(18.dp),
         )
     }
@@ -366,7 +375,7 @@ private fun RowScope.ShortcutButton(label: String, icon: Int, reason: String) {
             Text(
                 text = label,
                 style = LensTheme.type.caption,
-                color = colors.control,
+                color = tint,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
             )
@@ -379,7 +388,7 @@ private fun RowScope.ShortcutButton(label: String, icon: Int, reason: String) {
         ) {
             iconView()
             Spacer(Modifier.width(6.dp))
-            Text(text = label, style = LensTheme.type.caption, color = colors.control, maxLines = 1)
+            Text(text = label, style = LensTheme.type.caption, color = tint, maxLines = 1)
         }
     }
 }

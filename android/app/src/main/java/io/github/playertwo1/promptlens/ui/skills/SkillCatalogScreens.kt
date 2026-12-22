@@ -1,0 +1,423 @@
+package io.github.playertwo1.promptlens.ui.skills
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.agent.AgentUseCases
+import io.github.playertwo1.promptlens.agent.SendOutcome
+import io.github.playertwo1.promptlens.skills.BuiltInSkills
+import io.github.playertwo1.promptlens.skills.Skill
+import io.github.playertwo1.promptlens.skills.SkillBlock
+import io.github.playertwo1.promptlens.skills.SkillCapability
+import io.github.playertwo1.promptlens.skills.SkillCatalog
+import io.github.playertwo1.promptlens.skills.SkillCatalogStatus
+import io.github.playertwo1.promptlens.skills.SkillGroup
+import io.github.playertwo1.promptlens.skills.SkillImportResult
+import io.github.playertwo1.promptlens.skills.SkillOrigin
+import io.github.playertwo1.promptlens.skills.SkillPreview
+import io.github.playertwo1.promptlens.skills.SkillSessions
+import io.github.playertwo1.promptlens.ui.agent.sendFailureNotice
+import io.github.playertwo1.promptlens.ui.components.LensCaption
+import io.github.playertwo1.promptlens.ui.components.LensCard
+import io.github.playertwo1.promptlens.ui.components.LensEmptyState
+import io.github.playertwo1.promptlens.ui.components.LensFilterChip
+import io.github.playertwo1.promptlens.ui.components.LensListRow
+import io.github.playertwo1.promptlens.ui.components.LensNote
+import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
+import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
+import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
+import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
+import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Bytes lidos de um arquivo importado: acima disso a skill já é longa demais para ser usada. */
+private const val MAX_IMPORT_BYTES = 256 * 1024
+private val IMPORT_TYPES = arrayOf("text/*", "application/octet-stream")
+
+/** Catálogo (A03): skills do aplicativo e as da pessoa. */
+@Composable
+fun SkillCatalogContent(catalog: SkillCatalog, onOpenSkill: (String) -> Unit) {
+    val state by catalog.state.collectAsStateWithLifecycle()
+    var mine by rememberSaveable { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<SkillPreview?>(null) }
+    var notice by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val file = withContext(Dispatchers.IO) { readSkillFile(context, uri) }
+            notice = 0
+            when (val result = file?.let { catalog.preview(it.second, it.first) }) {
+                null -> notice = R.string.skill_import_unreadable
+                SkillImportResult.Empty -> notice = R.string.skill_import_empty
+                SkillImportResult.ReservedName -> notice = R.string.skill_import_reserved
+                is SkillImportResult.Preview -> preview = result.preview
+            }
+        }
+    }
+    preview?.let { current ->
+        SkillImportPreview(
+            preview = current,
+            onInstall = {
+                scope.launch {
+                    if (catalog.install(current)) {
+                        preview = null
+                        mine = true
+                    } else {
+                        preview = null
+                        notice = R.string.skill_save_failed
+                    }
+                }
+            },
+            onCancel = { preview = null },
+        )
+        return
+    }
+
+    LensScreenTitle(text = stringResource(R.string.library_skills_title))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LensFilterChip(label = stringResource(R.string.skills_filter_app), selected = !mine, onClick = { mine = false })
+        LensFilterChip(label = stringResource(R.string.skills_filter_mine), selected = mine, onClick = { mine = true })
+    }
+    val statusText = when (state.status) {
+        SkillCatalogStatus.Recovered -> R.string.skills_recovered
+        SkillCatalogStatus.NewerVersion -> R.string.skills_newer
+        SkillCatalogStatus.ReadFailed -> R.string.skills_read_failed
+        SkillCatalogStatus.SaveFailed -> R.string.skill_save_failed
+        SkillCatalogStatus.Loading, SkillCatalogStatus.Ready -> 0
+    }
+    if (statusText != 0) {
+        LensNote(text = stringResource(statusText), modifier = Modifier.padding(top = 12.dp), borderColor = LensTheme.colors.approval)
+    }
+    if (notice != 0 && notice != statusText) {
+        LensNote(text = stringResource(notice), modifier = Modifier.padding(top = 12.dp), borderColor = LensTheme.colors.error)
+    }
+    if (!mine) {
+        SkillGroupRows(stringResource(R.string.skills_group_discovery), BuiltInSkills.all.filter { it.group == SkillGroup.Discovery }, onOpenSkill)
+        SkillGroupRows(stringResource(R.string.skills_group_production), BuiltInSkills.all.filter { it.group == SkillGroup.Production }, onOpenSkill)
+    } else if (state.imported.isEmpty()) {
+        LensEmptyState(
+            icon = R.drawable.ic_file,
+            title = stringResource(R.string.skills_mine_empty_title),
+            body = stringResource(R.string.skills_mine_empty_body),
+        )
+    } else {
+        Spacer(Modifier.height(8.dp))
+        state.imported.forEach { skill -> SkillRow(skill, onClick = { onOpenSkill(skill.id) }) }
+    }
+    Spacer(Modifier.height(20.dp))
+    LensSecondaryButton(
+        text = stringResource(R.string.skills_import),
+        icon = R.drawable.ic_plus,
+        enabled = state.writable,
+        onClick = {
+            try {
+                picker.launch(IMPORT_TYPES)
+            } catch (missing: android.content.ActivityNotFoundException) {
+                notice = R.string.conversa_attach_picker_unavailable
+            }
+        },
+    )
+}
+
+@Composable
+private fun SkillGroupRows(title: String, skills: List<Skill>, onOpen: (String) -> Unit) {
+    LensSectionTitle(text = title)
+    skills.forEach { skill -> SkillRow(skill, onClick = { onOpen(skill.id) }) }
+}
+
+@Composable
+internal fun SkillRow(skill: Skill, onClick: () -> Unit) {
+    val colors = LensTheme.colors
+    LensListRow(
+        headline = skillName(skill),
+        supporting = if (skill.compatible) skillDescription(skill) else stringResource(R.string.skill_inactive),
+        leading = { LensTile(icon = skillIcon(skill), tint = if (skill.compatible) colors.text else colors.textSecondary) },
+        trailing = {
+            Icon(
+                painter = painterResource(R.drawable.ic_arrow_right),
+                contentDescription = null,
+                tint = colors.textSecondary,
+                modifier = Modifier.size(18.dp),
+            )
+        },
+        onClick = onClick,
+        horizontalPadding = 0.dp,
+    )
+}
+
+/** Nome e texto do arquivo, no máximo [MAX_IMPORT_BYTES]. Nulo se não der para ler. */
+private fun readSkillFile(context: Context, uri: Uri): Pair<String?, String>? = try {
+    val resolver = context.contentResolver
+    val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0) else null
+    }
+    val bytes = resolver.openInputStream(uri)?.use { input ->
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        while (out.size() <= MAX_IMPORT_BYTES) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            out.write(buffer, 0, read)
+        }
+        out.toByteArray()
+    }
+    if (bytes == null || bytes.any { it == 0.toByte() }) null else name to bytes.toString(Charsets.UTF_8)
+} catch (failed: IOException) {
+    null
+} catch (denied: SecurityException) {
+    null
+} catch (unsupported: IllegalArgumentException) {
+    null
+}
+
+@Composable
+private fun SkillImportPreview(preview: SkillPreview, onInstall: () -> Unit, onCancel: () -> Unit) {
+    val skill = preview.skill
+    LensScreenTitle(text = stringResource(R.string.skill_import_title))
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LensCard {
+            Text(text = skill.name, style = LensTheme.type.appName, color = LensTheme.colors.text)
+            if (skill.description.isNotEmpty()) {
+                Text(text = skill.description, style = LensTheme.type.body, color = LensTheme.colors.textSecondary)
+            }
+        }
+        val installed = preview.installed
+        if (preview.unchanged) {
+            LensNote(text = stringResource(R.string.skill_import_unchanged))
+        } else if (installed != null) {
+            LensNote(
+                text = stringResource(R.string.skill_import_conflict, installed.version, skill.version),
+                borderColor = LensTheme.colors.approval,
+            )
+        }
+        SkillBlockNotes(skill)
+        SkillFacts(skill)
+        LensSectionTitle(text = stringResource(R.string.skill_instructions))
+        SkillInstructions(skill.instructions)
+        LensPrimaryButton(
+            text = stringResource(
+                when {
+                    !skill.compatible -> R.string.skill_import_inactive_action
+                    installed != null -> R.string.skill_import_replace
+                    else -> R.string.skill_import_action
+                },
+            ),
+            onClick = onInstall,
+            enabled = !preview.unchanged,
+        )
+        LensSecondaryButton(text = stringResource(R.string.action_cancel), onClick = onCancel)
+    }
+}
+
+@Composable
+private fun SkillInstructions(text: String) {
+    LensCard {
+        Text(text = text, style = LensTheme.type.caption, color = LensTheme.colors.textSecondary)
+    }
+}
+
+@Composable
+private fun SkillBlockNotes(skill: Skill) {
+    skill.blocks.forEach { block ->
+        LensNote(
+            text = stringResource(
+                when (block) {
+                    SkillBlock.NeedsTools -> R.string.skill_block_tools
+                    SkillBlock.HasScripts -> R.string.skill_block_scripts
+                    SkillBlock.TooLarge -> R.string.skill_block_large
+                },
+            ),
+            borderColor = LensTheme.colors.approval,
+        )
+    }
+}
+
+/** Origem, versão, licença, idioma e o que a skill pode fazer. */
+@Composable
+private fun SkillFacts(skill: Skill) {
+    val builtIn = skill.origin == SkillOrigin.BuiltIn
+    Column {
+        Fact(R.string.skill_fact_origin, if (builtIn) stringResource(R.string.skill_origin_app) else skill.source ?: stringResource(R.string.skill_origin_file))
+        Fact(R.string.skill_fact_version, skill.version.toString())
+        Fact(R.string.skill_fact_license, if (builtIn) stringResource(R.string.skill_license_app) else skill.license ?: stringResource(R.string.skill_unknown))
+        Fact(R.string.skill_fact_language, if (builtIn) stringResource(R.string.skill_language_request) else skill.language ?: stringResource(R.string.skill_unknown))
+        Fact(
+            R.string.skill_fact_capability,
+            stringResource(
+                when (skill.capability) {
+                    SkillCapability.AsksQuestions -> R.string.skill_capability_asks
+                    SkillCapability.WritesDocument -> R.string.skill_capability_writes
+                    SkillCapability.GuidesChat -> R.string.skill_capability_guides
+                },
+            ),
+        )
+    }
+}
+
+@Composable
+private fun Fact(label: Int, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        LensCaption(stringResource(label), modifier = Modifier.weight(0.38f))
+        Text(
+            text = value,
+            style = LensTheme.type.caption,
+            color = LensTheme.colors.text,
+            modifier = Modifier.weight(0.62f),
+        )
+    }
+}
+
+/** Uma skill: o que faz, de onde veio e o início em uma conversa nova. */
+@Composable
+fun SkillDetailContent(
+    skills: SkillSessions,
+    useCases: AgentUseCases,
+    skillId: String,
+    /** Texto do editor, oferecido como pedido. Só vai a algum lugar quando a pessoa começa. */
+    draft: String,
+    onStarted: (String) -> Unit,
+    onOpenAccounts: () -> Unit,
+    onRemoved: () -> Unit,
+) {
+    val catalog = skills.catalog
+    val state by catalog.state.collectAsStateWithLifecycle()
+    val skill = remember(state, skillId) { catalog.find(skillId) }
+    if (skill == null) {
+        if (state.status != SkillCatalogStatus.Loading) {
+            LensEmptyState(
+                icon = R.drawable.ic_file,
+                title = stringResource(R.string.skill_missing_title),
+                body = stringResource(R.string.skill_unavailable),
+            )
+        }
+        return
+    }
+    var goal by rememberSaveable(skillId) { mutableStateOf(draft) }
+    var notice by remember { mutableIntStateOf(0) }
+    var starting by remember { mutableStateOf(false) }
+    var confirmRemove by remember { mutableStateOf(false) }
+    val ready by remember(useCases) { useCases.readyAccounts() }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val scope = rememberCoroutineScope()
+
+    fun start(once: Boolean) {
+        if (starting) return
+        starting = true
+        scope.launch {
+            try {
+                val created = useCases.newConversation()
+                if (created == null) {
+                    notice = R.string.contas_new_conversation_failed
+                    return@launch
+                }
+                val outcome = if (skill.capability == SkillCapability.GuidesChat) {
+                    if (skills.guide(created, skill.id, once)) useCases.store.send(created, goal) else SendOutcome.SkillUnavailable
+                } else {
+                    skills.start(created, skill.id, goal, goal)
+                }
+                if (outcome is SendOutcome.Started) {
+                    notice = 0
+                    onStarted(created)
+                } else {
+                    useCases.store.deleteSession(created)
+                    notice = sendFailureNotice(outcome)
+                }
+            } finally {
+                starting = false
+            }
+        }
+    }
+
+    LensScreenTitle(text = skillName(skill))
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val description = skillDescription(skill)
+        if (description.isNotEmpty()) Text(text = description, style = LensTheme.type.body, color = LensTheme.colors.textSecondary)
+        SkillBlockNotes(skill)
+        if (skill.compatible) {
+            SkillTextField(
+                value = goal,
+                onValueChange = { goal = it },
+                label = stringResource(R.string.skill_goal_label),
+                minLines = 3,
+                maxLines = 10,
+            )
+            if (notice != 0) LensNote(text = stringResource(notice), borderColor = LensTheme.colors.error)
+            if (ready.isEmpty()) {
+                LensNote(text = stringResource(R.string.contas_none_connected))
+                LensPrimaryButton(text = stringResource(R.string.contas_title), onClick = onOpenAccounts)
+            } else {
+                LensPrimaryButton(
+                    text = stringResource(R.string.skill_start),
+                    onClick = { start(once = false) },
+                    enabled = goal.isNotBlank() && !starting,
+                )
+                if (skill.capability == SkillCapability.GuidesChat) {
+                    LensSecondaryButton(
+                        text = stringResource(R.string.skill_guide_once),
+                        onClick = { start(once = true) },
+                        enabled = goal.isNotBlank() && !starting,
+                    )
+                }
+            }
+        }
+        LensSectionTitle(text = stringResource(R.string.skill_about))
+        SkillFacts(skill)
+        if (skill.origin == SkillOrigin.Imported) {
+            LensSectionTitle(text = stringResource(R.string.skill_instructions))
+            SkillInstructions(skill.instructions)
+            if (confirmRemove) {
+                LensNote(text = stringResource(R.string.skill_remove_confirm), borderColor = LensTheme.colors.approval)
+                LensPrimaryButton(
+                    text = stringResource(R.string.skill_remove),
+                    onClick = {
+                        scope.launch {
+                            if (catalog.remove(skill.id)) onRemoved() else notice = R.string.skill_save_failed
+                        }
+                    },
+                )
+                LensSecondaryButton(text = stringResource(R.string.action_cancel), onClick = { confirmRemove = false })
+            } else {
+                LensSecondaryButton(
+                    text = stringResource(R.string.skill_remove),
+                    icon = R.drawable.ic_trash,
+                    onClick = { confirmRemove = true },
+                )
+            }
+        }
+    }
+}

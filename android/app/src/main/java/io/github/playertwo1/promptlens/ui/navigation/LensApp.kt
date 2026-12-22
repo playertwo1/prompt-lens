@@ -104,6 +104,8 @@ import io.github.playertwo1.promptlens.ui.screens.AppearanceScreen
 import io.github.playertwo1.promptlens.ui.screens.EmptyAreaScreen
 import io.github.playertwo1.promptlens.ui.screens.InicioScreen
 import io.github.playertwo1.promptlens.ui.screens.SettingsScreen
+import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
+import io.github.playertwo1.promptlens.ui.skills.SkillHost
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 /** Fonte ampliada a partir da qual a barra vira menu de áreas (tela 61). */
@@ -148,6 +150,7 @@ fun LensApp(
                 navigateToArea(navController, LensDestination.Configuracoes)
                 navController.navigate(LensRoutes.CONTAS) { launchSingleTop = true }
             }
+            route == LensRoutes.BIBLIOTECA_SKILLS -> openSkillCatalog(navController)
             else -> LensDestination.fromId(route)?.let { navigateToArea(navController, it) }
         }
         onRouteConsumed()
@@ -173,7 +176,22 @@ fun LensApp(
                 LensRail(current = current, onSelect = select)
             }
             Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                CompositionLocalProvider(LocalOpenHistory provides { openHistory(navController) }) {
+                val skillHost = remember(graph, navController) {
+                    SkillHost(
+                        skills = graph.skills,
+                        openCatalog = { openSkillCatalog(navController) },
+                        useInEditor = { text ->
+                            graph.editor.replaceText(text)
+                            navigateToArea(navController, LensDestination.Inicio)
+                            navController.popBackStack(LensDestination.Inicio.id, inclusive = false)
+                        },
+                        saveToLibrary = { title, text -> graph.library.savePrompt(null, title, text) != null },
+                    )
+                }
+                CompositionLocalProvider(
+                    LocalOpenHistory provides { openHistory(navController) },
+                    LocalSkillHost provides skillHost,
+                ) {
                     LensNavHost(
                         navController = navController,
                         graph = graph,
@@ -340,6 +358,11 @@ private fun LensNavHost(
                 graph = graph,
                 onOpenSettings = openSettings,
                 onOpenEditor = { onSelectArea(LensDestination.Inicio) },
+                onOpenConversation = { id ->
+                    openHistory(navController)
+                    navController.navigate(LensRoutes.conversaRoute(id)) { launchSingleTop = true }
+                },
+                onOpenAccounts = { openAccounts(navController) },
             )
         }
         navigation(startDestination = LensDestination.Configuracoes.id, route = LensDestination.Configuracoes.graphRoute) {
@@ -392,6 +415,13 @@ private fun LensNavHost(
 private fun openHistory(navController: NavHostController) {
     navigateToArea(navController, LensDestination.Agentes)
     navController.popBackStack(LensDestination.Agentes.id, inclusive = false)
+}
+
+/** Abre o catálogo de skills na Biblioteca. */
+private fun openSkillCatalog(navController: NavHostController) {
+    navigateToArea(navController, LensDestination.Biblioteca)
+    navController.popBackStack(LensDestination.Biblioteca.id, inclusive = false)
+    navController.navigate(LensRoutes.BIBLIOTECA_SKILLS) { launchSingleTop = true }
 }
 
 /** Abre Contas e modelos, dentro de Configurações, com a pilha de Configurações. */

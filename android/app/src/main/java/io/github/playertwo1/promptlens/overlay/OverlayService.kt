@@ -1,5 +1,10 @@
 package io.github.playertwo1.promptlens.overlay
 
+import io.github.playertwo1.promptlens.ui.skills.SkillHost
+import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
+import io.github.playertwo1.promptlens.navigation.LensRoutes
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.CompositionLocalProvider
 import android.Manifest
 import android.app.Activity
 import android.app.AppOpsManager
@@ -251,11 +256,24 @@ class OverlayService : Service() {
     private fun OverlayContent() {
         val mode by graph.settings.themeMode.collectAsStateWithLifecycle()
         PromptLensTheme(mode = mode) {
-            OverlayScreen(
-                controller = controller,
-                session = graph.editor,
-                agents = graph.agents,
-            )
+            val skillHost = remember {
+                SkillHost(
+                    skills = graph.skills,
+                    openCatalog = { controller.onOpenApp(LensRoutes.BIBLIOTECA_SKILLS) },
+                    useInEditor = { text ->
+                        graph.editor.replaceText(text)
+                        controller.onSelectTab(OverlayTab.Improve)
+                    },
+                    saveToLibrary = { title, text -> graph.library.savePrompt(null, title, text) != null },
+                )
+            }
+            CompositionLocalProvider(LocalSkillHost provides skillHost) {
+                OverlayScreen(
+                    controller = controller,
+                    session = graph.editor,
+                    agents = graph.agents,
+                )
+            }
         }
     }
 

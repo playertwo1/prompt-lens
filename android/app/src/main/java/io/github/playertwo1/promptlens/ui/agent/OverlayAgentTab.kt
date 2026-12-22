@@ -1,5 +1,10 @@
 package io.github.playertwo1.promptlens.ui.agent
 
+import io.github.playertwo1.promptlens.ui.skills.SkillView
+import io.github.playertwo1.promptlens.ui.skills.SkillPicker
+import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
+import io.github.playertwo1.promptlens.ui.skills.InterviewPanel
+import io.github.playertwo1.promptlens.ui.skills.ActiveSkillBar
 import android.content.ActivityNotFoundException
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -68,6 +73,12 @@ fun OverlayAgentTab(
     var preparing by remember(currentId) { mutableStateOf(false) }
     // Chave pelo id da sessão: trocar de conversa fecha a escolha em vez de mostrar a outra conversa com ela aberta.
     var showAutonomy by rememberSaveable(currentId) { mutableStateOf(false) }
+    // Guarda para qual conversa a escolha foi aberta: ela pode acabar de ser criada.
+    var skillsFor by rememberSaveable { mutableStateOf<String?>(null) }
+    val showSkills = session != null && skillsFor == session.id
+    var skillView by rememberSaveable(currentId) { mutableStateOf(SkillView.Interview) }
+    val skillHost = LocalSkillHost.current
+    val interviewOpen = skillHost != null && session?.loaded == true && session.interview != null && skillView != SkillView.Messages
     var loadFailed by remember(currentId) { mutableStateOf(false) }
     LaunchedEffect(currentId, session?.loaded) {
         loadFailed = session != null && !store.load(session.id)
@@ -158,7 +169,25 @@ fun OverlayAgentTab(
                 compact = true,
                 scrollMaxHeight = scrollMax,
             )
+        } else if (showSkills && skillHost != null) {
+            SkillPicker(
+                session = session,
+                host = skillHost,
+                draft = draft,
+                onDone = { usedDraft ->
+                    if (usedDraft) store.updateOverlayDraft("")
+                    skillView = SkillView.Interview
+                    skillsFor = null
+                },
+            )
+        } else if (interviewOpen && skillHost != null) {
+            InterviewPanel(session = session, store = store, host = skillHost, view = skillView, onView = { skillView = it })
         } else {
+            if (skillHost != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActiveSkillBar(session, skillHost) { skillView = SkillView.Interview }
+                }
+            }
             val omittedHistory = remember(session.messages, session.revision) {
                 store.omittedHistoryCount(session)
             }
@@ -178,6 +207,7 @@ fun OverlayAgentTab(
                     MessageBubble(
                         message = message,
                         request = session.messages.getOrNull(index - 1),
+                        structured = session.interview != null,
                         onRetry = if (canRetry) {
                             {
                                 val outcome = store.resend(session.id)
@@ -242,6 +272,20 @@ fun OverlayAgentTab(
         }
     }
 
+    fun openSkills() {
+        if (session != null) {
+            skillsFor = session.id
+        } else if (ready.isEmpty()) {
+            onOpenAccounts()
+        } else {
+            scope.launch {
+                val created = useCases.newConversation()
+                notice = if (created == null) R.string.contas_new_conversation_failed else 0
+                skillsFor = created
+            }
+        }
+    }
+
     fun submit() {
         if (preparing) return
         val target = session
@@ -303,7 +347,7 @@ fun OverlayAgentTab(
         }
     }
 
-    if (!showAutonomy && activePreview == null) {
+    if (!showAutonomy && !showSkills && !interviewOpen && activePreview == null) {
         val attachSupported = session?.let { store.canAttachText(it.account) } ?: true
         AgentComposer(
             value = draft,
@@ -318,6 +362,7 @@ fun OverlayAgentTab(
             attachEnabled = attachSupported,
             attachDisabledReason = if (!attachSupported) stringResource(R.string.conversa_attach_unsupported) else null,
             onRemoveAttachment = { attachmentId -> session?.let { store.removeDraftAttachment(it.id, attachmentId) } },
+            onSkills = if (skillHost != null) ::openSkills else null,
             modifier = Modifier,
         )
     }

@@ -71,6 +71,9 @@ class SkillSessions(private val store: SessionStore, val catalog: SkillCatalog) 
         return store.setSkill(sessionId, skill.ref, once)
     }
 
+    /** Remove uma skill de orientação. */
+    fun stopGuiding(sessionId: String): Boolean = store.setSkill(sessionId, null)
+
     /** Volta à conversa comum. As decisões ficam guardadas e podem ser retomadas. */
     fun leave(sessionId: String): Boolean =
         store.updateInterview(sessionId) { it?.copy(status = InterviewStatus.Paused) } && store.setSkill(sessionId, null)
@@ -97,7 +100,7 @@ class SkillSessions(private val store: SessionStore, val catalog: SkillCatalog) 
         val text = store.maskedPreview(answer) ?: return SendOutcome.RedactionFailed
         val why = reason?.takeIf { it.isNotBlank() }?.let { store.maskedPreview(it) ?: return SendOutcome.RedactionFailed }
         if (!store.updateInterview(sessionId) { it?.answer(decisionId, text, why) }) return SendOutcome.Busy
-        if (!askNext) return SendOutcome.LocalOnly
+        if (showReview(sessionId) || !askNext) return SendOutcome.LocalOnly
         return advance(sessionId, listOfNotNull(decision.question, text, why).joinToString("\n"))
     }
 
@@ -116,13 +119,13 @@ class SkillSessions(private val store: SessionStore, val catalog: SkillCatalog) 
 
     /** O que ficou em revisão volta à tela antes de qualquer novo pedido à IA. */
     private fun advance(sessionId: String, turn: String): SendOutcome {
-        val interview = session(sessionId)?.interview ?: return SendOutcome.SessionMissing
-        val review = interview.decisions.firstOrNull { it.status == DecisionStatus.Review }
-        if (review != null) {
-            store.updateInterview(sessionId) { it?.revisit(review.id) }
-            return SendOutcome.LocalOnly
-        }
-        return store.send(sessionId, turn)
+        if (session(sessionId)?.interview == null) return SendOutcome.SessionMissing
+        return if (showReview(sessionId)) SendOutcome.LocalOnly else store.send(sessionId, turn)
+    }
+
+    private fun showReview(sessionId: String): Boolean {
+        val review = session(sessionId)?.interview?.decisions?.firstOrNull { it.status == DecisionStatus.Review } ?: return false
+        return store.updateInterview(sessionId) { it?.revisit(review.id) }
     }
 
     fun editProposal(sessionId: String, text: String): Boolean = store.updateInterview(sessionId) { interview ->

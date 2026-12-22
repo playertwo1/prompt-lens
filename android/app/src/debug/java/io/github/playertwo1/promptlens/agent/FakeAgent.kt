@@ -70,7 +70,7 @@ class FakeAgent : AgentAdapter {
     override fun send(request: AgentRequest): Flow<AgentEvent> = flow {
         requestCount.incrementAndGet()
         receivedRequests += request
-        val script = synchronized(lock) { queue.removeFirstOrNull() } ?: Script.success(echoOf(request))
+        val script = synchronized(lock) { queue.removeFirstOrNull() } ?: Script.success(SimulatedSkills.reply(request) ?: echoOf(request))
         for (step in script.steps) {
             when (step) {
                 is Step.Emit -> emit(step.event)

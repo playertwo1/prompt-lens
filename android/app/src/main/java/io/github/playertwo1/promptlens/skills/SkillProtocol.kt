@@ -82,6 +82,19 @@ object SkillProtocol {
         )
     }
 
+    /** A rodada como texto de leitura, para a conversa não mostrar JSON. Nulo se não for uma rodada. */
+    fun readable(text: String): String? {
+        val reply = parseReply(text) ?: return null
+        val next = reply.next ?: return reply.summary.ifEmpty { null }
+        return buildList {
+            if (next.context.isNotEmpty()) add(next.context)
+            add(next.question)
+            if (next.options.isNotEmpty()) {
+                add(next.options.joinToString("\n") { o -> "• " + o.title + if (o.detail.isEmpty()) "" else ": " + o.detail })
+            }
+        }.joinToString("\n\n")
+    }
+
     private fun question(obj: JsonObject): Decision? {
         val question = obj.clean("question") ?: return null
         val id = obj.clean("id")?.lowercase()?.replace(Regex("[^a-z0-9_-]+"), "-")?.trim('-')?.take(40)

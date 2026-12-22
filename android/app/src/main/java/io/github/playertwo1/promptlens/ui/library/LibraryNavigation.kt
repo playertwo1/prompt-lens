@@ -14,6 +14,8 @@ import io.github.playertwo1.promptlens.navigation.LensDestination
 import io.github.playertwo1.promptlens.navigation.LensRoutes
 import io.github.playertwo1.promptlens.ui.navigation.AreaFrame
 import io.github.playertwo1.promptlens.ui.navigation.DetailFrame
+import io.github.playertwo1.promptlens.ui.skills.SkillCatalogContent
+import io.github.playertwo1.promptlens.ui.skills.SkillDetailContent
 
 /**
  * Rotas da área Biblioteca: início, Prompts rápidos, editor de prompt e Regras.
@@ -24,6 +26,8 @@ fun NavGraphBuilder.libraryRoutes(
     graph: AppGraph,
     onOpenSettings: () -> Unit,
     onOpenEditor: () -> Unit,
+    onOpenConversation: (String) -> Unit,
+    onOpenAccounts: () -> Unit,
 ) {
     val repo = graph.library
     composable(LensDestination.Biblioteca.id) {
@@ -34,8 +38,42 @@ fun NavGraphBuilder.libraryRoutes(
                     state = state,
                     onOpenPrompts = { navController.navigate(LensRoutes.BIBLIOTECA_PROMPTS) },
                     onOpenRules = { navController.navigate(LensRoutes.BIBLIOTECA_REGRAS) },
+                    onOpenSkills = { navController.navigate(LensRoutes.BIBLIOTECA_SKILLS) },
                 )
             }
+        }
+    }
+    composable(LensRoutes.BIBLIOTECA_SKILLS) {
+        DetailFrame(
+            title = stringResource(R.string.area_biblioteca),
+            onBack = { navController.popBackStack() },
+            onOpenSettings = onOpenSettings,
+        ) {
+            SkillCatalogContent(
+                catalog = graph.skillCatalog,
+                onOpenSkill = { navController.navigate(LensRoutes.skillRoute(it)) },
+            )
+        }
+    }
+    composable(
+        route = LensRoutes.BIBLIOTECA_SKILL,
+        arguments = listOf(navArgument("id") { type = NavType.StringType }),
+    ) { entry ->
+        DetailFrame(
+            title = stringResource(R.string.library_skills_title),
+            onBack = { navController.popBackStack() },
+            onOpenSettings = onOpenSettings,
+        ) {
+            val editor by graph.editor.state.collectAsStateWithLifecycle()
+            SkillDetailContent(
+                skills = graph.skills,
+                useCases = graph.agents,
+                skillId = entry.arguments?.getString("id").orEmpty(),
+                draft = editor.draft.text,
+                onStarted = onOpenConversation,
+                onOpenAccounts = onOpenAccounts,
+                onRemoved = { navController.popBackStack() },
+            )
         }
     }
     composable(LensRoutes.BIBLIOTECA_PROMPTS) {

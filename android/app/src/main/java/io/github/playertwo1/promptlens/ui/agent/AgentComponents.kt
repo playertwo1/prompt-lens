@@ -50,6 +50,7 @@ import io.github.playertwo1.promptlens.agent.SessionStore.AttachmentFeedbackReas
 import io.github.playertwo1.promptlens.agent.formatAttachmentBytes
 import io.github.playertwo1.promptlens.agent.toFailureReason
 import io.github.playertwo1.promptlens.editor.Attachment
+import io.github.playertwo1.promptlens.skills.SkillProtocol
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
@@ -76,6 +77,8 @@ fun MessageBubble(
     modifier: Modifier = Modifier,
     /** Pedido que gerou esta resposta, para revisar antes de repetir uma interrompida. */
     request: ChatMessage? = null,
+    /** Resposta de uma entrevista: mostra a pergunta por extenso, nunca o JSON. */
+    structured: Boolean = false,
 ) {
     val colors = LensTheme.colors
     val context = LocalContext.current
@@ -115,18 +118,25 @@ fun MessageBubble(
         }
         return
     }
+    val answer = remember(message.text, structured) {
+        when {
+            !structured -> message.text
+            else -> SkillProtocol.readable(message.text)
+                ?: message.text.takeUnless { it.trimStart().startsWith("{") || it.trimStart().startsWith("```") }.orEmpty()
+        }
+    }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (message.text.isNotEmpty()) {
-            Text(text = message.text, style = LensTheme.type.body, color = colors.text)
+        if (answer.isNotEmpty()) {
+            Text(text = answer, style = LensTheme.type.body, color = colors.text)
         }
         when (val state = message.state) {
             MessageState.Sending -> LensCaption(stringResource(R.string.conversa_state_sending))
             MessageState.Streaming -> LensCaption(stringResource(R.string.conversa_state_streaming))
             MessageState.Cancelling -> LensCaption(stringResource(R.string.conversa_cancelling))
-            MessageState.Completed -> if (message.text.isNotEmpty()) {
+            MessageState.Completed -> if (answer.isNotEmpty()) {
                 TextButton(onClick = {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(clipFor(copyLabel, message.text, sensitive = false))
+                    clipboard?.setPrimaryClip(clipFor(copyLabel, answer, sensitive = false))
                 }) {
                     Text(text = stringResource(R.string.conversa_copy), style = LensTheme.type.caption, color = colors.accent)
                 }
@@ -464,6 +474,7 @@ fun AgentComposer(
     attachEnabled: Boolean = true,
     attachDisabledReason: String? = null,
     onRemoveAttachment: ((String) -> Unit)? = null,
+    onSkills: (() -> Unit)? = null,
 ) {
     val colors = LensTheme.colors
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -527,6 +538,15 @@ fun AgentComposer(
                         contentDescription = stringResource(R.string.conversa_attach_cd),
                         onClick = onAttach,
                         enabled = attachEnabled && !preparing && !loading,
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                    )
+                }
+                if (onSkills != null) {
+                    LensIconButton(
+                        painter = painterResource(R.drawable.ic_bolt),
+                        contentDescription = stringResource(R.string.skill_choose),
+                        onClick = onSkills,
+                        enabled = !preparing && !loading,
                         modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                     )
                 }

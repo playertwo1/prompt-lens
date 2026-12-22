@@ -1,5 +1,10 @@
 package io.github.playertwo1.promptlens.ui.agent
 
+import io.github.playertwo1.promptlens.ui.skills.SkillView
+import io.github.playertwo1.promptlens.ui.skills.SkillPicker
+import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
+import io.github.playertwo1.promptlens.ui.skills.InterviewPanel
+import io.github.playertwo1.promptlens.ui.skills.ActiveSkillBar
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -208,6 +213,10 @@ fun ConversaContent(
 
     var showAutonomy by rememberSaveable(sessionId) { mutableStateOf(false) }
     var showSwitch by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var showSkills by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var skillView by rememberSaveable(sessionId) { mutableStateOf(SkillView.Interview) }
+    val skillHost = LocalSkillHost.current
+    val interviewOpen = skillHost != null && session.loaded && session.interview != null && skillView != SkillView.Messages
 
     Column(modifier = Modifier.fillMaxSize()) {
         ConversationHeader(
@@ -218,7 +227,8 @@ fun ConversaContent(
                 store.deleteSession(sessionId)
             },
         )
-        Row(
+        // Na entrevista a pergunta e a ação principal têm prioridade; conta e autonomia ficam na conversa.
+        if (!interviewOpen || showAutonomy || showSwitch) Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
@@ -291,7 +301,37 @@ fun ConversaContent(
                 onCancel = { pendingPreview = null },
                 modifier = Modifier.weight(1f),
             )
+        } else if (showSkills && skillHost != null) {
+            SkillPicker(
+                session = session,
+                host = skillHost,
+                draft = draft,
+                onDone = { usedDraft ->
+                    if (usedDraft) draft = ""
+                    skillView = SkillView.Interview
+                    showSkills = false
+                },
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            )
+        } else if (interviewOpen && skillHost != null) {
+            if (session.isPrivate) LensCaption(stringResource(R.string.conversa_private_note))
+            historyNotice(status)?.takeIf { !session.isPrivate }?.let {
+                LensNote(text = stringResource(it), borderColor = LensTheme.colors.approval)
+            }
+            InterviewPanel(
+                session = session,
+                store = store,
+                host = skillHost,
+                view = skillView,
+                onView = { skillView = it },
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 8.dp),
+            )
         } else {
+            if (skillHost != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActiveSkillBar(session, skillHost) { skillView = SkillView.Interview }
+                }
+            }
             val omittedHistory = remember(session.messages, session.revision) {
                 store.omittedHistoryCount(session)
             }
@@ -323,6 +363,7 @@ fun ConversaContent(
                     MessageBubble(
                         message = message,
                         request = session.messages.getOrNull(index - 1),
+                        structured = session.interview != null,
                         onRetry = if (canRetry) {
                             {
                                 val outcome = store.resend(sessionId)
@@ -371,7 +412,7 @@ fun ConversaContent(
             }
         }
         // Com a escolha de autonomia ou prévia abertas o campo some da tela, mas o rascunho fica guardado.
-        if (!showAutonomy && !showSwitch && activePreview == null) {
+        if (!showAutonomy && !showSwitch && !showSkills && !interviewOpen && activePreview == null) {
             val attachSupported = account == null || Capability.AttachText in account.capabilities
             AgentComposer(
                 value = draft,
@@ -396,6 +437,7 @@ fun ConversaContent(
                 attachEnabled = attachSupported,
                 attachDisabledReason = if (!attachSupported) stringResource(R.string.conversa_attach_unsupported) else null,
                 onRemoveAttachment = { attachmentId -> store.removeDraftAttachment(sessionId, attachmentId) },
+                onSkills = if (skillHost != null) ({ showSkills = true }) else null,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
         }

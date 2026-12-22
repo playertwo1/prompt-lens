@@ -1,0 +1,532 @@
+package io.github.playertwo1.promptlens.ui.skills
+
+import android.content.Intent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.agent.AgentRole
+import io.github.playertwo1.promptlens.agent.ChatSession
+import io.github.playertwo1.promptlens.agent.MessageState
+import io.github.playertwo1.promptlens.agent.SendOutcome
+import io.github.playertwo1.promptlens.agent.SessionStore
+import io.github.playertwo1.promptlens.agent.canResend
+import io.github.playertwo1.promptlens.skills.BuiltInSkills
+import io.github.playertwo1.promptlens.skills.Decision
+import io.github.playertwo1.promptlens.skills.DecisionOption
+import io.github.playertwo1.promptlens.skills.DecisionStatus
+import io.github.playertwo1.promptlens.skills.Interview
+import io.github.playertwo1.promptlens.skills.InterviewExportLabels
+import io.github.playertwo1.promptlens.skills.InterviewStatus
+import io.github.playertwo1.promptlens.skills.SkillProtocol
+import io.github.playertwo1.promptlens.skills.toMarkdown
+import io.github.playertwo1.promptlens.ui.agent.MessageBubble
+import io.github.playertwo1.promptlens.ui.agent.sendFailureNotice
+import io.github.playertwo1.promptlens.ui.components.LensCaption
+import io.github.playertwo1.promptlens.ui.components.LensCard
+import io.github.playertwo1.promptlens.ui.components.LensListRow
+import io.github.playertwo1.promptlens.ui.components.LensNote
+import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
+import io.github.playertwo1.promptlens.ui.components.LensProgress
+import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
+import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
+import io.github.playertwo1.promptlens.ui.theme.LensTheme
+
+/** O que ocupa a conversa quando há uma skill com registro de decisões. */
+enum class SkillView { Interview, Decisions, Messages }
+
+/** Aviso de um envio. Zero quando não há o que avisar. */
+internal fun skillNotice(outcome: SendOutcome): Int = when (outcome) {
+    is SendOutcome.Started, SendOutcome.LocalOnly -> 0
+    SendOutcome.Busy, SendOutcome.SessionMissing -> R.string.skill_busy
+    else -> sendFailureNotice(outcome)
+}
+
+/** Entrevista, decisões e proposta. Sem rolagem própria: quem chama rola (tela cheia ou balão). */
+@Composable
+fun InterviewPanel(
+    session: ChatSession,
+    store: SessionStore,
+    host: SkillHost,
+    view: SkillView,
+    onView: (SkillView) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interview = session.interview ?: return
+    var notice by remember(session.id) { mutableIntStateOf(0) }
+    val report: (SendOutcome) -> Unit = { notice = skillNotice(it) }
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (notice != 0) LensNote(text = stringResource(notice), borderColor = LensTheme.colors.error)
+        val current = interview.current
+        when {
+            view == SkillView.Decisions -> DecisionsList(session, interview, host, onView)
+            session.activeRequestId != null -> WorkingStep(session, interview, store, host, onView)
+            interview.status == InterviewStatus.Paused || session.skill == null -> PausedStep(session, interview, host, onView)
+            current != null -> QuestionStep(session, interview, current, host, onView, report)
+            showsProposal(session, interview, host) -> ProposalStep(session, interview, store, host, onView, report)
+            else -> NextStep(session, interview, store, host, onView, report)
+        }
+    }
+}
+
+private fun showsProposal(session: ChatSession, interview: Interview, host: SkillHost): Boolean {
+    val skill = session.skill?.let(host.skills.catalog::usable) ?: return false
+    val last = session.messages.lastOrNull { it.role == AgentRole.Assistant } ?: return false
+    return skill.writesDocument && interview.proposal != null && last.state == MessageState.Completed
+}
+
+/** Anel com a parte já decidida e a contagem por extenso. Abre a lista de decisões. */
+@Composable
+private fun InterviewProgress(title: String, interview: Interview, onOpenDecisions: () -> Unit) {
+    val colors = LensTheme.colors
+    val decided = interview.decided.size
+    val total = interview.decisions.size
+    val fraction = if (total == 0) 0f else decided / total.toFloat()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(
+                role = Role.Button,
+                onClickLabel = stringResource(R.string.interview_open_decisions),
+                onClick = onOpenDecisions,
+            )
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(56.dp).clearAndSetSemantics { }) {
+            Canvas(Modifier.size(52.dp)) {
+                val stroke = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
+                val inset = stroke.width / 2
+                val arc = Size(size.width - stroke.width, size.height - stroke.width)
+                drawArc(colors.divider, 0f, 360f, false, Offset(inset, inset), arc, style = stroke)
+                if (fraction > 0f) drawArc(colors.accent, -90f, 360f * fraction, false, Offset(inset, inset), arc, style = stroke)
+            }
+            Text(
+                text = "${(fraction * 100).toInt()}%",
+                // Dentro do anel o tamanho é fixo; a contagem por extenso ao lado acompanha a fonte do sistema.
+                style = LensTheme.type.caption.copy(fontSize = with(LocalDensity.current) { 12.dp.toSp() }),
+                fontWeight = FontWeight.SemiBold,
+                color = colors.text,
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = LensTheme.type.appName, color = colors.text)
+            LensCaption(
+                (if (decided == 0) stringResource(R.string.interview_none_decided) else pluralStringResource(R.plurals.interview_decided, decided, decided)) + " · " +
+                    pluralStringResource(R.plurals.interview_open, interview.open.size, interview.open.size),
+            )
+        }
+        Icon(
+            painter = painterResource(R.drawable.ic_arrow_right),
+            contentDescription = null,
+            tint = colors.textSecondary,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun interviewTitle(interview: Interview, host: SkillHost): String =
+    host.skills.catalog.find(interview.skill.id)?.let { skillName(it) } ?: stringResource(R.string.library_skills_title)
+
+@Composable
+private fun QuestionText(text: String) {
+    Text(
+        text = text,
+        style = LensTheme.type.title.copy(fontSize = LensTheme.type.appName.fontSize * 1.25f, lineHeight = LensTheme.type.title.lineHeight),
+        color = LensTheme.colors.text,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).semantics { heading() },
+    )
+}
+
+@Composable
+private fun WorkingStep(
+    session: ChatSession,
+    interview: Interview,
+    store: SessionStore,
+    host: SkillHost,
+    onView: (SkillView) -> Unit,
+) {
+    val writes = session.skill?.let(host.skills.catalog::usable)?.writesDocument == true
+    InterviewProgress(interviewTitle(interview, host), interview) { onView(SkillView.Decisions) }
+    LensCaption(stringResource(if (writes) R.string.interview_writing else R.string.interview_asking))
+    LensProgress(fraction = null)
+    if (writes) {
+        val partial = session.messages.lastOrNull { it.role == AgentRole.Assistant }?.text.orEmpty()
+        if (partial.isNotEmpty()) Text(text = partial, style = LensTheme.type.body, color = LensTheme.colors.textSecondary)
+    }
+    LensSecondaryButton(text = stringResource(R.string.conversa_cancel), onClick = { store.cancel(session.id) })
+}
+
+@Composable
+private fun PausedStep(session: ChatSession, interview: Interview, host: SkillHost, onView: (SkillView) -> Unit) {
+    InterviewProgress(interviewTitle(interview, host), interview) { onView(SkillView.Decisions) }
+    LensNote(text = stringResource(R.string.interview_paused))
+    LensPrimaryButton(text = stringResource(R.string.interview_resume), onClick = { host.skills.resume(session.id) })
+    LensSecondaryButton(text = stringResource(R.string.interview_show_messages), onClick = { onView(SkillView.Messages) })
+}
+
+private const val CUSTOM_ANSWER = -1
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QuestionStep(
+    session: ChatSession,
+    interview: Interview,
+    decision: Decision,
+    host: SkillHost,
+    onView: (SkillView) -> Unit,
+    report: (SendOutcome) -> Unit,
+) {
+    val skillId = decision.skillId ?: interview.skill.id
+    val grill = skillId == BuiltInSkills.GRILL_ME
+    val brainstorm = skillId == BuiltInSkills.BRAINSTORM
+    val recommendation = decision.recommendation
+    // A sugestão que não é uma das opções vira a primeira delas.
+    val options = remember(decision) {
+        if (recommendation == null || decision.options.any { it.title == recommendation }) {
+            decision.options
+        } else {
+            listOf(DecisionOption(recommendation)) + decision.options
+        }
+    }
+    val answered = decision.answer
+    val first = remember(decision) {
+        when {
+            answered != null -> options.indexOfFirst { it.title == answered }
+            recommendation != null -> options.indexOfFirst { it.title == recommendation }
+            else -> CUSTOM_ANSWER
+        }
+    }
+    val key = "${session.id}/${decision.id}/${decision.revision}/${decision.question}"
+    var selected by rememberSaveable(key) { mutableIntStateOf(first) }
+    var custom by rememberDraft(session.isPrivate, key) { if (first == CUSTOM_ANSWER) answered.orEmpty() else "" }
+    var reason by rememberDraft(session.isPrivate, key, "motivo") { decision.reason.orEmpty() }
+    var showReason by rememberSaveable(key, "motivo") { mutableStateOf(decision.reason != null) }
+
+    InterviewProgress(interviewTitle(interview, host), interview) { onView(SkillView.Decisions) }
+    if (grill) {
+        Text(
+            text = stringResource(R.string.grill_premise),
+            style = LensTheme.type.caption,
+            fontWeight = FontWeight.SemiBold,
+            color = LensTheme.colors.accent,
+        )
+    }
+    QuestionText(decision.question)
+    if (decision.status == DecisionStatus.Review) {
+        LensNote(text = stringResource(R.string.decision_review_note), borderColor = LensTheme.colors.approval)
+    }
+    if (decision.context.isNotEmpty()) {
+        if (grill) {
+            LensCard {
+                LensCaption(stringResource(R.string.grill_counterexample))
+                Text(text = decision.context, style = LensTheme.type.body, color = LensTheme.colors.text)
+            }
+        } else {
+            Text(text = decision.context, style = LensTheme.type.body, color = LensTheme.colors.textSecondary)
+        }
+    }
+    if (brainstorm && options.isNotEmpty()) {
+        LensCaption(pluralStringResource(R.plurals.brainstorm_count, options.size, options.size))
+    }
+    Column(modifier = Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        options.forEachIndexed { index, option ->
+            val isSuggestion = option.title == recommendation
+            OptionCard(
+                title = if (brainstorm) "%02d · %s".format(index + 1, option.title) else option.title,
+                detail = option.detail,
+                badge = if (isSuggestion) stringResource(if (grill) R.string.grill_suggestion else R.string.option_recommended) else null,
+                why = if (isSuggestion) decision.why else null,
+                selected = selected == index,
+                onSelect = { selected = index },
+            )
+        }
+        if (options.isNotEmpty()) {
+            OptionCard(
+                title = stringResource(if (grill) R.string.grill_other else R.string.option_other),
+                detail = stringResource(if (brainstorm) R.string.brainstorm_other_detail else R.string.option_other_detail),
+                selected = selected == CUSTOM_ANSWER,
+                onSelect = { selected = CUSTOM_ANSWER },
+            )
+        }
+    }
+    if (selected == CUSTOM_ANSWER) {
+        SkillTextField(
+            value = custom,
+            onValueChange = { custom = it },
+            label = stringResource(R.string.option_answer_label),
+            minLines = 2,
+            modifier = Modifier.testTag("skill_custom_answer"),
+        )
+    }
+    if (showReason) {
+        SkillTextField(value = reason, onValueChange = { reason = it }, label = stringResource(R.string.decision_reason_label))
+    }
+    val answer = options.getOrNull(selected)?.title ?: custom
+    val changed = answered != null && answer.trim() != answered
+    val affected = if (changed) interview.dependentsOf(decision.id).size else 0
+    if (affected > 0) {
+        LensNote(
+            text = pluralStringResource(R.plurals.decision_affects, affected, affected),
+            borderColor = LensTheme.colors.approval,
+        )
+    }
+    LensPrimaryButton(
+        text = when {
+            answered != null && !changed -> stringResource(R.string.decision_keep)
+            brainstorm && selected != CUSTOM_ANSWER -> stringResource(R.string.brainstorm_choose, selected + 1)
+            grill -> stringResource(R.string.grill_register)
+            recommendation != null && answer == recommendation -> stringResource(R.string.option_confirm_recommended)
+            else -> stringResource(R.string.option_confirm)
+        },
+        // Depois de escolher um caminho do brainstorm, a pessoa decide para onde levá-lo.
+        onClick = { report(host.skills.answer(session.id, decision.id, answer, reason, askNext = !brainstorm)) },
+        enabled = answer.isNotBlank(),
+    )
+    if (brainstorm && answered == null) {
+        val turn = stringResource(R.string.brainstorm_reject_turn)
+        LensSecondaryButton(
+            text = stringResource(R.string.brainstorm_reject),
+            onClick = { report(host.skills.askNext(session.id, turn)) },
+        )
+    }
+    if (answered == null) {
+        val label = stringResource(R.string.option_leave_open)
+        LensSecondaryButton(text = label, onClick = { report(host.skills.skip(session.id, decision.id, label)) })
+    }
+    FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        if (!showReason) QuietButton(R.string.decision_add_reason) { showReason = true }
+        QuietButton(R.string.interview_pause) { host.skills.pause(session.id) }
+        QuietButton(R.string.interview_show_messages) { onView(SkillView.Messages) }
+    }
+}
+
+@Composable
+internal fun QuietButton(label: Int, onClick: () -> Unit) {
+    TextButton(onClick = onClick) {
+        Text(text = stringResource(label), style = LensTheme.type.caption, color = LensTheme.colors.accent)
+    }
+}
+
+@Composable
+private fun OptionCard(
+    title: String,
+    detail: String,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    badge: String? = null,
+    why: String? = null,
+) {
+    val colors = LensTheme.colors
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(shape)
+            .background(if (selected) colors.accent.copy(alpha = 0.10f) else colors.surface)
+            .border(1.dp, if (selected) colors.accent else colors.divider, shape)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            colors = RadioButtonDefaults.colors(selectedColor = colors.accent, unselectedColor = colors.control),
+            modifier = Modifier.padding(top = 1.dp),
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (badge != null) {
+                Text(text = badge, style = LensTheme.type.caption, fontWeight = FontWeight.SemiBold, color = colors.accent)
+            }
+            Text(text = title, style = LensTheme.type.action, color = colors.text)
+            if (detail.isNotEmpty()) LensCaption(detail)
+            if (!why.isNullOrEmpty()) LensCaption(why, modifier = Modifier.padding(top = 4.dp))
+        }
+    }
+}
+
+/** Sem pergunta na tela: falha, escolha registrada ou fim das lacunas. A pessoa decide o próximo passo. */
+@Composable
+private fun NextStep(
+    session: ChatSession,
+    interview: Interview,
+    store: SessionStore,
+    host: SkillHost,
+    onView: (SkillView) -> Unit,
+    report: (SendOutcome) -> Unit,
+) {
+    val skill = session.skill?.let(host.skills.catalog::usable)
+    val last = session.messages.lastOrNull { it.role == AgentRole.Assistant }
+    val failed = last != null && last.state.canResend()
+    val unreadable = skill?.asksQuestions == true && last?.state == MessageState.Completed &&
+        SkillProtocol.parseReply(last.text) == null
+    InterviewProgress(interviewTitle(interview, host), interview) { onView(SkillView.Decisions) }
+    when {
+        skill == null -> LensNote(text = stringResource(R.string.skill_unavailable), borderColor = LensTheme.colors.approval)
+        failed -> MessageBubble(
+            message = last,
+            request = session.messages.getOrNull(session.messages.indexOf(last) - 1),
+            onRetry = { report(store.resend(session.id)) },
+            structured = skill.asksQuestions,
+        )
+        unreadable -> {
+            LensNote(text = stringResource(R.string.interview_unreadable), borderColor = LensTheme.colors.approval)
+            Text(text = last.text, style = LensTheme.type.body, color = LensTheme.colors.textSecondary)
+        }
+        interview.exhausted -> {
+            QuestionText(stringResource(R.string.interview_done))
+            last?.let { SkillProtocol.parseReply(it.text)?.summary }?.takeIf { it.isNotEmpty() }?.let {
+                Text(text = it, style = LensTheme.type.body, color = LensTheme.colors.textSecondary)
+            }
+        }
+        else -> QuestionText(stringResource(R.string.interview_registered))
+    }
+    if (!failed && skill != null && !interview.exhausted) {
+        val turn = stringResource(if (skill.writesDocument) R.string.proposal_regenerate else R.string.interview_next)
+        LensPrimaryButton(text = turn, onClick = { report(host.skills.askNext(session.id, turn)) })
+    }
+    HandoffRows(session, host, report, except = if (interview.exhausted || skill == null) null else skill.id)
+    QuietButton(R.string.interview_show_messages) { onView(SkillView.Messages) }
+}
+
+/** Leva o mesmo registro de decisões para outra skill. */
+@Composable
+private fun HandoffRows(session: ChatSession, host: SkillHost, report: (SendOutcome) -> Unit, except: String?) {
+    LensSectionTitle(text = stringResource(R.string.interview_continue_with))
+    Column {
+        BuiltInSkills.all.filter { it.id != except }.forEach { skill ->
+            val turn = stringResource(R.string.interview_continue_turn, skillName(skill))
+            SkillRow(skill) { report(host.skills.start(session.id, skill.id, "", turn)) }
+        }
+    }
+}
+
+/** Todas as decisões, com motivo e alternativas descartadas. Tocar em uma permite corrigir. */
+@Composable
+private fun DecisionsList(session: ChatSession, interview: Interview, host: SkillHost, onView: (SkillView) -> Unit) {
+    val context = LocalContext.current
+    val busy = session.activeRequestId != null
+    val labels = InterviewExportLabels(
+        title = stringResource(R.string.decisions_title),
+        goal = stringResource(R.string.export_goal),
+        decided = stringResource(R.string.export_decided),
+        open = stringResource(R.string.proposal_open_heading),
+        reason = stringResource(R.string.export_reason),
+        discarded = stringResource(R.string.export_discarded),
+        review = stringResource(R.string.export_review),
+    )
+    val chooser = stringResource(R.string.decisions_export)
+    var exportFailed by remember { mutableStateOf(false) }
+    Text(
+        text = labels.title,
+        style = LensTheme.type.title,
+        color = LensTheme.colors.text,
+        modifier = Modifier.semantics { heading() },
+    )
+    LensCaption(interview.goal)
+    if (interview.decisions.isEmpty()) LensCaption(stringResource(R.string.decisions_empty))
+    Column {
+        interview.decisions.forEach { d ->
+            val status = when {
+                d.status == DecisionStatus.Decided -> d.answer.orEmpty()
+                d.status == DecisionStatus.Review -> stringResource(R.string.decision_in_review, d.answer.orEmpty())
+                else -> stringResource(R.string.decision_open)
+            }
+            LensListRow(
+                headline = d.question,
+                supporting = listOfNotNull(
+                    status,
+                    d.reason?.let { "${labels.reason}: $it" },
+                    d.discarded.takeIf { it.isNotEmpty() }?.let { list -> "${labels.discarded}: ${list.joinToString("; ") { it.title }}" },
+                ).joinToString("\n"),
+                horizontalPadding = 0.dp,
+                trailing = {
+                    Icon(
+                        painter = painterResource(if (d.status == DecisionStatus.Decided) R.drawable.ic_check else R.drawable.ic_arrow_right),
+                        contentDescription = null,
+                        tint = if (d.status == DecisionStatus.Decided) LensTheme.colors.success else LensTheme.colors.textSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                onClick = if (busy) {
+                    null
+                } else {
+                    {
+                        if (interview.status == InterviewStatus.Paused || session.skill == null) host.skills.resume(session.id)
+                        host.skills.revisit(session.id, d.id)
+                        onView(SkillView.Interview)
+                    }
+                },
+            )
+        }
+    }
+    if (exportFailed) LensNote(text = stringResource(R.string.export_failed), borderColor = LensTheme.colors.error)
+    LensPrimaryButton(text = stringResource(R.string.interview_back), onClick = { onView(SkillView.Interview) })
+    LensSecondaryButton(
+        text = chooser,
+        onClick = {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/markdown"
+                putExtra(Intent.EXTRA_TITLE, labels.title)
+                putExtra(Intent.EXTRA_TEXT, interview.toMarkdown(labels))
+            }
+            exportFailed = try {
+                context.startActivity(Intent.createChooser(send, chooser).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                false
+            } catch (missing: android.content.ActivityNotFoundException) {
+                true
+            }
+        },
+    )
+    LensSecondaryButton(text = stringResource(R.string.interview_show_messages), onClick = { onView(SkillView.Messages) })
+}

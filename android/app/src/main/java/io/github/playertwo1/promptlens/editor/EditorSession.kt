@@ -208,6 +208,19 @@ class EditorSession(
         }
     }
 
+    /** Troca o rascunho por um texto pronto (proposta de uma skill) e guarda o anterior para desfazer. */
+    fun replaceText(text: String) {
+        synchronized(lock) {
+            val s = _state.value
+            if (text.isBlank() || text == s.draft.text) return
+            _state.value = invalidate(s).copy(
+                draft = s.draft.copy(text = text, revision = s.draft.revision + 1),
+                undo = UndoPoint(previousText = s.draft.text, acceptedText = text),
+                notice = null,
+            )
+        }
+    }
+
     /** Restaura o texto anterior à última aceitação, desde que o rascunho ainda seja o texto aceito. */
     fun undo() {
         synchronized(lock) {
