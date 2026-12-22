@@ -28,8 +28,11 @@ fun estimateCalls(plan: SwarmPlan): Int {
         SwarmMode.Parallel -> plan.tasks.size
         SwarmMode.Boost -> plan.tasks.size * plan.budget.maxIterations
         SwarmMode.Teamwork -> producers * 2 * plan.budget.maxIterations
-        // Cada proposta, uma crítica de cada autor às demais e o árbitro.
-        SwarmMode.Debate -> producers * 2 + 1
+        // Cada proposta, uma crítica (de cada crítico ou, sem eles, de cada autor) e o árbitro.
+        SwarmMode.Debate -> {
+            val critics = plan.tasks.count { it.role == SwarmRole.Critic }
+            producers + (if (critics > 0) critics else producers) + 1
+        }
     }
 }
 

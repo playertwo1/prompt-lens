@@ -7,6 +7,7 @@ import io.github.playertwo1.promptlens.sources.SourceAttachmentId
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -62,7 +63,11 @@ class SwarmHub(
 
     private val entries = HashMap<String, Entry>()
     private val privateIds = HashSet<String>()
-    private val deleted = HashSet<String>()
+    /** Lido também na thread de gravação. */
+    private val deleted: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Fontes perdidas antes de as execuções guardadas serem lidas; o texto delas sai na leitura. */
+    private val droppedEarly = HashSet<String>()
 
     private val _runs = MutableStateFlow<Map<String, SwarmRun>>(emptyMap())
     val runs: StateFlow<Map<String, SwarmRun>> = _runs.asStateFlow()
@@ -91,7 +96,14 @@ class SwarmHub(
     suspend fun restore(retentionDays: Int) {
         val (stored, unreadable) = withContext(io) { store.load() }
         withContext(scope.coroutineContext.minusKey(Job)) {
-            stored.filter { it.id !in entries }.forEach { run -> open(run.id).restore(run) }
+            stored.filter { it.id !in entries && it.id !in deleted }.forEach { run ->
+                val engine = open(run.id)
+                engine.restore(run)
+                engine.dropContext { from(it, droppedEarly) }
+                // A retenção logo abaixo precisa enxergar a execução antes de o observador rodar.
+                _runs.update { it + (run.id to checkNotNull(engine.state.value)) }
+            }
+            droppedEarly.clear()
             _unreadable.value = unreadable
             applyRetention(retentionDays)
             _loaded.value = true
@@ -164,12 +176,16 @@ class SwarmHub(
 
     /** O acesso a estas fontes acabou: o texto delas sai dos planos guardados e do plano em montagem. */
     fun dropSources(sourceIds: Set<String>) {
-        val matches = { id: String -> SourceAttachmentId.parse(id)?.sourceId in sourceIds }
+        val matches = { id: String -> from(id, sourceIds) }
         scope.launch {
+            if (!_loaded.value) droppedEarly += sourceIds
             entries.values.forEach { it.engine.dropContext(matches) }
             editDraft { draft -> draft.copy(plan = draft.plan.copy(context = draft.plan.context.filterNot { matches(it.id) })) }
         }
     }
+
+    private fun from(contextId: String, sourceIds: Set<String>): Boolean =
+        SourceAttachmentId.parse(contextId)?.sourceId in sourceIds
 
     private fun withEngine(id: String, action: (SwarmEngine) -> Unit) {
         entries[id]?.engine?.let(action)

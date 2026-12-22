@@ -28,7 +28,10 @@ class SwarmRunStore(private val dir: File) {
     }
 
     fun delete(id: String) {
-        file(id).delete()
+        val target = file(id)
+        target.delete()
+        // Sobra de gravação interrompida também guarda o conteúdo.
+        File(dir, "${target.name}.tmp").delete()
     }
 
     private fun file(id: String): File {
