@@ -2,9 +2,19 @@ package io.github.playertwo1.promptlens.project
 
 import android.content.ContentResolver
 import android.content.Intent
+import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.ByteArrayOutputStream
+
+data class RootProbeResult(
+    val accessible: Boolean,
+    val displayName: String?,
+)
+
+internal interface RootProbingBackend {
+    fun probeRoot(): RootProbeResult
+}
 
 /**
  * Implementação de [ProjectTreeBackend] usando exclusivamente [DocumentsContract] do Android SDK.
@@ -14,33 +24,26 @@ class SafProjectTreeBackend(
     private val contentResolver: ContentResolver,
     private val treeUri: Uri,
     override val projectId: String = treeUri.toString(),
-) : ProjectTreeBackend {
+) : ProjectTreeBackend, RootProbingBackend {
 
     private val rootDocumentId: String by lazy {
         DocumentsContract.getTreeDocumentId(treeUri)
     }
 
     override val isTreeAccessible: Boolean
-        get() {
-            val hasPermission = contentResolver.persistedUriPermissions.any {
+        get() = probeRoot().accessible
+
+    override fun probeRoot(): RootProbeResult = probeRoot(
+        hasReadPermission = {
+            contentResolver.persistedUriPermissions.any {
                 it.uri == treeUri && it.isReadPermission
             }
-            if (!hasPermission) return false
-            return try {
-                val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocumentId)
-                contentResolver.query(
-                    rootUri,
-                    arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
-                    null,
-                    null,
-                    null,
-                )?.use { cursor -> cursor.moveToFirst() } ?: false
-            } catch (_: SecurityException) {
-                false
-            } catch (_: Exception) {
-                false
-            }
-        }
+        },
+        queryRoot = { projection ->
+            val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocumentId)
+            contentResolver.query(rootUri, projection, null, null, null)
+        },
+    )
 
     override fun list(relativePath: String): List<ProjectEntry> {
         val dirDocId = resolveDocumentId(relativePath)
@@ -251,6 +254,39 @@ class SafProjectTreeBackend(
     }
 
     companion object {
+        internal val ROOT_PROBE_PROJECTION = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        )
+
+        internal fun probeRoot(
+            hasReadPermission: () -> Boolean,
+            queryRoot: (Array<String>) -> Cursor?,
+        ): RootProbeResult {
+            if (!hasReadPermission()) {
+                return RootProbeResult(accessible = false, displayName = null)
+            }
+            return try {
+                queryRoot(ROOT_PROBE_PROJECTION)?.use { cursor ->
+                    if (!cursor.moveToFirst()) {
+                        RootProbeResult(accessible = false, displayName = null)
+                    } else {
+                        val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                        val displayName = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                            cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }
+                        } else {
+                            null
+                        }
+                        RootProbeResult(accessible = true, displayName = displayName)
+                    }
+                } ?: RootProbeResult(accessible = false, displayName = null)
+            } catch (_: SecurityException) {
+                RootProbeResult(accessible = false, displayName = null)
+            } catch (_: Exception) {
+                RootProbeResult(accessible = false, displayName = null)
+            }
+        }
+
         fun takePersistentPermissions(contentResolver: ContentResolver, treeUri: Uri) {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             try {
