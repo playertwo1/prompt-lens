@@ -92,7 +92,7 @@
     <string name="shortcut_capture">Capturar</string>
     <string name="shortcut_skills">Skills</string>
     <string name="shortcut_swarm">Enxame</string>
-    <string name="shortcut_unavailable_note">Capturar e Enxame chegam em outras entregas.</string>
+    <string name="shortcut_unavailable_note">Capturar chega em outra entrega.</string>
     <string name="shortcut_unavailable_reason">indisponível nesta versão</string>
     <string name="start_balloon">Ativar balão</string>
     <string name="start_balloon_detail">Mostra a lente sobre outros apps para abrir o editor</string>
@@ -409,7 +409,7 @@
     <string name="switch_confirm">Trocar e continuar</string>
     <string name="switch_failed">Não foi possível trocar. A conta escolhida não está pronta ou há uma resposta em andamento.</string>
     <string name="settings_section_conversations">Conversas</string>
-    <string name="settings_retention_note">Apagar conversas paradas há mais de. Favoritas nunca são apagadas.</string>
+    <string name="settings_retention_note">Apagar conversas e enxames parados há mais de. Favoritas nunca são apagadas.</string>
     <string name="settings_retention_never">Nunca</string>
     <string name="settings_retention_30">30 dias</string>
     <string name="settings_retention_90">90 dias</string>
@@ -420,8 +420,8 @@
         <item quantity="other">%1$d mensagens anteriores passam a seguir para este destino, já com segredos mascarados.</item>
     </plurals>
     <plurals name="settings_retention_confirm_body">
-        <item quantity="one">%1$d conversa será excluída agora deste aparelho.</item>
-        <item quantity="other">%1$d conversas serão excluídas agora deste aparelho.</item>
+        <item quantity="one">%1$d item será excluído agora deste aparelho.</item>
+        <item quantity="other">%1$d itens serão excluídos agora deste aparelho.</item>
     </plurals>
     <string name="skill_review_pending">Uma decisão mudou. Confirme as respostas em revisão antes de continuar.</string>
     <string name="skill_unavailable">Esta skill não está mais disponível. As respostas continuam aqui. Escolha outra skill ou siga sem ela.</string>
@@ -762,4 +762,13 @@
     <string name="claude_key_label">Chave da API</string>
     <string name="claude_key_use">Conectar com a chave</string>
     <string name="claude_key_rejected">A Anthropic não aceitou esta chave. Confira e cole de novo.</string>
+    <string name="conversa_swarm">Abrir enxame com esta conversa</string>
+    <string name="agents_filter_swarms">Enxames</string>
+    <string name="claude_selected_swarm">Selecionado para o enxame</string>
+    <string name="claude_available_swarm">Disponível para o enxame</string>
+    <string name="swarm_context_chat">Conversa</string>
+    <plurals name="agents_swarms_unreadable">
+        <item quantity="one">%1$d enxame guardado não pôde ser lido. Ele continua no aparelho.</item>
+        <item quantity="other">%1$d enxames guardados não puderam ser lidos. Eles continuam no aparelho.</item>
+    </plurals>
 </resources>

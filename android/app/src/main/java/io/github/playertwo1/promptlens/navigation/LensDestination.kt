@@ -73,4 +73,15 @@ object LensRoutes {
         "${projectSourcesRoute(projectId)}/${Uri.encode(sourceId)}"
 
     fun conversaRoute(sessionId: String): String = CONVERSA_PREFIX + sessionId
+
+    /** Enxame: escolha do modo (A14), plano, execução (A15 a A18) e uma versão de entrega. */
+    const val ENXAME_MODO = "agentes/enxame/modo"
+    const val ENXAME_PLANO = "agentes/enxame/plano"
+    const val ENXAME = "agentes/enxame/{id}"
+    const val ENXAME_ARTEFATO = "agentes/enxame/{id}/{artefato}/{versao}"
+
+    fun swarmRunRoute(runId: String): String = "agentes/enxame/${Uri.encode(runId)}"
+
+    fun swarmArtifactRoute(runId: String, artifactId: String, version: Int): String =
+        "${swarmRunRoute(runId)}/${Uri.encode(artifactId)}/$version"
 }

@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.ui.screens
 
 import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
+import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -316,7 +317,7 @@ private fun ActionRow(icon: Int, title: String, supporting: String, onClick: () 
     }
 }
 
-/** Capturar, Skills e Enxame ainda não existem: desabilitados, com o motivo no nome acessível. */
+/** Capturar ainda não existe: desabilitado, com o motivo no nome acessível. */
 @Composable
 private fun ShortcutsRow() {
     val colors = LensTheme.colors
@@ -330,7 +331,8 @@ private fun ShortcutsRow() {
             ShortcutButton(stringResource(R.string.shortcut_capture), R.drawable.ic_scan, reason)
             val host = LocalSkillHost.current
             ShortcutButton(stringResource(R.string.shortcut_skills), R.drawable.ic_bolt, reason, onClick = host?.openCatalog)
-            ShortcutButton(stringResource(R.string.shortcut_swarm), R.drawable.ic_grid, reason)
+            val swarm = LocalSwarmHost.current
+            ShortcutButton(stringResource(R.string.shortcut_swarm), R.drawable.ic_grid, reason, onClick = swarm?.openFromEditor)
         }
         Spacer(Modifier.height(8.dp))
         LensCaption(stringResource(R.string.shortcut_unavailable_note), color = colors.textSecondary)

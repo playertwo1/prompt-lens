@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,6 +31,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -56,6 +58,8 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
+import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
+import io.github.playertwo1.promptlens.ui.swarm.SwarmRunRow
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -72,7 +76,7 @@ internal fun historyNotice(status: HistoryStatus): Int? = when (status) {
     HistoryStatus.Loading, HistoryStatus.Ready -> null
 }
 
-/** Conversas (A01): recentes, favoritas ou de um projeto, com busca. Nenhuma conversa de exemplo. */
+/** Conversas (A01): recentes, favoritas ou de um projeto, com busca, e os enxames. Nenhum exemplo. */
 @Composable
 fun AgentesContent(
     useCases: AgentUseCases,
@@ -107,6 +111,18 @@ fun AgentesContent(
         }
     }
     val now = remember(sessions) { System.currentTimeMillis() }
+    val swarm = LocalSwarmHost.current
+    val runs = swarm?.hub?.runs?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val unreadable = swarm?.hub?.unreadable?.collectAsStateWithLifecycle()?.value ?: 0
+    val hasSwarms = runs.isNotEmpty() || unreadable > 0
+    var onlySwarms by rememberSaveable { mutableStateOf(false) }
+    val showSwarms = onlySwarms && hasSwarms
+    val visibleRuns = remember(runs, query) {
+        val needle = foldForSearch(query.trim())
+        runs.values
+            .filter { needle.isEmpty() || needle in foldForSearch("${it.plan.goal} ${it.plan.projectName.orEmpty()}") }
+            .sortedByDescending { it.updatedAt }
+    }
 
     fun start(isPrivate: Boolean) {
         scope.launch {
@@ -120,7 +136,7 @@ fun AgentesContent(
         historyNotice(status)?.let {
             LensNote(text = stringResource(it), borderColor = LensTheme.colors.approval)
         }
-        if (sessions.isNotEmpty()) {
+        if (sessions.isNotEmpty() || hasSwarms) {
             SearchField(value = query, onValueChange = { query = it })
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp).horizontalScroll(rememberScrollState()),
@@ -128,26 +144,65 @@ fun AgentesContent(
             ) {
                 LensFilterChip(
                     label = stringResource(R.string.agents_filter_recent),
-                    selected = !onlyFavorites && projectId == null,
+                    selected = !showSwarms && !onlyFavorites && projectId == null,
                     icon = R.drawable.ic_clock,
                     onClick = {
+                        onlySwarms = false
                         onlyFavorites = false
                         projectId = null
                     },
                 )
                 LensFilterChip(
                     label = stringResource(R.string.agents_filter_favorites),
-                    selected = onlyFavorites,
+                    selected = !showSwarms && onlyFavorites,
                     icon = R.drawable.ic_star,
-                    onClick = { onlyFavorites = !onlyFavorites },
+                    onClick = {
+                        onlyFavorites = showSwarms || !onlyFavorites
+                        onlySwarms = false
+                    },
                 )
+                if (hasSwarms) {
+                    LensFilterChip(
+                        label = stringResource(R.string.agents_filter_swarms),
+                        selected = showSwarms,
+                        icon = R.drawable.ic_grid,
+                        onClick = { onlySwarms = !showSwarms },
+                    )
+                }
                 if (projects.isNotEmpty()) {
-                    ProjectFilter(projects = projects, selected = projectId, onSelect = { projectId = it })
+                    ProjectFilter(
+                        projects = projects,
+                        selected = projectId.takeUnless { showSwarms },
+                        onSelect = {
+                            onlySwarms = false
+                            projectId = it
+                        },
+                    )
                 }
             }
         }
         LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
+                showSwarms -> {
+                    if (unreadable > 0) item {
+                        LensNote(
+                            text = pluralStringResource(R.plurals.agents_swarms_unreadable, unreadable, unreadable),
+                            modifier = Modifier.padding(top = 12.dp),
+                            borderColor = LensTheme.colors.approval,
+                        )
+                    }
+                    if (visibleRuns.isEmpty() && runs.isNotEmpty()) item {
+                        LensEmptyState(
+                            icon = R.drawable.ic_search,
+                            title = stringResource(R.string.agents_filter_empty_title),
+                            body = stringResource(R.string.agents_filter_empty_body),
+                        )
+                    }
+                    items(visibleRuns, key = { it.id }) { run ->
+                        SwarmRunRow(run = run, onClick = { swarm?.openRun(run.id) })
+                        LensRowDivider()
+                    }
+                }
                 status == HistoryStatus.Loading && sessions.isEmpty() -> item {
                     Column(
                         modifier = Modifier.padding(top = 24.dp),

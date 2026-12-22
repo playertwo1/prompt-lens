@@ -10,8 +10,8 @@ enum class ChoiceSource { Session, Project, Global, None }
 data class EffectiveChoice(val choice: FunctionChoice, val source: ChoiceSource)
 
 /**
- * Escolhas do usuário gravadas em SharedPreferences: conta, modelo e esforço de Melhorar, de Conversa,
- * preferências por projeto/sessão, apelidos e contas pausadas.
+ * Escolhas do usuário gravadas em SharedPreferences: conta, modelo e esforço de Melhorar, de Conversa e do
+ * Enxame, preferências por projeto/sessão, apelidos e contas pausadas.
  * Só identificadores; nenhum token, texto de conversa ou rascunho.
  */
 class AgentPreferences(context: Context) {
@@ -22,6 +22,10 @@ class AgentPreferences(context: Context) {
 
     private val _conversation = MutableStateFlow(readChoice(KEY_CONVERSATION))
     val conversation: StateFlow<FunctionChoice> = _conversation.asStateFlow()
+
+    private val _swarm = MutableStateFlow(readChoice(KEY_SWARM))
+    /** Conta e modelo com que um plano novo do enxame começa. */
+    val swarm: StateFlow<FunctionChoice> = _swarm.asStateFlow()
 
     private val _paused = MutableStateFlow(readPaused())
     val paused: StateFlow<Set<AccountRef>> = _paused.asStateFlow()
@@ -43,6 +47,11 @@ class AgentPreferences(context: Context) {
     fun setConversation(choice: FunctionChoice) {
         writeChoice(KEY_CONVERSATION, choice)
         _conversation.value = choice
+    }
+
+    fun setSwarm(choice: FunctionChoice) {
+        writeChoice(KEY_SWARM, choice)
+        _swarm.value = choice
     }
 
     fun setProjectChoice(projectId: String, function: AgentFunction, choice: FunctionChoice) {
@@ -113,6 +122,7 @@ class AgentPreferences(context: Context) {
     fun forgetAccount(ref: AccountRef) {
         if (_improve.value.account == ref) setImprove(FunctionChoice(null, null))
         if (_conversation.value.account == ref) setConversation(FunctionChoice(null, null))
+        if (_swarm.value.account == ref) setSwarm(FunctionChoice(null, null))
         if (ref in _paused.value) setPaused(ref, paused = false)
         if (ref in _aliases.value) setAlias(ref, "")
 
@@ -199,6 +209,7 @@ class AgentPreferences(context: Context) {
         const val FILE = "promptlens_agentes"
         const val KEY_IMPROVE = "improve"
         const val KEY_CONVERSATION = "conversation"
+        const val KEY_SWARM = "swarm"
         const val KEY_PAUSED = "paused"
     }
 }

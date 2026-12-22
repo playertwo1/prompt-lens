@@ -47,7 +47,12 @@ import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 /** Projeto (ou sessão privada), favorito e exclusão, acima da conversa (A02). */
 @Composable
-internal fun ConversationHeader(session: ChatSession, onFavorite: () -> Unit, onDelete: () -> Unit) {
+internal fun ConversationHeader(
+    session: ChatSession,
+    onFavorite: () -> Unit,
+    onDelete: () -> Unit,
+    onSwarm: (() -> Unit)? = null,
+) {
     var confirmDelete by remember(session.id) { mutableStateOf(false) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -61,6 +66,14 @@ internal fun ConversationHeader(session: ChatSession, onFavorite: () -> Unit, on
                 label = session.projectName ?: stringResource(R.string.send_dialog_project_none),
                 icon = R.drawable.ic_nav_folder,
                 modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        if (onSwarm != null) {
+            LensIconButton(
+                painter = painterResource(R.drawable.ic_grid),
+                contentDescription = stringResource(R.string.conversa_swarm),
+                onClick = onSwarm,
+                tint = LensTheme.colors.textSecondary,
             )
         }
         if (!session.isPrivate) {

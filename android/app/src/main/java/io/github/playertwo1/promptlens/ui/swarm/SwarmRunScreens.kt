@@ -23,10 +23,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -41,14 +39,13 @@ import io.github.playertwo1.promptlens.ui.agent.ChevronIcon
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
-import io.github.playertwo1.promptlens.ui.components.LensIconButton
 import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
+import io.github.playertwo1.promptlens.ui.components.LensSubHeader
 import io.github.playertwo1.promptlens.ui.components.LensTile
-import io.github.playertwo1.promptlens.ui.components.LocalOpenHistory
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
@@ -88,9 +85,10 @@ fun SwarmRunContent(
     onContinue: ((String) -> Unit)?,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenSettings: () -> Unit = {},
 ) {
     val state = runState(run)
-    Screen(onBack, modifier.testTag("swarm_run")) {
+    Screen(onBack, onOpenSettings, modifier.testTag("swarm_run")) {
         Chips(run)
         LensScreenTitle(text = run.plan.goal)
         if (isPrivate) LensCaption(stringResource(R.string.swarm_run_private))
@@ -134,11 +132,12 @@ fun SwarmArtifactContent(
     onContinue: ((String) -> Unit)?,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenSettings: () -> Unit = {},
 ) {
     val colors = LensTheme.colors
     val artifact = findArtifact(run, ref)
     key(ref) {
-        Screen(onBack, modifier) {
+        Screen(onBack, onOpenSettings, modifier) {
             if (artifact == null) {
                 LensNote(text = stringResource(R.string.swarm_art_missing))
                 return@Screen
@@ -207,32 +206,9 @@ fun SwarmArtifactContent(
 }
 
 @Composable
-private fun Screen(onBack: () -> Unit, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
-    val colors = LensTheme.colors
+private fun Screen(onBack: () -> Unit, onOpenSettings: () -> Unit, modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            LensIconButton(
-                painter = painterResource(R.drawable.ic_back),
-                contentDescription = stringResource(R.string.action_back),
-                onClick = onBack,
-            )
-            Text(
-                text = stringResource(R.string.swarm_run_area),
-                style = LensTheme.type.action,
-                color = colors.textSecondary,
-                modifier = Modifier.weight(1f),
-            )
-            LocalOpenHistory.current?.let { open ->
-                LensIconButton(
-                    painter = painterResource(R.drawable.ic_clock),
-                    contentDescription = stringResource(R.string.action_open_history),
-                    onClick = open,
-                )
-            }
-        }
+        LensSubHeader(title = stringResource(R.string.swarm_run_area), onBack = onBack, onOpenSettings = onOpenSettings)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -259,7 +235,8 @@ private fun Chips(run: SwarmRun) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Gap)) {
         run.plan.projectName?.let { LensChip(label = it, icon = R.drawable.ic_nav_folder) }
         Spacer(Modifier.weight(1f))
-        LensChip(label = side, icon = run.plan.mode.icon)
+        // Nas referências o marco usa o mesmo ícone do Enxame.
+        LensChip(label = side, icon = R.drawable.ic_grid)
     }
 }
 
@@ -267,7 +244,13 @@ private fun Chips(run: SwarmRun) {
 @Composable
 private fun Problems(run: SwarmRun, onRetry: (String) -> Unit) {
     val problems = setOf(SwarmTaskStatus.Failed, SwarmTaskStatus.Blocked, SwarmTaskStatus.Uncertain)
-    run.plan.tasks.filter { taskStatus(run, it.id) in problems || stoppedByLimit(run, it.id) }.forEach { spec ->
+    run.plan.tasks.filter { taskStatus(run, it.id) in problems || stoppedByLimit(run, it.id) }
+        // No Teamwork, marco que só espera o anterior já tem o aviso próprio no corpo.
+        .filterNot {
+            run.plan.mode == SwarmMode.Teamwork && taskStatus(run, it.id) == SwarmTaskStatus.Blocked &&
+                run.tasks[it.id]?.lastFailure == null
+        }
+        .forEach { spec ->
         val status = taskStatus(run, spec.id)
         val code = run.tasks[spec.id]?.lastFailure
         val reason = when {
@@ -308,7 +291,9 @@ private fun FinalResult(run: SwarmRun, onInsert: (String) -> Unit, onContinue: (
     }
     if (authors.isNotEmpty()) LensCaption(stringResource(R.string.swarm_run_authors, authors.joinToString(", ")))
     val decided = debate && runState(run) != RunState.NeedsInput
-    UseButtons(text, if (decided) R.string.swarm_run_decision else R.string.swarm_run_insert, onInsert, onContinue)
+    val minority = run.minorityArguments.takeIf { it.isNotEmpty() }
+        ?.let { "\n\n${stringResource(R.string.swarm_run_minority)}:\n" + it.joinToString("\n") { line -> "- $line" } }
+    UseButtons(text.trimEnd() + minority.orEmpty(), if (decided) R.string.swarm_run_decision else R.string.swarm_run_insert, onInsert, onContinue)
 }
 
 @Composable

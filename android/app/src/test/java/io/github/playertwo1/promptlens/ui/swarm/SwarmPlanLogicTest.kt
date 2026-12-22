@@ -2,12 +2,14 @@ package io.github.playertwo1.promptlens.ui.swarm
 
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentModel
+import io.github.playertwo1.promptlens.agent.FunctionChoice
 import io.github.playertwo1.promptlens.swarm.SwarmBudget
 import io.github.playertwo1.promptlens.swarm.SwarmContext
 import io.github.playertwo1.promptlens.swarm.SwarmDraft
 import io.github.playertwo1.promptlens.swarm.SwarmMode
 import io.github.playertwo1.promptlens.swarm.SwarmPlan
 import io.github.playertwo1.promptlens.swarm.SwarmRole
+import io.github.playertwo1.promptlens.swarm.crewPlan
 import io.github.playertwo1.promptlens.swarm.estimateCalls
 import io.github.playertwo1.promptlens.swarm.validatePlan
 import org.junit.Assert.assertEquals
@@ -65,6 +67,30 @@ class SwarmPlanLogicTest {
         assertTrue(canStart(mixed.copy(consented = mixed.transfers()), accounts, starting = false))
         val same = mixed.plan.seatAll(task.id)
         assertTrue(same.tasks.all { it.account == second.ref && it.modelId == "m2" })
+    }
+
+    @Test
+    fun escolhaQueSaiuDoArFicaNoPlanoEImpedeOInicioEmVezDeSerTrocada() {
+        val accounts = listOf(first, second)
+        val vazio = draft().let { it.copy(plan = it.plan.copy(tasks = emptyList())) }
+        fun comecar(choice: FunctionChoice): SwarmDraft {
+            val seat = checkNotNull(seatOf(choice, accounts))
+            return vazio.copy(plan = crewPlan(vazio.plan, vazio.plan.mode, seat, newId, titles)).withFirstCrew(accounts, newId, titles)
+        }
+        val ok = comecar(FunctionChoice(second.ref, "m2"))
+        assertTrue(ok.plan.tasks.all { it.account == second.ref && it.modelId == "m2" })
+        val sumidos = listOf(
+            FunctionChoice(second.ref, "aposentado"),
+            FunctionChoice(AccountRef("p", "saiu"), "m1"),
+            FunctionChoice(AccountRef("p", "saiu"), null),
+        )
+        sumidos.forEach { choice ->
+            val draft = comecar(choice)
+            assertTrue(draft.plan.tasks.all { it.account == choice.account && it.modelId == choice.modelId.orEmpty() })
+            assertEquals(draft.plan.tasks, missingSeat(draft.plan, accounts))
+            assertFalse(canStart(draft, accounts, starting = false))
+        }
+        assertEquals(null, seatOf(FunctionChoice(null, null), accounts))
     }
 
     @Test

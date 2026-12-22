@@ -2,6 +2,8 @@ package io.github.playertwo1.promptlens
 
 import android.content.Context
 import io.github.playertwo1.promptlens.agent.AgentAdapter
+import io.github.playertwo1.promptlens.agent.AgentEvent
+import io.github.playertwo1.promptlens.agent.AgentFailure
 import io.github.playertwo1.promptlens.agent.AgentImprover
 import io.github.playertwo1.promptlens.agent.AgentPreferences
 import io.github.playertwo1.promptlens.agent.AgentUseCases
@@ -48,10 +50,13 @@ import io.github.playertwo1.promptlens.sources.SourceCache
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
 import io.github.playertwo1.promptlens.sources.SourceStore
+import io.github.playertwo1.promptlens.swarm.SwarmHub
+import io.github.playertwo1.promptlens.swarm.SwarmRunStore
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 /**
@@ -105,6 +110,7 @@ class AppGraph(
             onBlocked = { ids ->
                 sessions.dropSources(ids)
                 editor.dropSources(ids)
+                swarm.dropSources(ids)
             },
         )
     }
@@ -124,6 +130,20 @@ class AppGraph(
         sourceGate = sourceGate,
     )
     val skills: SkillSessions = SkillSessions(sessions, skillCatalog)
+    /** Execuções do enxame. Enviam pelo mesmo caminho da conversa: adaptador, portão de fontes e redação. */
+    val swarm: SwarmHub = SwarmHub(
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+        store = SwarmRunStore(File(context.noBackupFilesDir, "swarm")),
+        send = { request ->
+            sessions.adapterFor(request.account.providerId)?.send(request)
+                ?: flowOf(AgentEvent.Failed(AgentFailure.Unexpected))
+        },
+        isUsable = sessions::isUsable,
+        sourceGate = sourceGate,
+        redact = { redactSecretsDetailed(it).text },
+    )
+    /** De onde veio o plano em montagem: voltar à mesma origem reaproveita o que já foi digitado. */
+    var swarmDraftSeed: String? = null
     val agents: AgentUseCases = AgentUseCases(
         store = sessions,
         prefs = agentPreferences,
@@ -158,5 +178,6 @@ class AppGraph(
         appScope.launch { skillCatalog.load() }
         appScope.launch { agents.restoration.run() }
         appScope.launch { sessions.restoreHistory(settings.historyRetentionDays.value) }
+        appScope.launch { swarm.restore(settings.historyRetentionDays.value) }
     }
 }

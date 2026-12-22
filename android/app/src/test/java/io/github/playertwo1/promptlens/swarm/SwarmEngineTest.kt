@@ -455,7 +455,8 @@ class SwarmEngineTest {
             assertEquals(SwarmOutcome.NeedsInput, run.outcome)
             assertEquals("Qual o volume esperado de registros?", run.pendingQuestion)
             assertEquals(listOf("JSON reduz migrações iniciais"), run.minorityArguments)
-            assertTrue(run.finalSummary.orEmpty().contains("JSON reduz migrações iniciais"))
+            // O resumo não traz a minoria com rótulo fixo: a tela junta os dois no idioma do app.
+            assertFalse(run.finalSummary.orEmpty().contains("Argumentos minoritários"))
         } finally {
             engineScope.cancel()
         }

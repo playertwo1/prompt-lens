@@ -110,6 +110,9 @@ import io.github.playertwo1.promptlens.ui.screens.InicioScreen
 import io.github.playertwo1.promptlens.ui.screens.SettingsScreen
 import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import io.github.playertwo1.promptlens.ui.skills.SkillHost
+import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
+import io.github.playertwo1.promptlens.ui.swarm.rememberSwarmHost
+import io.github.playertwo1.promptlens.ui.swarm.swarmRoutes
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 /** Fonte ampliada a partir da qual a barra vira menu de áreas (tela 61). */
@@ -192,9 +195,11 @@ fun LensApp(
                         saveToLibrary = { title, text -> graph.library.savePrompt(null, title, text) != null },
                     )
                 }
+                val swarmHost = rememberSwarmHost(graph, navController)
                 CompositionLocalProvider(
                     LocalOpenHistory provides { openHistory(navController) },
                     LocalSkillHost provides skillHost,
+                    LocalSwarmHost provides swarmHost,
                 ) {
                     LensNavHost(
                         navController = navController,
@@ -331,6 +336,16 @@ private fun LensNavHost(
                     )
                 }
             }
+            swarmRoutes(
+                navController = navController,
+                graph = graph,
+                onOpenSettings = openSettings,
+                onOpenAccounts = { openAccounts(navController) },
+                onOpenEditor = {
+                    navigateToArea(navController, LensDestination.Inicio)
+                    navController.popBackStack(LensDestination.Inicio.id, inclusive = false)
+                },
+            )
         }
         navigation(startDestination = LensDestination.Projetos.id, route = LensDestination.Projetos.graphRoute) {
             composable(LensDestination.Projetos.id) {
@@ -423,6 +438,7 @@ private fun LensNavHost(
                         settings = graph.settings,
                         agents = graph.agents,
                         onOpenAccounts = { navController.navigate(LensRoutes.CONTAS) },
+                        swarm = graph.swarm,
                     )
                 }
             }

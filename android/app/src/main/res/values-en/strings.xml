@@ -92,7 +92,7 @@
     <string name="shortcut_capture">Capture</string>
     <string name="shortcut_skills">Skills</string>
     <string name="shortcut_swarm">Swarm</string>
-    <string name="shortcut_unavailable_note">Capture and Swarm arrive in later releases.</string>
+    <string name="shortcut_unavailable_note">Capture is coming in a later release.</string>
     <string name="shortcut_unavailable_reason">not available in this version</string>
     <string name="start_balloon">Turn on bubble</string>
     <string name="start_balloon_detail">Shows the lens over other apps to open the editor</string>
@@ -387,7 +387,7 @@
     <string name="switch_confirm">Change and continue</string>
     <string name="switch_failed">Could not change. The chosen account is not ready or a reply is in progress.</string>
     <string name="settings_section_conversations">Conversations</string>
-    <string name="settings_retention_note">Delete conversations idle for more than. Favorites are never deleted.</string>
+    <string name="settings_retention_note">Delete chats and swarms idle for more than. Favorites are never deleted.</string>
     <string name="settings_retention_never">Never</string>
     <string name="settings_retention_30">30 days</string>
     <string name="settings_retention_90">90 days</string>
@@ -398,8 +398,8 @@
         <item quantity="other">%1$d previous messages will go to this destination, with secrets already masked.</item>
     </plurals>
     <plurals name="settings_retention_confirm_body">
-        <item quantity="one">%1$d conversation will be deleted from this device now.</item>
-        <item quantity="other">%1$d conversations will be deleted from this device now.</item>
+        <item quantity="one">%1$d item will be deleted from this device now.</item>
+        <item quantity="other">%1$d items will be deleted from this device now.</item>
     </plurals>
     <string name="skill_review_pending">A decision changed. Confirm the answers under review before you continue.</string>
     <string name="skill_unavailable">This skill is no longer available. Your answers are still here. Pick another skill or continue without one.</string>
@@ -762,4 +762,13 @@
     <string name="claude_key_label">API key</string>
     <string name="claude_key_use">Connect with the key</string>
     <string name="claude_key_rejected">Anthropic did not accept this key. Check it and paste it again.</string>
+    <string name="conversa_swarm">Open a swarm with this chat</string>
+    <string name="agents_filter_swarms">Swarms</string>
+    <string name="claude_selected_swarm">Selected for swarms</string>
+    <string name="claude_available_swarm">Available for swarms</string>
+    <string name="swarm_context_chat">Chat</string>
+    <plurals name="agents_swarms_unreadable">
+        <item quantity="one">%1$d saved swarm could not be read. It stays on the device.</item>
+        <item quantity="other">%1$d saved swarms could not be read. They stay on the device.</item>
+    </plurals>
 </resources>

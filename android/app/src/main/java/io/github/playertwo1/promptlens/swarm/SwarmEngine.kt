@@ -752,14 +752,8 @@ class SwarmEngine(
             if (arbiterResult is CallResult.Success) {
                 val parsed = VerdictParser.parse(arbiterResult.artifact.content)
                 arbiterReview = recordVerdict(arbiter, orderedHypotheses.first(), arbiterResult.artifact)
-                arbiterSummary = buildString {
-                    append(parsed.summary ?: arbiterResult.artifact.content)
-                    if (parsed.minority.isNotEmpty()) {
-                        appendLine()
-                        appendLine("Argumentos minoritários:")
-                        parsed.minority.forEach { appendLine("- $it") }
-                    }
-                }
+                // A minoria fica em minorityArguments; a tela a junta ao texto no idioma do app.
+                arbiterSummary = parsed.summary ?: arbiterResult.artifact.content
             }
         }
 

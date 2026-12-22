@@ -28,6 +28,7 @@ import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.overlay.OverlayPermissions
 import io.github.playertwo1.promptlens.overlay.OverlayService
 import io.github.playertwo1.promptlens.settings.SettingsStore
+import io.github.playertwo1.promptlens.swarm.SwarmHub
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
 import io.github.playertwo1.promptlens.ui.components.LensListRow
@@ -70,6 +71,7 @@ fun SettingsScreen(
     onOpenBubble: () -> Unit = {},
     agents: AgentUseCases? = null,
     onOpenAccounts: () -> Unit = {},
+    swarm: SwarmHub? = null,
 ) {
     val readyCount by (agents?.readyAccounts() ?: kotlinx.coroutines.flow.flowOf(emptyList()))
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -103,7 +105,7 @@ fun SettingsScreen(
             trailing = { ChevronIcon() },
             onClick = onOpenBubble,
         )
-        if (agents != null) RetentionSection(settings = settings, agents = agents)
+        if (agents != null) RetentionSection(settings = settings, agents = agents, swarm = swarm)
         LensSectionTitle(text = stringResource(R.string.settings_section_accounts))
         LensListRow(
             headline = stringResource(R.string.settings_accounts),
@@ -125,7 +127,7 @@ private val RetentionOptions = listOf(0, 30, 90, 365)
 
 /** Prazo das conversas paradas. Encurtar o prazo mostra quantas serão apagadas antes de apagar. */
 @Composable
-private fun RetentionSection(settings: SettingsStore, agents: AgentUseCases) {
+private fun RetentionSection(settings: SettingsStore, agents: AgentUseCases, swarm: SwarmHub?) {
     val days by settings.historyRetentionDays.collectAsStateWithLifecycle()
     var pending by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     LensSectionTitle(text = stringResource(R.string.settings_section_conversations))
@@ -141,7 +143,7 @@ private fun RetentionSection(settings: SettingsStore, agents: AgentUseCases) {
         selectedIndex = RetentionOptions.indexOf(days).coerceAtLeast(0),
         onSelect = { index ->
             val next = RetentionOptions[index]
-            val expired = agents.store.expiredCount(next)
+            val expired = agents.store.expiredCount(next) + (swarm?.expiredCount(next) ?: 0)
             if (expired > 0) pending = next to expired else settings.setHistoryRetentionDays(next)
         },
     )
@@ -155,6 +157,7 @@ private fun RetentionSection(settings: SettingsStore, agents: AgentUseCases) {
                     pending = null
                     settings.setHistoryRetentionDays(next)
                     agents.store.applyRetention(next)
+                    swarm?.applyRetention(next)
                 }) { Text(stringResource(R.string.conversa_delete_confirm)) }
             },
             dismissButton = { TextButton(onClick = { pending = null }) { Text(stringResource(R.string.action_cancel)) } },

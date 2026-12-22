@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentModel
+import io.github.playertwo1.promptlens.agent.FunctionChoice
 import io.github.playertwo1.promptlens.swarm.PlanValidationError
 import io.github.playertwo1.promptlens.swarm.SwarmDraft
 import io.github.playertwo1.promptlens.swarm.SwarmMode
@@ -579,6 +580,17 @@ internal fun SwarmDraft.withMode(mode: SwarmMode, newId: () -> String, titles: (
     val current = plan.tasks.firstOrNull() ?: return copy(plan = plan.copy(mode = mode))
     val seat = SwarmSeat(current.account, current.modelId, current.accountName, current.modelName)
     return copy(plan = crewPlan(plan, mode, seat, newId, titles))
+}
+
+/**
+ * Papéis do primeiro plano a partir da escolha guardada. Conta ou modelo que saiu do ar continua no plano,
+ * que então pede outro: trocar sozinho esconderia a substituição.
+ */
+internal fun seatOf(choice: FunctionChoice, accounts: List<SwarmAccount>): SwarmSeat? {
+    val ref = choice.account ?: return null
+    val account = accounts.firstOrNull { it.ref == ref }
+    val model = account?.models?.firstOrNull { choice.modelId == null || it.id == choice.modelId }
+    return SwarmSeat(ref, model?.id ?: choice.modelId.orEmpty(), account?.name.orEmpty(), model?.name.orEmpty())
 }
 
 internal fun SwarmDraft.withFirstCrew(

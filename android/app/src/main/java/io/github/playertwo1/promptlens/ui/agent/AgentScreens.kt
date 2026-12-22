@@ -5,6 +5,7 @@ import io.github.playertwo1.promptlens.ui.skills.SkillPicker
 import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import io.github.playertwo1.promptlens.ui.skills.InterviewPanel
 import io.github.playertwo1.promptlens.ui.skills.ActiveSkillBar
+import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -228,9 +229,11 @@ fun ConversaContent(
     val skillHost = LocalSkillHost.current
     val interviewOpen = skillHost != null && session.loaded && session.interview != null && skillView != SkillView.Messages
 
+    val swarmHost = LocalSwarmHost.current
     Column(modifier = Modifier.fillMaxSize()) {
         ConversationHeader(
             session = session,
+            onSwarm = swarmHost?.takeIf { session.loaded }?.let { host -> { host.openFromConversation(session) } },
             onFavorite = { store.setFavorite(sessionId, !session.favorite) },
             onDelete = {
                 onClosed()
@@ -643,9 +646,20 @@ internal fun selectAccountChoice(current: FunctionChoice, tapped: AccountRef): F
 private fun FunctionChoiceSection(useCases: AgentUseCases) {
     var function by rememberSaveable { mutableIntStateOf(0) }
     val improve = function == 1
-    val title = stringResource(if (improve) R.string.contas_function_improve else R.string.contas_function_agent)
+    val swarm = function == 2
+    val title = stringResource(
+        when {
+            improve -> R.string.contas_function_improve
+            swarm -> R.string.shortcut_swarm
+            else -> R.string.contas_function_agent
+        },
+    )
     val ready by useCases.readyAccounts().collectAsStateWithLifecycle(initialValue = emptyList())
-    val choiceFlow = if (improve) useCases.improveChoiceFlow() else useCases.conversationChoiceFlow()
+    val choiceFlow = when {
+        improve -> useCases.improveChoiceFlow()
+        swarm -> useCases.swarmChoiceFlow()
+        else -> useCases.conversationChoiceFlow()
+    }
     val choice by choiceFlow.collectAsStateWithLifecycle()
     var attempt by remember { mutableIntStateOf(0) }
     var models by remember { mutableStateOf<ModelsResult?>(null) }
@@ -654,10 +668,18 @@ private fun FunctionChoiceSection(useCases: AgentUseCases) {
         val ref = choice.account
         models = if (ref == null) null else useCases.modelsOf(ref)
     }
-    fun save(next: FunctionChoice) = if (improve) useCases.setImproveChoice(next) else useCases.setConversationChoice(next)
+    fun save(next: FunctionChoice) = when {
+        improve -> useCases.setImproveChoice(next)
+        swarm -> useCases.setSwarmChoice(next)
+        else -> useCases.setConversationChoice(next)
+    }
 
     LensSegmented(
-        options = listOf(stringResource(R.string.contas_segment_agent), stringResource(R.string.contas_segment_improve)),
+        options = listOf(
+            stringResource(R.string.contas_segment_agent),
+            stringResource(R.string.contas_segment_improve),
+            stringResource(R.string.shortcut_swarm),
+        ),
         selectedIndex = function,
         onSelect = { function = it },
     )
