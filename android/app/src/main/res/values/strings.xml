@@ -69,7 +69,6 @@
     <string name="modes_title">Como melhorar?</string>
     <string name="notice_stale_result">O texto mudou durante a melhoria. O resultado antigo foi descartado.</string>
     <string name="notice_attachments_lost">O app foi reiniciado e os anexos saíram do rascunho. Adicione os arquivos de novo.</string>
-    <string name="projects_empty_body">Projetos locais e do GitHub aparecem aqui quando forem conectados.</string>
     <string name="projects_empty_title">Nenhum projeto ainda</string>
     <string name="remove_attachment_cd">Remover %1$s</string>
     <string name="result_empty_body">Melhore o prompt para ver o resultado lado a lado com o original.</string>
@@ -306,7 +305,6 @@
     <string name="cap_attach_text">anexar texto</string>
     <string name="contas_disabled_mobile_label">Indisponível no celular: %1$s</string>
     <string name="contas_disabled_tools_reason">ferramentas, escrita, execução e CLI exigem computador ou ponte</string>
-    <string name="conversa_attach">Anexar</string>
     <string name="conversa_attach_cd">Anexar arquivo de texto</string>
     <string name="conversa_attach_history_note">O conteúdo do anexo segue só neste turno; turnos seguintes mantêm só nome e tamanho.</string>
     <string name="conversa_preview_title">Prévia antes de enviar</string>
@@ -332,31 +330,11 @@
     <string name="project_recents">Recentes</string>
     <string name="project_forget">Esquecer pasta</string>
     <string name="project_active_label">Projeto ativo</string>
-    <string name="project_access_revoked">Acesso à pasta foi revogado. Abra a pasta novamente para continuar.</string>
     <string name="project_diff_title">Revisar alterações (%1$d)</string>
     <string name="project_diff_reject">Rejeitar</string>
     <string name="project_diff_rejected">Rejeitado</string>
     <string name="project_diff_expand">Tela cheia</string>
     <string name="project_diff_apply">Aplicar selecionadas</string>
-    <string name="project_backup_restore">Restaurar cópia</string>
-    <string name="project_backup_save_copy">Salvar cópia</string>
-    <string name="project_backup_later_work">O arquivo foi alterado depois da gravação. Salve uma cópia para não perder trabalho posterior.</string>
-
-    <!-- A4b / A4c: Central de agentes, Consumo e Roteamento -->
-    <string name="agent_alias_action">Apelidar</string>
-    <string name="agent_test_action">Testar</string>
-    <string name="agent_quota_title">Consumo</string>
-    <string name="agent_quota_unavailable">Indisponível</string>
-    <string name="agent_quota_stale">Desatualizado</string>
-    <string name="agent_quota_shared">Cota compartilhada</string>
-    <string name="agent_quota_local_usage">Uso local: %1$d envio(s)</string>
-    <string name="agent_routing_title">Roteamento</string>
-    <string name="agent_routing_simulator">Simulador local</string>
-    <string name="agent_routing_cancel_queue">Cancelar fila</string>
-    <string name="agent_routing_choose_dest">Escolher destino</string>
-    <string name="agent_routing_view_details">Ver detalhes</string>
-    <string name="agent_choice_session_only">Só nesta sessão</string>
-    <string name="agent_choice_save_project">Salvar para este projeto</string>
 
     <!-- Marco 4: Integração Android (A2a, A2b, A3b) -->
     <string name="cap_attach_image">Anexar imagem</string>
@@ -367,13 +345,4 @@
     <string name="ime_password_blocked">Campo protegido: ações de IA bloqueadas.</string>
     <string name="ime_ready_hint">PromptLens pronto: selecione o texto e confirme antes de substituir.</string>
     <string name="ime_switch_keyboard">Voltar ao teclado habitual</string>
-
-    <!-- Marco 5: Memória e continuidade (A4d, A4l, A4e) -->
-    <string name="memory_private_mode">Modo privado</string>
-    <string name="memory_private_mode_hint">Sessão volátil: nada é gravado em disco e tudo é descartado ao encerrar.</string>
-    <string name="memory_retention_title">Retenção de memória</string>
-    <string name="memory_pinned_protected">Favoritos protegidos contra expiração automática</string>
-    <string name="memory_selective_cleanup">Limpeza seletiva</string>
-    <string name="memory_handoff_title">Continuar com outro agente</string>
-    <string name="memory_handoff_confirm">Confirmar envio do resumo</string>
 </resources>
