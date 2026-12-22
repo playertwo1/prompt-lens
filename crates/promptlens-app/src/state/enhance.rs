@@ -109,7 +109,12 @@ impl AppState {
 
     pub(super) fn begin_cancel_enhance(&mut self) {
         self.enhance_gen = self.enhance_gen.wrapping_add(1);
-        self.enhance_agent_session_id = None;
+        if let Some(handle) = self.enhance_active_turn.take() {
+            self.agent
+                .cancel_turn_in_session(&handle.session_id, handle.turn_id);
+        } else {
+            let _ = self.agent.cancel_active_turn();
+        }
         if let Some(token) = self.cancel.take() {
             token.cancel();
         }
@@ -127,7 +132,10 @@ impl AppState {
         if self.enhance_gen != generation {
             return false;
         }
-        self.enhance_agent_session_id = None;
+        if let Some(handle) = self.enhance_active_turn.take() {
+            self.agent
+                .cancel_turn_in_session(&handle.session_id, handle.turn_id);
+        }
         self.cancel = None;
         self.stream = None;
         self.stream_continuation = None;
@@ -207,6 +215,9 @@ impl AppState {
                                 st.text.push_str(chunk);
                             }
                         }
+                        if let Some(handle) = self.enhance_active_turn.as_ref() {
+                            self.agent.append_active_turn_chunk(handle, chunk);
+                        }
                         changed = true;
                     }
                 }
@@ -255,7 +266,9 @@ impl AppState {
         if self.enhance_gen != generation {
             return false;
         }
-        self.enhance_agent_session_id = None;
+        if let Some(handle) = self.enhance_active_turn.take() {
+            self.agent.fail_active_turn(&handle);
+        }
         self.cancel = None;
         self.stream = None;
         self.stream_continuation = None;
@@ -352,9 +365,13 @@ impl AppState {
             ab.slot_a.cancel.cancel();
             ab.slot_b.cancel.cancel();
         }
+        if let Some(prev) = self.enhance_active_turn.take() {
+            self.agent
+                .cancel_turn_in_session(&prev.session_id, prev.turn_id);
+        }
         self.enhance_gen = self.enhance_gen.wrapping_add(1);
         let generation = self.enhance_gen;
-        self.enhance_agent_session_id = Some(self.agent.session_id.clone());
+        self.enhance_active_turn = self.agent.begin_assistant_turn("");
         let cancel = CancellationToken::new();
         self.cancel = Some(cancel.clone());
         let previous = self.result.take();
@@ -683,7 +700,7 @@ impl AppState {
         if self.enhance_gen != generation || self.phase == Phase::Cancelled {
             return None;
         }
-        let target_session_id = self.enhance_agent_session_id.take();
+        let active_turn = self.enhance_active_turn.take();
         self.cancel = None;
         self.stream = None;
         self.stream_continuation = None;
@@ -693,9 +710,8 @@ impl AppState {
                     self.conn.insert(pid.clone(), Conn::Ok(out.ms));
                 }
                 let enhanced = self.build_enhanced(out, block, outcome, original, quick, lang);
-                if let Some(session_id) = target_session_id.as_deref() {
-                    self.agent
-                        .record_assistant_turn_for_session(session_id, &out.text);
+                if let Some(handle) = active_turn.as_ref() {
+                    self.agent.complete_active_turn(handle, &out.text);
                 } else {
                     self.agent.record_assistant_turn(&out.text);
                 }
@@ -707,6 +723,10 @@ impl AppState {
             Err(error) => {
                 match classify_enhance_failure(lang, error, &outcome.labels, None) {
                     ClassifiedFailure::Cancelled => {
+                        if let Some(handle) = active_turn.as_ref() {
+                            self.agent
+                                .cancel_turn_in_session(&handle.session_id, handle.turn_id);
+                        }
                         self.phase = Phase::Cancelled;
                     }
                     ClassifiedFailure::Failed {
@@ -714,6 +734,9 @@ impl AppState {
                         primary_class,
                         failed_profile_id,
                     } => {
+                        if let Some(handle) = active_turn.as_ref() {
+                            self.agent.fail_active_turn(handle);
+                        }
                         self.phase = Phase::Failed {
                             message,
                             primary_class,

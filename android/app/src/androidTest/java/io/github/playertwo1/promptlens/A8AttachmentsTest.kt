@@ -207,12 +207,7 @@ class A8AttachmentsTest {
         tab(R.string.area_configuracoes_short).performClick()
         rule.onNode(hasText(str(R.string.settings_accounts)) and hasClickAction()).performClick()
         rule.onNode(hasText("anexar texto", substring = true)).assertIsDisplayed()
-        rule.onNode(
-            hasText(
-                str(R.string.contas_disabled_mobile_label, str(R.string.contas_disabled_tools_reason)),
-                substring = true,
-            ),
-        ).assertIsDisplayed()
+        rule.onNode(hasText(str(R.string.contas_no_tools))).performScrollTo().assertIsDisplayed()
     }
 
     @Test

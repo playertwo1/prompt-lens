@@ -1012,15 +1012,22 @@ fn strip_jsonc(input: &str) -> String {
     while i < len {
         let b = bytes[i];
         if in_string {
-            no_comments.push(b as char);
-            if escaped {
+            if b < 0x80 {
+                no_comments.push(b as char);
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_string = false;
+                }
+                i += 1;
+            } else {
+                let ch = input[i..].chars().next().unwrap_or('\u{FFFD}');
+                no_comments.push(ch);
                 escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
+                i += ch.len_utf8();
             }
-            i += 1;
             continue;
         }
 
@@ -1152,6 +1159,17 @@ fn is_sensitive_key(key: &str) -> bool {
         || lower.contains("credential")
 }
 
+/// Strips a case-insensitive `"Bearer "` prefix without slicing inside a UTF-8 character,
+/// returning the trimmed remainder if the prefix matched.
+fn strip_bearer_prefix(value: &str) -> Option<&str> {
+    let prefix = value.get(..7)?;
+    if prefix.eq_ignore_ascii_case("bearer ") {
+        Some(value.get(7..)?.trim())
+    } else {
+        None
+    }
+}
+
 /// Checks whether a standalone value contains a literal token prefix (`sk-`, `ghp_`, `Bearer ...`)
 /// while allowing placeholders such as `Bearer ${TOKEN}` or `Bearer <token>`.
 fn value_has_literal_token(value: &str) -> bool {
@@ -1162,8 +1180,7 @@ fn value_has_literal_token(value: &str) -> bool {
     if trimmed.starts_with("sk-") || trimmed.starts_with("ghp_") {
         return true;
     }
-    if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
-        let rest = trimmed[7..].trim();
+    if let Some(rest) = strip_bearer_prefix(trimmed) {
         return !rest.is_empty() && !is_placeholder_value(rest);
     }
     false
@@ -1174,8 +1191,7 @@ fn looks_like_hardcoded_secret(key: &str, value: &str) -> bool {
     if is_placeholder_value(trimmed) {
         return false;
     }
-    if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
-        let rest = trimmed[7..].trim();
+    if let Some(rest) = strip_bearer_prefix(trimmed) {
         return !rest.is_empty() && !is_placeholder_value(rest);
     }
     if value_has_literal_token(trimmed) || contains_hardcoded_secret(trimmed) {
@@ -1228,8 +1244,7 @@ fn redact_preview_kv(key: &str, value: &str) -> String {
     if is_placeholder_value(trimmed) {
         return trimmed.to_owned();
     }
-    if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
-        let rest = trimmed[7..].trim();
+    if let Some(rest) = strip_bearer_prefix(trimmed) {
         if is_placeholder_value(rest) {
             return format!("Bearer {rest}");
         }
@@ -1844,5 +1859,130 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strip_jsonc_preserves_utf8_in_strings_and_resets_escape_after_non_ascii() {
+        let input = r#"{
+            // Comentário com acentos: Usuários/João
+            "path": "C:\\Usuários\\João\\mcp.js",
+            "escaped_non_ascii": "\á", // trailing comment must still be stripped
+            "items": ["ação", "coração",],
+        }"#;
+
+        let stripped = strip_jsonc(input);
+        assert!(stripped.contains(r#""C:\\Usuários\\João\\mcp.js""#));
+        assert!(stripped.contains(r#""\á""#));
+        assert!(!stripped.contains("trailing comment must still be stripped"));
+        assert!(!stripped.contains("Comentário"));
+        assert!(stripped.contains(r#"["ação", "coração"]"#));
+    }
+
+    #[test]
+    fn mcp_catalog_imports_and_previews_utf8_paths_and_bearer_edge_cases() {
+        let json = r#"{
+            // Configuração local em português
+            "mcpServers": {
+                "local-pt": {
+                    "command": "node",
+                    "args": ["C:\\Usuários\\João\\mcp.js", "--root=C:\\Usuários\\João\\projetos"],
+                    "env": {
+                        "WORKSPACE_DIR": "C:\\Usuários\\João\\mcp.js",
+                        "GITHUB_TOKEN": "${GITHUB_TOKEN}"
+                    },
+                },
+                "remote-pt": {
+                    "type": "http",
+                    "url": "https://mcp.example.com/v1",
+                    "headers": {
+                        "Authorization": "bEaReR ${API_TOKEN}",
+                        "X-Secondary-Auth": "bearer <token>",
+                        "X-Path": "C:\\Usuários\\João\\mcp.js"
+                    }
+                }
+            }
+        }"#;
+
+        let mut catalog = McpCatalog::new();
+        let report = catalog.import_json(
+            json,
+            McpServerScope::Global,
+            McpServerOrigin::JsonImport("claude_desktop_config.json".to_owned()),
+        );
+
+        assert!(
+            report.warnings.is_empty(),
+            "unexpected warnings: {:?}",
+            report.warnings
+        );
+        assert_eq!(report.imported.len(), 2);
+
+        let local = catalog.get("global:local-pt").unwrap();
+        assert_eq!(
+            local.args,
+            vec![
+                r"C:\Usuários\João\mcp.js",
+                r"--root=C:\Usuários\João\projetos"
+            ]
+        );
+        assert_eq!(
+            local.env.get("WORKSPACE_DIR").map(String::as_str),
+            Some(r"C:\Usuários\João\mcp.js")
+        );
+
+        let local_preview = local.redacted_detail_preview();
+        assert!(local_preview.contains(r"C:\Usuários\João\mcp.js"));
+
+        let remote = catalog.get("global:remote-pt").unwrap();
+        let remote_preview = remote.redacted_detail_preview();
+        assert!(remote_preview.contains("Bearer ${API_TOKEN}"));
+        assert!(remote_preview.contains("Bearer <token>"));
+        assert!(remote_preview.contains(r"C:\Usuários\João\mcp.js"));
+    }
+
+    #[test]
+    fn bearer_helpers_handle_utf8_boundary_at_index_7_and_mixed_case_tokens() {
+        // Byte index 7 lands inside the 2-byte UTF-8 sequence for 'á' (bytes 6..8).
+        let pt_path = r"C:\Usuários\João\mcp.js";
+        assert!(!pt_path.is_char_boundary(7));
+        assert!(!value_has_literal_token(pt_path));
+        assert!(!looks_like_hardcoded_secret("WORKSPACE_DIR", pt_path));
+        assert_eq!(redact_preview_kv("WORKSPACE_DIR", pt_path), pt_path);
+
+        // Empty trailing bearer value must not be treated as a literal token.
+        assert!(!value_has_literal_token("Bearer "));
+        assert!(!looks_like_hardcoded_secret("X-Mode", "Bearer "));
+        assert_eq!(strip_bearer_prefix("Bearer "), Some(""));
+
+        // Placeholders remain allowed regardless of bearer casing.
+        assert!(!value_has_literal_token("bEaReR ${TOKEN}"));
+        assert!(!looks_like_hardcoded_secret(
+            "Authorization",
+            "bEaReR ${TOKEN}"
+        ));
+        assert_eq!(
+            redact_preview_kv("Authorization", "bEaReR ${TOKEN}"),
+            "Bearer ${TOKEN}"
+        );
+        assert!(!value_has_literal_token("bearer <token>"));
+        assert!(!looks_like_hardcoded_secret(
+            "Authorization",
+            "bearer <token>"
+        ));
+        assert_eq!(
+            redact_preview_kv("Authorization", "bearer <token>"),
+            "Bearer <token>"
+        );
+
+        // Mixed-case literal bearer tokens are rejected and redacted.
+        assert!(value_has_literal_token("bEaReR secret-token-123"));
+        assert!(looks_like_hardcoded_secret(
+            "X-Header",
+            "bEaReR secret-token-123"
+        ));
+        assert_eq!(
+            redact_preview_kv("Authorization", "bEaReR secret-token-123"),
+            "Bearer [redacted]"
+        );
     }
 }

@@ -81,7 +81,9 @@ import io.github.playertwo1.promptlens.navigation.LensRoutes
 import io.github.playertwo1.promptlens.ui.components.LensBrandHeader
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
 import io.github.playertwo1.promptlens.ui.components.LensSubHeader
+import io.github.playertwo1.promptlens.project.ProjectRepositoryState
 import io.github.playertwo1.promptlens.ui.editor.ContextContent
+import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.editor.ModesContent
 import io.github.playertwo1.promptlens.ui.editor.ResultContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -313,15 +315,13 @@ private fun LensNavHost(
                     graph.projects.verifyAccessOnResume()
                 }
                 AreaFrame(onOpenSettings = openSettings) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        ProjectSelectorSection(
-                            state = projectState,
-                            onOpenFolder = { treeLauncher.launch(null) },
-                            onSelectNone = { graph.projects.clearActiveProject() },
-                            onSelectRecent = { graph.projects.selectRecentProject(it) },
-                            onForgetProject = { graph.projects.forgetProject(it) },
-                        )
-                    }
+                    ProjetosContent(
+                        state = projectState,
+                        onOpenFolder = { treeLauncher.launch(null) },
+                        onSelectNone = { graph.projects.clearActiveProject() },
+                        onSelectRecent = { graph.projects.selectRecentProject(it) },
+                        onForgetProject = { graph.projects.forgetProject(it) },
+                    )
                 }
             }
         }
@@ -410,12 +410,43 @@ internal fun ConversaFrame(
     }
 }
 
-/** Tela de área raiz: cabeçalho da marca e conteúdo com rolagem e espaço para o teclado. */
+/**
+ * Tela de área raiz: cabeçalho da marca acima do conteúdo da área.
+ * Cada tela raiz gerencia sua própria rolagem (por exemplo, `verticalScroll` e `imePadding`) e margem.
+ */
 @Composable
 internal fun AreaFrame(onOpenSettings: () -> Unit, content: @Composable () -> Unit) {
     Column(modifier = Modifier.fillMaxSize()) {
         LensBrandHeader(onOpenSettings = onOpenSettings)
         content()
+    }
+}
+
+/** Área Projetos: título da área e seletor de projeto em contêiner rolável com margem padrão. */
+@Composable
+internal fun ProjetosContent(
+    state: ProjectRepositoryState,
+    onOpenFolder: () -> Unit,
+    onSelectNone: () -> Unit,
+    onSelectRecent: (String) -> Unit,
+    onForgetProject: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
+    ) {
+        LensScreenTitle(text = stringResource(R.string.area_projetos))
+        ProjectSelectorSection(
+            state = state,
+            onOpenFolder = onOpenFolder,
+            onSelectNone = onSelectNone,
+            onSelectRecent = onSelectRecent,
+            onForgetProject = onForgetProject,
+        )
     }
 }
 
