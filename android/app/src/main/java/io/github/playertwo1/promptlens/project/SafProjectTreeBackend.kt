@@ -9,7 +9,7 @@ import java.io.ByteArrayOutputStream
 
 data class RootProbeResult(
     val accessible: Boolean,
-    val displayName: String?,
+    val displayName: String? = null,
 )
 
 internal interface RootProbingBackend {
@@ -30,9 +30,6 @@ class SafProjectTreeBackend(
         DocumentsContract.getTreeDocumentId(treeUri)
     }
 
-    override val isTreeAccessible: Boolean
-        get() = probeRoot().accessible
-
     override fun probeRoot(): RootProbeResult = probeRoot(
         hasReadPermission = {
             contentResolver.persistedUriPermissions.any {
@@ -44,6 +41,9 @@ class SafProjectTreeBackend(
             contentResolver.query(rootUri, projection, null, null, null)
         },
     )
+
+    override val isTreeAccessible: Boolean
+        get() = probeRoot().accessible
 
     override fun list(relativePath: String): List<ProjectEntry> {
         val dirDocId = resolveDocumentId(relativePath)

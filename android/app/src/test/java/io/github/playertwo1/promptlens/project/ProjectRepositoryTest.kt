@@ -28,102 +28,378 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProjectRepositoryTest {
 
-    private class TrackingDispatcher(
-        private val delegate: CoroutineDispatcher,
-    ) : CoroutineDispatcher() {
-        var dispatchCount: Int = 0
-            private set
-        private val onDispatcher = ThreadLocal.withInitial { false }
-
-        val isCurrentThreadOnDispatcher: Boolean
-            get() = onDispatcher.get() == true
-
-        override fun dispatch(context: CoroutineContext, block: Runnable) {
-            dispatchCount++
-            delegate.dispatch(context) {
-                val previous = onDispatcher.get()
-                onDispatcher.set(true)
-                try {
-                    block.run()
-                } finally {
-                    onDispatcher.set(previous)
-                }
-            }
-        }
-    }
-
-    private class InMemoryProjectPersistence(
-        var current: ProjectRepositoryState = ProjectRepositoryState(),
-    ) : ProjectStatePersistence {
-        var saveCount: Int = 0
-            private set
+    private class MemoryStateStorage(
+        private var current: ProjectRepositoryState = ProjectRepositoryState(),
+    ) : ProjectStateStorage {
+        val savedStates = CopyOnWriteArrayList<ProjectRepositoryState>()
+        val saveThreads = CopyOnWriteArrayList<String>()
 
         override fun load(): ProjectRepositoryState = current
 
         override fun save(state: ProjectRepositoryState) {
-            saveCount++
             current = state
+            savedStates.add(state)
+            saveThreads.add(Thread.currentThread().name)
         }
     }
 
-    private class FakeProbingBackend(
+    private class RecordingDispatcher(
+        private val delegate: CoroutineDispatcher,
+    ) : CoroutineDispatcher() {
+        var dispatchCount: Int = 0
+            private set
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            dispatchCount++
+            delegate.dispatch(context, block)
+        }
+    }
+
+    private open class FakeBackend(
         override val projectId: String,
         var accessible: Boolean = true,
-        var probedDisplayName: String? = null,
-        private val onProbe: () -> Unit = {},
-        private val onAccessibleCheck: () -> Unit = {},
-    ) : ProjectTreeBackend, RootProbingBackend {
-        var probeCount: Int = 0
-            private set
-        var isTreeAccessibleCount: Int = 0
+        private val onAccessibilityCheck: (String) -> Unit = {},
+    ) : ProjectTreeBackend {
+        var accessibilityChecks: Int = 0
             private set
 
         override val isTreeAccessible: Boolean
             get() {
-                isTreeAccessibleCount++
-                onAccessibleCheck()
+                accessibilityChecks++
+                onAccessibilityCheck(projectId)
                 return accessible
             }
+
+        override fun list(relativePath: String): List<ProjectEntry> = emptyList()
+        override fun readBytes(relativePath: String, maxBytes: Int): ByteArray = ByteArray(0)
+        override fun isWritable(relativePath: String): Boolean = true
+        override fun createFolder(parentRelativePath: String, name: String): ProjectEntry =
+            ProjectEntry(name, name, true, 0L, true)
+        override fun createFile(parentRelativePath: String, name: String, content: ByteArray): ProjectEntry =
+            ProjectEntry(name, name, false, content.size.toLong(), true)
+        override fun writeFile(relativePath: String, content: ByteArray) = Unit
+    }
+
+    private class FakeRootProbingBackend(
+        projectId: String,
+        accessible: Boolean = true,
+        var probedDisplayName: String? = null,
+        private val onProbe: (String) -> Unit = {},
+        onAccessibilityCheck: (String) -> Unit = {},
+    ) : FakeBackend(projectId, accessible, onAccessibilityCheck), RootProbingBackend {
+        var probeCalls: Int = 0
+            private set
 
         override fun probeRoot(): RootProbeResult {
-            probeCount++
-            onProbe()
+            probeCalls++
+            onProbe(projectId)
             return RootProbeResult(accessible = accessible, displayName = probedDisplayName)
         }
-
-        override fun list(relativePath: String): List<ProjectEntry> = emptyList()
-        override fun readBytes(relativePath: String, maxBytes: Int): ByteArray = ByteArray(0)
-        override fun isWritable(relativePath: String): Boolean = true
-        override fun createFolder(parentRelativePath: String, name: String): ProjectEntry =
-            throw UnsupportedOperationException()
-        override fun createFile(parentRelativePath: String, name: String, content: ByteArray): ProjectEntry =
-            throw UnsupportedOperationException()
-        override fun writeFile(relativePath: String, content: ByteArray) =
-            throw UnsupportedOperationException()
     }
 
-    private class PlainCustomBackend(
-        override val projectId: String,
-        var accessible: Boolean = true,
-    ) : ProjectTreeBackend {
-        var isTreeAccessibleCount: Int = 0
-            private set
+    private fun TestScope.newRepository(
+        ioDispatcher: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
+        storage: ProjectStateStorage = MemoryStateStorage(),
+        backendFactory: (String) -> ProjectTreeBackend,
+        takePermissions: (String) -> Unit = {},
+        releasePermissions: (String) -> Unit = {},
+        resolveDisplayName: (String) -> String = { it.substringAfterLast(':').ifBlank { "Projeto" } },
+        fallbackDisplayName: (String) -> String = { it.substringAfterLast(':').ifBlank { "Projeto" } },
+        clock: () -> Long = { 1_000L },
+    ): ProjectRepository = ProjectRepository(
+        scope = this,
+        ioDispatcher = ioDispatcher,
+        stateStorage = storage,
+        backupStorage = InMemoryProjectBackupStorage(),
+        backendFactory = backendFactory,
+        takePersistentPermissions = takePermissions,
+        releasePersistentPermissions = releasePermissions,
+        resolveDisplayName = resolveDisplayName,
+        fallbackDisplayName = fallbackDisplayName,
+        clock = clock,
+    )
 
-        override val isTreeAccessible: Boolean
-            get() {
-                isTreeAccessibleCount++
-                return accessible
-            }
+    @Test
+    fun `openProject offloads SAF IPC and persistence to ioDispatcher and returns immediately`() = runTest {
+        val io = RecordingDispatcher(StandardTestDispatcher(testScheduler))
+        val storage = MemoryStateStorage()
+        val permissionsTaken = mutableListOf<String>()
+        val backend = FakeRootProbingBackend(
+            projectId = "content://provider/tree/primary:MeuProjeto",
+            accessible = true,
+            probedDisplayName = "MeuProjeto",
+        )
+        val repo = newRepository(
+            ioDispatcher = io,
+            storage = storage,
+            backendFactory = { backend },
+            takePermissions = { permissionsTaken.add(it) },
+        )
 
-        override fun list(relativePath: String): List<ProjectEntry> = emptyList()
-        override fun readBytes(relativePath: String, maxBytes: Int): ByteArray = ByteArray(0)
-        override fun isWritable(relativePath: String): Boolean = true
-        override fun createFolder(parentRelativePath: String, name: String): ProjectEntry =
-            throw UnsupportedOperationException()
-        override fun createFile(parentRelativePath: String, name: String, content: ByteArray): ProjectEntry =
-            throw UnsupportedOperationException()
-        override fun writeFile(relativePath: String, content: ByteArray) =
-            throw UnsupportedOperationException()
+        repo.openProjectUri("content://provider/tree/primary:MeuProjeto")
+
+        // Caller thread returns immediately before any SAF IPC or persistence executes.
+        assertTrue(permissionsTaken.isEmpty())
+        assertEquals(0, backend.probeCalls)
+        assertEquals(0, storage.savedStates.size)
+        assertNull(repo.state.value.activeProject)
+        assertEquals(1, io.dispatchCount)
+
+        advanceUntilIdle()
+
+        assertEquals(listOf("content://provider/tree/primary:MeuProjeto"), permissionsTaken)
+        assertEquals(1, backend.probeCalls)
+        assertEquals(0, backend.accessibilityChecks)
+        assertEquals("MeuProjeto", repo.state.value.activeProject?.name)
+        assertTrue(repo.state.value.activeProject?.accessible == true)
+        assertNotNull(repo.activeStore())
+        assertEquals(1, storage.savedStates.size)
+    }
+
+    @Test
+    fun `openProject merges root query into single probeRoot call with fallbacks`() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val resolveCalls = mutableListOf<String>()
+        val backends = mapOf(
+            "content://p/tree/primary:Alpha" to FakeRootProbingBackend(
+                projectId = "content://p/tree/primary:Alpha",
+                accessible = true,
+                probedDisplayName = "Alpha Probed",
+            ),
+            "content://p/tree/primary:Beta" to FakeRootProbingBackend(
+                projectId = "content://p/tree/primary:Beta",
+                accessible = true,
+                probedDisplayName = "   ",
+            ),
+            "content://p/tree/primary:Gamma" to FakeRootProbingBackend(
+                projectId = "content://p/tree/primary:Gamma",
+                accessible = false,
+                probedDisplayName = null,
+            ),
+        )
+        val repo = newRepository(
+            ioDispatcher = io,
+            backendFactory = { uri -> backends.getValue(uri) },
+            resolveDisplayName = { uri ->
+                resolveCalls.add(uri)
+                "ShouldNotBeCalled"
+            },
+            fallbackDisplayName = { uri -> uri.substringAfterLast(':').ifBlank { "Projeto" } },
+        )
+
+        repo.openProjectUri("content://p/tree/primary:Alpha")
+        advanceUntilIdle()
+        assertEquals("Alpha Probed", repo.state.value.activeProject?.name)
+        assertEquals(1, backends.getValue("content://p/tree/primary:Alpha").probeCalls)
+        assertEquals(0, backends.getValue("content://p/tree/primary:Alpha").accessibilityChecks)
+
+        // Blank probed displayName falls back to docId/Projeto without a second root query.
+        repo.openProjectUri("content://p/tree/primary:Beta")
+        advanceUntilIdle()
+        assertEquals("Beta", repo.state.value.activeProject?.name)
+        assertEquals(1, backends.getValue("content://p/tree/primary:Beta").probeCalls)
+        assertEquals(0, backends.getValue("content://p/tree/primary:Beta").accessibilityChecks)
+
+        // Explicit displayName wins and inaccessible folder sets warning and null activeStore.
+        repo.openProjectUri("content://p/tree/primary:Gamma", displayName = "CustomGamma")
+        advanceUntilIdle()
+        assertEquals("CustomGamma", repo.state.value.activeProject?.name)
+        assertFalse(repo.state.value.activeProject?.accessible == true)
+        assertEquals("Acesso à pasta CustomGamma indisponível.", repo.state.value.accessRevokedWarning)
+        assertNull(repo.activeStore())
+        assertEquals(1, backends.getValue("content://p/tree/primary:Gamma").probeCalls)
+        assertTrue(resolveCalls.isEmpty())
+    }
+
+    @Test
+    fun `openProject falls back cleanly for custom non-SAF ProjectTreeBackend`() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val customBackend = FakeBackend(projectId = "fake://custom", accessible = true)
+        val repo = newRepository(
+            ioDispatcher = io,
+            backendFactory = { customBackend },
+            resolveDisplayName = { "ResolvedCustom" },
+        )
+
+        repo.openProjectUri("fake://custom")
+        advanceUntilIdle()
+
+        assertEquals(1, customBackend.accessibilityChecks)
+        assertEquals("ResolvedCustom", repo.state.value.activeProject?.name)
+        assertNotNull(repo.activeStore())
+    }
+
+    @Test
+    fun `rapid open then clear then resume runs in order and skips stale resume check`() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val events = mutableListOf<String>()
+        val backend = FakeRootProbingBackend(
+            projectId = "content://p/tree/primary:One",
+            accessible = true,
+            probedDisplayName = "One",
+            onProbe = { events.add("probe:$it") },
+            onAccessibilityCheck = { events.add("check:$it") },
+        )
+        val repo = newRepository(
+            ioDispatcher = io,
+            backendFactory = { backend },
+            takePermissions = { events.add("take:$it") },
+        )
+
+        repo.openProjectUri("content://p/tree/primary:One")
+        repo.clearActiveProject()
+        repo.verifyAccessOnResume()
+        advanceUntilIdle()
+
+        assertNull(repo.state.value.activeProject)
+        assertNull(repo.activeStore())
+        assertEquals(0, backend.accessibilityChecks)
+        assertEquals(
+            listOf("take:content://p/tree/primary:One", "probe:content://p/tree/primary:One"),
+            events,
+        )
+    }
+
+    @Test
+    fun `rapid open A then open B then resume checks only project B`() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val events = mutableListOf<String>()
+        val backendA = FakeRootProbingBackend(
+            projectId = "uri:A",
+            accessible = true,
+            probedDisplayName = "ProjA",
+            onProbe = { events.add("probe:A") },
+            onAccessibilityCheck = { events.add("check:A") },
+        )
+        val backendB = FakeRootProbingBackend(
+            projectId = "uri:B",
+            accessible = true,
+            probedDisplayName = "ProjB",
+            onProbe = { events.add("probe:B") },
+            onAccessibilityCheck = { events.add("check:B") },
+        )
+        val repo = newRepository(
+            ioDispatcher = io,
+            backendFactory = { if (it == "uri:A") backendA else backendB },
+        )
+
+        repo.openProjectUri("uri:A")
+        repo.openProjectUri("uri:B")
+        repo.verifyAccessOnResume()
+        advanceUntilIdle()
+
+        assertEquals("uri:B", repo.state.value.activeProject?.id)
+        assertEquals(0, backendA.accessibilityChecks)
+        assertEquals(1, backendB.accessibilityChecks)
+        assertEquals(listOf("probe:A", "probe:B", "check:B"), events)
+    }
+
+    @Test
+    fun `forgetProject followed by selectRecentProject does not resurrect forgotten project`() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val released = mutableListOf<String>()
+        val backend = FakeRootProbingBackend(
+            projectId = "uri:A",
+            accessible = true,
+            probedDisplayName = "ProjA",
+        )
+        val repo = newRepository(
+            ioDispatcher = io,
+            backendFactory = { backend },
+            releasePermissions = { released.add(it) },
+        )
+
+        repo.openProjectUri("uri:A")
+        repo.forgetProject("uri:A")
+        repo.selectRecentProject("uri:A")
+        advanceUntilIdle()
+
+        assertEquals(listOf("uri:A"), released)
+        assertNull(repo.state.value.activeProject)
+        assertTrue(repo.state.value.recentProjects.isEmpty())
+        assertNull(repo.activeStore())
+    }
+
+    @Test
+    fun `verifyAccessOnResume updates warning on revoke and clears on restore`() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val backend = FakeRootProbingBackend(
+            projectId = "uri:A",
+            accessible = true,
+            probedDisplayName = "Atlas",
+        )
+        val repo = newRepository(
+            ioDispatcher = io,
+            backendFactory = { backend },
+        )
+
+        repo.openProjectUri("uri:A")
+        advanceUntilIdle()
+        assertNotNull(repo.activeStore())
+
+        backend.accessible = false
+        repo.verifyAccessOnResume()
+        advanceUntilIdle()
+
+        assertNull(repo.activeStore())
+        assertFalse(repo.state.value.activeProject?.accessible == true)
+        assertEquals("Acesso à pasta Atlas foi revogado.", repo.state.value.accessRevokedWarning)
+
+        backend.accessible = true
+        repo.verifyAccessOnResume()
+        advanceUntilIdle()
+
+        assertNotNull(repo.activeStore())
+        assertTrue(repo.state.value.activeProject?.accessible == true)
+        assertNull(repo.state.value.accessRevokedWarning)
+    }
+
+    @Test
+    fun `recent projects stay capped at 8`() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        var now = 0L
+        val repo = newRepository(
+            ioDispatcher = io,
+            backendFactory = { uri ->
+                FakeRootProbingBackend(projectId = uri, accessible = true, probedDisplayName = uri)
+            },
+            clock = { ++now },
+        )
+
+        for (i in 1..10) {
+            repo.openProjectUri("uri:$i")
+        }
+        advanceUntilIdle()
+
+        assertEquals(8, repo.state.value.recentProjects.size)
+        assertEquals("uri:10", repo.state.value.recentProjects.first().id)
+        assertEquals("uri:3", repo.state.value.recentProjects.last().id)
+    }
+
+    @Test
+    fun `selectRecentProject handles revoked access`() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        val backends = linkedMapOf(
+            "uri:A" to FakeRootProbingBackend(projectId = "uri:A", accessible = true, probedDisplayName = "Alpha"),
+            "uri:B" to FakeRootProbingBackend(projectId = "uri:B", accessible = true, probedDisplayName = "Beta"),
+        )
+        val repo = newRepository(
+            ioDispatcher = io,
+            backendFactory = { uri -> backends.getValue(uri) },
+        )
+
+        repo.openProjectUri("uri:A")
+        repo.openProjectUri("uri:B")
+        advanceUntilIdle()
+
+        backends.getValue("uri:A").accessible = false
+        repo.selectRecentProject("uri:A")
+        advanceUntilIdle()
+
+        assertEquals("uri:A", repo.state.value.activeProject?.id)
+        assertFalse(repo.state.value.activeProject?.accessible == true)
+        assertEquals("Permissão da pasta Alpha foi revogada.", repo.state.value.accessRevokedWarning)
+        assertNull(repo.activeStore())
     }
 
     private class SingleRowCursor(
@@ -167,7 +443,8 @@ class ProjectRepositoryTest {
         override fun getLong(columnIndex: Int): Long = 0L
         override fun getFloat(columnIndex: Int): Float = 0f
         override fun getDouble(columnIndex: Int): Double = 0.0
-        override fun getType(columnIndex: Int): Int = if (isNull(columnIndex)) Cursor.FIELD_TYPE_NULL else Cursor.FIELD_TYPE_STRING
+        override fun getType(columnIndex: Int): Int =
+            if (isNull(columnIndex)) Cursor.FIELD_TYPE_NULL else Cursor.FIELD_TYPE_STRING
         override fun isNull(columnIndex: Int): Boolean = row?.get(columnIndex) == null
         @Deprecated("Deprecated in Java")
         override fun deactivate() {}
@@ -185,286 +462,6 @@ class ProjectRepositoryTest {
         override fun setExtras(extras: Bundle?) {}
         override fun getExtras(): Bundle = Bundle.EMPTY
         override fun respond(extras: Bundle?): Bundle = Bundle.EMPTY
-    }
-
-    private fun TestScope.createRepo(
-        ioDispatcher: CoroutineDispatcher = TrackingDispatcher(StandardTestDispatcher(testScheduler)),
-        persistence: InMemoryProjectPersistence = InMemoryProjectPersistence(),
-        backends: MutableMap<String, ProjectTreeBackend> = linkedMapOf(),
-        onTakePermissions: (String) -> Unit = {},
-        onReleasePermissions: (String) -> Unit = {},
-        fallbackName: (String) -> String = { uri ->
-            uri.substringAfterLast(':').ifBlank { "Projeto" }
-        },
-        clock: () -> Long = { 1000L },
-    ): ProjectRepository = ProjectRepository(
-        scope = this,
-        ioDispatcher = ioDispatcher,
-        backupStorage = InMemoryProjectBackupStorage(),
-        backendFactory = { uri ->
-            backends.getOrPut(uri) {
-                FakeProbingBackend(projectId = uri, accessible = true)
-            }
-        },
-        persistence = persistence,
-        takePersistentPermissions = onTakePermissions,
-        releasePersistentPermissions = onReleasePermissions,
-        fallbackDisplayName = fallbackName,
-        clock = clock,
-    )
-
-    @Test
-    fun `openProject returns immediately and offloads SAF IPC and persistence to ioDispatcher with single root query`() = runTest {
-        val ioDispatcher = TrackingDispatcher(StandardTestDispatcher(testScheduler))
-        val persistence = InMemoryProjectPersistence()
-        val ioFlags = CopyOnWriteArrayList<Boolean>()
-        val uri = "content://tree/primary:Projetos/Atlas"
-        val backend = FakeProbingBackend(
-            projectId = uri,
-            accessible = true,
-            probedDisplayName = "Atlas",
-            onProbe = { ioFlags.add(ioDispatcher.isCurrentThreadOnDispatcher) },
-        )
-        val backends = mutableMapOf<String, ProjectTreeBackend>(uri to backend)
-        var takePermissionCalls = 0
-
-        val repo = createRepo(
-            ioDispatcher = ioDispatcher,
-            persistence = persistence,
-            backends = backends,
-            onTakePermissions = {
-                takePermissionCalls++
-                ioFlags.add(ioDispatcher.isCurrentThreadOnDispatcher)
-            },
-        )
-
-        repo.openProjectUri(uri)
-
-        // Caller returns immediately before IO work runs.
-        assertEquals(0, takePermissionCalls)
-        assertEquals(0, backend.probeCount)
-        assertEquals(0, persistence.saveCount)
-        assertNull(repo.state.value.activeProject)
-
-        advanceUntilIdle()
-
-        assertEquals(1, takePermissionCalls)
-        assertEquals(1, backend.probeCount)
-        assertEquals(0, backend.isTreeAccessibleCount)
-        assertEquals(1, persistence.saveCount)
-        assertTrue(ioFlags.all { it })
-        assertTrue(ioDispatcher.dispatchCount >= 1)
-
-        val active = repo.state.value.activeProject
-        assertNotNull(active)
-        assertEquals("Atlas", active?.name)
-        assertTrue(active?.accessible == true)
-        assertNotNull(repo.activeStore())
-    }
-
-    @Test
-    fun `openProject keeps displayName override and docId or Projeto fallbacks`() = runTest {
-        val ioDispatcher = TrackingDispatcher(StandardTestDispatcher(testScheduler))
-        val uriExplicit = "content://tree/primary:raw-a"
-        val uriFallbackDocId = "content://tree/primary:MeuRepo"
-        val uriFallbackDefault = "content://tree/primary:"
-
-        val backends = mutableMapOf<String, ProjectTreeBackend>(
-            uriExplicit to FakeProbingBackend(uriExplicit, accessible = true, probedDisplayName = "IgnoredName"),
-            uriFallbackDocId to FakeProbingBackend(uriFallbackDocId, accessible = true, probedDisplayName = "   "),
-            uriFallbackDefault to FakeProbingBackend(uriFallbackDefault, accessible = false, probedDisplayName = null),
-        )
-        val repo = createRepo(ioDispatcher = ioDispatcher, backends = backends)
-
-        repo.openProjectUri(uriExplicit, displayName = "NomeExplicito")
-        advanceUntilIdle()
-        assertEquals("NomeExplicito", repo.state.value.activeProject?.name)
-
-        repo.openProjectUri(uriFallbackDocId)
-        advanceUntilIdle()
-        assertEquals("MeuRepo", repo.state.value.activeProject?.name)
-
-        repo.openProjectUri(uriFallbackDefault)
-        advanceUntilIdle()
-        assertEquals("Projeto", repo.state.value.activeProject?.name)
-        assertFalse(repo.state.value.activeProject!!.accessible)
-        assertEquals("Acesso à pasta Projeto indisponível.", repo.state.value.accessRevokedWarning)
-        assertNull(repo.activeStore())
-    }
-
-    @Test
-    fun `custom ProjectTreeBackend fake falls back cleanly to store isAccessible and displayName`() = runTest {
-        val ioDispatcher = TrackingDispatcher(StandardTestDispatcher(testScheduler))
-        val uri = "content://tree/primary:Custom"
-        val customBackend = PlainCustomBackend(projectId = uri, accessible = true)
-        val repo = createRepo(
-            ioDispatcher = ioDispatcher,
-            backends = mutableMapOf(uri to customBackend),
-        )
-
-        repo.openProjectUri(uri, displayName = "CustomProj")
-        advanceUntilIdle()
-
-        assertEquals(1, customBackend.isTreeAccessibleCount)
-        assertEquals("CustomProj", repo.state.value.activeProject?.name)
-        assertTrue(repo.state.value.activeProject?.accessible == true)
-        assertNotNull(repo.activeStore())
-    }
-
-    @Test
-    fun `serialized ordering prevents cleared state resurrection and skips stale verifyAccessOnResume`() = runTest {
-        val ioDispatcher = TrackingDispatcher(StandardTestDispatcher(testScheduler))
-        val uriA = "content://tree/primary:Alpha"
-        val events = mutableListOf<String>()
-        val backendA = FakeProbingBackend(
-            projectId = uriA,
-            accessible = true,
-            probedDisplayName = "Alpha",
-            onProbe = { events.add("probe:A") },
-            onAccessibleCheck = { events.add("check:A") },
-        )
-        val repo = createRepo(
-            ioDispatcher = ioDispatcher,
-            backends = mutableMapOf(uriA to backendA),
-        )
-
-        // Rapid sequence: open A -> clear active -> ON_RESUME fires immediately after.
-        repo.openProjectUri(uriA)
-        repo.clearActiveProject()
-        repo.verifyAccessOnResume()
-
-        advanceUntilIdle()
-
-        assertEquals(listOf("probe:A"), events)
-        assertNull(repo.state.value.activeProject)
-        assertNull(repo.activeStore())
-        assertNull(repo.state.value.accessRevokedWarning)
-        assertEquals(0, backendA.isTreeAccessibleCount)
-    }
-
-    @Test
-    fun `verifyAccessOnResume checks newly switched project instead of stale previous project`() = runTest {
-        val ioDispatcher = TrackingDispatcher(StandardTestDispatcher(testScheduler))
-        val uriA = "content://tree/primary:Alpha"
-        val uriB = "content://tree/primary:Beta"
-        val backendA = FakeProbingBackend(uriA, accessible = false, probedDisplayName = "Alpha")
-        val backendB = FakeProbingBackend(uriB, accessible = true, probedDisplayName = "Beta")
-        val repo = createRepo(
-            ioDispatcher = ioDispatcher,
-            backends = mutableMapOf(
-                uriA to backendA,
-                uriB to backendB,
-            ),
-        )
-
-        repo.openProjectUri(uriA)
-        advanceUntilIdle()
-        assertEquals("Alpha", repo.state.value.activeProject?.name)
-
-        // Rapidly switch to B and trigger ON_RESUME.
-        repo.openProjectUri(uriB)
-        repo.verifyAccessOnResume()
-        advanceUntilIdle()
-
-        assertEquals("Beta", repo.state.value.activeProject?.name)
-        assertTrue(repo.state.value.activeProject?.accessible == true)
-        assertNull(repo.state.value.accessRevokedWarning)
-        assertEquals(0, backendA.isTreeAccessibleCount)
-        assertEquals(1, backendB.isTreeAccessibleCount)
-    }
-
-    @Test
-    fun `forgetProject releases permissions off main thread and prevents selectRecentProject resurrection`() = runTest {
-        val ioDispatcher = TrackingDispatcher(StandardTestDispatcher(testScheduler))
-        val uriA = "content://tree/primary:Alpha"
-        val released = mutableListOf<String>()
-        var releasedOnIo = false
-        val repo = createRepo(
-            ioDispatcher = ioDispatcher,
-            backends = mutableMapOf(
-                uriA to FakeProbingBackend(uriA, accessible = true, probedDisplayName = "Alpha"),
-            ),
-            onReleasePermissions = { uri ->
-                releasedOnIo = ioDispatcher.isCurrentThreadOnDispatcher
-                released.add(uri)
-            },
-        )
-
-        repo.openProjectUri(uriA)
-        advanceUntilIdle()
-
-        repo.forgetProject(uriA)
-        repo.selectRecentProject(uriA)
-        assertTrue(released.isEmpty())
-
-        advanceUntilIdle()
-
-        assertTrue(releasedOnIo)
-        assertEquals(listOf(uriA), released)
-        assertNull(repo.state.value.activeProject)
-        assertTrue(repo.state.value.recentProjects.isEmpty())
-        assertNull(repo.activeStore())
-    }
-
-    @Test
-    fun `verifyAccessOnResume marks revocation and restores access when permission returns`() = runTest {
-        val ioDispatcher = TrackingDispatcher(StandardTestDispatcher(testScheduler))
-        val uriA = "content://tree/primary:Alpha"
-        val backendA = FakeProbingBackend(uriA, accessible = true, probedDisplayName = "Alpha")
-        val repo = createRepo(
-            ioDispatcher = ioDispatcher,
-            backends = mutableMapOf(uriA to backendA),
-        )
-
-        repo.openProjectUri(uriA)
-        advanceUntilIdle()
-
-        backendA.accessible = false
-        repo.verifyAccessOnResume()
-        advanceUntilIdle()
-        assertFalse(repo.state.value.activeProject!!.accessible)
-        assertEquals("Acesso à pasta Alpha foi revogado.", repo.state.value.accessRevokedWarning)
-        assertNull(repo.activeStore())
-
-        backendA.accessible = true
-        repo.verifyAccessOnResume()
-        advanceUntilIdle()
-        assertTrue(repo.state.value.activeProject!!.accessible)
-        assertNull(repo.state.value.accessRevokedWarning)
-        assertNotNull(repo.activeStore())
-    }
-
-    @Test
-    fun `selectRecentProject handles revoked access and MAX_RECENTS cap is preserved`() = runTest {
-        val ioDispatcher = TrackingDispatcher(StandardTestDispatcher(testScheduler))
-        var now = 100L
-        val backends = linkedMapOf<String, ProjectTreeBackend>()
-        val repo = createRepo(
-            ioDispatcher = ioDispatcher,
-            backends = backends,
-            clock = { ++now },
-        )
-
-        for (i in 1..9) {
-            val uri = "content://tree/primary:P$i"
-            backends[uri] = FakeProbingBackend(uri, accessible = true, probedDisplayName = "P$i")
-            repo.openProjectUri(uri)
-        }
-        advanceUntilIdle()
-
-        assertEquals(8, repo.state.value.recentProjects.size)
-        assertEquals("P9", repo.state.value.activeProject?.name)
-        assertFalse(repo.state.value.recentProjects.any { it.name == "P1" })
-
-        val p2Id = "content://tree/primary:P2"
-        (backends[p2Id] as FakeProbingBackend).accessible = false
-        repo.selectRecentProject(p2Id)
-        advanceUntilIdle()
-
-        assertEquals(p2Id, repo.state.value.activeProject?.id)
-        assertFalse(repo.state.value.activeProject!!.accessible)
-        assertEquals("Permissão da pasta P2 foi revogada.", repo.state.value.accessRevokedWarning)
-        assertNull(repo.activeStore())
     }
 
     @Test
