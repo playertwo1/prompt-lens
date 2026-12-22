@@ -68,6 +68,7 @@ import androidx.navigation.NavType
 import androidx.navigation.navArgument
 import io.github.playertwo1.promptlens.agent.ProviderRegistry
 import io.github.playertwo1.promptlens.ui.agent.AgentesContent
+import io.github.playertwo1.promptlens.ui.agent.ClaudeCatalogContent
 import io.github.playertwo1.promptlens.ui.agent.ContasContent
 import io.github.playertwo1.promptlens.ui.agent.ConversaContent
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -431,7 +432,31 @@ private fun LensNavHost(
                     onBack = { navController.popBackStack() },
                     onOpenSettings = openSettings,
                 ) {
-                    ContasContent(useCases = graph.agents, login = graph.login, unavailable = ProviderRegistry.unavailable)
+                    ContasContent(
+                        useCases = graph.agents,
+                        login = graph.login,
+                        unavailable = ProviderRegistry.unavailable,
+                        onOpenCatalog = { ref ->
+                            navController.navigate(LensRoutes.claudeCatalogRoute(ref.accountId)) { launchSingleTop = true }
+                        },
+                    )
+                }
+            }
+            composable(LensRoutes.CONTAS_CLAUDE) { entry ->
+                DetailFrame(
+                    title = stringResource(R.string.contas_title),
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = openSettings,
+                ) {
+                    ClaudeCatalogContent(
+                        useCases = graph.agents,
+                        accountId = entry.arguments?.getString("account").orEmpty(),
+                        onOpenAccounts = { navController.popBackStack() },
+                        onOpenConversation = { id ->
+                            openHistory(navController)
+                            navController.navigate(LensRoutes.conversaRoute(id)) { launchSingleTop = true }
+                        },
+                    )
                 }
             }
             composable(LensRoutes.APPEARANCE) {

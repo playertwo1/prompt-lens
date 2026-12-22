@@ -250,7 +250,7 @@
     <string name="contas_capabilities">Features: %1$s</string>
     <string name="contas_no_tools">Tools and autonomy: not available in this release.</string>
     <string name="contas_disconnect_title">Disconnect %1$s?</string>
-    <string name="contas_disconnect_body">This account\'s conversations stay in the app until it closes, but receive no more replies. No conversation moves to another account.</string>
+    <string name="contas_disconnect_body">This account\'s conversations stay saved on the device, but get no more answers. No conversation moves to another account by itself.</string>
     <string name="contas_confirm_disconnect">Confirm disconnect</string>
     <string name="contas_choose_model">Model for %1$s</string>
     <string name="contas_choose_account">Account for %1$s</string>
@@ -740,4 +740,26 @@
         <item quantity="one">%1$d SELECTED</item>
         <item quantity="other">%1$d SELECTED</item>
     </plurals>
+    <string name="failure_refused">The model declined this request. Change the text or choose another model.</string>
+    <string name="failure_output_limit">The answer stopped at the model limit and is incomplete. Ask for a shorter result.</string>
+    <string name="failure_request_too_large">The request is larger than accepted. Shorten the text or the attachments.</string>
+    <string name="claude_title">Claude</string>
+    <string name="claude_provider">Anthropic API</string>
+    <string name="claude_catalog">Account catalog</string>
+    <string name="claude_previous">Earlier sessions</string>
+    <string name="claude_replace">Unavailable · choose a replacement</string>
+    <string name="claude_selected_chat">Selected for chat</string>
+    <string name="claude_selected_improve">Selected for improving</string>
+    <string name="claude_available_chat">Available for chat</string>
+    <string name="claude_available_improve">Available for improving</string>
+    <string name="claude_unconfirmed">Availability not confirmed</string>
+    <string name="claude_refresh">Refresh catalog</string>
+    <string name="claude_empty">Anthropic listed no models for this account.</string>
+    <string name="claude_offline_cached">No connection. This is the last confirmed list; refresh to choose.</string>
+    <string name="claude_stale">The list expired. Refresh to choose a model.</string>
+    <string name="claude_key_body">Create a key in the Anthropic console and paste it here. API usage is billed separately from a Claude subscription. The key is stored encrypted on this device.</string>
+    <string name="claude_key_open">Open Anthropic console</string>
+    <string name="claude_key_label">API key</string>
+    <string name="claude_key_use">Connect with the key</string>
+    <string name="claude_key_rejected">Anthropic did not accept this key. Check it and paste it again.</string>
 </resources>

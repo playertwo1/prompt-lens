@@ -250,7 +250,7 @@
     <string name="contas_capabilities">Recursos: %1$s</string>
     <string name="contas_no_tools">Ferramentas e autonomia: não disponíveis nesta versão.</string>
     <string name="contas_disconnect_title">Desconectar %1$s?</string>
-    <string name="contas_disconnect_body">As conversas desta conta ficam no app até ele fechar, mas não recebem mais respostas. Nenhuma conversa passa para outra conta.</string>
+    <string name="contas_disconnect_body">As conversas desta conta continuam salvas no aparelho, mas não recebem mais respostas. Nenhuma conversa passa para outra conta sozinha.</string>
     <string name="contas_confirm_disconnect">Confirmar desconexão</string>
     <string name="contas_choose_model">Modelo para %1$s</string>
     <string name="contas_choose_account">Conta para %1$s</string>
@@ -740,4 +740,26 @@
         <item quantity="one">%1$d SELECIONADO</item>
         <item quantity="other">%1$d SELECIONADOS</item>
     </plurals>
+    <string name="failure_refused">O modelo recusou este pedido. Mude o texto ou escolha outro modelo.</string>
+    <string name="failure_output_limit">A resposta parou no limite do modelo e está incompleta. Peça um resultado menor.</string>
+    <string name="failure_request_too_large">O pedido passou do tamanho aceito. Reduza o texto ou os anexos.</string>
+    <string name="claude_title">Claude</string>
+    <string name="claude_provider">Anthropic API</string>
+    <string name="claude_catalog">Catálogo da conta</string>
+    <string name="claude_previous">Sessões anteriores</string>
+    <string name="claude_replace">Indisponível · escolher substituto</string>
+    <string name="claude_selected_chat">Selecionado para conversa</string>
+    <string name="claude_selected_improve">Selecionado para melhorar</string>
+    <string name="claude_available_chat">Disponível para conversa</string>
+    <string name="claude_available_improve">Disponível para melhorar</string>
+    <string name="claude_unconfirmed">Disponibilidade não confirmada</string>
+    <string name="claude_refresh">Atualizar catálogo</string>
+    <string name="claude_empty">A Anthropic não listou nenhum modelo para esta conta.</string>
+    <string name="claude_offline_cached">Sem conexão. Esta é a última lista confirmada; atualize para escolher.</string>
+    <string name="claude_stale">A lista venceu. Atualize para escolher um modelo.</string>
+    <string name="claude_key_body">Crie uma chave no console da Anthropic e cole aqui. O uso da API é cobrado à parte da assinatura Claude. A chave fica cifrada neste aparelho.</string>
+    <string name="claude_key_open">Abrir console da Anthropic</string>
+    <string name="claude_key_label">Chave da API</string>
+    <string name="claude_key_use">Conectar com a chave</string>
+    <string name="claude_key_rejected">A Anthropic não aceitou esta chave. Confira e cole de novo.</string>
 </resources>

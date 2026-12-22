@@ -51,21 +51,17 @@ data class OAuthKmpProviderConfig(
 ) {
     internal fun acceptsLoopbackPath(path: String?): Boolean {
         val expected = URI(redirectUrl).path.orEmpty().ifBlank { "/callback" }
-        return path == expected || (redirectUrl == CLAUDE_REDIRECT_URL && path == "/auth/callback")
+        return path == expected
     }
 
     companion object {
         const val DEFAULT_TIMEOUT_MS = 180_000L
         const val REDIRECT_SCHEME = "promptlens"
         const val CODEX_REDIRECT_URL = "http://localhost:1455/auth/callback"
-        const val CLAUDE_REDIRECT_URL = "http://localhost:1455/callback"
         val CODEX_EXTRA_AUTH_PARAMS: Map<String, String> = linkedMapOf(
             "id_token_add_organizations" to "true",
             "codex_cli_simplified_flow" to "true",
             "originator" to "codex_cli_rs",
-        )
-        val CLAUDE_EXTRA_AUTH_PARAMS: Map<String, String> = linkedMapOf(
-            "code" to "true",
         )
     }
 }

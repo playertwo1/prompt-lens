@@ -11,8 +11,8 @@ Entregar continuidade de conversas, skills, fontes vinculadas e colaboração. A
 | E2 | Skills e entrevistas no Android | CPE2 | [Concluída](../qa/evolucao-v1/E2.md) | [E2 — Usar o mesmo roteiro no editor e na conversa](evolucao-v1/E2-SKILLS.md) |
 | E3 | Projetos e Google Drive no Android | CPE3 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E3.md) | [E3 — Vincular documentos autorizados a um projeto](evolucao-v1/E3-DRIVE.md) |
 | E4 | Projetos e GitHub no Android | CPE4 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E4.md) | [E4 — Selecionar arquivos de uma revisão identificável](evolucao-v1/E4-GITHUB.md) |
-| E5 | Catálogo Claude por conta | CPE5 | Em andamento | [E5 — Selecionar apenas modelos compatíveis com o destino](evolucao-v1/E5-MODELOS.md) |
-| E6 | Orquestração Android | CPE6 | Condicional a CPE5 | [E6 — Executar quatro modos com passagem explícita de resultados](evolucao-v1/E6-ENXAME.md) |
+| E5 | Catálogo Claude por conta | CPE5 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E5.md) | [E5 — Selecionar apenas modelos compatíveis com o destino](evolucao-v1/E5-MODELOS.md) |
+| E6 | Orquestração Android | CPE6 | Em andamento | [E6 — Executar quatro modos com passagem explícita de resultados](evolucao-v1/E6-ENXAME.md) |
 | E7 | Aceite integrado Android | CPE7 | Condicional a CPE6 | [E7 — Liberar a etapa Windows somente após validar Android](evolucao-v1/E7-ACEITE-ANDROID.md) |
 | E8 | Paridade Windows em Rust e GPUI | CPE8 | Condicional a CPE7 | [E8 — Reproduzir as jornadas aprovadas no desktop](evolucao-v1/E8-WINDOWS.md) |
 | E9 | Regressão e aceite final | CPE9 | Condicional a CPE8 | [E9 — Documentar equivalência funcional e limites conhecidos](evolucao-v1/E9-PARIDADE.md) |

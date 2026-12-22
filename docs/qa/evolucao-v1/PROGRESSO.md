@@ -10,14 +10,15 @@
 | E2 | CPE2 | PASS · [Evidências](E2.md) |
 | E3 | CPE3 | BLOCKED no aceite real, código pronto · [Evidências](E3.md) |
 | E4 | CPE4 | BLOCKED no aceite real, código pronto · [Evidências](E4.md) |
-| E5 | CPE5 | Em andamento |
-| E6 a E9 | — | Núcleo da E6 pronto e testado fora do app, ainda sem tela |
+| E5 | CPE5 | BLOCKED no aceite real, código pronto · [Evidências](E5.md) |
+| E6 | CPE6 | Em andamento |
+| E7 a E9 | — | Aguardam o CPE6 |
 
 ## Decisões
 
 - Conversas em SQLite nativo, com o registro em JSON versionado e colunas de índice. Sem dependência nova.
 - Módulos removidos da `main` só voltam se ligados a uma ação real.
-- O adaptador Claude que imita o cliente oficial não é ampliado. A E5 oferece a API oficial com chave do usuário.
+- O adaptador Claude que imitava o cliente oficial foi removido. O app usa a API oficial com a chave da pessoa.
 
 ## Dependências externas
 

@@ -1,6 +1,6 @@
 # E5 — Catálogo Claude por conta
 
-**Estado** · Condicional a CPE4 · **Checkpoint** CPE5 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
+**Estado** · Código pronto, [aceite real BLOCKED](../../qa/evolucao-v1/E5.md) · **Checkpoint** CPE5 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
 
 **Resultado esperado** — Selecionar apenas modelos compatíveis com o destino.
 
@@ -10,13 +10,13 @@
 
 ## Fatias em ordem
 
-- [ ] **E5.1 · Inventário de provedores** — Distinguir Anthropic API, assinatura, CLI e intermediário. Documentar para cada um credencial aceita, autorização de terceiros, endpoint e capacidades. Não imitar cliente oficial nem reaproveitar token de outra finalidade. Se a assinatura não autorizar o app, oferecer API oficial separada.
+- [x] **E5.1 · Inventário de provedores** — Distinguir Anthropic API, assinatura, CLI e intermediário. Documentar para cada um credencial aceita, autorização de terceiros, endpoint e capacidades. Não imitar cliente oficial nem reaproveitar token de outra finalidade. Se a assinatura não autorizar o app, oferecer API oficial separada.
 
-- [ ] **E5.2 · Descoberta** — Substituir CLAUDE_MODELS por descoberta autenticada suportada. Para API Anthropic seguir GET /v1/models com paginação e deduplicação. Preservar ID exato e display name. Filtrar modalidade e parâmetros pela operação. Não fabricar IDs a partir de nomes.
+- [x] **E5.2 · Descoberta** — Substituir CLAUDE_MODELS por descoberta autenticada suportada. Para API Anthropic seguir GET /v1/models com paginação e deduplicação. Preservar ID exato e display name. Filtrar modalidade e parâmetros pela operação. Não fabricar IDs a partir de nomes.
 
-- [ ] **E5.3 · Cache e seleção** — Separar cache por provedor, base URL, conta e organização. Atualizar ao conectar, trocar e sob demanda. Ignorar resposta tardia. Mostrar estado vazio, sem rede ou catálogo expirado e desabilitar escolha não confirmada. Invalidar ao desconectar.
+- [x] **E5.3 · Cache e seleção** — Separar cache por provedor, base URL, conta e organização. Atualizar ao conectar, trocar e sob demanda. Ignorar resposta tardia. Mostrar estado vazio, sem rede ou catálogo expirado e desabilitar escolha não confirmada. Invalidar ao desconectar.
 
-- [ ] **E5.4 · Envio** — Resolver o mesmo identificador em Melhorar, conversa, revisão, reenvio e cada trabalhador. Conferir compatibilidade de esforço, ferramentas e limites de saída. Se o ID sumir, manter histórico, orientar nova seleção e impedir substituição silenciosa.
+- [x] **E5.4 · Envio** — Resolver o mesmo identificador em Melhorar, conversa, revisão, reenvio e cada trabalhador. Conferir compatibilidade de esforço, ferramentas e limites de saída. Se o ID sumir, manter histórico, orientar nova seleção e impedir substituição silenciosa.
 
 - [ ] **E5.5 · Prova 5.5** — Registrar catálogo sanitizado com data, provedor, autorização e resultado por família. Com autorização para consumo, validar mensagem mínima em cada modelo candidato. Distinguir não listado, negado, sem cota, erro transitório e inferência válida.
 

@@ -72,6 +72,18 @@ sealed interface AgentFailure {
     /** Envio feito, resposta não confirmada: o estado é Incerta e só um toque explícito reenvia. */
     data object OutcomeUnknown : AgentFailure
     data object ServiceUnavailable : AgentFailure
+
+    /** O modelo escolhido não está mais no catálogo da conta. Nunca há substituto automático. */
+    data object ModelUnavailable : AgentFailure
+
+    /** O modelo recusou responder. */
+    data object Refused : AgentFailure
+
+    /** A resposta parou no limite de saída: o texto recebido está incompleto. */
+    data object OutputLimit : AgentFailure
+
+    /** O pedido passou do tamanho aceito pelo provedor. */
+    data object RequestTooLarge : AgentFailure
     data object Unexpected : AgentFailure
 
     /** O pedido não pôde ser gravado no aparelho antes do envio. Nada foi enviado. */

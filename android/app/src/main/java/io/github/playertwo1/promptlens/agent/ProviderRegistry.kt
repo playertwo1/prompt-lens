@@ -1,8 +1,8 @@
 package io.github.playertwo1.promptlens.agent
 
 import android.content.Context
-import io.github.playertwo1.promptlens.agent.claude.ClaudeAdapter
-import io.github.playertwo1.promptlens.agent.claude.KeystoreClaudeVault
+import io.github.playertwo1.promptlens.agent.anthropic.AnthropicApiAdapter
+import io.github.playertwo1.promptlens.agent.anthropic.KeystoreAnthropicKeyVault
 import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
 import io.github.playertwo1.promptlens.agent.codex.KeystoreCodexVault
 import io.github.playertwo1.promptlens.agent.oauth.AndroidOAuthKmpSessionHost
@@ -20,6 +20,10 @@ import okhttp3.OkHttpClient
 object ProviderRegistry {
     const val SIMULATED_PROVIDER_ID = "simulado"
 
+    /** Provedor das conversas criadas com a assinatura Claude. Elas continuam legíveis e podem trocar de conta. */
+    const val LEGACY_CLAUDE_ID = "claude"
+    private const val LEGACY_CLAUDE_VAULT = "claude_vault.bin"
+
     private val sharedHttpClient: OkHttpClient by lazy { OkHttpClient() }
 
     fun adapters(
@@ -29,6 +33,11 @@ object ProviderRegistry {
 
     /** Provedores listados em Contas sem adaptador nesta versão. O motivo vem de docs/qa/android/compatibilidade.md. */
     val unavailable: List<UnavailableProvider> = listOf(
+        UnavailableProvider(
+            providerId = LEGACY_CLAUDE_ID,
+            displayName = "Claude (assinatura)",
+            reason = "A Anthropic não autoriza a assinatura em outros aplicativos. Use a API com a sua chave.",
+        ),
         UnavailableProvider(
             providerId = "antigravity",
             displayName = "Antigravity",
@@ -42,7 +51,8 @@ object ProviderRegistry {
         oauthHost: AndroidOAuthKmpSessionHost,
     ): List<AgentAdapter> {
         val codexVault = KeystoreCodexVault(noBackupFilesDir)
-        val claudeVault = KeystoreClaudeVault(noBackupFilesDir)
+        // Credencial da assinatura Claude, de versões anteriores: não serve mais e não deve ficar no aparelho.
+        File(noBackupFilesDir, LEGACY_CLAUDE_VAULT).delete()
         return listOf(
             CodexAdapter(
                 vault = codexVault,
@@ -53,14 +63,10 @@ object ProviderRegistry {
                     http = sharedHttpClient,
                 ),
             ),
-            ClaudeAdapter(
-                vault = claudeVault,
+            AnthropicApiAdapter(
+                vault = KeystoreAnthropicKeyVault(noBackupFilesDir),
+                catalogDir = File(noBackupFilesDir, "anthropic_catalog"),
                 http = sharedHttpClient,
-                oauthCoordinator = ProviderOAuthFactories.claudeCoordinator(
-                    vault = claudeVault,
-                    platformPKCEFlow = oauthHost,
-                    http = sharedHttpClient,
-                ),
             ),
         )
     }

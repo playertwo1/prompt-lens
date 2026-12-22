@@ -172,6 +172,10 @@ object SessionCodec {
         AgentFailure.Offline -> "offline"
         AgentFailure.ServiceUnavailable -> "service"
         AgentFailure.StorageUnavailable -> "storage"
+        AgentFailure.ModelUnavailable -> "model"
+        AgentFailure.Refused -> "refused"
+        AgentFailure.OutputLimit -> "output-limit"
+        AgentFailure.RequestTooLarge -> "too-large"
         else -> "unexpected"
     }
 
@@ -182,6 +186,10 @@ object SessionCodec {
         "offline" -> AgentFailure.Offline
         "service" -> AgentFailure.ServiceUnavailable
         "storage" -> AgentFailure.StorageUnavailable
+        "model" -> AgentFailure.ModelUnavailable
+        "refused" -> AgentFailure.Refused
+        "output-limit" -> AgentFailure.OutputLimit
+        "too-large" -> AgentFailure.RequestTooLarge
         else -> AgentFailure.Unexpected
     }
 

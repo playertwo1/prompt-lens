@@ -407,7 +407,7 @@ private fun More(state: GitHubLinkState, onMore: () -> Unit) {
 }
 
 @Composable
-private fun LineField(value: String, onChange: (String) -> Unit, label: String, secret: Boolean = false) {
+internal fun LineField(value: String, onChange: (String) -> Unit, label: String, secret: Boolean = false) {
     val colors = LensTheme.colors
     OutlinedTextField(
         value = value,

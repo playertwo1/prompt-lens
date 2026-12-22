@@ -54,6 +54,8 @@ import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AccountStatus
 import io.github.playertwo1.promptlens.agent.AgentAccount
 import io.github.playertwo1.promptlens.agent.AgentAdapter
+import io.github.playertwo1.promptlens.agent.AgentFailure
+import io.github.playertwo1.promptlens.agent.MessageState
 import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.agent.canResend
 import io.github.playertwo1.promptlens.agent.history.HistoryStatus
@@ -64,11 +66,13 @@ import io.github.playertwo1.promptlens.agent.ModelsResult
 import io.github.playertwo1.promptlens.agent.Capability
 import io.github.playertwo1.promptlens.agent.PrepareOutcome
 import io.github.playertwo1.promptlens.agent.PreparedChatSend
+import io.github.playertwo1.promptlens.agent.anthropic.AnthropicApiAdapter
 import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
 import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.FunctionChoice
 import io.github.playertwo1.promptlens.agent.SendOutcome
 import io.github.playertwo1.promptlens.agent.UnavailableProvider
+import io.github.playertwo1.promptlens.ui.project.RowArrow
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
@@ -405,17 +409,18 @@ fun ConversaContent(
             Spacer(Modifier.height(8.dp))
             LensSecondaryButton(text = stringResource(R.string.contas_title), onClick = onOpenAccounts)
             Spacer(Modifier.height(8.dp))
-            if (!showSwitch) {
-                LensSecondaryButton(
-                    text = stringResource(R.string.switch_open),
-                    enabled = session.loaded,
-                    onClick = {
-                        showSwitch = true
-                        showAutonomy = false
-                    },
-                )
-                Spacer(Modifier.height(8.dp))
-            }
+        }
+        val modelRemoved = session.messages.lastOrNull()?.state == MessageState.Failed(AgentFailure.ModelUnavailable)
+        if (!showSwitch && ((restored && account == null) || modelRemoved)) {
+            LensSecondaryButton(
+                text = stringResource(R.string.switch_open),
+                enabled = session.loaded,
+                onClick = {
+                    showSwitch = true
+                    showAutonomy = false
+                },
+            )
+            Spacer(Modifier.height(8.dp))
         }
         // Com a escolha de autonomia ou prévia abertas o campo some da tela, mas o rascunho fica guardado.
         if (!showAutonomy && !showSwitch && !showSkills && !interviewOpen && activePreview == null) {
@@ -460,6 +465,7 @@ fun ContasContent(
     useCases: AgentUseCases,
     login: LoginCoordinator,
     unavailable: List<UnavailableProvider>,
+    onOpenCatalog: (AccountRef) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val paused by useCases.pausedAccounts().collectAsStateWithLifecycle(initialValue = emptySet())
@@ -485,6 +491,7 @@ fun ContasContent(
                 onCancelLogin = { login.cancel() },
                 onTogglePause = { account -> useCases.setPaused(account.ref, paused = account.ref !in paused) },
                 onDisconnect = { pendingDisconnect = it },
+                onOpenCatalog = onOpenCatalog,
             )
         }
     } else {
@@ -542,7 +549,12 @@ private fun ProviderSection(
     onCancelLogin: () -> Unit,
     onTogglePause: (AgentAccount) -> Unit,
     onDisconnect: (AgentAccount) -> Unit,
+    onOpenCatalog: (AccountRef) -> Unit,
 ) {
+    // A API da Anthropic conecta por chave, sem navegador nem LoginCoordinator.
+    val keyAdapter = adapter as? AnthropicApiAdapter
+    var enteringKey by rememberSaveable(adapter.providerId) { mutableStateOf(false) }
+    val connect: (AccountRef?) -> Unit = if (keyAdapter != null) ({ enteringKey = true }) else onConnect
     val accounts by adapter.accounts.collectAsStateWithLifecycle()
     val isCodex = adapter.providerId == CodexAdapter.PROVIDER_ID
     val title = if (isCodex) stringResource(R.string.contas_codex_label) else adapter.displayName
@@ -557,7 +569,17 @@ private fun ProviderSection(
             headline = title,
             supporting = stringResource(R.string.contas_status_disconnected),
             leading = { LensTile(icon = R.drawable.ic_user) },
-            trailing = if (loginBusy) null else ({ SmallAction(stringResource(R.string.contas_connect)) { onConnect(null) } }),
+            trailing = if (loginBusy || enteringKey) null else ({ SmallAction(stringResource(R.string.contas_connect)) { connect(null) } }),
+        )
+    }
+    if (keyAdapter != null && enteringKey) {
+        ClaudeKeyCard(
+            adapter = keyAdapter,
+            onConnected = { ref ->
+                enteringKey = false
+                onOpenCatalog(ref)
+            },
+            onCancel = { enteringKey = false },
         )
     }
     if (waiting) {
@@ -586,13 +608,15 @@ private fun ProviderSection(
                 stringResource(R.string.contas_capabilities, capabilities),
             ).joinToString("\n"),
             leading = { LensTile(icon = R.drawable.ic_user) },
+            trailing = if (keyAdapter != null) ({ RowArrow() }) else null,
+            onClick = if (keyAdapter != null) ({ onOpenCatalog(account.ref) }) else null,
         )
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
         ) {
             if (account.status == AccountStatus.ReauthRequired && !loginBusy) {
-                SmallAction(stringResource(R.string.contas_connect)) { onConnect(account.ref) }
+                SmallAction(stringResource(R.string.contas_connect)) { connect(account.ref) }
             }
             SmallAction(
                 stringResource(if (isPaused) R.string.contas_resume else R.string.contas_pause),
@@ -602,8 +626,8 @@ private fun ProviderSection(
         }
         LensRowDivider()
     }
-    if (accounts.isNotEmpty() && !loginBusy) {
-        SmallAction(stringResource(R.string.contas_add_account)) { onConnect(null) }
+    if (accounts.isNotEmpty() && !loginBusy && !enteringKey) {
+        SmallAction(stringResource(R.string.contas_add_account)) { connect(null) }
     }
 }
 

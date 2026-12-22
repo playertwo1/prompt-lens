@@ -427,6 +427,9 @@ internal fun failureMessage(reason: FailureReason): Int = when (reason) {
     FailureReason.Forbidden -> R.string.failure_forbidden
     FailureReason.ServiceUnavailable -> R.string.failure_service
     FailureReason.ModelRemoved -> R.string.contas_model_removed
+    FailureReason.Refused -> R.string.failure_refused
+    FailureReason.OutputLimit -> R.string.failure_output_limit
+    FailureReason.RequestTooLarge -> R.string.failure_request_too_large
     FailureReason.ChosenUnavailable -> R.string.failure_chosen_unavailable
     FailureReason.SourceBlocked -> R.string.source_send_blocked
     FailureReason.SourceUnconfirmed -> R.string.source_send_unconfirmed

@@ -6,12 +6,6 @@ import com.collectiveidea.oauth.TokenResponse
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AccountStatus
 import io.github.playertwo1.promptlens.agent.AgentAccount
-import io.github.playertwo1.promptlens.agent.Capability
-import io.github.playertwo1.promptlens.agent.claude.ClaudeAccount
-import io.github.playertwo1.promptlens.agent.claude.ClaudeAdapter
-import io.github.playertwo1.promptlens.agent.claude.ClaudeEndpoints
-import io.github.playertwo1.promptlens.agent.claude.ClaudeTokens
-import io.github.playertwo1.promptlens.agent.claude.ClaudeVault
 import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
 import io.github.playertwo1.promptlens.codex.CodexAccount
 import io.github.playertwo1.promptlens.codex.CodexEndpoints
@@ -19,25 +13,21 @@ import io.github.playertwo1.promptlens.codex.CodexTokens
 import io.github.playertwo1.promptlens.codex.CodexVault
 import java.io.IOException
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
- * Fábricas que conectam `oauth-kmp` (0.1.2) aos contratos e cofres cifrados (Keystore) de Codex e Claude,
+ * Fábricas que conectam `oauth-kmp` (0.1.2) aos contratos e cofres cifrados (Keystore) do Codex,
  * preservando client IDs, escopos e headers OAuth de cada provedor.
  */
 object ProviderOAuthFactories {
@@ -57,18 +47,6 @@ object ProviderOAuthFactories {
             authorizeUrl = endpoints.authorize,
             extraAuthParams = OAuthKmpProviderConfig.CODEX_EXTRA_AUTH_PARAMS,
             preferExternalBrowser = false,
-        )
-
-    internal fun claudeOAuthConfig(endpoints: ClaudeEndpoints = ClaudeEndpoints()): OAuthKmpProviderConfig =
-        OAuthKmpProviderConfig(
-            providerId = ClaudeAdapter.PROVIDER_ID,
-            clientId = ClaudeAdapter.CLIENT_ID,
-            oauthBaseUrl = deriveOAuthBaseUrl(endpoints.authorizeUrl),
-            redirectUrl = OAuthKmpProviderConfig.CLAUDE_REDIRECT_URL,
-            scopes = ClaudeAdapter.SCOPES.split(' '),
-            authorizeUrl = endpoints.authorizeUrl,
-            extraAuthParams = OAuthKmpProviderConfig.CLAUDE_EXTRA_AUTH_PARAMS,
-            preferExternalBrowser = true,
         )
 
     /** Cria o coordenador `oauth-kmp` -> loopback fallback para o Codex. */
@@ -127,63 +105,6 @@ object ProviderOAuthFactories {
         )
     }
 
-    /** Cria o coordenador `oauth-kmp` -> loopback fallback para o Claude. */
-    fun claudeCoordinator(
-        vault: ClaudeVault,
-        platformPKCEFlow: PlatformPKCEFlow,
-        endpoints: ClaudeEndpoints = ClaudeEndpoints(),
-        http: OkHttpClient = OkHttpClient(),
-        clock: () -> Long = { System.currentTimeMillis() },
-        logger: OAuthStrategyLogger = OAuthStrategyLogger.ANDROID_DEFAULT,
-        scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-    ): OAuthFallbackCoordinator {
-        val stateRef = AtomicReference<String?>(null)
-        val oauthService = OkHttpClaudeOAuthService(
-            http = http,
-            clientId = ClaudeAdapter.CLIENT_ID,
-            tokenUrl = endpoints.tokenUrl,
-            scopes = ClaudeAdapter.SCOPES,
-            clock = clock,
-            stateProvider = { stateRef.get() },
-        )
-        val authenticator = OAuthKmpAuthenticator(
-            config = claudeOAuthConfig(endpoints),
-            platformPKCEFlow = platformPKCEFlow,
-            oauthService = oauthService,
-            onTokenExchanged = { tokenResponse, reauth ->
-                val accountId = reauth?.accountId ?: UUID.randomUUID().toString()
-                val existing = vault.accounts().firstOrNull { it.id == accountId }
-                val account = ClaudeAccount(
-                    id = accountId,
-                    email = existing?.email,
-                    displayName = existing?.displayName ?: existing?.email ?: "Claude",
-                )
-                vault.save(
-                    account,
-                    ClaudeTokens(
-                        accessToken = tokenResponse.accessToken,
-                        refreshToken = tokenResponse.refreshToken.orEmpty(),
-                        expiresAtMs = clock() + tokenResponse.expiresIn.toLong() * 1000L,
-                    ),
-                )
-                AgentAccount(
-                    ref = AccountRef(ClaudeAdapter.PROVIDER_ID, account.id),
-                    displayName = account.displayName ?: "Claude",
-                    detail = account.email,
-                    capabilities = setOf(Capability.Login, Capability.Improve, Capability.Conversation, Capability.Cancel),
-                    status = AccountStatus.Ready,
-                )
-            },
-            externalScope = scope,
-            stateRef = stateRef,
-        )
-        return OAuthFallbackCoordinator(
-            providerId = ClaudeAdapter.PROVIDER_ID,
-            primary = authenticator,
-            logger = logger,
-        )
-    }
-
     private fun deriveOAuthBaseUrl(authorizeUrl: String): String {
         val marker = "oauth/authorize"
         val idx = authorizeUrl.indexOf(marker)
@@ -225,51 +146,6 @@ object ProviderOAuthFactories {
                 .add("refresh_token", refreshToken)
                 .build()
             val req = Request.Builder().url(tokenUrl).post(form).build()
-            return executeTokenRequest(http, req, clock)
-        }
-    }
-
-    private class OkHttpClaudeOAuthService(
-        private val http: OkHttpClient,
-        override val clientId: String,
-        private val tokenUrl: String,
-        private val scopes: String,
-        private val clock: () -> Long,
-        private val stateProvider: () -> String? = { null },
-    ) : OAuthService {
-        override suspend fun exchangeAuthorizationCode(
-            code: String,
-            verifier: String,
-            redirectUrl: String,
-        ): TokenResponse {
-            val payload = buildJsonObject {
-                put("grant_type", "authorization_code")
-                put("code", code)
-                put("redirect_uri", redirectUrl)
-                put("client_id", clientId)
-                put("code_verifier", verifier)
-                stateProvider()?.takeIf { it.isNotBlank() }?.let { put("state", it) }
-            }.toString()
-            val req = Request.Builder()
-                .url(tokenUrl)
-                .header("Content-Type", "application/json")
-                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-            return executeTokenRequest(http, req, clock)
-        }
-
-        override suspend fun refreshTokens(refreshToken: String): TokenResponse {
-            val payload = buildJsonObject {
-                put("grant_type", "refresh_token")
-                put("refresh_token", refreshToken)
-                put("client_id", clientId)
-                put("scope", scopes)
-            }.toString()
-            val req = Request.Builder()
-                .url(tokenUrl)
-                .header("Content-Type", "application/json")
-                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
             return executeTokenRequest(http, req, clock)
         }
     }
