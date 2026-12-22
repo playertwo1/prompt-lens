@@ -100,7 +100,7 @@
     <string name="start_balloon">Ativar balão</string>
     <string name="start_balloon_detail">Mostra a lente sobre outros apps para abrir o editor</string>
     <string name="start_select_project">Selecionar projeto</string>
-    <string name="start_select_project_detail">Disponível em outra entrega</string>
+    <string name="start_select_project_detail">Escolha uma pasta local para usar como contexto</string>
     <string name="theme_dark">Escuro</string>
     <string name="theme_dark_desc">Sempre escuro</string>
     <string name="theme_light">Claro</string>

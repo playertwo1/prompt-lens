@@ -69,10 +69,12 @@ class AppGraph(
     val editor: EditorSession = EditorSession(
         scope = appScope,
         improver = AgentImprover(
-            adapters,
+            adapters = adapters,
             choice = { agentPreferences.improve.value },
             paused = { agentPreferences.paused.value },
             awaitRestored = { agents.awaitRestored() },
+            choiceFlow = agentPreferences.improve,
+            pausedFlow = agentPreferences.paused,
         ),
         payloadBuilder = PayloadBuilder(rules = { library.state.value.rules }),
     )

@@ -200,6 +200,7 @@ private fun LensNavHost(
 ) {
     val editor = graph.editor
     val openSettings = { onSelectArea(LensDestination.Configuracoes) }
+    val onSentToAgent: (String) -> Unit = { id -> navController.navigate(LensRoutes.conversaRoute(id)) }
     NavHost(
         navController = navController,
         startDestination = LensDestination.Inicio.graphRoute,
@@ -219,11 +220,14 @@ private fun LensNavHost(
                     onOpenModes = { navController.navigate(LensRoutes.MODES) },
                     onOpenResult = { navController.navigate(LensRoutes.RESULT) },
                     onOpenAccounts = { openAccounts(navController) },
+                    onOpenProjects = { onSelectArea(LensDestination.Projetos) },
                     onOpenBalloon = {
                         // Primeiro acesso: a tela Balão de Configurações, com a área Configurações na barra.
                         navigateToArea(navController, LensDestination.Configuracoes)
                         navController.navigate(BUBBLE_ROUTE)
                     },
+                    agents = graph.agents,
+                    onSentToAgent = onSentToAgent,
                 )
             }
             composable(LensRoutes.RESULT) {
@@ -242,7 +246,7 @@ private fun LensNavHost(
                             onAccepted = { navController.popBackStack() },
                             onShared = { navController.popBackStack() },
                             agents = graph.agents,
-                            onSentToAgent = { id -> navController.navigate(LensRoutes.conversaRoute(id)) },
+                            onSentToAgent = onSentToAgent,
                         )
                     } else {
                         LensEmptyState(
