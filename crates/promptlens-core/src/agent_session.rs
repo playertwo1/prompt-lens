@@ -268,6 +268,72 @@ impl AgentSessionStore {
         true
     }
 
+    /// Replaces an active turn's content with `final_content` and marks it
+    /// [`TurnState::Completed`] if `revision` matches.
+    ///
+    /// Returns `false` if the session/turn is missing, the revision is stale, or the turn is
+    /// already terminal.
+    pub fn complete_turn_with_content(
+        &self,
+        session_id: &AgentSessionId,
+        turn_id: u64,
+        revision: u64,
+        final_content: impl Into<String>,
+    ) -> bool {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .expect("agent session store mutex poisoned");
+        let Some(session) = sessions.get_mut(session_id) else {
+            return false;
+        };
+
+        if session.revision != revision {
+            return false;
+        }
+
+        let Some(turn) = session.turns.iter_mut().find(|t| t.id == turn_id) else {
+            return false;
+        };
+
+        if !turn.state.is_active() || turn.revision != revision {
+            return false;
+        }
+
+        turn.content = final_content.into();
+        turn.state = TurnState::Completed;
+        true
+    }
+
+    /// Marks an active turn as [`TurnState::Failed`] if `revision` matches.
+    ///
+    /// Returns `false` if the session/turn is missing, the revision is stale, or the turn is
+    /// already terminal.
+    pub fn fail_turn(&self, session_id: &AgentSessionId, turn_id: u64, revision: u64) -> bool {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .expect("agent session store mutex poisoned");
+        let Some(session) = sessions.get_mut(session_id) else {
+            return false;
+        };
+
+        if session.revision != revision {
+            return false;
+        }
+
+        let Some(turn) = session.turns.iter_mut().find(|t| t.id == turn_id) else {
+            return false;
+        };
+
+        if !turn.state.is_active() || turn.revision != revision {
+            return false;
+        }
+
+        turn.state = TurnState::Failed;
+        true
+    }
+
     /// Cancels an active turn and increments the session revision so late responses are discarded.
     ///
     /// Returns the new session revision, or `None` if the session or turn does not exist.
@@ -520,5 +586,59 @@ mod tests {
             .expect("turn 1");
         assert!(store.complete_turn(&session_id, t1, rev1));
         assert_eq!(store.turn_count(&session_id), 1);
+    }
+
+    #[test]
+    fn complete_turn_with_content_and_fail_turn_enforce_revision_and_terminal_guards() {
+        let store = AgentSessionStore::new();
+        let session_id = AgentSessionId::new("sess-lifecycle");
+        store.open_session(session_id.clone(), Some("proj-a".into()), "acct-1");
+
+        // Non-streaming or post-reset completion writes final content into an active turn.
+        let (t1, rev1) = store
+            .begin_turn(&session_id, TurnRole::Assistant, "")
+            .expect("turn 1");
+        assert!(store.append_chunk(&session_id, t1, rev1, "stale partial"));
+        assert!(store.complete_turn_with_content(&session_id, t1, rev1, "final output"));
+        // Terminal turn rejects further mutations even with the same revision.
+        assert!(!store.append_chunk(&session_id, t1, rev1, "late"));
+        assert!(!store.complete_turn_with_content(&session_id, t1, rev1, "overwrite"));
+        assert!(!store.fail_turn(&session_id, t1, rev1));
+
+        // Active turn can transition to Failed and then rejects late chunks/completions.
+        let (t2, rev2) = store
+            .begin_turn(&session_id, TurnRole::Assistant, "")
+            .expect("turn 2");
+        assert!(store.append_chunk(&session_id, t2, rev2, "partial before error"));
+        assert!(!store.fail_turn(&session_id, t2, rev1));
+        assert!(store.fail_turn(&session_id, t2, rev2));
+        assert!(!store.append_chunk(&session_id, t2, rev2, "after fail"));
+        assert!(!store.complete_turn_with_content(&session_id, t2, rev2, "after fail"));
+        assert!(!store.fail_turn(&session_id, t2, rev2));
+
+        // Cancelled turn bumps revision and rejects late complete_turn_with_content / fail_turn.
+        let (t3, rev3) = store
+            .begin_turn(&session_id, TurnRole::Assistant, "")
+            .expect("turn 3");
+        let rev_after_cancel = store.cancel_turn(&session_id, t3).expect("cancel turn 3");
+        assert!(rev_after_cancel > rev3);
+        assert!(!store.complete_turn_with_content(&session_id, t3, rev3, "late final"));
+        assert!(!store.fail_turn(&session_id, t3, rev3));
+        assert!(!store.complete_turn_with_content(
+            &session_id,
+            t3,
+            rev_after_cancel,
+            "still terminal"
+        ));
+        assert!(!store.fail_turn(&session_id, t3, rev_after_cancel));
+
+        let snap = store.snapshot(&session_id).expect("session snapshot");
+        assert_eq!(snap.turns.len(), 3);
+        assert_eq!(snap.turns[0].state, TurnState::Completed);
+        assert_eq!(snap.turns[0].content, "final output");
+        assert_eq!(snap.turns[1].state, TurnState::Failed);
+        assert_eq!(snap.turns[1].content, "partial before error");
+        assert_eq!(snap.turns[2].state, TurnState::Cancelled);
+        assert_eq!(snap.turns[2].content, "");
     }
 }

@@ -105,6 +105,14 @@ pub struct PendingApprovalView {
     pub summary: String,
 }
 
+/// Identificador versionado de um turno ativo do assistente em uma sessão do Hub de Agentes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveTurnHandle {
+    pub session_id: String,
+    pub turn_id: u64,
+    pub revision: u64,
+}
+
 /// Estado agregado do Hub de Agentes V3 (W1–W7).
 pub struct AgentHubState {
     pub sub_tab: AgentSubTab,
@@ -250,7 +258,7 @@ impl AgentHubState {
         );
         self.project_key = next_key;
         self.session_id = next_session_id;
-        self.active_turn_id = None;
+        self.active_turn_id = self.find_active_turn_id(&self.session_id);
         self.last_handoff_preview = None;
         self.clear_project_mcp();
     }
@@ -348,9 +356,17 @@ impl AgentHubState {
         self.active_turn_id
     }
 
-    #[cfg(test)]
-    pub(super) fn set_active_turn_id_for_test(&mut self, turn_id: Option<u64>) {
-        self.active_turn_id = turn_id;
+    fn find_active_turn_id(&self, session_id: &str) -> Option<u64> {
+        let sid = AgentSessionId::new(session_id);
+        self.session_store
+            .with_turns(&sid, |turns| {
+                turns
+                    .iter()
+                    .rev()
+                    .find(|turn| turn.state.is_active())
+                    .map(|turn| turn.id)
+            })
+            .flatten()
     }
 
     /// Registra um turno do usuário na sessão compartilhada.
@@ -363,10 +379,79 @@ impl AgentHubState {
         self.record_turn(TurnRole::Assistant, reply);
     }
 
-    /// Registra um turno do assistente na sessão especificada, evitando gravar respostas
-    /// tardias na sessão de outro projeto após uma troca de projeto.
-    pub fn record_assistant_turn_for_session(&mut self, session_id: &str, reply: &str) {
-        self.record_turn_in_session(session_id, TurnRole::Assistant, reply);
+    /// Inicia um turno ativo do assistente na sessão atual e retorna seu handle versionado.
+    pub fn begin_assistant_turn(&mut self, initial_content: &str) -> Option<ActiveTurnHandle> {
+        let session_id = self.session_id.clone();
+        let sid = AgentSessionId::new(&session_id);
+        let (turn_id, revision) =
+            self.session_store
+                .begin_turn(&sid, TurnRole::Assistant, initial_content)?;
+        self.active_turn_id = Some(turn_id);
+        Some(ActiveTurnHandle {
+            session_id,
+            turn_id,
+            revision,
+        })
+    }
+
+    /// Anexa um trecho de streaming ao turno ativo identificado por `handle`.
+    pub fn append_active_turn_chunk(&mut self, handle: &ActiveTurnHandle, chunk: &str) -> bool {
+        let sid = AgentSessionId::new(&handle.session_id);
+        self.session_store
+            .append_chunk(&sid, handle.turn_id, handle.revision, chunk)
+    }
+
+    /// Conclui o turno ativo identificado por `handle` gravando o conteúdo final.
+    pub fn complete_active_turn(&mut self, handle: &ActiveTurnHandle, final_content: &str) -> bool {
+        let sid = AgentSessionId::new(&handle.session_id);
+        let completed = self.session_store.complete_turn_with_content(
+            &sid,
+            handle.turn_id,
+            handle.revision,
+            final_content,
+        );
+        if self.session_id == handle.session_id && self.active_turn_id == Some(handle.turn_id) {
+            self.active_turn_id = self.find_active_turn_id(&self.session_id);
+        }
+        completed
+    }
+
+    /// Marca o turno ativo identificado por `handle` como falho (`TurnState::Failed`).
+    pub fn fail_active_turn(&mut self, handle: &ActiveTurnHandle) -> bool {
+        let sid = AgentSessionId::new(&handle.session_id);
+        let failed = self
+            .session_store
+            .fail_turn(&sid, handle.turn_id, handle.revision);
+        if self.session_id == handle.session_id && self.active_turn_id == Some(handle.turn_id) {
+            self.active_turn_id = self.find_active_turn_id(&self.session_id);
+        }
+        failed
+    }
+
+    /// Cancela um turno ativo específico na sessão informada, sem tocar turnos já terminais.
+    pub fn cancel_turn_in_session(&mut self, session_id: &str, turn_id: u64) -> bool {
+        let sid = AgentSessionId::new(session_id);
+        let is_active = self
+            .session_store
+            .with_turns(&sid, |turns| {
+                turns
+                    .iter()
+                    .find(|turn| turn.id == turn_id)
+                    .is_some_and(|turn| turn.state.is_active())
+            })
+            .unwrap_or(false);
+        if !is_active {
+            if self.session_id == session_id && self.active_turn_id == Some(turn_id) {
+                self.active_turn_id = self.find_active_turn_id(&self.session_id);
+            }
+            return false;
+        }
+
+        let cancelled = self.session_store.cancel_turn(&sid, turn_id).is_some();
+        if self.session_id == session_id && self.active_turn_id == Some(turn_id) {
+            self.active_turn_id = self.find_active_turn_id(&self.session_id);
+        }
+        cancelled
     }
 
     fn record_turn(&mut self, role: TurnRole, content: &str) {
@@ -377,14 +462,7 @@ impl AgentHubState {
     fn record_turn_in_session(&mut self, session_id: &str, role: TurnRole, content: &str) {
         let sid = AgentSessionId::new(session_id);
         if let Some((turn_id, revision)) = self.session_store.begin_turn(&sid, role, content) {
-            let is_active_session = self.session_id == session_id;
-            if is_active_session {
-                self.active_turn_id = Some(turn_id);
-            }
             let _ = self.session_store.complete_turn(&sid, turn_id, revision);
-            if is_active_session {
-                self.active_turn_id = None;
-            }
         }
     }
 
@@ -399,24 +477,14 @@ impl AgentHubState {
 
     /// Cancela o turno ativo (se houver) sem tocar turnos já concluídos.
     pub fn cancel_active_turn(&mut self) -> bool {
-        let sid = AgentSessionId::new(&self.session_id);
-        let Some(turn_id) = self.active_turn_id.or_else(|| {
-            self.session_store
-                .with_turns(&sid, |turns| {
-                    turns
-                        .iter()
-                        .rev()
-                        .find(|turn| turn.state.is_active())
-                        .map(|turn| turn.id)
-                })
-                .flatten()
-        }) else {
+        let session_id = self.session_id.clone();
+        let Some(turn_id) = self
+            .active_turn_id
+            .or_else(|| self.find_active_turn_id(&session_id))
+        else {
             return false;
         };
-
-        let cancelled = self.session_store.cancel_turn(&sid, turn_id).is_some();
-        self.active_turn_id = None;
-        cancelled
+        self.cancel_turn_in_session(&session_id, turn_id)
     }
 
     /// Aprova e remove uma ação pendente pelo identificador.
@@ -562,21 +630,32 @@ mod tests {
                 .unwrap_or(false)
         );
 
-        // Start a genuinely active turn and verify cancellation transitions it.
-        let sid = AgentSessionId::new(&state.session_id);
-        let (active_id, _rev) = state
-            .session_store
-            .begin_turn(&sid, TurnRole::Assistant, "Streaming reply...")
-            .expect("begin active turn");
-        state.active_turn_id = Some(active_id);
+        // Start a genuinely active turn via production lifecycle API and verify streaming + cancellation.
+        let handle = state
+            .begin_assistant_turn("")
+            .expect("begin active assistant turn");
         assert!(state.has_active_turn());
-        assert!(state.cancel_active_turn());
-        assert!(!state.has_active_turn());
+        assert_eq!(state.active_turn_id(), Some(handle.turn_id));
+        assert!(state.append_active_turn_chunk(&handle, "Streaming "));
+        assert!(state.append_active_turn_chunk(&handle, "reply..."));
         assert_eq!(
             state
-                .with_turns(|turns| turns.back().map(|turn| turn.state))
+                .with_turns(|turns| turns.back().map(|turn| (turn.state, turn.content.clone())))
                 .flatten(),
-            Some(TurnState::Cancelled)
+            Some((TurnState::Streaming, "Streaming reply...".to_owned()))
+        );
+
+        assert!(state.cancel_active_turn());
+        assert!(!state.has_active_turn());
+        assert_eq!(state.active_turn_id(), None);
+        // Late chunks and completions using the pre-cancel handle are ignored.
+        assert!(!state.append_active_turn_chunk(&handle, "late"));
+        assert!(!state.complete_active_turn(&handle, "late final"));
+        assert_eq!(
+            state
+                .with_turns(|turns| turns.back().map(|turn| (turn.state, turn.content.clone())))
+                .flatten(),
+            Some((TurnState::Cancelled, "Streaming reply...".to_owned()))
         );
     }
 
@@ -741,8 +820,12 @@ mod tests {
         let session_a = state.session_id.clone();
         let secret = concat!("sk-", "abcdef1234567890abcdef1234567890");
         state.record_user_turn(&format!("Segredo A {secret}"));
-        state.record_assistant_turn("Resposta A");
-        state.active_turn_id = Some(2);
+        let active_a = state
+            .begin_assistant_turn("")
+            .expect("begin active turn in proj-a");
+        assert!(state.append_active_turn_chunk(&active_a, "Resposta A"));
+        assert!(state.has_active_turn());
+        assert_eq!(state.active_turn_id(), Some(active_a.turn_id));
         let handoff_a = state.build_sanitized_handoff(Lang::PtBr);
         assert!(handoff_a.contains("Resposta A"));
         assert!(!handoff_a.contains(secret));
@@ -752,7 +835,8 @@ mod tests {
         state.sync_project(Some("proj-b"));
         assert_ne!(state.session_id, session_a);
         assert_eq!(state.turn_count(), 0);
-        assert_eq!(state.active_turn_id, None);
+        assert_eq!(state.active_turn_id(), None);
+        assert!(!state.has_active_turn());
         assert_eq!(state.last_handoff_preview, None);
         assert!(state.summary_badge(Lang::PtBr).contains("0 turnos"));
 
@@ -767,10 +851,16 @@ mod tests {
         assert!(state.last_handoff_preview.is_some());
         assert_eq!(state.turn_count(), 1);
 
+        // Completing Project A's active turn while on Project B updates only Project A.
+        assert!(state.complete_active_turn(&active_a, "Resposta A"));
+        assert_eq!(state.turn_count(), 1);
+
         // Switching back to Project A restores Project A's turns without Project B's turns.
         state.sync_project(Some("proj-a"));
         assert_eq!(state.session_id, session_a);
         assert_eq!(state.turn_count(), 2);
+        assert_eq!(state.active_turn_id(), None);
+        assert!(!state.has_active_turn());
         assert_eq!(state.last_handoff_preview, None);
         let a_contents: Vec<String> = state
             .with_turns(|turns| turns.iter().map(|t| t.content.clone()).collect())
@@ -880,11 +970,16 @@ mod tests {
         let mut state = AgentHubState::new();
         state.sync_project(Some("proj-a"));
         state.record_user_turn("Pergunta de A");
-        let origin_session_id = state.session_id.clone();
+        let active_handle = state
+            .begin_assistant_turn("")
+            .expect("begin active assistant turn in proj-a");
+        assert!(state.has_active_turn());
 
-        // User switches to project B before the assistant reply arrives.
+        // User switches to project B before the assistant reply streams and completes.
         state.sync_project(Some("proj-b"));
-        state.record_assistant_turn_for_session(&origin_session_id, "Resposta tardia de A");
+        assert!(!state.has_active_turn());
+        assert!(state.append_active_turn_chunk(&active_handle, "Resposta "));
+        assert!(state.complete_active_turn(&active_handle, "Resposta tardia de A"));
 
         // Project B must remain clean.
         assert_eq!(state.turn_count(), 0);
@@ -893,15 +988,52 @@ mod tests {
 
         // Switching back to project A shows both the prompt and the routed reply.
         state.sync_project(Some("proj-a"));
+        assert!(!state.has_active_turn());
         assert_eq!(state.turn_count(), 2);
-        let proj_a_turns: Vec<String> = state
-            .with_turns(|turns| turns.iter().map(|t| t.content.clone()).collect())
+        let proj_a_turns: Vec<(TurnState, String)> = state
+            .with_turns(|turns| turns.iter().map(|t| (t.state, t.content.clone())).collect())
             .unwrap_or_default();
         assert_eq!(
             proj_a_turns,
             vec![
-                "Pergunta de A".to_owned(),
-                "Resposta tardia de A".to_owned(),
+                (TurnState::Completed, "Pergunta de A".to_owned()),
+                (TurnState::Completed, "Resposta tardia de A".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn active_turn_fail_and_cross_project_cancel_update_originating_session_only() {
+        let mut state = AgentHubState::new();
+        state.sync_project(Some("proj-a"));
+        state.record_user_turn("Prompt A1");
+        let failing_handle = state.begin_assistant_turn("").expect("begin failing turn");
+        assert!(state.append_active_turn_chunk(&failing_handle, "partial"));
+        assert!(state.fail_active_turn(&failing_handle));
+        assert!(!state.has_active_turn());
+        assert!(!state.append_active_turn_chunk(&failing_handle, "late"));
+
+        // Start a second active turn in proj-a, switch to proj-b, and cancel proj-a's turn.
+        let active_handle = state
+            .begin_assistant_turn("")
+            .expect("begin second active turn");
+        state.sync_project(Some("proj-b"));
+        assert!(!state.has_active_turn());
+        assert!(state.cancel_turn_in_session(&active_handle.session_id, active_handle.turn_id));
+        assert!(!state.cancel_turn_in_session(&active_handle.session_id, active_handle.turn_id));
+        assert_eq!(state.turn_count(), 0);
+
+        state.sync_project(Some("proj-a"));
+        assert!(!state.has_active_turn());
+        let states: Vec<TurnState> = state
+            .with_turns(|turns| turns.iter().map(|t| t.state).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            states,
+            vec![
+                TurnState::Completed,
+                TurnState::Failed,
+                TurnState::Cancelled
             ]
         );
     }

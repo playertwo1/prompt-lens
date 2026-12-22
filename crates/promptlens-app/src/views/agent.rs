@@ -346,10 +346,7 @@ fn render_session(
                     )
                     .when(can_cancel, |d| {
                         d.on_activate(cx, |this, _window, cx| {
-                            this.st.update(cx, |s, cx| {
-                                s.agent.cancel_active_turn();
-                                cx.notify();
-                            });
+                            this.st.update(cx, |s, cx| s.cancel_enhance(cx));
                         })
                     }),
                 ),
