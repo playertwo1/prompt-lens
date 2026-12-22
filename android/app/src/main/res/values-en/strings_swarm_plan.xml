@@ -48,6 +48,7 @@
     <string name="swarm_plan_limit_low">The call limit may stop the swarm before it finishes.</string>
     <string name="swarm_plan_start">Start swarm</string>
     <string name="swarm_plan_starting">Starting…</string>
+    <string name="swarm_plan_left_out">Left out because its sensitive data could not be hidden: %1$s</string>
     <string name="swarm_plan_no_account">Connect an account to start the swarm.</string>
     <string name="swarm_plan_open_accounts">Open accounts</string>
     <string name="swarm_plan_error_goal">Write the goal.</string>

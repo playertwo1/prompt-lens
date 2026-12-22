@@ -28,6 +28,8 @@ data class SwarmDraft(
     val isPrivate: Boolean = false,
     /** Contas aceitas pela pessoa para receber o contexto. Outra conta no plano pede de novo. */
     val consented: Set<AccountRef> = emptySet(),
+    /** Nomes dos anexos que ficaram de fora porque os dados sensíveis não puderam ser ocultados. */
+    val leftOut: List<String> = emptyList(),
 ) {
     /** Contas que receberiam contexto vindo de outra conta ou repassado entre elas. */
     fun transfers(): Set<AccountRef> {

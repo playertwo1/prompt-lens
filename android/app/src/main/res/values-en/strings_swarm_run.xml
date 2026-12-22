@@ -38,6 +38,7 @@
     <string name="swarm_run_insert">Insert into editor</string>
     <string name="swarm_run_continue">Continue in chat</string>
     <string name="swarm_run_final">Final text</string>
+    <string name="swarm_run_sources">Material used: %1$s</string>
     <string name="swarm_run_authors">Written by %1$s</string>
     <string name="swarm_run_pause">Pause swarm</string>
     <string name="swarm_run_resume">Resume swarm</string>

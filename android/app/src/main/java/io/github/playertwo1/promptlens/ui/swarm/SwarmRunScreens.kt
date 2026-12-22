@@ -106,7 +106,7 @@ fun SwarmRunContent(
             SwarmMode.Parallel -> ParallelBody(run, onOpenArtifact)
             SwarmMode.Boost -> BoostBody(run, onOpenArtifact)
             SwarmMode.Teamwork -> TeamworkBody(run, onOpenArtifact)
-            SwarmMode.Debate -> DebateBody(run, actions, onOpenArtifact)
+            SwarmMode.Debate -> DebateBody(run, isPrivate, actions, onOpenArtifact)
         }
         Problems(run, actions.onRetry)
         FinalResult(run, onInsert, onContinue)
@@ -290,6 +290,8 @@ private fun FinalResult(run: SwarmRun, onInsert: (String) -> Unit, onContinue: (
         SelectionContainer { Text(text = text, style = LensTheme.type.body, color = LensTheme.colors.text) }
     }
     if (authors.isNotEmpty()) LensCaption(stringResource(R.string.swarm_run_authors, authors.joinToString(", ")))
+    val sources = run.plan.context.map { it.name }
+    if (sources.isNotEmpty()) LensCaption(stringResource(R.string.swarm_run_sources, sources.joinToString(", ")))
     val decided = debate && runState(run) != RunState.NeedsInput
     val minority = run.minorityArguments.takeIf { it.isNotEmpty() }
         ?.let { "\n\n${stringResource(R.string.swarm_run_minority)}:\n" + it.joinToString("\n") { line -> "- $line" } }

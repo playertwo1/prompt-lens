@@ -194,6 +194,12 @@ fun SwarmPlanContent(
 
     SwarmPage(onBack, modifier) {
         LensScreenTitle(stringResource(R.string.swarm_plan_title))
+        if (draft.leftOut.isNotEmpty()) {
+            LensNote(
+                stringResource(R.string.swarm_plan_left_out, draft.leftOut.joinToString(", ")),
+                borderColor = LensTheme.colors.approval,
+            )
+        }
         if (accounts.isEmpty()) {
             LensNote(stringResource(R.string.swarm_plan_no_account), borderColor = LensTheme.colors.approval)
             LensSecondaryButton(

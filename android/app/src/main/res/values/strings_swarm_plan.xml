@@ -48,6 +48,7 @@
     <string name="swarm_plan_limit_low">O limite de chamadas pode parar o enxame antes do fim.</string>
     <string name="swarm_plan_start">Iniciar enxame</string>
     <string name="swarm_plan_starting">Iniciando…</string>
+    <string name="swarm_plan_left_out">Ficou de fora, porque não deu para ocultar os dados sensíveis: %1$s</string>
     <string name="swarm_plan_no_account">Conecte uma conta para iniciar o enxame.</string>
     <string name="swarm_plan_open_accounts">Abrir contas</string>
     <string name="swarm_plan_error_goal">Escreva o objetivo.</string>

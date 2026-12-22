@@ -579,7 +579,7 @@ class SwarmEngineTest {
     }
 
     @Test
-    fun processoMortoERestauradoNaoReenviaSozinhoERetomaSemRepetirConcluida() = runTest {
+    fun processoMortoDeixaAChamadaIncertaESoRepeteAPedido() = runTest {
         val engineScope = newEngineScope()
         try {
             val gateB = CompletableDeferred<Unit>()
@@ -623,7 +623,7 @@ class SwarmEngineTest {
             val rawJson = requireNotNull(lastPersistedJson).replace("\"status\":\"cancelled\"", "\"status\":\"running\"")
             val restoredRun = (SwarmCodec.decodeRun(rawJson) as Decoded.Ok).value
             assertEquals(SwarmTaskStatus.Interrupted, restoredRun.status)
-            assertEquals(SwarmTaskStatus.Interrupted, restoredRun.tasks.getValue("B").status)
+            assertEquals(SwarmTaskStatus.Uncertain, restoredRun.tasks.getValue("B").status)
 
             val resumedCalls = mutableListOf<String>()
             val engine2 = SwarmEngine(
@@ -642,9 +642,14 @@ class SwarmEngineTest {
             // Nada foi reenviado sozinho ao restaurar.
             assertTrue(resumedCalls.isEmpty())
 
+            // Retomar não basta: a chamada pode ter sido cobrada.
             assertTrue(engine2.resume())
             advanceUntilIdle()
+            assertTrue(resumedCalls.isEmpty())
+            assertEquals(SwarmTaskStatus.Uncertain, engine2.state.value?.status)
 
+            assertTrue(engine2.retry("B"))
+            advanceUntilIdle()
             assertEquals(listOf("B"), resumedCalls)
             assertEquals(SwarmOutcome.Complete, engine2.state.value?.outcome)
         } finally {
@@ -828,7 +833,7 @@ class SwarmEngineTest {
             val restored = (SwarmCodec.decodeRun(saved.last()) as Decoded.Ok).value
             calls.clear()
             val second = engineFor(engineScope, initial = restored, prefix = "m") { id -> calls += id; flowOf(approve) }
-            assertTrue(second.resume())
+            assertTrue(second.retry("VER"))
             advanceUntilIdle()
 
             val run = requireNotNull(second.state.value)
@@ -857,7 +862,7 @@ class SwarmEngineTest {
             val restored = (SwarmCodec.decodeRun(saved.last()) as Decoded.Ok).value
             calls.clear()
             val second = engineFor(engineScope, initial = restored, prefix = "m") { id -> calls += id; flowOf(approve) }
-            second.resume()
+            assertTrue(second.retry("REV"))
             advanceUntilIdle()
             assertEquals(listOf("REV"), calls)
             assertEquals(SwarmOutcome.Complete, second.state.value?.outcome)

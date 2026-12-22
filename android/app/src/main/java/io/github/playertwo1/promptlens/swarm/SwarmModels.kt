@@ -460,13 +460,13 @@ object SwarmCodec {
             val taskMap = linkedMapOf<String, SwarmTaskState>()
             (obj["tasks"] as? JsonArray).orEmpty().forEach { item ->
                 val tsObj = item as JsonObject
-                val tsStatus = normalizeRestoredStatus(
+                val tsStatus = restoredCallStatus(
                     SwarmTaskStatus.fromWire(tsObj.str("status"))
                         ?: throw IllegalArgumentException("status de tarefa desconhecido")
                 )
                 val attempts = (tsObj["attempts"] as? JsonArray).orEmpty().map { attItem ->
                     val attObj = attItem as JsonObject
-                    val attStatus = normalizeRestoredStatus(
+                    val attStatus = restoredCallStatus(
                         SwarmTaskStatus.fromWire(attObj.str("status"))
                             ?: throw IllegalArgumentException("status de tentativa desconhecido")
                     )
@@ -577,6 +577,10 @@ object SwarmCodec {
                 updatedAt = obj.long("updatedAt"),
             )
         }
+
+    /** O processo morreu com a chamada em curso: ela pode ter terminado e sido cobrada. Só repete a pedido. */
+    private fun restoredCallStatus(status: SwarmTaskStatus): SwarmTaskStatus =
+        if (status == SwarmTaskStatus.Running) SwarmTaskStatus.Uncertain else status
 
     private fun normalizeRestoredStatus(status: SwarmTaskStatus): SwarmTaskStatus =
         if (status == SwarmTaskStatus.Running) SwarmTaskStatus.Interrupted else status

@@ -47,7 +47,8 @@ internal fun rememberSwarmHost(graph: AppGraph, navController: NavHostController
                     newDraft(
                         hub = graph.swarm,
                         goal = goal,
-                        context = draft.attachments.mapNotNull(::contextOf),
+                        context = emptyList(),
+                        attachments = draft.attachments,
                         projectName = graph.agents.activeProjectName(),
                     )
                 }
@@ -72,7 +73,8 @@ internal fun rememberSwarmHost(graph: AppGraph, navController: NavHostController
                     newDraft(
                         hub = graph.swarm,
                         goal = "",
-                        context = listOfNotNull(talk) + session.draftAttachments.mapNotNull(::contextOf),
+                        context = listOfNotNull(talk),
+                        attachments = session.draftAttachments,
                         projectName = session.projectName,
                         originAccount = session.account,
                         isPrivate = session.isPrivate,
@@ -97,9 +99,11 @@ private fun newDraft(
     hub: SwarmHub,
     goal: String,
     context: List<SwarmContext>,
+    attachments: List<Attachment>,
     projectName: String?,
     originAccount: AccountRef? = null,
     isPrivate: Boolean = false,
+    contextOf: (Attachment) -> SwarmContext? = ::contextOf,
 ) = SwarmDraft(
     plan = SwarmPlan(
         id = hub.newId(),
@@ -108,11 +112,12 @@ private fun newDraft(
         goal = goal,
         budget = SwarmBudget(maxCalls = 4, maxConcurrency = 2, maxIterations = 2),
         tasks = emptyList(),
-        context = context,
+        context = context + attachments.mapNotNull(contextOf),
         projectName = projectName,
     ),
     originAccount = originAccount,
     isPrivate = isPrivate,
+    leftOut = attachments.filter { contextOf(it) == null }.map { it.name },
 )
 
 /** Mesmo mascaramento de anexo da conversa; o id vai junto para o portão de fontes valer. */

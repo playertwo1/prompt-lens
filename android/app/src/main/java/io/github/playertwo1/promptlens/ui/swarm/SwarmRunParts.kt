@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -539,7 +540,7 @@ internal fun TeamworkBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
 }
 
 @Composable
-internal fun DebateBody(run: SwarmRun, actions: SwarmRunActions, onOpen: (ArtifactRef) -> Unit) {
+internal fun DebateBody(run: SwarmRun, isPrivate: Boolean, actions: SwarmRunActions, onOpen: (ArtifactRef) -> Unit) {
     val debaters = run.plan.tasks.filter { it.role.produces }
     LensSectionTitle(stringResource(R.string.swarm_run_proposals))
     debaters.forEach { spec ->
@@ -586,7 +587,9 @@ internal fun DebateBody(run: SwarmRun, actions: SwarmRunActions, onOpen: (Artifa
         )
     }
     if (runState(run) == RunState.NeedsInput) {
-        var answer by rememberSaveable(run.id) { mutableStateOf("") }
+        // O estado salvo pelo sistema vai ao disco: resposta de execução privada fica só na memória.
+        val answerState = if (isPrivate) remember(run.id) { mutableStateOf("") } else rememberSaveable(run.id) { mutableStateOf("") }
+        var answer by answerState
         Text(
             text = run.pendingQuestion?.ifBlank { null } ?: stringResource(R.string.swarm_run_question_default),
             style = LensTheme.type.action,

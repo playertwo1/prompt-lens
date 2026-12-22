@@ -98,7 +98,7 @@ class SwarmFixturesAndCodecTest {
     }
 
     @Test
-    fun desserializarSwarmRunConverteRunningEmInterrupted() {
+    fun execucaoInterrompidaPelaMorteDoProcessoDeixaAChamadaIncerta() {
         val plan = SwarmPlan(
             id = "p1",
             version = 1,
@@ -160,8 +160,8 @@ class SwarmFixturesAndCodecTest {
         assertEquals(SwarmTaskStatus.Interrupted, restored.status)
         assertEquals(SwarmOutcome.Interrupted, restored.outcome)
         assertEquals(SwarmTaskStatus.Completed, restored.tasks.getValue("A").status)
-        assertEquals(SwarmTaskStatus.Interrupted, restored.tasks.getValue("B").status)
-        assertEquals(SwarmTaskStatus.Interrupted, restored.tasks.getValue("B").attempts.single().status)
+        assertEquals(SwarmTaskStatus.Uncertain, restored.tasks.getValue("B").status)
+        assertEquals(SwarmTaskStatus.Uncertain, restored.tasks.getValue("B").attempts.single().status)
         assertEquals(1, restored.artifacts.size)
     }
 

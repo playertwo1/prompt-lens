@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -88,12 +89,130 @@ class SwarmMotorTest {
             assertEquals(1, calls.count { it == "t0" })
             assertEquals(SwarmTaskStatus.Failed, engine.run().tasks.getValue("t0").status)
             assertEquals(SwarmOutcome.Partial, engine.run().outcome)
+            // Sem as duas propostas não há debate: ninguém critica nem julga.
+            assertEquals(listOf("t0", "t1"), calls.sorted())
+            assertEquals(SwarmTaskStatus.Blocked, engine.run().tasks.getValue("t2").status)
 
             fail = false
             calls.clear()
             assertTrue(engine.retry("t0"))
             advanceUntilIdle()
             assertEquals(listOf("t0", "t0", "t1", "t2"), calls.sorted())
+            assertEquals(SwarmOutcome.Complete, engine.run().outcome)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun debateDeTresRepeteSoAPropostaPedidaECabeNoLimite() = runTest {
+        val scope = engineScope()
+        try {
+            val calls = mutableListOf<String>()
+            var down = setOf("a", "b")
+            val base = crew(SwarmMode.Debate)
+            val debater = base.tasks.first()
+            val plan = base.copy(
+                tasks = listOf("a", "b", "c").map { debater.copy(id = it, title = it) } +
+                    base.tasks.last().copy(id = "arb", title = "arb", dependsOn = listOf("a", "b", "c")),
+            ).let { it.copy(budget = it.budget.copy(maxCalls = estimateCalls(it))) }
+            val engine = engine(scope, calls) { id ->
+                when {
+                    id in down -> flowOf(AgentEvent.Failed(AgentFailure.Offline))
+                    id == "arb" -> flowOf(approve)
+                    else -> flowOf(AgentEvent.Completed("tese $id"))
+                }
+            }
+            assertTrue(engine.start(plan))
+            advanceUntilIdle()
+            down = emptySet()
+            calls.clear()
+
+            assertTrue(engine.retry("a"))
+            advanceUntilIdle()
+            // B falhou também e não foi pedido: não volta sozinho e segura o árbitro.
+            assertEquals(listOf("a"), calls)
+            assertEquals(SwarmTaskStatus.Failed, engine.run().tasks.getValue("b").status)
+            assertEquals(SwarmTaskStatus.Blocked, engine.run().tasks.getValue("arb").status)
+
+            assertTrue(engine.retry("b"))
+            advanceUntilIdle()
+            assertEquals(listOf("a", "a", "arb", "b", "b", "c"), calls.sorted())
+            assertEquals(SwarmOutcome.Complete, engine.run().outcome)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun parecerSobreOutraVersaoNaoConcluiParaleloNemDebate() = runTest {
+        val scope = engineScope()
+        try {
+            val stale = AgentEvent.Completed("""{"verdict":"approve","artifactVersion":2}""")
+            listOf(SwarmMode.Parallel, SwarmMode.Debate).forEach { mode ->
+                val plan = crew(mode)
+                val judge = plan.tasks.last().id
+                val engine = engine(scope, mutableListOf()) { id -> flowOf(if (id == judge) stale else AgentEvent.Completed("texto $id")) }
+                engine.start(plan)
+                advanceUntilIdle()
+                assertTrue(engine.run().reviews.single().invalidated)
+                assertEquals(SwarmOutcome.Partial, engine.run().outcome)
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun parcialDoParaleloJuntaAsEntregasNaOrdemDoPlano() = runTest {
+        val scope = engineScope()
+        try {
+            val base = crew(SwarmMode.Parallel)
+            val worker = base.tasks.first()
+            val plan = base.copy(
+                budget = base.budget.copy(maxCalls = 5, maxConcurrency = 3),
+                tasks = listOf("a", "b", "c").map { worker.copy(id = it, title = it) } +
+                    base.tasks.first { it.role == SwarmRole.Integrator }.copy(id = "int", title = "int", dependsOn = listOf("a", "b", "c")),
+            )
+            val late = CompletableDeferred<Unit>()
+            val engine = engine(scope, mutableListOf()) { id ->
+                when (id) {
+                    "a" -> flow { late.await(); emit(AgentEvent.Completed("texto a")) }
+                    "b" -> flowOf(AgentEvent.Failed(AgentFailure.Offline))
+                    else -> flowOf(AgentEvent.Completed("texto $id"))
+                }
+            }
+            assertTrue(engine.start(plan))
+            advanceUntilIdle()
+            late.complete(Unit)
+            advanceUntilIdle()
+            assertEquals("texto a\n\ntexto c", engine.run().finalSummary)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun repetirDepoisDaPausaTambemRetomaOQueFicouParado() = runTest {
+        val scope = engineScope()
+        try {
+            val calls = mutableListOf<String>()
+            var hang = true
+            val plan = crew(SwarmMode.Parallel).let { it.copy(tasks = listOf(task("a"), task("b"))) }
+            val engine = engine(scope, calls) { id ->
+                when {
+                    !hang -> flowOf(AgentEvent.Completed("texto $id"))
+                    id == "a" -> flowOf(AgentEvent.Failed(AgentFailure.Offline))
+                    else -> flow { awaitCancellation() }
+                }
+            }
+            engine.start(plan)
+            advanceUntilIdle()
+            engine.pause()
+            hang = false
+            assertTrue(engine.retry("a"))
+            advanceUntilIdle()
+            assertEquals(listOf("a", "a", "b", "b"), calls.sorted())
             assertEquals(SwarmOutcome.Complete, engine.run().outcome)
         } finally {
             scope.cancel()
@@ -229,6 +348,26 @@ class SwarmMotorTest {
             assertEquals(0, sent)
             assertEquals(0, engine.run().callsSpent)
         } finally {
+            scope.cancel()
+        }
+    }
+
+    /** Como na thread principal do app: o cancelamento executa a limpeza da chamada na mesma hora. */
+    @Test
+    fun pausarOuCancelarNaThreadDoMotorTambemDevolveACota() = runTest {
+        listOf(SwarmEngine::pause, SwarmEngine::cancel).forEach { stop ->
+            val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler) + Job())
+            var seq = 0
+            val engine = SwarmEngine(
+                send = { flowOf(AgentEvent.Completed("ok")) },
+                scope = scope, ids = { "n${seq++}" }, clock = { 1 }, persist = { true },
+                blocked = { _, _ -> awaitCancellation() },
+            )
+            engine.start(crew(SwarmMode.Parallel))
+            assertEquals(2, engine.run().callsSpent)
+            stop(engine)
+            advanceUntilIdle()
+            assertEquals(0, engine.run().callsSpent)
             scope.cancel()
         }
     }
