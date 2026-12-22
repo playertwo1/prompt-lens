@@ -46,6 +46,16 @@ android {
         versionCode = 3060000
         versionName = "0.3.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        val githubOAuthClientId = (
+            project.findProperty("GITHUB_OAUTH_CLIENT_ID") as? String
+                ?: System.getenv("GITHUB_OAUTH_CLIENT_ID")
+                ?: ""
+            ).trim()
+        val escapedGithubOAuthClientId = githubOAuthClientId
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "GITHUB_OAUTH_CLIENT_ID", "\"$escapedGithubOAuthClientId\"")
     }
 
     buildTypes {
@@ -65,6 +75,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     sourceSets {
