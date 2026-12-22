@@ -19,6 +19,8 @@ import io.github.playertwo1.promptlens.core.redactSecretsDetailed
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.editor.MAX_TOTAL_ATTACHMENT_BYTES
 import io.github.playertwo1.promptlens.editor.sanitizeFileName
+import io.github.playertwo1.promptlens.skills.Interview
+import io.github.playertwo1.promptlens.skills.SkillRef
 import java.io.IOException
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
@@ -124,6 +126,12 @@ data class ChatSession(
     val loaded: Boolean = true,
     /** Estado da última mensagem lido do índice, usado na lista antes de abrir a conversa. */
     val storedLastState: MessageState? = null,
+    /** Skill em uso. Continua registrada mesmo se sair do catálogo; nesse caso o envio é recusado, não ignorado. */
+    val skill: SkillRef? = null,
+    /** A skill vale só até a próxima resposta completa. */
+    val skillOnce: Boolean = false,
+    /** Perguntas, respostas e proposta da skill, gravadas com a conversa. */
+    val interview: Interview? = null,
 ) {
     val lastState: MessageState? get() = if (loaded) messages.lastOrNull()?.state else storedLastState
 }
@@ -189,6 +197,26 @@ sealed interface SendOutcome {
     data object PreviewInvalidated : SendOutcome
     data object AttachmentsNeedReattach : SendOutcome
     data object AttachNotSupported : SendOutcome
+
+    /** A skill da conversa não está mais disponível. Nada foi enviado. */
+    data object SkillUnavailable : SendOutcome
+
+    /** A decisão foi gravada e não era preciso consultar a IA. */
+    data object LocalOnly : SendOutcome
+}
+
+/** Regras da skill de uma conversa. O padrão não tem skills. As chamadas acontecem com o lock do store. */
+interface SessionSkills {
+    /** Falso quando a conversa usa uma skill que não pode ser aplicada agora. */
+    fun available(session: ChatSession): Boolean = session.skill == null
+
+    /** Instrução de sistema do próximo envio, já mascarada. */
+    fun system(session: ChatSession): String? = null
+
+    /** Interpreta a resposta que acabou de ser concluída (a última mensagem). */
+    fun onReply(session: ChatSession): ChatSession = session
+
+    object None : SessionSkills
 }
 
 /**
@@ -222,6 +250,7 @@ class SessionStore(
     private val grantedProjects: (AccountRef) -> Set<String> = { emptySet() },
     /** Histórico no aparelho. Nulo = só memória. */
     private val history: SessionHistory? = null,
+    private val skills: SessionSkills = SessionSkills.None,
 ) {
     private val lock = Any()
     private val sessionsById = LinkedHashMap<String, ChatSession>()
@@ -390,6 +419,21 @@ class SessionStore(
     suspend fun searchHistory(query: String): Set<String> = history?.search(query).orEmpty()
 
     fun setFavorite(sessionId: String, favorite: Boolean) = editMeta(sessionId) { it.copy(favorite = favorite) }
+
+    /** Escolhe ou remove a skill. Falso com pedido em andamento ou conversa ainda não lida. */
+    fun setSkill(sessionId: String, skill: SkillRef?, once: Boolean = false): Boolean =
+        editIdle(sessionId) { it.copy(skill = skill, skillOnce = skill != null && once) }
+
+    /** Muda o registro de decisões. Fica gravado antes de qualquer envio seguinte. */
+    fun updateInterview(sessionId: String, transform: (Interview?) -> Interview?): Boolean =
+        editIdle(sessionId) { it.copy(interview = transform(it.interview)) }
+
+    private fun editIdle(sessionId: String, transform: (ChatSession) -> ChatSession): Boolean = synchronized(lock) {
+        val session = sessionsById[sessionId] ?: return false
+        if (!session.loaded || session.activeRequestId != null) return false
+        updateSession(sessionId, transform)
+        true
+    }
 
     /** Muda dados da conversa sem alterar a data da última atividade, para não subir na lista. */
     private fun editMeta(sessionId: String, transform: (ChatSession) -> ChatSession) {
@@ -675,6 +719,7 @@ class SessionStore(
             }
             val adapter = adapterFor(session.account.providerId) ?: return SendOutcome.AccountUnavailable
             if (!isUsable(session.account)) return SendOutcome.AccountUnavailable
+            if (!skills.available(session)) return SendOutcome.SkillUnavailable
             if (prepared.attachments.isNotEmpty() && !canAttachText(session.account)) {
                 return SendOutcome.AttachNotSupported
             }
@@ -710,7 +755,7 @@ class SessionStore(
             }
             launchLocked(
                 adapter = adapter,
-                request = AgentRequest(requestId, prepared.sessionId, session.account, session.modelId, null, history, null),
+                request = AgentRequest(requestId, prepared.sessionId, session.account, session.modelId, skills.system(session), history, null),
                 userId = userId,
                 assistantId = assistantId,
             )
@@ -734,6 +779,7 @@ class SessionStore(
             if (text.length > MAX_USER_CHARS) return SendOutcome.TooLarge
             val adapter = adapterFor(session.account.providerId) ?: return SendOutcome.AccountUnavailable
             if (!isUsable(session.account)) return SendOutcome.AccountUnavailable
+            if (!skills.available(session)) return SendOutcome.SkillUnavailable
             val masked = try {
                 redact(text)
             } catch (failure: RuntimeException) {
@@ -755,7 +801,7 @@ class SessionStore(
             }
             launchLocked(
                 adapter = adapter,
-                request = AgentRequest(requestId, sessionId, session.account, session.modelId, null, history, null),
+                request = AgentRequest(requestId, sessionId, session.account, session.modelId, skills.system(session), history, null),
                 userId = userId,
                 assistantId = assistantId,
             )
@@ -774,6 +820,7 @@ class SessionStore(
             if (index < 1) return SendOutcome.NothingToResend
             val adapter = adapterFor(session.account.providerId) ?: return SendOutcome.AccountUnavailable
             if (!isUsable(session.account)) return SendOutcome.AccountUnavailable
+            if (!skills.available(session)) return SendOutcome.SkillUnavailable
             val userMessage = session.messages[index - 1]
             val storedPayload = sentPayloads[userMessage.id]
             if (storedPayload == null && userMessage.attachments.isNotEmpty()) {
@@ -797,7 +844,7 @@ class SessionStore(
             }
             launchLocked(
                 adapter = adapter,
-                request = AgentRequest(requestId, sessionId, session.account, session.modelId, null, history, null),
+                request = AgentRequest(requestId, sessionId, session.account, session.modelId, skills.system(session), history, null),
                 userId = userMessage.id,
                 assistantId = assistantId,
             )
@@ -1042,7 +1089,7 @@ class SessionStore(
             sentPayloads.remove(record.userId)
         }
         updateSession(record.sessionId) { s ->
-            s.copy(
+            val finished = s.copy(
                 activeRequestId = null,
                 messages = s.messages.map { m ->
                     when (m.id) {
@@ -1052,6 +1099,7 @@ class SessionStore(
                     }
                 },
             )
+            if (state == MessageState.Completed) skills.onReply(finished) else finished
         }
     }
 

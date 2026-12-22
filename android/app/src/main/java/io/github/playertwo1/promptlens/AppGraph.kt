@@ -31,6 +31,9 @@ import io.github.playertwo1.promptlens.library.LibraryRepository
 import io.github.playertwo1.promptlens.library.LibraryStore
 import io.github.playertwo1.promptlens.project.ProjectRepository
 import io.github.playertwo1.promptlens.settings.SettingsStore
+import io.github.playertwo1.promptlens.skills.SkillCatalog
+import io.github.playertwo1.promptlens.skills.SkillRuntime
+import io.github.playertwo1.promptlens.skills.SkillSessions
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +69,8 @@ class AppGraph(
     val autonomyDefaults: AutonomyDefaults = AutonomyDefaults(SharedPreferencesStore(context))
     /** Quem produz efeitos: simulado em debug, "sem ferramentas" no release. Não há ferramentas reais nesta versão. */
     val effectExecutor: EffectExecutor = simulatedEffectExecutor()
+    val skillCatalog: SkillCatalog = SkillCatalog(AndroidLibraryFile(File(context.filesDir, SkillCatalog.FILE_NAME)))
+    private val skillRuntime = SkillRuntime(skillCatalog, mask = { redactSecretsDetailed(it).text })
     val sessions: SessionStore = SessionStore(
         scope = appScope,
         adapters = adapters,
@@ -77,7 +82,9 @@ class AppGraph(
             scope = appScope,
             mask = { redactSecretsDetailed(it).text },
         ),
+        skills = skillRuntime,
     )
+    val skills: SkillSessions = SkillSessions(sessions, skillCatalog)
     val agents: AgentUseCases = AgentUseCases(
         store = sessions,
         prefs = agentPreferences,
@@ -108,6 +115,7 @@ class AppGraph(
 
     init {
         appScope.launch { library.load() }
+        appScope.launch { skillCatalog.load() }
         appScope.launch { agents.restoration.run() }
         appScope.launch { sessions.restoreHistory(settings.historyRetentionDays.value) }
     }

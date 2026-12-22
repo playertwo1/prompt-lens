@@ -7,6 +7,7 @@ import io.github.playertwo1.promptlens.agent.ChatMessage
 import io.github.playertwo1.promptlens.agent.ChatSession
 import io.github.playertwo1.promptlens.agent.MessageAttachment
 import io.github.playertwo1.promptlens.agent.MessageState
+import io.github.playertwo1.promptlens.skills.InterviewCodec
 import java.text.Normalizer
 import java.util.Locale
 import kotlinx.serialization.json.Json
@@ -32,7 +33,7 @@ sealed interface Decoded<out T> {
 
 /**
  * Sessão em JSON versionado. Só entra o que serve para continuar: texto mascarado, autoria, ordem, destino e
- * referência dos anexos. Ficam de fora tokens, conteúdo de anexo, autonomia, aprovações e fila de efeitos.
+ * referência dos anexos, skill e decisões. Ficam de fora tokens, conteúdo de anexo, autonomia, aprovações e fila de efeitos.
  */
 object SessionCodec {
     private val json = Json { ignoreUnknownKeys = true }
@@ -51,6 +52,9 @@ object SessionCodec {
         put("modelId", session.modelId)
         put("modelName", session.modelName)
         put("favorite", session.favorite)
+        session.skill?.let { put("skill", InterviewCodec.encodeSkill(it)) }
+        if (session.skillOnce) put("skillOnce", true)
+        session.interview?.let { put("interview", InterviewCodec.encode(it)) }
     }.toString()
 
     fun decodeMeta(text: String): Decoded<ChatSession> {
@@ -85,6 +89,10 @@ object SessionCodec {
             projectName = obj.strOrNull("projectName"),
             favorite = obj.flag("favorite"),
             loaded = false,
+            skill = (obj["skill"] as? JsonObject)?.let(InterviewCodec::decodeSkill),
+            skillOnce = obj.flag("skillOnce"),
+            // Registro de decisões ilegível invalida a conversa inteira: ela fica guardada, sem ser regravada sem ele.
+            interview = (obj["interview"] as? JsonObject)?.let { (InterviewCodec.decode(it) as Decoded.Ok).value },
         )
     }
 

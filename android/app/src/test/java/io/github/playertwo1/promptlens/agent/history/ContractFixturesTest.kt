@@ -2,6 +2,7 @@ package io.github.playertwo1.promptlens.agent.history
 
 import io.github.playertwo1.promptlens.agent.AgentRole
 import io.github.playertwo1.promptlens.agent.MessageState
+import io.github.playertwo1.promptlens.skills.InterviewCodec
 import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -55,6 +56,17 @@ class ContractFixturesTest {
         val meta = (SessionCodec.decodeMeta(SessionCodec.encodeMeta(session)) as Decoded.Ok).value
         assertEquals(session.copy(messages = emptyList(), loaded = false), meta)
         assertEquals(session.messages, session.messages.map { SessionCodec.decodeMessage(SessionCodec.encodeMessage(it)) })
+    }
+
+    @Test
+    fun interviewExamplesDecodeAsDeclaredAndSurviveARoundTrip() {
+        val all = cases("interview")
+        assertTrue(all.isNotEmpty())
+        all.forEach { (name, expected, value) ->
+            val decoded = InterviewCodec.decode(value)
+            assertEquals(name, expected, outcome(decoded))
+            if (decoded is Decoded.Ok) assertEquals(decoded, InterviewCodec.decode(InterviewCodec.encode(decoded.value)))
+        }
     }
 
     companion object {

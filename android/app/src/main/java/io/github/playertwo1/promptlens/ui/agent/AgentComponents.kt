@@ -208,6 +208,7 @@ fun sendFailureNotice(outcome: SendOutcome): Int = when (outcome) {
     SendOutcome.PreviewInvalidated -> R.string.conversa_preview_invalidated
     SendOutcome.AttachmentsNeedReattach -> R.string.conversa_retry_reattach_required
     SendOutcome.AttachNotSupported -> R.string.conversa_attach_unsupported
+    SendOutcome.SkillUnavailable -> R.string.skill_unavailable
     else -> R.string.contas_new_conversation_failed
 }
 

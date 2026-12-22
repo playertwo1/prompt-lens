@@ -179,7 +179,8 @@ fun ConversaContent(
                 SendOutcome.AccountUnavailable -> notice = R.string.conversa_account_unavailable
                 SendOutcome.RedactionFailed -> notice = R.string.send_dialog_redaction
                 SendOutcome.AttachNotSupported -> notice = R.string.conversa_attach_unsupported
-                SendOutcome.Busy, SendOutcome.SessionMissing, SendOutcome.NothingToResend, SendOutcome.PreviewInvalidated, SendOutcome.AttachmentsNeedReattach -> Unit
+                SendOutcome.Busy, SendOutcome.SessionMissing, SendOutcome.NothingToResend, SendOutcome.PreviewInvalidated, SendOutcome.AttachmentsNeedReattach, SendOutcome.LocalOnly -> Unit
+                SendOutcome.SkillUnavailable -> notice = R.string.skill_unavailable
             }
             return
         }
