@@ -196,7 +196,8 @@ class ProjectRepository internal constructor(
     fun verifyAccessOnResume() {
         enqueue {
             val active = _state.value.activeProject ?: return@enqueue
-            val store = currentStore ?: createStore(active.treeUri)
+            val store = currentStore?.takeIf { it.projectId == active.id }
+                ?: createStore(active.treeUri)
             val accessible = store.isAccessible()
             if (!accessible) {
                 currentStore = null
@@ -324,7 +325,11 @@ class ProjectRepository internal constructor(
                 val docId = DocumentsContract.getTreeDocumentId(treeUri)
                 docId.substringAfterLast(':').ifBlank { "Projeto" }
             } catch (_: Exception) {
-                treeUri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "Projeto" } ?: "Projeto"
+                try {
+                    treeUri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "Projeto" } ?: "Projeto"
+                } catch (_: Exception) {
+                    "Projeto"
+                }
             }
         }
     }
