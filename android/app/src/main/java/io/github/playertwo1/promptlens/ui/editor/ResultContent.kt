@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,8 +35,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.editor.EditorSession
 import io.github.playertwo1.promptlens.editor.ImproveState
@@ -107,6 +112,15 @@ fun ResultContent(
     }
     val result = done.result
     val current = state.resultEdit ?: result.text
+    var copyCount by remember(current) { mutableIntStateOf(0) }
+    var copied by remember(current) { mutableStateOf(false) }
+    LaunchedEffect(compact, current, copyCount) {
+        if (compact && copyCount > 0) {
+            copied = true
+            delay(COPY_CONFIRMATION_MS)
+            copied = false
+        }
+    }
     val clipLabel = stringResource(R.string.clip_result_label)
     val shareTitle = stringResource(R.string.share_chooser_title)
     val shareLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -157,12 +171,18 @@ fun ResultContent(
                 icon = R.drawable.ic_send,
             )
             LensSecondaryButton(
-                text = stringResource(R.string.action_copy),
+                text = stringResource(if (copied) R.string.action_copied else R.string.action_copy),
                 onClick = {
                     val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(clipFor(clipLabel, current, sensitive = result.sensitive))
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(clipFor(clipLabel, current, sensitive = result.sensitive))
+                        copyCount += 1
+                    }
                 },
-                icon = R.drawable.ic_copy,
+                modifier = Modifier.semantics {
+                    if (copied) liveRegion = LiveRegionMode.Polite
+                },
+                icon = if (copied) R.drawable.ic_check else R.drawable.ic_copy,
             )
             LensSecondaryButton(
                 text = stringResource(R.string.action_back_to_original),
@@ -288,3 +308,4 @@ private fun EditResult(value: String, onChange: (String) -> Unit) {
 private const val TAB_RESULT = 0
 private const val TAB_ORIGINAL = 1
 private const val TAB_EDIT = 2
+private const val COPY_CONFIRMATION_MS = 2_000L

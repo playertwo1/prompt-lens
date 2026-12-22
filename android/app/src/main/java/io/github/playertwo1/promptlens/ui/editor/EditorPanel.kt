@@ -35,6 +35,7 @@ import io.github.playertwo1.promptlens.editor.AttachmentReader
 import io.github.playertwo1.promptlens.editor.ContentResolverAttachmentSource
 import io.github.playertwo1.promptlens.editor.EditorMode
 import io.github.playertwo1.promptlens.editor.EditorSession
+import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.editor.MAX_ATTACHMENT_BYTES
 import io.github.playertwo1.promptlens.editor.ReadOutcome
 import io.github.playertwo1.promptlens.editor.RejectReason
@@ -124,7 +125,11 @@ fun EditorPanel(
     }
     val snippetName = stringResource(R.string.paste_snippet_name)
     val missing = unresolvedVariables(draft.text, LocalDateTime.now())
-    val canImprove = draft.text.isNotBlank() && missing.isEmpty()
+    val canImprove = canImproveDraft(
+        text = draft.text,
+        hasMissingVariables = missing.isNotEmpty(),
+        operation = state.operation,
+    )
     val counter = stringResource(R.string.editor_counter, draft.text.length, "${DRAFT_COUNTER_LIMIT / 1000}k")
 
     Column(
@@ -263,6 +268,13 @@ fun EditorPanel(
         }
     }
 }
+
+/** Habilita Melhorar apenas com texto, sem variáveis pendentes e sem execução ativa. */
+internal fun canImproveDraft(
+    text: String,
+    hasMissingVariables: Boolean,
+    operation: ImproveState,
+): Boolean = text.isNotBlank() && !hasMissingVariables && operation !is ImproveState.Running
 
 /** Mensagem visível para cada motivo de recusa de anexo. */
 internal fun RejectReason.messageRes(): Int = when (this) {

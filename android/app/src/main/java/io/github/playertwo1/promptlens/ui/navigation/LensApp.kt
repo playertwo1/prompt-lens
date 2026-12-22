@@ -131,22 +131,11 @@ fun LensApp(
 
     LaunchedEffect(pendingRoute) {
         val route = pendingRoute ?: return@LaunchedEffect
-        when {
-            // "Expandir" do balão com resultado: a mesma tela de resultado do app, sobre a área Início.
-            route == LensRoutes.RESULT -> {
-                navigateToArea(navController, LensDestination.Inicio)
-                navController.navigate(LensRoutes.RESULT) { launchSingleTop = true }
+        resolvePendingRoute(route)?.let { target ->
+            navigateToArea(navController, target.area)
+            target.detailRoute?.let { detail ->
+                navController.navigate(detail) { launchSingleTop = true }
             }
-            // "Expandir" do balão na aba Agente: abre a conversa certa (sessão do processo).
-            route.startsWith(LensRoutes.CONVERSA_PREFIX) -> {
-                navigateToArea(navController, LensDestination.Agentes)
-                navController.navigate(route) { launchSingleTop = true }
-            }
-            route == LensRoutes.CONTAS -> {
-                navigateToArea(navController, LensDestination.Configuracoes)
-                navController.navigate(LensRoutes.CONTAS) { launchSingleTop = true }
-            }
-            else -> LensDestination.fromId(route)?.let { navigateToArea(navController, it) }
         }
         onRouteConsumed()
     }
@@ -626,6 +615,24 @@ private fun AreaPill(dest: LensDestination, selected: Boolean) {
 private fun LensDestination.shortLabelRes(): Int = when (this) {
     LensDestination.Configuracoes -> R.string.area_configuracoes_short
     else -> labelRes
+}
+
+/** Destino resolvido para uma rota recebida por Intent extra ([LensDestination.EXTRA_ROUTE]). */
+internal data class PendingRouteTarget(
+    val area: LensDestination,
+    val detailRoute: String? = null,
+)
+
+/** Mapeia rotas internas do balão e deep links para a área base e tela empilhada opcional. */
+internal fun resolvePendingRoute(route: String): PendingRouteTarget? = when {
+    // "Expandir" do balão com resultado: a mesma tela de resultado do app, sobre a área Início.
+    route == LensRoutes.RESULT -> PendingRouteTarget(LensDestination.Inicio, LensRoutes.RESULT)
+    // "Modos" do balão: abre a tela de modos sobre a área Início.
+    route == LensRoutes.MODES -> PendingRouteTarget(LensDestination.Inicio, LensRoutes.MODES)
+    // "Expandir" do balão na aba Agente: abre a conversa certa (sessão do processo).
+    route.startsWith(LensRoutes.CONVERSA_PREFIX) -> PendingRouteTarget(LensDestination.Agentes, route)
+    route == LensRoutes.CONTAS -> PendingRouteTarget(LensDestination.Configuracoes, LensRoutes.CONTAS)
+    else -> LensDestination.fromId(route)?.let { PendingRouteTarget(it) }
 }
 
 /** Navegação entre áreas: cada uma guarda sua pilha ao sair e a restaura ao voltar. */

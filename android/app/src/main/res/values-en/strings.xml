@@ -10,6 +10,7 @@
     <string name="action_copy_and_back">Copy and go back</string>
     <string name="action_use_result">Use</string>
     <string name="action_copy">Copy</string>
+    <string name="action_copied">Copied</string>
     <string name="action_back_to_original">Back to original</string>
     <string name="action_improve">Improve prompt</string>
     <string name="action_modes">Improvement modes</string>
