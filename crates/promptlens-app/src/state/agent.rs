@@ -579,6 +579,13 @@ impl AgentHubState {
             .append_chunk(&sid, handle.turn_id, handle.revision, chunk)
     }
 
+    /// Limpa o conteúdo acumulado do turno ativo identificado por `handle` e retorna ao estado `Pending`.
+    pub fn reset_active_turn_content(&mut self, handle: &ActiveTurnHandle) -> bool {
+        let sid = AgentSessionId::new(&handle.session_id);
+        self.session_store
+            .reset_turn_content(&sid, handle.turn_id, handle.revision)
+    }
+
     /// Conclui o turno ativo identificado por `handle` gravando o conteúdo final.
     pub fn complete_active_turn(&mut self, handle: &ActiveTurnHandle, final_content: &str) -> bool {
         let sid = AgentSessionId::new(&handle.session_id);
