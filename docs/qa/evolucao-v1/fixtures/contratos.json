@@ -1,0 +1,1097 @@
+{
+ "schema": 1,
+ "lab": {
+  "projects": [
+   {
+    "id": "proj-atlas",
+    "name": "Atlas"
+   },
+   {
+    "id": "proj-boreal",
+    "name": "Boreal"
+   }
+  ],
+  "accounts": [
+   {
+    "provider": "simulado",
+    "account": "conta-a",
+    "organization": null
+   },
+   {
+    "provider": "simulado",
+    "account": "conta-b",
+    "organization": "org-b"
+   }
+  ],
+  "privateMarker": "MARCADOR-PRIVADO-7f3a"
+ },
+ "cases": [
+  {
+   "contract": "session",
+   "name": "valido",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "id": "s-atlas-1",
+    "title": "Filtros da busca",
+    "createdAt": 1000,
+    "updatedAt": 5000,
+    "projectId": "proj-atlas",
+    "projectName": "Atlas",
+    "account": {
+     "provider": "simulado",
+     "account": "conta-a",
+     "organization": null
+    },
+    "accountName": "Conta A",
+    "modelId": "modelo-x",
+    "modelName": "Modelo X",
+    "favorite": true,
+    "skill": {
+     "id": "grill-me",
+     "version": 1
+    },
+    "messages": [
+     {
+      "id": "m1",
+      "seq": 0,
+      "role": "user",
+      "text": "Manter filtros",
+      "state": "completed",
+      "requestId": "r1",
+      "createdAt": 1000,
+      "attachments": [
+       {
+        "name": "Search.kt",
+        "bytes": 120
+       }
+      ]
+     },
+     {
+      "id": "m2",
+      "seq": 1,
+      "role": "assistant",
+      "text": "Certo.",
+      "state": "completed",
+      "requestId": "r1",
+      "createdAt": 1100
+     },
+     {
+      "id": "m3",
+      "seq": 2,
+      "role": "user",
+      "text": "E a ordenação?",
+      "state": "streaming",
+      "requestId": "r2",
+      "createdAt": 5000
+     },
+     {
+      "id": "m4",
+      "seq": 3,
+      "role": "assistant",
+      "text": "Trecho par",
+      "state": "streaming",
+      "requestId": "r2",
+      "createdAt": 5000,
+      "truncated": false
+     }
+    ]
+   }
+  },
+  {
+   "contract": "session",
+   "name": "campos-extras",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "id": "s-atlas-1",
+    "title": "Filtros da busca",
+    "createdAt": 1000,
+    "updatedAt": 5000,
+    "projectId": "proj-atlas",
+    "projectName": "Atlas",
+    "account": {
+     "provider": "simulado",
+     "account": "conta-a",
+     "organization": null
+    },
+    "accountName": "Conta A",
+    "modelId": "modelo-x",
+    "modelName": "Modelo X",
+    "favorite": true,
+    "skill": {
+     "id": "grill-me",
+     "version": 1
+    },
+    "messages": [
+     {
+      "id": "m1",
+      "seq": 0,
+      "role": "user",
+      "text": "Manter filtros",
+      "state": "completed",
+      "requestId": "r1",
+      "createdAt": 1000,
+      "attachments": [
+       {
+        "name": "Search.kt",
+        "bytes": 120
+       }
+      ]
+     },
+     {
+      "id": "m2",
+      "seq": 1,
+      "role": "assistant",
+      "text": "Certo.",
+      "state": "completed",
+      "requestId": "r1",
+      "createdAt": 1100
+     },
+     {
+      "id": "m3",
+      "seq": 2,
+      "role": "user",
+      "text": "E a ordenação?",
+      "state": "streaming",
+      "requestId": "r2",
+      "createdAt": 5000
+     },
+     {
+      "id": "m4",
+      "seq": 3,
+      "role": "assistant",
+      "text": "Trecho par",
+      "state": "streaming",
+      "requestId": "r2",
+      "createdAt": 5000,
+      "truncated": false
+     }
+    ],
+    "campoFuturo": {
+     "x": 1
+    }
+   }
+  },
+  {
+   "contract": "session",
+   "name": "versao-desconhecida",
+   "expect": "future",
+   "value": {
+    "schema": 99,
+    "id": "s-atlas-1",
+    "title": "Filtros da busca",
+    "createdAt": 1000,
+    "updatedAt": 5000,
+    "projectId": "proj-atlas",
+    "projectName": "Atlas",
+    "account": {
+     "provider": "simulado",
+     "account": "conta-a",
+     "organization": null
+    },
+    "accountName": "Conta A",
+    "modelId": "modelo-x",
+    "modelName": "Modelo X",
+    "favorite": true,
+    "skill": {
+     "id": "grill-me",
+     "version": 1
+    },
+    "messages": [
+     {
+      "id": "m1",
+      "seq": 0,
+      "role": "user",
+      "text": "Manter filtros",
+      "state": "completed",
+      "requestId": "r1",
+      "createdAt": 1000,
+      "attachments": [
+       {
+        "name": "Search.kt",
+        "bytes": 120
+       }
+      ]
+     },
+     {
+      "id": "m2",
+      "seq": 1,
+      "role": "assistant",
+      "text": "Certo.",
+      "state": "completed",
+      "requestId": "r1",
+      "createdAt": 1100
+     },
+     {
+      "id": "m3",
+      "seq": 2,
+      "role": "user",
+      "text": "E a ordenação?",
+      "state": "streaming",
+      "requestId": "r2",
+      "createdAt": 5000
+     },
+     {
+      "id": "m4",
+      "seq": 3,
+      "role": "assistant",
+      "text": "Trecho par",
+      "state": "streaming",
+      "requestId": "r2",
+      "createdAt": 5000,
+      "truncated": false
+     }
+    ]
+   }
+  },
+  {
+   "contract": "session",
+   "name": "sem-versao",
+   "expect": "invalid",
+   "value": {
+    "id": "s-atlas-1",
+    "title": "Filtros da busca",
+    "createdAt": 1000,
+    "updatedAt": 5000,
+    "projectId": "proj-atlas",
+    "projectName": "Atlas",
+    "account": {
+     "provider": "simulado",
+     "account": "conta-a",
+     "organization": null
+    },
+    "accountName": "Conta A",
+    "modelId": "modelo-x",
+    "modelName": "Modelo X",
+    "favorite": true,
+    "skill": {
+     "id": "grill-me",
+     "version": 1
+    },
+    "messages": [
+     {
+      "id": "m1",
+      "seq": 0,
+      "role": "user",
+      "text": "Manter filtros",
+      "state": "completed",
+      "requestId": "r1",
+      "createdAt": 1000,
+      "attachments": [
+       {
+        "name": "Search.kt",
+        "bytes": 120
+       }
+      ]
+     },
+     {
+      "id": "m2",
+      "seq": 1,
+      "role": "assistant",
+      "text": "Certo.",
+      "state": "completed",
+      "requestId": "r1",
+      "createdAt": 1100
+     },
+     {
+      "id": "m3",
+      "seq": 2,
+      "role": "user",
+      "text": "E a ordenação?",
+      "state": "streaming",
+      "requestId": "r2",
+      "createdAt": 5000
+     },
+     {
+      "id": "m4",
+      "seq": 3,
+      "role": "assistant",
+      "text": "Trecho par",
+      "state": "streaming",
+      "requestId": "r2",
+      "createdAt": 5000,
+      "truncated": false
+     }
+    ]
+   }
+  },
+  {
+   "contract": "interview",
+   "name": "valido",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "skill": {
+     "id": "questionario",
+     "version": 1
+    },
+    "status": "paused",
+    "goal": "Reduzir o tempo de atendimento",
+    "decisions": [
+     {
+      "id": "d1",
+      "question": "Qual caminho seguir?",
+      "recommendation": "Triagem",
+      "options": [
+       "Triagem",
+       "Respostas prontas"
+      ],
+      "answer": "Triagem",
+      "reason": "Menor custo",
+      "status": "decided",
+      "revision": 1,
+      "dependsOn": []
+     },
+     {
+      "id": "d2",
+      "question": "Como tratar urgências?",
+      "recommendation": null,
+      "options": [],
+      "answer": "Atendimento humano",
+      "reason": null,
+      "status": "review",
+      "revision": 1,
+      "dependsOn": [
+       "d1"
+      ]
+     },
+     {
+      "id": "d3",
+      "question": "Qual o prazo?",
+      "recommendation": null,
+      "options": [],
+      "answer": null,
+      "reason": null,
+      "status": "pending",
+      "revision": 0,
+      "dependsOn": [
+       "d1"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "contract": "interview",
+   "name": "campos-extras",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "skill": {
+     "id": "questionario",
+     "version": 1
+    },
+    "status": "paused",
+    "goal": "Reduzir o tempo de atendimento",
+    "decisions": [
+     {
+      "id": "d1",
+      "question": "Qual caminho seguir?",
+      "recommendation": "Triagem",
+      "options": [
+       "Triagem",
+       "Respostas prontas"
+      ],
+      "answer": "Triagem",
+      "reason": "Menor custo",
+      "status": "decided",
+      "revision": 1,
+      "dependsOn": []
+     },
+     {
+      "id": "d2",
+      "question": "Como tratar urgências?",
+      "recommendation": null,
+      "options": [],
+      "answer": "Atendimento humano",
+      "reason": null,
+      "status": "review",
+      "revision": 1,
+      "dependsOn": [
+       "d1"
+      ]
+     },
+     {
+      "id": "d3",
+      "question": "Qual o prazo?",
+      "recommendation": null,
+      "options": [],
+      "answer": null,
+      "reason": null,
+      "status": "pending",
+      "revision": 0,
+      "dependsOn": [
+       "d1"
+      ]
+     }
+    ],
+    "campoFuturo": {
+     "x": 1
+    }
+   }
+  },
+  {
+   "contract": "interview",
+   "name": "versao-desconhecida",
+   "expect": "future",
+   "value": {
+    "schema": 99,
+    "skill": {
+     "id": "questionario",
+     "version": 1
+    },
+    "status": "paused",
+    "goal": "Reduzir o tempo de atendimento",
+    "decisions": [
+     {
+      "id": "d1",
+      "question": "Qual caminho seguir?",
+      "recommendation": "Triagem",
+      "options": [
+       "Triagem",
+       "Respostas prontas"
+      ],
+      "answer": "Triagem",
+      "reason": "Menor custo",
+      "status": "decided",
+      "revision": 1,
+      "dependsOn": []
+     },
+     {
+      "id": "d2",
+      "question": "Como tratar urgências?",
+      "recommendation": null,
+      "options": [],
+      "answer": "Atendimento humano",
+      "reason": null,
+      "status": "review",
+      "revision": 1,
+      "dependsOn": [
+       "d1"
+      ]
+     },
+     {
+      "id": "d3",
+      "question": "Qual o prazo?",
+      "recommendation": null,
+      "options": [],
+      "answer": null,
+      "reason": null,
+      "status": "pending",
+      "revision": 0,
+      "dependsOn": [
+       "d1"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "contract": "interview",
+   "name": "sem-versao",
+   "expect": "invalid",
+   "value": {
+    "skill": {
+     "id": "questionario",
+     "version": 1
+    },
+    "status": "paused",
+    "goal": "Reduzir o tempo de atendimento",
+    "decisions": [
+     {
+      "id": "d1",
+      "question": "Qual caminho seguir?",
+      "recommendation": "Triagem",
+      "options": [
+       "Triagem",
+       "Respostas prontas"
+      ],
+      "answer": "Triagem",
+      "reason": "Menor custo",
+      "status": "decided",
+      "revision": 1,
+      "dependsOn": []
+     },
+     {
+      "id": "d2",
+      "question": "Como tratar urgências?",
+      "recommendation": null,
+      "options": [],
+      "answer": "Atendimento humano",
+      "reason": null,
+      "status": "review",
+      "revision": 1,
+      "dependsOn": [
+       "d1"
+      ]
+     },
+     {
+      "id": "d3",
+      "question": "Qual o prazo?",
+      "recommendation": null,
+      "options": [],
+      "answer": null,
+      "reason": null,
+      "status": "pending",
+      "revision": 0,
+      "dependsOn": [
+       "d1"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "contract": "source",
+   "name": "valido",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "id": "f1",
+    "projectId": "proj-atlas",
+    "kind": "github",
+    "account": {
+     "provider": "github",
+     "account": "conta-a",
+     "organization": null
+    },
+    "itemId": "123456",
+    "name": "atlas/README.md",
+    "path": "README.md",
+    "revision": "0a1b2c3d",
+    "mimeType": "text/markdown",
+    "linkedAt": 1000,
+    "readAt": 2000
+   }
+  },
+  {
+   "contract": "source",
+   "name": "campos-extras",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "id": "f1",
+    "projectId": "proj-atlas",
+    "kind": "github",
+    "account": {
+     "provider": "github",
+     "account": "conta-a",
+     "organization": null
+    },
+    "itemId": "123456",
+    "name": "atlas/README.md",
+    "path": "README.md",
+    "revision": "0a1b2c3d",
+    "mimeType": "text/markdown",
+    "linkedAt": 1000,
+    "readAt": 2000,
+    "campoFuturo": {
+     "x": 1
+    }
+   }
+  },
+  {
+   "contract": "source",
+   "name": "versao-desconhecida",
+   "expect": "future",
+   "value": {
+    "schema": 99,
+    "id": "f1",
+    "projectId": "proj-atlas",
+    "kind": "github",
+    "account": {
+     "provider": "github",
+     "account": "conta-a",
+     "organization": null
+    },
+    "itemId": "123456",
+    "name": "atlas/README.md",
+    "path": "README.md",
+    "revision": "0a1b2c3d",
+    "mimeType": "text/markdown",
+    "linkedAt": 1000,
+    "readAt": 2000
+   }
+  },
+  {
+   "contract": "source",
+   "name": "sem-versao",
+   "expect": "invalid",
+   "value": {
+    "id": "f1",
+    "projectId": "proj-atlas",
+    "kind": "github",
+    "account": {
+     "provider": "github",
+     "account": "conta-a",
+     "organization": null
+    },
+    "itemId": "123456",
+    "name": "atlas/README.md",
+    "path": "README.md",
+    "revision": "0a1b2c3d",
+    "mimeType": "text/markdown",
+    "linkedAt": 1000,
+    "readAt": 2000
+   }
+  },
+  {
+   "contract": "catalog",
+   "name": "valido",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "provider": "anthropic",
+    "baseUrl": "https://api.anthropic.com",
+    "account": {
+     "provider": "anthropic",
+     "account": "conta-b",
+     "organization": "org-b"
+    },
+    "fetchedAt": 3000,
+    "models": [
+     {
+      "id": "modelo-x",
+      "name": "Modelo X"
+     },
+     {
+      "id": "modelo-y",
+      "name": "Modelo Y"
+     }
+    ]
+   }
+  },
+  {
+   "contract": "catalog",
+   "name": "campos-extras",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "provider": "anthropic",
+    "baseUrl": "https://api.anthropic.com",
+    "account": {
+     "provider": "anthropic",
+     "account": "conta-b",
+     "organization": "org-b"
+    },
+    "fetchedAt": 3000,
+    "models": [
+     {
+      "id": "modelo-x",
+      "name": "Modelo X"
+     },
+     {
+      "id": "modelo-y",
+      "name": "Modelo Y"
+     }
+    ],
+    "campoFuturo": {
+     "x": 1
+    }
+   }
+  },
+  {
+   "contract": "catalog",
+   "name": "versao-desconhecida",
+   "expect": "future",
+   "value": {
+    "schema": 99,
+    "provider": "anthropic",
+    "baseUrl": "https://api.anthropic.com",
+    "account": {
+     "provider": "anthropic",
+     "account": "conta-b",
+     "organization": "org-b"
+    },
+    "fetchedAt": 3000,
+    "models": [
+     {
+      "id": "modelo-x",
+      "name": "Modelo X"
+     },
+     {
+      "id": "modelo-y",
+      "name": "Modelo Y"
+     }
+    ]
+   }
+  },
+  {
+   "contract": "catalog",
+   "name": "sem-versao",
+   "expect": "invalid",
+   "value": {
+    "provider": "anthropic",
+    "baseUrl": "https://api.anthropic.com",
+    "account": {
+     "provider": "anthropic",
+     "account": "conta-b",
+     "organization": "org-b"
+    },
+    "fetchedAt": 3000,
+    "models": [
+     {
+      "id": "modelo-x",
+      "name": "Modelo X"
+     },
+     {
+      "id": "modelo-y",
+      "name": "Modelo Y"
+     }
+    ]
+   }
+  },
+  {
+   "contract": "plan",
+   "name": "valido",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "id": "p1",
+    "version": 1,
+    "mode": "parallel",
+    "goal": "Comparar requisitos e riscos",
+    "budget": {
+     "maxCalls": 6,
+     "maxConcurrency": 2,
+     "maxIterations": 2
+    },
+    "tasks": [
+     {
+      "id": "A",
+      "title": "Tarefa A",
+      "role": "worker",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": []
+     },
+     {
+      "id": "B",
+      "title": "Tarefa B",
+      "role": "worker",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": []
+     },
+     {
+      "id": "C",
+      "title": "Tarefa C",
+      "role": "integrator",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": [
+       "A",
+       "B"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "contract": "plan",
+   "name": "campos-extras",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "id": "p1",
+    "version": 1,
+    "mode": "parallel",
+    "goal": "Comparar requisitos e riscos",
+    "budget": {
+     "maxCalls": 6,
+     "maxConcurrency": 2,
+     "maxIterations": 2
+    },
+    "tasks": [
+     {
+      "id": "A",
+      "title": "Tarefa A",
+      "role": "worker",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": []
+     },
+     {
+      "id": "B",
+      "title": "Tarefa B",
+      "role": "worker",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": []
+     },
+     {
+      "id": "C",
+      "title": "Tarefa C",
+      "role": "integrator",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": [
+       "A",
+       "B"
+      ]
+     }
+    ],
+    "campoFuturo": {
+     "x": 1
+    }
+   }
+  },
+  {
+   "contract": "plan",
+   "name": "versao-desconhecida",
+   "expect": "future",
+   "value": {
+    "schema": 99,
+    "id": "p1",
+    "version": 1,
+    "mode": "parallel",
+    "goal": "Comparar requisitos e riscos",
+    "budget": {
+     "maxCalls": 6,
+     "maxConcurrency": 2,
+     "maxIterations": 2
+    },
+    "tasks": [
+     {
+      "id": "A",
+      "title": "Tarefa A",
+      "role": "worker",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": []
+     },
+     {
+      "id": "B",
+      "title": "Tarefa B",
+      "role": "worker",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": []
+     },
+     {
+      "id": "C",
+      "title": "Tarefa C",
+      "role": "integrator",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": [
+       "A",
+       "B"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "contract": "plan",
+   "name": "sem-versao",
+   "expect": "invalid",
+   "value": {
+    "id": "p1",
+    "version": 1,
+    "mode": "parallel",
+    "goal": "Comparar requisitos e riscos",
+    "budget": {
+     "maxCalls": 6,
+     "maxConcurrency": 2,
+     "maxIterations": 2
+    },
+    "tasks": [
+     {
+      "id": "A",
+      "title": "Tarefa A",
+      "role": "worker",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": []
+     },
+     {
+      "id": "B",
+      "title": "Tarefa B",
+      "role": "worker",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": []
+     },
+     {
+      "id": "C",
+      "title": "Tarefa C",
+      "role": "integrator",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": [
+       "A",
+       "B"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "contract": "plan",
+   "name": "ciclo",
+   "expect": "invalid",
+   "value": {
+    "schema": 1,
+    "id": "p1",
+    "version": 1,
+    "mode": "parallel",
+    "goal": "Comparar requisitos e riscos",
+    "budget": {
+     "maxCalls": 6,
+     "maxConcurrency": 2,
+     "maxIterations": 2
+    },
+    "tasks": [
+     {
+      "id": "A",
+      "title": "Tarefa A",
+      "role": "worker",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": [
+       "C"
+      ]
+     },
+     {
+      "id": "B",
+      "title": "Tarefa B",
+      "role": "worker",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": []
+     },
+     {
+      "id": "C",
+      "title": "Tarefa C",
+      "role": "integrator",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": [
+       "A",
+       "B"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "contract": "plan",
+   "name": "dependencia-inexistente",
+   "expect": "invalid",
+   "value": {
+    "schema": 1,
+    "id": "p1",
+    "version": 1,
+    "mode": "parallel",
+    "goal": "Comparar requisitos e riscos",
+    "budget": {
+     "maxCalls": 6,
+     "maxConcurrency": 2,
+     "maxIterations": 2
+    },
+    "tasks": [
+     {
+      "id": "A",
+      "title": "Tarefa A",
+      "role": "worker",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": []
+     },
+     {
+      "id": "B",
+      "title": "Tarefa B",
+      "role": "worker",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": []
+     },
+     {
+      "id": "C",
+      "title": "Tarefa C",
+      "role": "integrator",
+      "account": {
+       "provider": "simulado",
+       "account": "conta-a",
+       "organization": null
+      },
+      "modelId": "modelo-x",
+      "dependsOn": [
+       "Z"
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

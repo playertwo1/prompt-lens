@@ -1,6 +1,6 @@
 # E0 — Diagnóstico e contratos
 
-**Estado** · Não iniciada · **Checkpoint** CPE0 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
+**Estado** · Concluída · [Evidências](../../qa/evolucao-v1/E0.md) · **Checkpoint** CPE0 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
 
 **Resultado esperado** — Fixar a linha de base e as fronteiras de dados.
 
@@ -10,13 +10,13 @@
 
 ## Fatias em ordem
 
-- [ ] **E0.1 · Mapa de alcance** — Seguir Início → Melhorar, Biblioteca → prompt, Agentes → conversa, balão → sessão e Projetos → contexto. Para cada ação distinguir tela acionável, componente isolado, simulação debug e adaptador real. Comparar com Workbench e janela flutuante.
+- [x] **E0.1 · Mapa de alcance** — Seguir Início → Melhorar, Biblioteca → prompt, Agentes → conversa, balão → sessão e Projetos → contexto. Para cada ação distinguir tela acionável, componente isolado, simulação debug e adaptador real. Comparar com Workbench e janela flutuante.
 
-- [ ] **E0.2 · Amostra reproduzível** — Criar dois projetos Atlas e Boreal, duas contas sintéticas e uma conversa privada. Registrar antes/depois da reinicialização e o que chegou ao provedor simulado. Nunca copiar bases reais.
+- [x] **E0.2 · Amostra reproduzível** — Criar dois projetos Atlas e Boreal, duas contas sintéticas e uma conversa privada. Registrar antes/depois da reinicialização e o que chegou ao provedor simulado. Nunca copiar bases reais.
 
-- [ ] **E0.3 · Contratos** — Definir exemplos JSON versionados de sessão, decisão de entrevista, referência de fonte, catálogo por conta e plano com dependências. Incluir versão desconhecida e campos extras. Compartilhar exemplos entre Kotlin e Rust sem exigir um runtime comum.
+- [x] **E0.3 · Contratos** — Definir exemplos JSON versionados de sessão, decisão de entrevista, referência de fonte, catálogo por conta e plano com dependências. Incluir versão desconhecida e campos extras. Compartilhar exemplos entre Kotlin e Rust sem exigir um runtime comum.
 
-- [ ] **E0.4 · Regressão inicial** — Registrar as suítes indicadas em BASE, versões de SDK e Rust, falhas anteriores e disponibilidade das contas. Separar evidência local da integração real. Não alterar a numeração histórica P, A ou W.
+- [x] **E0.4 · Regressão inicial** — Registrar as suítes indicadas em BASE, versões de SDK e Rust, falhas anteriores e disponibilidade das contas. Separar evidência local da integração real. Não alterar a numeração histórica P, A ou W.
 
 ## Telas de referência
 
@@ -30,7 +30,7 @@
 
 ## Aceite CPE0
 
-- [ ] A tabela identifica cada ação, seu ponto de entrada e o armazenamento efetivo.
-- [ ] Duas execuções com os mesmos dados produzem a mesma ordem de eventos e nenhum efeito remoto.
+- [x] A tabela identifica cada ação, seu ponto de entrada e o armazenamento efetivo.
+- [x] Duas execuções com os mesmos dados produzem a mesma ordem de eventos e nenhum efeito remoto.
 
 Registrar em `docs/qa/evolucao-v1/E0.md` o SHA, plataforma, perfil descartável, comando ou roteiro, esperado, observado e evidência por fatia. Separar PASS, FAIL e NOT_RUN. Falha obrigatória ou teste real ausente mantém CPE0 aberto. Ocultar identificadores e segredos. Para recuar, desativar a nova entrada, conservar dados e confirmar a leitura do formato anterior.

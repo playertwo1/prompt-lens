@@ -2,6 +2,8 @@
 
 [Índice das fases](../EVOLUCAO-V1.md) · [Fluxos](GALERIA.md) · [Decisões Android](../../questionario/2026-12-15-android.md) · [Decisões da V1](../../questionario/2026-12-10-prompt-lens.md)
 
+> A `main` mudou depois desta inspeção e removeu módulos citados abaixo (enxame, skills, roteamento, memória e outros). O estado conferido em 22/12/2026 está no [E0](../../qa/evolucao-v1/E0.md#divergências-da-basemd).
+
 ## Ponto de partida
 
 Inspeção do checkout `dd2f236`. A pasta Prompts contém dois textos de exemplo. O produto que reúne estes fluxos é o PromptLens. A raiz ainda descreve V2 como não iniciada e V3 como concluída. Há código Android e componentes Windows que precisam de prova de integração. Conservar os marcos anteriores e auditar alcance em E0.

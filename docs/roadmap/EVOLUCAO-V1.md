@@ -1,13 +1,13 @@
 # PromptLens · Evolução da V1
 
-**Estado** · Não iniciada · 20/12/2026 · [Roadmap principal](../../ROADMAP.md) · [Prompt para o Claude](../../ROADMAP.md#prompt-para-o-claude)
+**Estado** · Em execução desde 22/12/2026 · [Progresso](../qa/evolucao-v1/PROGRESSO.md) · [Roadmap principal](../../ROADMAP.md) · [Prompt para o Claude](../../ROADMAP.md#prompt-para-o-claude)
 
 Entregar continuidade de conversas, skills, fontes vinculadas e colaboração. A letra E separa esta evolução das etapas históricas. [Diagnóstico, decisões, pesquisa e testes](evolucao-v1/BASE.md) · [Galeria de telas](evolucao-v1/GALERIA.md).
 
 | Fase | Resultado | Checkpoint | Estado | Documento |
 |---|---|---|---|---|
-| E0 | Diagnóstico e contratos | CPE0 | Não iniciada | [E0 — Fixar a linha de base e as fronteiras de dados](evolucao-v1/E0-BASELINE.md) |
-| E1 | Conversas persistentes no Android | CPE1 | Condicional a CPE0 | [E1 — Retomar uma conversa após fechar o aplicativo](evolucao-v1/E1-SESSOES.md) |
+| E0 | Diagnóstico e contratos | CPE0 | [Concluída](../qa/evolucao-v1/E0.md) | [E0 — Fixar a linha de base e as fronteiras de dados](evolucao-v1/E0-BASELINE.md) |
+| E1 | Conversas persistentes no Android | CPE1 | Em andamento | [E1 — Retomar uma conversa após fechar o aplicativo](evolucao-v1/E1-SESSOES.md) |
 | E2 | Skills e entrevistas no Android | CPE2 | Condicional a CPE1 | [E2 — Usar o mesmo roteiro no editor e na conversa](evolucao-v1/E2-SKILLS.md) |
 | E3 | Projetos e Google Drive no Android | CPE3 | Condicional a CPE2 | [E3 — Vincular documentos autorizados a um projeto](evolucao-v1/E3-DRIVE.md) |
 | E4 | Projetos e GitHub no Android | CPE4 | Condicional a CPE3 | [E4 — Selecionar arquivos de uma revisão identificável](evolucao-v1/E4-GITHUB.md) |
