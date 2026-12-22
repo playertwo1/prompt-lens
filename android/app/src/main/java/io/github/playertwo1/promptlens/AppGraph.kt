@@ -45,7 +45,7 @@ class AppGraph(
     appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
     val settings: SettingsStore = SettingsStore(context)
-    val projects: ProjectRepository = ProjectRepository(context)
+    val projects: ProjectRepository = ProjectRepository(context, scope = appScope)
     val github: GitHubRepository by lazy {
         GitHubRepository(
             accountStore = GitHubAccountStore(KeystoreGitHubTokenStorage(context)),
