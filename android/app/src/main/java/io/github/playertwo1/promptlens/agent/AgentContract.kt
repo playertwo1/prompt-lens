@@ -205,6 +205,10 @@ class LoginBrowserUnavailable : RuntimeException("Navegador indisponível para o
 sealed interface ModelsResult {
     data class Loaded(val models: List<AgentModel>) : ModelsResult
     data class Failed(val failure: AgentFailure) : ModelsResult
+
+    /** Só com a lista do provedor em mãos: sem rede, com falha ou vazia, nada é dado como retirado. */
+    fun confirmsRetired(modelId: String): Boolean =
+        this is Loaded && models.isNotEmpty() && models.none { it.id == modelId }
 }
 
 /** Carrega os modelos sem deixar a exceção escapar. Cancelamento é repassado. */

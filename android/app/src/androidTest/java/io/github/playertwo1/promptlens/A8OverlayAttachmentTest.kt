@@ -111,6 +111,8 @@ class A8OverlayAttachmentTest {
         assertEquals(before, simulatedRequests())
 
         rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).performClick()
+        // A prévia é preparada fora da thread da tela.
+        rule.waitUntil(timeoutMillis = 5_000) { rule.onAllNodes(hasText(str(R.string.conversa_preview_title))).fetchSemanticsNodes().isNotEmpty() }
         rule.onNode(hasText(str(R.string.conversa_preview_title))).assertIsDisplayed()
         rule.onNode(hasText("balao.txt", substring = true)).assertIsDisplayed()
 

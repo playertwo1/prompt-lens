@@ -77,9 +77,11 @@ fun OverlayAgentTab(
     // Guarda para qual conversa a escolha foi aberta: ela pode acabar de ser criada.
     var skillsFor by rememberSaveable { mutableStateOf<String?>(null) }
     val showSkills = session != null && skillsFor == session.id
+    val retired = rememberModelRetired(useCases, session, connected = ready.any { it.ref == session?.account })
     var skillView by rememberSaveable(currentId) { mutableStateOf(SkillView.Interview) }
     val skillHost = LocalSkillHost.current
-    val interviewOpen = skillHost != null && session?.loaded == true && session.interview != null && skillView != SkillView.Messages
+    val interviewOpen = skillHost != null && session?.loaded == true && session.interview != null &&
+        skillView != SkillView.Messages && !retired
     var loadFailed by remember(currentId) { mutableStateOf(false) }
     LaunchedEffect(currentId, session?.loaded) {
         loadFailed = session != null && !store.load(session.id)
@@ -203,7 +205,7 @@ fun OverlayAgentTab(
                     LensCaption(stringResource(R.string.history_loading))
                 }
                 session.messages.withIndex().toList().takeLast(OVERLAY_MESSAGES).forEach { (index, message) ->
-                    val canRetry = session.activeRequestId == null &&
+                    val canRetry = session.activeRequestId == null && !retired &&
                         message.id == session.messages.lastOrNull()?.id &&
                         message.state.canResend()
                     MessageBubble(
@@ -235,6 +237,7 @@ fun OverlayAgentTab(
             OperationCard(view = operation, onCancel = { store.cancelEffect(session.id, operation.id) })
         }
     }
+    if (retired) LensNote(text = stringResource(R.string.contas_model_removed))
     if (notice != 0) LensNote(text = stringResource(notice))
 
     fun launchPickerFor(targetSessionId: String, draftRevision: Long, deleteIfEmptyOnCancel: Boolean) {
@@ -289,7 +292,7 @@ fun OverlayAgentTab(
     }
 
     fun submit() {
-        if (preparing) return
+        if (preparing || retired) return
         val target = session
         if (target != null) {
             if (target.draftAttachments.isNotEmpty()) {

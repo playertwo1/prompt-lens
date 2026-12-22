@@ -8,6 +8,7 @@ import android.app.UiAutomation
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
@@ -18,6 +19,7 @@ import io.github.playertwo1.promptlens.PromptLensApp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.TestAttachmentProvider
 import io.github.playertwo1.promptlens.resetSimulatedAgentState
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -256,7 +258,7 @@ class OverlayBubbleTest {
         val agentTab = waitValue { findNodeBounds(textOrDesc = context.getString(R.string.overlay_tab_agent)) }
         shell("input tap ${agentTab.centerX()} ${agentTab.centerY()}")
         waitBubbleReady()
-        val inputBounds = waitValue { findEditableBounds() }
+        val inputBounds = waitAgentField()
         shell("input tap ${inputBounds.centerX()} ${inputBounds.centerY()}")
         waitUntil { keyboardShown() }
         shell("input text rascunho")
@@ -363,7 +365,7 @@ class OverlayBubbleTest {
         val agentTab = waitValue { findNodeBounds(textOrDesc = context.getString(R.string.overlay_tab_agent)) }
         shell("input tap ${agentTab.centerX()} ${agentTab.centerY()}")
         waitBubbleReady()
-        val inputBounds = waitValue { findEditableBounds() }
+        val inputBounds = waitAgentField()
         shell("input tap ${inputBounds.centerX()} ${inputBounds.centerY()}")
         waitUntil { keyboardShown() }
         shell("input text rascunho_home")
@@ -436,6 +438,19 @@ class OverlayBubbleTest {
         return android.graphics.Rect().also { node.getBoundsInScreen(it) }
     }
 
+    /**
+     * Campo da aba Agente. A árvore de acessibilidade ainda mostra a aba anterior por um instante, com o
+     * campo dela em outra posição: espera um item que só existe na aba Agente e duas leituras iguais.
+     */
+    private fun waitAgentField(): android.graphics.Rect {
+        waitValue { findNodeBounds(textOrDesc = context.getString(R.string.conversa_attach_cd)) }
+        return waitValue {
+            val first = findEditableBounds()
+            Thread.sleep(BUBBLE_SETTLE_MS)
+            first?.takeIf { it == findEditableBounds() }
+        }
+    }
+
     private fun findEditableBounds(): android.graphics.Rect? {
         val root = balaoAccessibilityRoot() ?: return null
         val node = findNode(root) { it.isEditable } ?: return null
@@ -483,6 +498,13 @@ class OverlayBubbleTest {
         while (System.currentTimeMillis() < deadline) {
             supplier()?.let { return it }
             Thread.sleep(150)
+        }
+        // Imagem da tela no momento da falha, em Android/data/<pacote>/files/qa.
+        runCatching {
+            val out = File(context.getExternalFilesDir(null), "qa").apply { mkdirs() }
+            File(out, "balao-falha.png").outputStream().use {
+                uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
         }
         throw AssertionError("Condição não atingida em $timeoutMs ms; janelas do balão agora: ${balaoWindows()}")
     }

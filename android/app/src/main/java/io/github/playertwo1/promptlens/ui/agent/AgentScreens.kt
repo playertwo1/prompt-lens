@@ -60,6 +60,7 @@ import io.github.playertwo1.promptlens.agent.MessageState
 import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.agent.canResend
 import io.github.playertwo1.promptlens.agent.history.HistoryStatus
+import io.github.playertwo1.promptlens.agent.ChatSession
 import io.github.playertwo1.promptlens.agent.ChatTarget
 import io.github.playertwo1.promptlens.agent.LoginCoordinator
 import io.github.playertwo1.promptlens.agent.LoginState
@@ -130,6 +131,8 @@ fun ConversaContent(
     val restored by useCases.restored.collectAsStateWithLifecycle()
     val ready by remember(useCases) { useCases.readyAccounts() }.collectAsStateWithLifecycle(initialValue = emptyList())
     val account = ready.firstOrNull { it.ref == session.account }
+    val refusedForModel = session.messages.lastOrNull()?.state == MessageState.Failed(AgentFailure.ModelUnavailable)
+    val retired = rememberModelRetired(useCases, session, connected = account != null, recheck = refusedForModel)
     if (session.isPrivate) {
         LaunchedEffect(draft) { store.keepPrivateDraft(sessionId, draft) }
     }
@@ -180,6 +183,8 @@ fun ConversaContent(
 
     fun submit() {
         if (preparing || !session.loaded) return
+        // O aviso e a troca já estão na tela; nada sai para um modelo que o provedor retirou.
+        if (retired) return
         if (session.draftAttachments.isEmpty()) {
             when (store.send(sessionId, draft)) {
                 is SendOutcome.Started -> {
@@ -227,7 +232,8 @@ fun ConversaContent(
     var showSkills by rememberSaveable(sessionId) { mutableStateOf(false) }
     var skillView by rememberSaveable(sessionId) { mutableStateOf(SkillView.Interview) }
     val skillHost = LocalSkillHost.current
-    val interviewOpen = skillHost != null && session.loaded && session.interview != null && skillView != SkillView.Messages
+    val interviewOpen = skillHost != null && session.loaded && session.interview != null &&
+        skillView != SkillView.Messages && !retired
 
     val swarmHost = LocalSwarmHost.current
     Column(modifier = Modifier.fillMaxSize()) {
@@ -370,7 +376,7 @@ fun ConversaContent(
                         TimeHeader(message.createdAt)
                         Spacer(Modifier.height(10.dp))
                     }
-                    val canRetry = !busy &&
+                    val canRetry = !busy && !retired &&
                         message.id == session.messages.lastOrNull()?.id &&
                         message.state.canResend()
                     MessageBubble(
@@ -413,8 +419,11 @@ fun ConversaContent(
             LensSecondaryButton(text = stringResource(R.string.contas_title), onClick = onOpenAccounts)
             Spacer(Modifier.height(8.dp))
         }
-        val modelRemoved = session.messages.lastOrNull()?.state == MessageState.Failed(AgentFailure.ModelUnavailable)
-        if (!showSwitch && ((restored && account == null) || modelRemoved)) {
+        if (retired && !showSwitch) {
+            LensNote(text = stringResource(R.string.contas_model_removed), borderColor = LensTheme.colors.approval)
+            Spacer(Modifier.height(8.dp))
+        }
+        if (!showSwitch && ((restored && account == null) || retired || refusedForModel)) {
             LensSecondaryButton(
                 text = stringResource(R.string.switch_open),
                 enabled = session.loaded,
@@ -456,6 +465,21 @@ fun ConversaContent(
             )
         }
     }
+}
+
+/** Confere ao abrir (e a cada troca de conta ou modelo) se o modelo da conversa ainda está na lista do provedor. */
+@Composable
+internal fun rememberModelRetired(
+    useCases: AgentUseCases,
+    session: ChatSession?,
+    connected: Boolean,
+    recheck: Boolean = false,
+): Boolean {
+    var retired by remember(session?.account, session?.modelId) { mutableStateOf(false) }
+    LaunchedEffect(session?.account, session?.modelId, connected, recheck) {
+        retired = connected && session != null && useCases.isModelRetired(session.account, session.modelId)
+    }
+    return retired
 }
 
 /**

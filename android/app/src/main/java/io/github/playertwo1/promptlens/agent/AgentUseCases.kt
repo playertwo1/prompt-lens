@@ -122,6 +122,8 @@ class AgentUseCases(
         return loadModels(adapter, ref)
     }
 
+    suspend fun isModelRetired(ref: AccountRef, modelId: String): Boolean = modelsOf(ref).confirmsRetired(modelId)
+
     /** "Usar nesta sessão": troca só o modo desta sessão. */
     fun setSessionAutonomy(sessionId: String, mode: AutonomyMode) = store.setAutonomy(sessionId, mode)
 

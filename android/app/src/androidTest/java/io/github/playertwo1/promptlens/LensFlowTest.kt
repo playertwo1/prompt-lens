@@ -8,6 +8,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -38,7 +39,7 @@ class LensFlowTest {
         rule.onNode(hasText(str(R.string.agents_title))).assertIsDisplayed()
 
         tab(R.string.area_projetos).performClick()
-        rule.onNode(hasText(str(R.string.projects_empty_title))).assertIsDisplayed()
+        rule.onNode(hasText(str(R.string.project_create))).performScrollTo().assertIsDisplayed()
 
         tab(R.string.area_biblioteca).performClick()
         rule.onNode(hasText(str(R.string.library_prompts_title))).assertIsDisplayed()
