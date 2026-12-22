@@ -99,7 +99,7 @@
     <string name="start_balloon">Ativar balão</string>
     <string name="start_balloon_detail">Mostra a lente sobre outros apps para abrir o editor</string>
     <string name="start_select_project">Selecionar projeto</string>
-    <string name="start_select_project_detail">Disponível em outra entrega</string>
+    <string name="start_select_project_detail">Escolha uma pasta local para usar como contexto</string>
     <string name="theme_dark">Escuro</string>
     <string name="theme_dark_desc">Sempre escuro</string>
     <string name="theme_light">Claro</string>
@@ -335,6 +335,28 @@
     <string name="project_diff_rejected">Rejeitado</string>
     <string name="project_diff_expand">Tela cheia</string>
     <string name="project_diff_apply">Aplicar selecionadas</string>
+    <string name="github_title">GitHub (conta separada)</string>
+    <string name="github_sign_in_browser">Entrar com GitHub</string>
+    <string name="github_use_pat_fallback">Usar um token de acesso pessoal</string>
+    <string name="github_device_code_instructions">Copie o código abaixo e autorize no navegador para conectar sua conta GitHub.</string>
+    <string name="github_device_code_waiting">Aguardando autorização no navegador…</string>
+    <string name="github_device_copy_code">Copiar código</string>
+    <string name="github_device_code_copied">Código copiado</string>
+    <string name="github_device_open_browser">Abrir navegador</string>
+    <string name="github_device_cancel">Cancelar login</string>
+    <string name="github_device_expired">O código expirou. Toque em Entrar com GitHub para gerar um novo código.</string>
+    <string name="github_device_denied">A autorização no GitHub foi recusada. Tente novamente se quiser conectar.</string>
+    <string name="github_device_invalid_url">O endereço de verificação retornado pelo GitHub não é seguro (HTTPS obrigatório).</string>
+    <string name="github_connect_pat">Conectar com token pessoal</string>
+    <string name="github_disconnect">Desconectar</string>
+    <string name="github_account_label">Conta: %1$s</string>
+    <string name="github_scopes_label">Permissões: %1$s</string>
+    <string name="github_origin_label">Origem: %1$s</string>
+    <string name="github_proposal_title">Proposta de commit local</string>
+    <string name="github_proposal_approve_push">Aprovar envio e publicar</string>
+    <string name="github_proposal_cancel">Cancelar envio</string>
+    <string name="github_pr_create_title">Criar Pull Request</string>
+    <string name="github_pr_confirmed">PR #%1$d confirmado: %2$s</string>
 
     <!-- Marco 4: Integração Android (A2a, A2b, A3b) -->
     <string name="cap_attach_image">Anexar imagem</string>

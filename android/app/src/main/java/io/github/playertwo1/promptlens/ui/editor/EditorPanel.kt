@@ -38,7 +38,6 @@ import io.github.playertwo1.promptlens.editor.EditorSession
 import io.github.playertwo1.promptlens.editor.MAX_ATTACHMENT_BYTES
 import io.github.playertwo1.promptlens.editor.ReadOutcome
 import io.github.playertwo1.promptlens.editor.RejectReason
-import io.github.playertwo1.promptlens.editor.ResultSource
 import io.github.playertwo1.promptlens.editor.unresolvedVariables
 import io.github.playertwo1.promptlens.ui.components.LensChip
 import io.github.playertwo1.promptlens.ui.components.LensEditorField
@@ -71,6 +70,7 @@ fun EditorPanel(
     connectFirst: Boolean = false,
 ) {
     val state by session.state.collectAsStateWithLifecycle()
+    val source by session.sourceFlow.collectAsStateWithLifecycle()
     val draft = state.draft
     val fieldState: TextFieldState = rememberSessionFieldState(value = draft.text, onChange = session::updateText)
     val context = LocalContext.current
@@ -107,12 +107,21 @@ fun EditorPanel(
         stringResource(R.string.mode_refactor_short),
     )
     val modes = EditorMode.entries
-    val accountLabel = if (session.source is ResultSource.Synthetic) {
-        stringResource(R.string.badge_simulated)
-    } else {
-        stringResource(R.string.account_none)
+    val presentation = mapEditorAccountPresentation(
+        source = source,
+        connectFirst = connectFirst,
+        isDraftBlank = draft.text.isBlank(),
+    )
+    val accountLabel = when (val label = presentation.label) {
+        EditorAccountLabel.Simulated -> stringResource(R.string.badge_simulated)
+        is EditorAccountLabel.Provider -> label.name
+        EditorAccountLabel.None -> stringResource(R.string.account_none)
     }
-    val accountColor = if (session.source is ResultSource.Synthetic) LensTheme.colors.activity else LensTheme.colors.textSecondary
+    val accountColor = if (presentation.label is EditorAccountLabel.Simulated) {
+        LensTheme.colors.activity
+    } else {
+        LensTheme.colors.textSecondary
+    }
     val snippetName = stringResource(R.string.paste_snippet_name)
     val missing = unresolvedVariables(draft.text, LocalDateTime.now())
     val canImprove = draft.text.isNotBlank() && missing.isEmpty()
@@ -238,7 +247,7 @@ fun EditorPanel(
                 borderColor = LensTheme.colors.approval,
             )
         }
-        if (connectFirst && !canImprove && draft.text.isBlank()) {
+        if (presentation.primaryAction == EditorPrimaryAction.ConnectAccount) {
             LensPrimaryButton(
                 text = stringResource(R.string.action_connect_account),
                 onClick = onOpenAccounts,

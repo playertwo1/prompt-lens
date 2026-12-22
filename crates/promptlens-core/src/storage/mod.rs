@@ -41,6 +41,7 @@ pub enum SecretGuardTarget {
     Prefs,
     SyncFile,
     SessionDraft,
+    McpServers,
 }
 
 impl fmt::Display for SecretGuardTarget {
@@ -51,6 +52,7 @@ impl fmt::Display for SecretGuardTarget {
             Self::Prefs => write!(f, "ui-prefs.json"),
             Self::SyncFile => write!(f, "sync.json"),
             Self::SessionDraft => write!(f, "session-draft.json"),
+            Self::McpServers => write!(f, "mcp-servers.json"),
         }
     }
 }

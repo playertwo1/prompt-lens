@@ -2,6 +2,7 @@ package io.github.playertwo1.promptlens.project
 
 import android.content.ContentResolver
 import android.content.Intent
+import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.ByteArrayOutputStream
@@ -29,41 +30,17 @@ class SafProjectTreeBackend(
         DocumentsContract.getTreeDocumentId(treeUri)
     }
 
-    override fun probeRoot(): RootProbeResult {
-        val hasPermission = contentResolver.persistedUriPermissions.any {
-            it.uri == treeUri && it.isReadPermission
-        }
-        if (!hasPermission) return RootProbeResult(accessible = false, displayName = null)
-        return try {
+    override fun probeRoot(): RootProbeResult = probeRoot(
+        hasReadPermission = {
+            contentResolver.persistedUriPermissions.any {
+                it.uri == treeUri && it.isReadPermission
+            }
+        },
+        queryRoot = { projection ->
             val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocumentId)
-            contentResolver.query(
-                rootUri,
-                arrayOf(
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                ),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                if (!cursor.moveToFirst()) {
-                    RootProbeResult(accessible = false, displayName = null)
-                } else {
-                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                    val displayName = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
-                        cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }
-                    } else {
-                        null
-                    }
-                    RootProbeResult(accessible = true, displayName = displayName)
-                }
-            } ?: RootProbeResult(accessible = false, displayName = null)
-        } catch (_: SecurityException) {
-            RootProbeResult(accessible = false, displayName = null)
-        } catch (_: Exception) {
-            RootProbeResult(accessible = false, displayName = null)
-        }
-    }
+            contentResolver.query(rootUri, projection, null, null, null)
+        },
+    )
 
     override val isTreeAccessible: Boolean
         get() = probeRoot().accessible
@@ -277,6 +254,39 @@ class SafProjectTreeBackend(
     }
 
     companion object {
+        internal val ROOT_PROBE_PROJECTION = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        )
+
+        internal fun probeRoot(
+            hasReadPermission: () -> Boolean,
+            queryRoot: (Array<String>) -> Cursor?,
+        ): RootProbeResult {
+            if (!hasReadPermission()) {
+                return RootProbeResult(accessible = false, displayName = null)
+            }
+            return try {
+                queryRoot(ROOT_PROBE_PROJECTION)?.use { cursor ->
+                    if (!cursor.moveToFirst()) {
+                        RootProbeResult(accessible = false, displayName = null)
+                    } else {
+                        val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                        val displayName = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                            cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }
+                        } else {
+                            null
+                        }
+                        RootProbeResult(accessible = true, displayName = displayName)
+                    }
+                } ?: RootProbeResult(accessible = false, displayName = null)
+            } catch (_: SecurityException) {
+                RootProbeResult(accessible = false, displayName = null)
+            } catch (_: Exception) {
+                RootProbeResult(accessible = false, displayName = null)
+            }
+        }
+
         fun takePersistentPermissions(contentResolver: ContentResolver, treeUri: Uri) {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             try {
