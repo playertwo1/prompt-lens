@@ -69,7 +69,10 @@ class AppGraph(
     val autonomyDefaults: AutonomyDefaults = AutonomyDefaults(SharedPreferencesStore(context))
     /** Quem produz efeitos: simulado em debug, "sem ferramentas" no release. Não há ferramentas reais nesta versão. */
     val effectExecutor: EffectExecutor = simulatedEffectExecutor()
-    val skillCatalog: SkillCatalog = SkillCatalog(AndroidLibraryFile(File(context.filesDir, SkillCatalog.FILE_NAME)))
+    val skillCatalog: SkillCatalog = SkillCatalog(
+        AndroidLibraryFile(File(context.filesDir, SkillCatalog.FILE_NAME)),
+        mask = { redactSecretsDetailed(it).text },
+    )
     private val skillRuntime = SkillRuntime(skillCatalog, mask = { redactSecretsDetailed(it).text })
     val sessions: SessionStore = SessionStore(
         scope = appScope,

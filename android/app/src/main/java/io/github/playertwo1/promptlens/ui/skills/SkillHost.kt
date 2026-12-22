@@ -64,9 +64,9 @@ internal fun skillIcon(skill: Skill): Int = when (skill.id) {
     else -> R.drawable.ic_file
 }
 
-/** Texto em edição. Em sessão privada não entra no estado salvo, que o sistema grava em disco. */
+/** Texto ou escolha em edição. Em sessão privada não entra no estado salvo, que o sistema grava em disco. */
 @Composable
-internal fun rememberDraft(isPrivate: Boolean, vararg keys: Any?, initial: () -> String): MutableState<String> =
+internal fun <T : Any> rememberDraft(isPrivate: Boolean, vararg keys: Any?, initial: () -> T): MutableState<T> =
     if (isPrivate) {
         remember(*keys) { mutableStateOf(initial()) }
     } else {

@@ -96,4 +96,19 @@ class SkillCatalogTest {
         file.fail = false
         assertTrue(catalog.install(catalog.open(plain)))
     }
+
+    @Test
+    fun newRequirementsInTheHeaderAreAChangeAndSecretsNeverReachTheFile() = runTest {
+        val memory = Memory()
+        val catalog = SkillCatalog(memory, { it.replace("SEGREDO", "***") }).apply { load() }
+        assertTrue(catalog.install(catalog.open("---\nname: Tom\n---\nFale pouco. SEGREDO")))
+        assertFalse("SEGREDO" in memory.bytes!!.decodeToString())
+        assertTrue(catalog.open("---\nname: Tom\n---\nFale pouco. SEGREDO").unchanged)
+        val tools = catalog.open("---\nname: Tom\nallowed-tools: Bash\n---\nFale pouco. SEGREDO")
+        assertFalse(tools.unchanged)
+        assertEquals(2, tools.skill.version)
+        assertFalse(catalog.open("Rode assim:\n\n    perl helper\n").skill.compatible)
+        assertFalse(catalog.open("Use `python3 -m x` antes.").skill.compatible)
+        assertTrue(catalog.open("Escreva em português. Node é um ambiente; git é outro.").skill.compatible)
+    }
 }

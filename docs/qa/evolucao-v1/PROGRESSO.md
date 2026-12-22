@@ -6,8 +6,10 @@
 | Fase | Checkpoint | Estado |
 |---|---|---|
 | E0 | CPE0 | PASS · [Evidências](E0.md) |
-| E1 | CPE1 | Implementada. Faltam provas visuais e fechamento da suíte |
-| E2 a E9 | — | Não iniciadas |
+| E1 | CPE1 | PASS · [Evidências](E1.md) |
+| E2 | CPE2 | PASS · [Evidências](E2.md) |
+| E3 | CPE3 | Em andamento |
+| E4 a E9 | — | Núcleos de E5 e E6 prontos e testados fora do app, ainda sem tela |
 
 ## Decisões
 

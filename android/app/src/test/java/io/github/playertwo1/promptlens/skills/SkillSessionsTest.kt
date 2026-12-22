@@ -61,7 +61,7 @@ class SkillSessionsTest {
         private val scope = CoroutineScope(StandardTestDispatcher(test.testScheduler) + Job())
         private val mask: (String) -> String = { it.replace("SEGREDO", "***") }
         val agent = FakeAgent().apply { clearScripts() }
-        val catalog = SkillCatalog(file, StandardTestDispatcher(test.testScheduler))
+        val catalog = SkillCatalog(file, mask, StandardTestDispatcher(test.testScheduler))
         val store = SessionStore(
             scope = scope,
             adapters = listOf(agent),
@@ -151,6 +151,43 @@ class SkillSessionsTest {
         assertEquals("b", p.interview(id).currentId)
         assertEquals(DecisionStatus.Review, p.interview(id).current?.status)
         assertTrue(p.interview(id).proposalStale)
+        p.kill()
+    }
+
+    @Test
+    fun pendingReviewHoldsEverySendAndSwitchingSkillShowsIt() = runTest {
+        val p = Process(this, Disk()).apply { boot() }
+        val id = p.open()
+        p.replies(ask("a"), ask("b", depends = "\"a\""), """{"next":null,"done":true}""")
+        p.skills.start(id, BuiltInSkills.QUESTIONNAIRE, "pedido", "")
+        advanceUntilIdle()
+        p.skills.answer(id, "a", "um")
+        advanceUntilIdle()
+        p.skills.answer(id, "b", "dois")
+        advanceUntilIdle()
+        p.skills.answer(id, "a", "três")
+        val sent = p.agent.requestCount.get()
+        assertEquals(SendOutcome.ReviewPending, p.store.send(id, "pelo compositor"))
+        assertEquals(SendOutcome.LocalOnly, p.skills.start(id, BuiltInSkills.PLAN, "", "Planejar"))
+        advanceUntilIdle()
+        assertEquals(sent, p.agent.requestCount.get())
+        assertEquals("b", p.interview(id).currentId)
+        p.replies("plano")
+        assertTrue(p.skills.answer(id, "b", "dois") is SendOutcome.Started)
+        advanceUntilIdle()
+        assertNotNull(p.interview(id).proposal)
+        p.kill()
+    }
+
+    @Test
+    fun secretsInAModelQuestionNeverReachTheRecord() = runTest {
+        val p = Process(this, Disk()).apply { boot() }
+        val id = p.open()
+        p.replies("""{"next":{"id":"a","question":"Usar SEGREDO?","options":[{"title":"SEGREDO","detail":"SEGREDO"}]},"done":false}""")
+        p.skills.start(id, BuiltInSkills.QUESTIONNAIRE, "pedido", "")
+        advanceUntilIdle()
+        assertFalse("SEGREDO" in p.interview(id).toString())
+        assertEquals("Usar ***?", p.interview(id).current?.question)
         p.kill()
     }
 

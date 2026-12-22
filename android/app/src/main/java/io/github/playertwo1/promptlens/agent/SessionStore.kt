@@ -201,14 +201,17 @@ sealed interface SendOutcome {
     /** A skill da conversa não está mais disponível. Nada foi enviado. */
     data object SkillUnavailable : SendOutcome
 
+    /** Uma decisão mudou e as que dependem dela ainda esperam a pessoa. Nada foi enviado. */
+    data object ReviewPending : SendOutcome
+
     /** A decisão foi gravada e não era preciso consultar a IA. */
     data object LocalOnly : SendOutcome
 }
 
 /** Regras da skill de uma conversa. O padrão não tem skills. As chamadas acontecem com o lock do store. */
 interface SessionSkills {
-    /** Falso quando a conversa usa uma skill que não pode ser aplicada agora. */
-    fun available(session: ChatSession): Boolean = session.skill == null
+    /** Motivo para nada ser enviado agora, ou nulo. Vale para todo envio: tela, balão, compositor e reenvio. */
+    fun refusal(session: ChatSession): SendOutcome? = if (session.skill == null) null else SendOutcome.SkillUnavailable
 
     /** Instrução de sistema do próximo envio, já mascarada. */
     fun system(session: ChatSession): String? = null
@@ -719,7 +722,7 @@ class SessionStore(
             }
             val adapter = adapterFor(session.account.providerId) ?: return SendOutcome.AccountUnavailable
             if (!isUsable(session.account)) return SendOutcome.AccountUnavailable
-            if (!skills.available(session)) return SendOutcome.SkillUnavailable
+            skills.refusal(session)?.let { return it }
             if (prepared.attachments.isNotEmpty() && !canAttachText(session.account)) {
                 return SendOutcome.AttachNotSupported
             }
@@ -779,7 +782,7 @@ class SessionStore(
             if (text.length > MAX_USER_CHARS) return SendOutcome.TooLarge
             val adapter = adapterFor(session.account.providerId) ?: return SendOutcome.AccountUnavailable
             if (!isUsable(session.account)) return SendOutcome.AccountUnavailable
-            if (!skills.available(session)) return SendOutcome.SkillUnavailable
+            skills.refusal(session)?.let { return it }
             val masked = try {
                 redact(text)
             } catch (failure: RuntimeException) {
@@ -820,7 +823,7 @@ class SessionStore(
             if (index < 1) return SendOutcome.NothingToResend
             val adapter = adapterFor(session.account.providerId) ?: return SendOutcome.AccountUnavailable
             if (!isUsable(session.account)) return SendOutcome.AccountUnavailable
-            if (!skills.available(session)) return SendOutcome.SkillUnavailable
+            skills.refusal(session)?.let { return it }
             val userMessage = session.messages[index - 1]
             val storedPayload = sentPayloads[userMessage.id]
             if (storedPayload == null && userMessage.attachments.isNotEmpty()) {

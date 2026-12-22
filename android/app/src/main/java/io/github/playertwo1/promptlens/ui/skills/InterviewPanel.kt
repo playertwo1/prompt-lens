@@ -28,7 +28,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -246,10 +245,10 @@ private fun QuestionStep(
         }
     }
     val key = "${session.id}/${decision.id}/${decision.revision}/${decision.question}"
-    var selected by rememberSaveable(key) { mutableIntStateOf(first) }
+    var selected by rememberDraft(session.isPrivate, key, "escolha") { first }
     var custom by rememberDraft(session.isPrivate, key) { if (first == CUSTOM_ANSWER) answered.orEmpty() else "" }
     var reason by rememberDraft(session.isPrivate, key, "motivo") { decision.reason.orEmpty() }
-    var showReason by rememberSaveable(key, "motivo") { mutableStateOf(decision.reason != null) }
+    var showReason by rememberDraft(session.isPrivate, key, "mostrar motivo") { decision.reason != null }
 
     InterviewProgress(interviewTitle(interview, host), interview) { onView(SkillView.Decisions) }
     if (grill) {

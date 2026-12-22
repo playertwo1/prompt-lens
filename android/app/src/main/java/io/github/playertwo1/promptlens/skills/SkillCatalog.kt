@@ -30,7 +30,7 @@ data class SkillPreview(
     /** Skill com o mesmo identificador já guardada. */
     val installed: Skill?,
 ) {
-    val unchanged: Boolean get() = installed != null && installed.instructions == skill.instructions
+    val unchanged: Boolean get() = installed != null && installed == skill.copy(source = installed.source)
 }
 
 sealed interface SkillImportResult {
@@ -58,6 +58,8 @@ data class SkillCatalogState(
  */
 class SkillCatalog(
     private val file: LibraryFile,
+    /** Retira segredos do texto importado antes da prévia e do disco. */
+    private val mask: (String) -> String = { it },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val writes = Mutex()
@@ -96,14 +98,14 @@ class SkillCatalog(
     fun usable(ref: SkillRef): Skill? = find(ref.id)?.takeIf { it.compatible }
 
     fun preview(text: String, source: String?): SkillImportResult {
-        val skill = SkillFileParser.parse(text, source) ?: return SkillImportResult.Empty
+        val skill = SkillFileParser.parse(mask(text), source?.let(mask)) ?: return SkillImportResult.Empty
         if (BuiltInSkills.all.any { it.id == skill.id }) return SkillImportResult.ReservedName
         val installed = _state.value.imported.firstOrNull { it.id == skill.id }
-        // Conteúdo novo com o mesmo número não pode se passar pela versão já guardada.
-        val version = if (installed != null && installed.instructions != skill.instructions) {
-            maxOf(skill.version, installed.version + 1)
-        } else {
-            skill.version
+        // Texto, cabeçalho ou requisito novo com o mesmo número não pode se passar pela versão já guardada.
+        val version = when {
+            installed == null -> skill.version
+            installed == skill.copy(version = installed.version, source = installed.source) -> maxOf(skill.version, installed.version)
+            else -> maxOf(skill.version, installed.version + 1)
         }
         return SkillImportResult.Preview(SkillPreview(skill.copy(version = version), installed))
     }
@@ -185,7 +187,12 @@ internal object SkillFileCodec {
 /** Lê um SKILL.md: cabeçalho opcional entre `---` e instruções. Só texto, nada é executado. */
 internal object SkillFileParser {
     const val MAX_CHARS = 32_000
-    private val SCRIPT = Regex("""(^|[\s`(/])[\w./-]*(scripts/[\w./-]+|\w[\w-]*\.(py|sh|bash|ps1|js|mjs|ts|rb|exe|bat|cmd))\b""")
+    private val SCRIPT = Regex("""(^|[\s`(/])[\w./-]*(scripts/[\w./-]+|\w[\w-]*\.(py|sh|bash|ps1|js|mjs|ts|rb|exe|bat|cmd|pl|php|lua|zsh|fish|psm1|vbs|kts|jar|awk))\b""")
+
+    /** Comando no começo da linha ou de um trecho de código. */
+    private val COMMAND = Regex(
+        """(?m)(^\s*(\$\s+)?|`(\$\s+)?)(python3?|perl|ruby|php|node|deno|bun|npx|npm|pnpm|yarn|pip3?|uvx?|bash|sh|zsh|pwsh|powershell|curl|wget|docker|git|gh)\s+[\w./@-]+""",
+    )
 
     fun parse(text: String, source: String?): Skill? {
         val clean = text.removePrefix("\uFEFF").replace("\r\n", "\n").trim()
@@ -210,7 +217,7 @@ internal object SkillFileParser {
             language = header["language"]?.take(20),
             blocks = buildList {
                 if (TOOL_KEYS.any { !header[it].isNullOrBlank() }) add(SkillBlock.NeedsTools)
-                if (SCRIPT.containsMatchIn(body)) add(SkillBlock.HasScripts)
+                if (SCRIPT.containsMatchIn(body) || COMMAND.containsMatchIn(body)) add(SkillBlock.HasScripts)
                 if (body.length > MAX_CHARS) add(SkillBlock.TooLarge)
             },
         )

@@ -129,13 +129,12 @@ data class Interview(
     /** Acrescenta o que a IA perguntou. Decisões já respondidas ficam como o usuário deixou. */
     fun merge(reply: SkillReply): Interview {
         val byId = LinkedHashMap(decisions.associateBy { it.id })
-        (reply.gaps + listOfNotNull(reply.next)).forEach { incoming ->
+        val round = (reply.gaps + listOfNotNull(reply.next)).filter { byId[it.id]?.status != DecisionStatus.Decided }
+        round.forEach { incoming ->
             val known = byId[incoming.id]
             if (known == null && byId.size >= MAX_DECISIONS) return@forEach
-            if (known?.status == DecisionStatus.Decided) return@forEach
-            val depends = incoming.dependsOn.filter { it != incoming.id && it in byId && !dependsOn(byId, it, incoming.id) }
             byId[incoming.id] = if (known == null) {
-                incoming.copy(dependsOn = depends, skillId = skill.id)
+                incoming.copy(dependsOn = emptyList(), skillId = skill.id)
             } else {
                 known.copy(
                     question = incoming.question,
@@ -143,8 +142,16 @@ data class Interview(
                     recommendation = incoming.recommendation ?: known.recommendation,
                     why = incoming.why ?: known.why,
                     options = incoming.options.ifEmpty { known.options },
-                    dependsOn = (known.dependsOn + depends).distinct(),
                 )
+            }
+        }
+        // As ligações entram depois de todas as perguntas da rodada: a ordem dos campos do JSON não importa.
+        round.forEach { incoming ->
+            incoming.dependsOn.forEach { target ->
+                val decision = byId[incoming.id] ?: return@forEach
+                if (target != incoming.id && target in byId && !dependsOn(byId, target, incoming.id)) {
+                    byId[incoming.id] = decision.copy(dependsOn = (decision.dependsOn + target).distinct())
+                }
             }
         }
         val next = reply.next?.id?.takeIf { byId[it]?.status.let { s -> s != null && s != DecisionStatus.Decided } }

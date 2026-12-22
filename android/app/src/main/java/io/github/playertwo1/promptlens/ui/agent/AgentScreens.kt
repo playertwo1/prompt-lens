@@ -186,6 +186,7 @@ fun ConversaContent(
                 SendOutcome.AttachNotSupported -> notice = R.string.conversa_attach_unsupported
                 SendOutcome.Busy, SendOutcome.SessionMissing, SendOutcome.NothingToResend, SendOutcome.PreviewInvalidated, SendOutcome.AttachmentsNeedReattach, SendOutcome.LocalOnly -> Unit
                 SendOutcome.SkillUnavailable -> notice = R.string.skill_unavailable
+                SendOutcome.ReviewPending -> notice = R.string.skill_review_pending
             }
             return
         }

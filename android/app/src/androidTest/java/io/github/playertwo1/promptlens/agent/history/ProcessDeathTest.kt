@@ -57,7 +57,7 @@ class ProcessDeathTest {
         complete(open("Atlas", isPrivate = true), PRIVATE_MARKER)
         val main = open("Atlas")
         complete(main, "A")
-        simulatedAgent().enqueue(FakeAgent.Script.hang(partial = "trecho de B"))
+        simulatedAgent().enqueue(FakeAgent.Script.hang(partial = "trecho de B inacabado"))
         store.send(main, "B")
         // Fica transmitindo até o processo ser morto por fora.
         Thread.sleep(60_000)
@@ -77,7 +77,8 @@ class ProcessDeathTest {
         val main = restored.first { it.title == "A" }.id
         runBlocking { assertTrue(store.load(main)) }
         val back = store.sessions.value.first { it.id == main }.messages
-        assertEquals(listOf("A", "resposta de A", "B", "trecho de B"), back.map { it.text })
+        // A última palavra pode ser um segredo pela metade: ela nunca vai ao disco.
+        assertEquals(listOf("A", "resposta de A", "B", "trecho de B "), back.map { it.text })
         assertEquals(MessageState.Interrupted, back.last().state)
         assertEquals(0, simulatedAgent().requestCount.get())
 

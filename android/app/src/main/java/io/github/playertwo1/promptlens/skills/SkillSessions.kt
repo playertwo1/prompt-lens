@@ -13,7 +13,15 @@ class SkillRuntime(
     private val mask: (String) -> String,
     private val newMark: () -> String = { UUID.randomUUID().toString().take(8) },
 ) : SessionSkills {
-    override fun available(session: ChatSession): Boolean = session.skill == null || catalog.usable(session.skill) != null
+    override fun refusal(session: ChatSession): SendOutcome? {
+        val skill = session.skill ?: return null
+        val interview = session.interview
+        return when {
+            catalog.usable(skill) == null -> SendOutcome.SkillUnavailable
+            interview != null && interview.decisions.any { it.status == DecisionStatus.Review } -> SendOutcome.ReviewPending
+            else -> null
+        }
+    }
 
     override fun system(session: ChatSession): String? {
         val skill = session.skill?.let(catalog::usable) ?: return null
@@ -27,7 +35,9 @@ class SkillRuntime(
         val interview = session.interview
         val next = when {
             interview == null -> null
-            skill.asksQuestions -> SkillProtocol.parseReply(reply.text)?.let(interview::merge) ?: interview
+            skill.asksQuestions -> SkillProtocol.parseReply(reply.text)
+                // O registro vai para o disco, para o próximo pedido e para a exportação.
+                ?.mapText(mask)?.let(interview::merge) ?: interview
             skill.writesDocument -> interview.copy(proposal = Proposal(reply.id, skill.id, interview.revision))
             else -> interview
         }
@@ -62,7 +72,7 @@ class SkillSessions(private val store: SessionStore, val catalog: SkillCatalog) 
                 ?: Interview(skill = skill.ref, goal = masked)
         } && store.setSkill(sessionId, skill.ref)
         if (!changed) return SendOutcome.Busy
-        return store.send(sessionId, turn.ifBlank { goal })
+        return advance(sessionId, turn.ifBlank { goal })
     }
 
     /** Usa uma skill de orientação na conversa: só na próxima resposta ou até ser removida. */
@@ -128,8 +138,9 @@ class SkillSessions(private val store: SessionStore, val catalog: SkillCatalog) 
         return store.updateInterview(sessionId) { it?.revisit(review.id) }
     }
 
-    fun editProposal(sessionId: String, text: String): Boolean = store.updateInterview(sessionId) { interview ->
-        val proposal = interview?.proposal ?: return@updateInterview interview
+    /** [messageId] é a proposta que estava na tela: uma edição atrasada não cai sobre a versão nova. */
+    fun editProposal(sessionId: String, messageId: String, text: String): Boolean = store.updateInterview(sessionId) { interview ->
+        val proposal = interview?.proposal?.takeIf { it.messageId == messageId } ?: return@updateInterview interview
         interview.copy(proposal = proposal.copy(edited = store.maskedPreview(text) ?: return@updateInterview interview))
     }
 

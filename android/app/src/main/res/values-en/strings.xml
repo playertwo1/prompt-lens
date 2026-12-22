@@ -401,6 +401,7 @@
         <item quantity="one">%1$d conversation will be deleted from this device now.</item>
         <item quantity="other">%1$d conversations will be deleted from this device now.</item>
     </plurals>
+    <string name="skill_review_pending">A decision changed. Confirm the answers under review before you continue.</string>
     <string name="skill_unavailable">This skill is no longer available. Your answers are still here. Pick another skill or continue without one.</string>
     <string name="action_undo">Undo</string>
     <string name="draft_replaced">The previous text was replaced.</string>

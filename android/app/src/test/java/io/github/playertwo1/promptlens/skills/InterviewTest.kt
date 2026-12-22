@@ -41,6 +41,12 @@ class InterviewTest {
     }
 
     @Test
+    fun aGapMayDependOnTheQuestionOfTheSameRound() {
+        val i = Interview(SkillRef("s", 1), "g").merge(reply(q("a"), q("b", "a")))
+        assertEquals(setOf("b"), i.dependentsOf("a"))
+    }
+
+    @Test
     fun aCircularDependencyIsDropped() {
         val interview = empty.merge(reply(q("a"))).answer("a", "1").merge(reply(q("b", "a")))
             .merge(reply(null, q("b", "a"), done = true))

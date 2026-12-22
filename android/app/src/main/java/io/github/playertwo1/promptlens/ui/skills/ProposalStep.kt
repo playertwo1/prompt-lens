@@ -8,11 +8,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -66,8 +68,10 @@ internal fun ProposalStep(
     var libraryResult by remember(messageId) { mutableStateOf<Boolean?>(null) }
     val title = session.skill?.let { host.skills.catalog.find(it.id) }?.let { skillName(it) }.orEmpty()
 
+    val latestSaved by rememberUpdatedState(saved)
+
     fun keepEdit() {
-        if (edit != saved) host.skills.editProposal(session.id, edit)
+        if (edit != latestSaved) host.skills.editProposal(session.id, messageId, edit)
     }
 
     /** Texto gravado e com segredos mascarados, que é o que sai desta tela. */
@@ -79,6 +83,8 @@ internal fun ProposalStep(
         delay(EDIT_SAVE_DELAY_MS)
         keepEdit()
     }
+    // Sair antes da pausa de digitação não perde o último trecho.
+    DisposableEffect(messageId) { onDispose { keepEdit() } }
 
     Text(
         text = title,
@@ -149,12 +155,15 @@ internal fun ProposalStep(
         enabled = edit.isNotBlank(),
         icon = R.drawable.ic_check,
     )
-    LensSecondaryButton(
-        text = stringResource(R.string.proposal_save),
-        onClick = { libraryResult = host.saveToLibrary(session.title.ifBlank { title }, finalText()) },
-        enabled = edit.isNotBlank() && libraryResult != true,
-        icon = R.drawable.ic_nav_book,
-    )
+    // A biblioteca fica no aparelho; conversa privada não deixa rastro nela.
+    if (!session.isPrivate) {
+        LensSecondaryButton(
+            text = stringResource(R.string.proposal_save),
+            onClick = { libraryResult = host.saveToLibrary(session.title.ifBlank { title }, finalText()) },
+            enabled = edit.isNotBlank() && libraryResult != true,
+            icon = R.drawable.ic_nav_book,
+        )
+    }
     QuietButton(R.string.interview_show_messages) { onView(SkillView.Messages) }
 }
 

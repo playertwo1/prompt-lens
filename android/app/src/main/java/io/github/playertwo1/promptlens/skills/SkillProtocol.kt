@@ -7,7 +7,18 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
 /** Uma rodada da entrevista: lacunas encontradas, próxima pergunta e se ainda falta algo crítico. */
-data class SkillReply(val gaps: List<Decision>, val next: Decision?, val done: Boolean, val summary: String)
+data class SkillReply(val gaps: List<Decision>, val next: Decision?, val done: Boolean, val summary: String) {
+    fun mapText(f: (String) -> String): SkillReply {
+        fun Decision.mapped() = copy(
+            question = f(question),
+            context = f(context),
+            recommendation = recommendation?.let(f),
+            why = why?.let(f),
+            options = options.map { DecisionOption(f(it.title), f(it.detail)) },
+        )
+        return SkillReply(gaps.map { it.mapped() }, next?.mapped(), done, f(summary))
+    }
+}
 
 /** Conversa entre o app e a IA durante uma skill. O registro das decisões vai como dado, separado do roteiro. */
 object SkillProtocol {

@@ -423,6 +423,7 @@
         <item quantity="one">%1$d conversa será excluída agora deste aparelho.</item>
         <item quantity="other">%1$d conversas serão excluídas agora deste aparelho.</item>
     </plurals>
+    <string name="skill_review_pending">Uma decisão mudou. Confirme as respostas em revisão antes de continuar.</string>
     <string name="skill_unavailable">Esta skill não está mais disponível. As respostas continuam aqui. Escolha outra skill ou siga sem ela.</string>
     <string name="action_undo">Desfazer</string>
     <string name="draft_replaced">O texto anterior foi substituído.</string>
