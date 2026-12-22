@@ -1,0 +1,42 @@
+package io.github.playertwo1.promptlens.swarm
+
+import io.github.playertwo1.promptlens.agent.history.Decoded
+import io.github.playertwo1.promptlens.agent.writeFileAtomically
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+
+/** Execuções do enxame em disco, um arquivo por execução. Chamado fora da main thread. */
+class SwarmRunStore(private val dir: File) {
+    /** Execuções legíveis e quantas não puderam ser lidas. Arquivo ilegível ou de versão nova fica intacto. */
+    fun load(): Pair<List<SwarmRun>, Int> {
+        val decoded = dir.listFiles { file -> file.name.endsWith(SUFFIX) }.orEmpty().map { file ->
+            try {
+                (SwarmCodec.decodeRun(file.readText()) as? Decoded.Ok)?.value
+            } catch (unreadable: IOException) {
+                null
+            }
+        }
+        return decoded.filterNotNull() to decoded.count { it == null }
+    }
+
+    fun save(run: SwarmRun): Boolean = try {
+        writeFileAtomically(file(run.id), SwarmCodec.encodeRun(run).toByteArray(Charsets.UTF_8))
+        true
+    } catch (failure: IOException) {
+        false
+    }
+
+    fun delete(id: String) {
+        file(id).delete()
+    }
+
+    private fun file(id: String): File {
+        val digest = MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8))
+        return File(dir, digest.take(16).joinToString("") { "%02x".format(it) } + SUFFIX)
+    }
+
+    private companion object {
+        const val SUFFIX = ".json"
+    }
+}
