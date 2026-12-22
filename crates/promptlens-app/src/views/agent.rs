@@ -605,7 +605,7 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
     let p = ui.p;
     let agent = &s.agent;
     let has_project = s.project.is_some();
-    let servers = agent.mcp_servers();
+    let servers = agent.mcp_server_views();
     let warnings = agent.mcp_warnings();
 
     let actions = div()
@@ -733,7 +733,7 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .children(servers.into_iter().enumerate().map(|(i, server)| {
+                    .children(servers.iter().enumerate().map(|(i, server)| {
                         let server_id = server.id.clone();
                         let transport_label = match server.transport {
                             McpTransport::LocalRestricted => ui.l.t("ui.agent_mcp_transport_stdio"),
@@ -745,8 +745,6 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                                 (ui.l.t("ui.agent_mcp_scope_workspace"), true)
                             }
                         };
-                        let origin_label = server.origin.display_label();
-                        let preview = server.redacted_detail_preview();
 
                         let transport_badge = div()
                             .px(px(6.))
@@ -796,7 +794,10 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                                             .child(ui.title_md(server.name.clone()))
                                             .child(transport_badge)
                                             .child(scope_badge)
-                                            .child(ui.micro(origin_label).text_color(p.muted())),
+                                            .child(
+                                                ui.micro(server.origin_label.clone())
+                                                    .text_color(p.muted()),
+                                            ),
                                     )
                                     .child(
                                         ui.btn_danger(
@@ -815,7 +816,10 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                                         ),
                                     ),
                             )
-                            .child(ui.mono(preview, TEXT_SMALL).text_color(p.text2()))
+                            .child(
+                                ui.mono(server.redacted_preview.clone(), TEXT_SMALL)
+                                    .text_color(p.text2()),
+                            )
                     }))
                     .into_any_element()
             });
