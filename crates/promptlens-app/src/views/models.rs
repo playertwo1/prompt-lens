@@ -559,6 +559,7 @@ fn chain_section(
                         .child(
                             ui.toggle(
                                 "toggle-fallback",
+                                ui.l.t("ui.auto_fallback"),
                                 s.settings.fallback_enabled,
                                 this.focus.get("toggle-fallback", cx),
                             )
@@ -820,6 +821,7 @@ fn chain_section(
                                         .child(
                                             ui.toggle(
                                                 ("enable", i),
+                                                profile.label.clone(),
                                                 profile.enabled,
                                                 this.focus.get(format!("prof-enable:{id}"), cx),
                                             )
@@ -1750,6 +1752,7 @@ pub fn provider_modal(
                         .child(ui.field_label(ui.l.t("ui.base_url")))
                         .child(framed_input_state(
                             ui,
+                            ui.l.t("ui.base_url"),
                             &this.inp.prov_url,
                             draft.url_error.is_some(),
                         ))
@@ -1768,6 +1771,7 @@ pub fn provider_modal(
                         .child(
                             ui.field_frame_state(draft.key_error.is_some()).child(
                                 Input::new(&this.inp.prov_key)
+                                    .aria_label(ui.l.f("ui.api_key_for", &[("name", preset.label)]))
                                     .appearance(false)
                                     .bordered(false)
                                     .mask_toggle(),
@@ -1871,6 +1875,7 @@ pub fn provider_modal(
                     .child(ui.field_label(ui.l.t("ui.custom_command")))
                     .child(framed_input_state(
                         ui,
+                        ui.l.t("ui.custom_command"),
                         &this.inp.prov_cmd,
                         draft.command_error.is_some(),
                     ))
@@ -1886,6 +1891,7 @@ pub fn provider_modal(
                     .child(ui.field_label(ui.l.t("ui.custom_args")))
                     .child(framed_input_state(
                         ui,
+                        ui.l.t("ui.custom_args"),
                         &this.inp.prov_args,
                         active_args_error.is_some(),
                     ))
@@ -1920,6 +1926,11 @@ pub fn provider_modal(
                     })))
                     .child(framed_input_state(
                         ui,
+                        ui.l.t(if is_cli {
+                            "ui.cli_model_id"
+                        } else {
+                            "ui.default_model"
+                        }),
                         &this.inp.prov_model,
                         draft.model_error.is_some(),
                     ))
@@ -2208,6 +2219,7 @@ pub fn provider_modal(
                     .child(ui.field_label(ui.l.t("ui.max_tokens_label")))
                     .child(framed_input_state(
                         ui,
+                        ui.l.t("ui.max_tokens_label"),
                         &this.inp.prov_max_tokens,
                         draft.max_tokens_error.is_some(),
                     ))

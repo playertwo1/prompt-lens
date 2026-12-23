@@ -731,6 +731,11 @@ const TABLE: &[Entry] = &[
     ("ui.pinned_badge", "Fixado", "Pinned"),
     ("ui.unpin_file", "Desafixar", "Unpin"),
     (
+        "ui.remove_exclusion",
+        "Remover exclusão {name}",
+        "Remove exclusion {name}",
+    ),
+    (
         "ui.pin_files_empty",
         "Nenhum arquivo encontrado.",
         "No files found.",

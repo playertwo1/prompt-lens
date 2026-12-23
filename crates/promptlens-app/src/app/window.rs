@@ -253,14 +253,27 @@ pub fn clipboard_image(item: &ClipboardItem) -> Option<(String, Vec<u8>)> {
 
 /// Campo de texto simples com a moldura do tema.
 pub fn framed_input(ui: &Ui, state: &Entity<InputState>) -> impl IntoElement {
-    framed_input_state(ui, state, false)
-}
-
-/// Campo de texto simples com destaque de erro quando `invalid` é verdadeiro.
-pub fn framed_input_state(ui: &Ui, state: &Entity<InputState>, invalid: bool) -> impl IntoElement {
-    ui.field_frame_state(invalid)
+    ui.field_frame()
         .child(crate::widgets::reveal_input(state))
         .child(Input::new(state).appearance(false).bordered(false))
+}
+
+/// Campo de texto com o nome lido pelo leitor de tela (o rótulo visível, já que o texto de apoio
+/// costuma ser só um exemplo) e destaque de erro quando `invalid` é verdadeiro.
+pub fn framed_input_state(
+    ui: &Ui,
+    label: impl Into<SharedString>,
+    state: &Entity<InputState>,
+    invalid: bool,
+) -> impl IntoElement {
+    ui.field_frame_state(invalid)
+        .child(crate::widgets::reveal_input(state))
+        .child(
+            Input::new(state)
+                .appearance(false)
+                .bordered(false)
+                .aria_label(label),
+        )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

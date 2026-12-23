@@ -13,7 +13,9 @@ use crate::views::shared::{
     structure_label, style_key, truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, IntoElement, ParentElement, Role, Styled, Toggled, div, prelude::*, px,
+};
 use gpui_component::input::Input;
 use promptlens_core::rules::find_structure;
 
@@ -371,6 +373,7 @@ fn filter_drawer(
                                 .text_color(p.muted())
                                 .hover(move |d| d.bg(p.danger_tint()).text_color(p.danger()))
                                 .focusable_ring(this.focus.get(format!("rm-excl:{i}"), cx), p)
+                                .aria_label(ui.l.f("ui.remove_exclusion", &[("name", &remove_pat)]))
                                 .child("×")
                                 .on_activate(cx, move |this, _window, cx| {
                                     let prompt = this.composer_text(cx);
@@ -764,6 +767,8 @@ fn context_checklist(
                             is_previewed,
                             this.focus.get(format!("ctx-row:{}", c.id), cx),
                         )
+                        .role(Role::CheckBox)
+                        .aria_toggled(Toggled::from(checked))
                         .justify_between()
                         .child(
                             div()
@@ -1512,17 +1517,16 @@ pub fn render(
     let stacked = viewport_w < STACKED_BREAKPOINT;
     let pane_w = right_pane_width(viewport_w, stacked);
     if stacked {
-        div()
-            .id("improve-stacked-scroll")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&this.improve_scroll)
-            .child(left_column(this, ui, s, viewport_w, true, cx))
-            .child(right_column(this, ui, s, true, pane_w, cx))
-            .into_any_element()
+        crate::widgets::reveal_scroll(
+            div().id("improve-stacked-scroll").flex_1().min_h_0(),
+            &this.improve_scroll,
+            div()
+                .flex()
+                .flex_col()
+                .child(left_column(this, ui, s, viewport_w, true, cx))
+                .child(right_column(this, ui, s, true, pane_w, cx)),
+        )
+        .into_any_element()
     } else {
         div()
             .flex()

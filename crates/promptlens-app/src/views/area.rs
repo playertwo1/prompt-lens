@@ -8,7 +8,7 @@ use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_BODY, TEXT_MICRO, TEXT_
 use crate::widgets::{KeyboardControl as _, Ui, reveal_scroll};
 use gpui::{
     AnyElement, App, Context, Div, ElementId, FocusHandle, FontWeight, IntoElement, ParentElement,
-    RenderOnce, ScrollHandle, SharedString, Stateful, Styled, Subscription, Window, div,
+    RenderOnce, ScrollHandle, SharedString, Stateful, Styled, Subscription, Toggled, Window, div,
     prelude::*, px,
 };
 use promptlens_core::agent_chat::NewConversation;
@@ -268,6 +268,7 @@ pub fn side_item(
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
         .focusable_ring(focus, p)
+        .aria_toggled(Toggled::from(active))
         .child(icon(glyph).text_color(if active { p.primary() } else { p.text2() }))
         .child(
             ui.label(label)
@@ -390,6 +391,7 @@ pub fn chip(
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
         .focusable_ring(focus, p)
+        .aria_toggled(Toggled::from(active))
         .child(icon(glyph).text_color(color))
         .child(ui.label(label).text_color(color).min_w_0().truncate())
 }

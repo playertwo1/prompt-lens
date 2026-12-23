@@ -332,7 +332,7 @@ pub fn form_overlay(
                 let invalid = form.missing_inputs.contains(name);
                 body = body
                     .child(form_field_header(ui, name, *optional, *has_default, labels))
-                    .child(framed_input_state(ui, input, invalid))
+                    .child(framed_input_state(ui, name.clone(), input, invalid))
                     .when(invalid, |d| {
                         d.child(ui.field_error(ui.l.t("ui.err_field_required")))
                     });
@@ -349,8 +349,12 @@ pub fn form_overlay(
                 body = body
                     .child(form_field_header(ui, name, *optional, *has_default, labels))
                     .child(
-                        ui.field_frame_state(invalid)
-                            .child(Textarea::new(input).appearance(false).bordered(false)),
+                        ui.field_frame_state(invalid).child(
+                            Textarea::new(input)
+                                .aria_label(name.clone())
+                                .appearance(false)
+                                .bordered(false),
+                        ),
                     )
                     .child(ui.micro(labels.multiline_hint).text_color(ui.p.muted()))
                     .when(invalid, |d| {
@@ -1848,7 +1852,7 @@ fn quick_editor(
                         .text_color(p.text())
                 })
                 .focusable_ring(this.focus.get(format!("qe-placeholder:{i}"), cx), p)
-                .child(token)
+                .child(crate::widgets::spoken(token))
                 .on_activate(cx, move |this, window, cx| {
                     this.inp.quick_text.update(cx, |input, cx| {
                         input.insert(token, window, cx);
@@ -1877,6 +1881,7 @@ fn quick_editor(
                 .font_family(ui.fonts.mono.clone())
                 .child(framed_input_state(
                     ui,
+                    ui.l.t("ui.quick_trigger_label"),
                     &this.inp.quick_trigger,
                     edit.trigger_error.is_some(),
                 )),
@@ -1891,11 +1896,14 @@ fn quick_editor(
         ))
         .child(ui.field_label(ui.l.t("ui.quick_text_label")))
         .child(
-            ui.field_frame_state(edit.error.is_some()).child(
-                Textarea::new(&this.inp.quick_text)
-                    .appearance(false)
-                    .bordered(false),
-            ),
+            ui.field_frame_state(edit.error.is_some())
+                .child(crate::widgets::reveal_input(&this.inp.quick_text))
+                .child(
+                    Textarea::new(&this.inp.quick_text)
+                        .aria_label(ui.l.t("ui.quick_text_label"))
+                        .appearance(false)
+                        .bordered(false),
+                ),
         )
         .when_some(edit.error, |d, key| d.child(ui.field_error(ui.l.t(key))))
         .child(pick_row(ui, "ui.quick_folder_label", folder_chips))
@@ -2017,6 +2025,7 @@ fn folder_editor(
         .child(ui.field_label(ui.l.t("ui.quick_folder_name")))
         .child(framed_input_state(
             ui,
+            ui.l.t("ui.quick_folder_name"),
             &this.inp.quick_folder,
             edit.error.is_some(),
         ))
@@ -2434,12 +2443,7 @@ pub fn render(
 
     let empty = !filtering && prompts.is_empty() && folders.is_empty();
     let filtered_empty = filtering && sections.is_empty();
-    div()
-        .id("quick-scroll")
-        .track_scroll(&this.quick_scroll)
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
+    let content = div()
         .p(px(24.))
         .flex()
         .flex_col()
@@ -2541,8 +2545,13 @@ pub fn render(
                     ),
             )
         })
-        .children(sections)
-        .into_any_element()
+        .children(sections);
+    crate::widgets::reveal_scroll(
+        div().id("quick-scroll").flex_1().min_h_0(),
+        &this.quick_scroll,
+        content,
+    )
+    .into_any_element()
 }
 
 const IMPORT_WARNINGS_MAX_H: f32 = 180.0;

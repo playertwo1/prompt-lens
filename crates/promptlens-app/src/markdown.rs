@@ -3,9 +3,11 @@
 //! código com rolagem horizontal e estilos inline (`**negrito**`, `*itálico*`, `` `código` ``).
 
 use crate::theme::{Fonts, Palette, TEXT_BODY, TEXT_HEADLINE_MD, TEXT_SMALL};
+use crate::widgets::{spoken, spoken_id};
 use gpui::{
-    AnyElement, Div, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledText, TextRun, div, font, px,
+    AnyElement, Div, FontStyle, FontWeight, Hsla, InteractiveElement, InteractiveText, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, TextRun, div,
+    font, px,
 };
 use std::ops::Range;
 use std::rc::Rc;
@@ -614,7 +616,10 @@ fn render_inline(
         .text_size(px(size))
         .line_height(px(size + 7.))
         .text_color(color)
-        .child(StyledText::new(parsed.plain.clone()).with_runs(runs))
+        .child(InteractiveText::new(
+            spoken_id(&parsed.plain),
+            StyledText::new(parsed.plain.clone()).with_runs(runs),
+        ))
 }
 
 /// Desenha um único bloco de markdown já parseado aplicando a paleta atual ao vivo.
@@ -632,7 +637,7 @@ pub fn render_block(p: &Palette, fonts: &Fonts, idx: usize, block: &ParsedBlock)
                 .line_height(px(line_h))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.primary())
-                .child(text.clone())
+                .child(spoken(text.clone()))
                 .into_any_element()
         }
         ParsedBlock::Bullet { depth, content } => div()
@@ -669,7 +674,7 @@ pub fn render_block(p: &Palette, fonts: &Fonts, idx: usize, block: &ParsedBlock)
                     .text_size(px(TEXT_SMALL))
                     .line_height(px(20.))
                     .text_color(p.muted())
-                    .child(marker.clone()),
+                    .child(spoken(marker.clone())),
             )
             .child(
                 render_inline(p, fonts, content, TEXT_BODY, p.text())
@@ -700,7 +705,7 @@ pub fn render_block(p: &Palette, fonts: &Fonts, idx: usize, block: &ParsedBlock)
                     lines
                         .iter()
                         .cloned()
-                        .map(|l| div().whitespace_nowrap().child(l)),
+                        .map(|l| div().whitespace_nowrap().child(spoken(l))),
                 ),
             )
             .into_any_element(),

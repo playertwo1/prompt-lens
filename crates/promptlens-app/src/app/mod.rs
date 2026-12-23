@@ -553,6 +553,7 @@ impl Focusable for PromptLens {
 impl Render for PromptLens {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus.begin_frame();
+        crate::widgets::begin_spoken_frame();
         crate::widgets::sync_revealed_focus(window, cx);
         let ui = self.ui(window, cx);
         let (
@@ -922,10 +923,12 @@ impl Render for PromptLens {
                         .bottom(px(14.))
                         .left_0()
                         .right_0()
+                        .px(px(14.))
                         .flex()
                         .justify_center()
                         .child(
                             div()
+                                .min_w_0()
                                 .max_w(px(560.))
                                 .px(px(12.))
                                 .py(px(7.))
@@ -936,7 +939,7 @@ impl Render for PromptLens {
                                 .shadow_lg()
                                 .text_size(px(theme::TEXT_SMALL))
                                 .text_color(p.text())
-                                .child(text),
+                                .child(crate::widgets::spoken(text)),
                         ),
                 )
             })

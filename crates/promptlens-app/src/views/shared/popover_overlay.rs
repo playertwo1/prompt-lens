@@ -179,6 +179,7 @@ pub fn pin_file_popover(
                                     .text_size(px(TEXT_MICRO))
                                     .text_color(p.primary())
                                     .focusable_ring(this.focus.get(format!("pop-unpin:{i}"), cx), p)
+                                    .aria_label(format!("{}: {pat}", ui.l.t("ui.unpin_file")))
                                     .child("×")
                                     .on_activate(cx, move |this, _w, cx| {
                                         let prompt = this.composer_text(cx);

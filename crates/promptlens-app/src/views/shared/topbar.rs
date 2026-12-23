@@ -145,6 +145,7 @@ pub fn settings_button(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> 
     let tip = ui.l.t("ui.nav_settings");
     ui.btn_secondary("open-settings", "⚙", this.focus.get("open-settings", cx))
         .flex_none()
+        .aria_label(tip.clone())
         .tooltip(move |window, cx| {
             gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
         })

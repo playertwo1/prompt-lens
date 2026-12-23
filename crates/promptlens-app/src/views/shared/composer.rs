@@ -523,6 +523,7 @@ pub fn quick_prompts_trigger(
     let trigger = if compact {
         let tip = ui.l.t("ui.quick_open_picker");
         trigger
+            .aria_label(tip.clone())
             .child("✦")
             .child(ui.mono("Ctrl+K", TEXT_MICRO).text_color(if open {
                 p.primary()

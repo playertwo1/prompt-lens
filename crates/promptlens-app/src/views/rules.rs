@@ -678,7 +678,8 @@ fn tabs(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> i
                         .hover(move |s| s.bg(p.hover()).text_color(p.text()))
                 })
                 .focusable_ring(this.focus.get("rules-preview-toggle", cx), p)
-                .child(ui.l.t("rules.preview_toggle"))
+                .aria_toggled(gpui::Toggled::from(preview_on))
+                .child(crate::widgets::spoken(ui.l.t("rules.preview_toggle")))
                 .on_activate(cx, |this, _w, cx| {
                     this.show_prompt_preview = !this.show_prompt_preview;
                     cx.notify();
@@ -765,6 +766,7 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     .child(
                         ui.toggle(
                             ("rule-toggle", i),
+                            rule.text.clone(),
                             rule.enabled,
                             this.focus.get(format!("rule-toggle:{}", rule.id), cx),
                         )
@@ -830,11 +832,13 @@ fn rules_list(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             .gap(px(10.))
             .child(ui.field_label(ui.l.t("rules.editor")))
             .child(
-                ui.field_frame_state(invalid).child(
-                    Textarea::new(&this.inp.rule_body)
-                        .appearance(false)
-                        .bordered(false),
-                ),
+                ui.field_frame_state(invalid)
+                    .child(crate::widgets::reveal_input(&this.inp.rule_body))
+                    .child(
+                        Textarea::new(&this.inp.rule_body)
+                            .appearance(false)
+                            .bordered(false),
+                    ),
             )
             .when_some(edit.error, |d, key| d.child(ui.field_error(ui.l.t(key))))
             .child(
@@ -1087,6 +1091,7 @@ fn structures_list(
             .child(ui.field_label(ui.l.t("rules.struct_name")))
             .child(framed_input_state(
                 ui,
+                ui.l.t("rules.struct_name"),
                 &this.inp.struct_label,
                 edit.label_error.is_some(),
             ))
@@ -1095,11 +1100,14 @@ fn structures_list(
             })
             .child(ui.field_label(ui.l.t("rules.struct_sections")))
             .child(
-                ui.field_frame_state(edit.sections_error.is_some()).child(
-                    Textarea::new(&this.inp.struct_sections)
-                        .appearance(false)
-                        .bordered(false),
-                ),
+                ui.field_frame_state(edit.sections_error.is_some())
+                    .child(crate::widgets::reveal_input(&this.inp.struct_sections))
+                    .child(
+                        Textarea::new(&this.inp.struct_sections)
+                            .aria_label(ui.l.t("rules.struct_sections"))
+                            .appearance(false)
+                            .bordered(false),
+                    ),
             )
             .when_some(edit.sections_error, |d, key| {
                 d.child(ui.field_error(ui.l.t(key)))
@@ -1407,6 +1415,7 @@ fn structures_list(
                             .child(ui.field_label(ui.l.t("rules.eval_case_request_label")))
                             .child(framed_input_state(
                                 ui,
+                                ui.l.t("rules.eval_case_request_label"),
                                 &this.inp.eval_case_request,
                                 edit.request_error.is_some(),
                             )),
@@ -1417,7 +1426,12 @@ fn structures_list(
                             .flex_col()
                             .w(px(210.))
                             .child(ui.field_label(ui.l.t("rules.eval_case_terms_label")))
-                            .child(framed_input_state(ui, &this.inp.eval_case_must_keep, false)),
+                            .child(framed_input_state(
+                                ui,
+                                ui.l.t("rules.eval_case_terms_label"),
+                                &this.inp.eval_case_must_keep,
+                                false,
+                            )),
                     )
                     .child(
                         div()
@@ -1427,6 +1441,7 @@ fn structures_list(
                             .child(ui.field_label(ui.l.t("rules.eval_case_max_label")))
                             .child(framed_input_state(
                                 ui,
+                                ui.l.t("rules.eval_case_max_label"),
                                 &this.inp.eval_case_max_chars,
                                 edit.max_chars_error.is_some(),
                             )),
@@ -1447,6 +1462,7 @@ fn structures_list(
                             .child(ui.field_label(ui.l.t("rules.eval_case_regex_label")))
                             .child(framed_input_state(
                                 ui,
+                                ui.l.t("rules.eval_case_regex_label"),
                                 &this.inp.eval_case_forbidden,
                                 edit.regex_error.is_some(),
                             )),
@@ -1457,7 +1473,12 @@ fn structures_list(
                             .flex_col()
                             .w(px(160.))
                             .child(ui.field_label(ui.l.t("rules.eval_case_cmd_label")))
-                            .child(framed_input_state(ui, &this.inp.eval_case_lead_cmd, false)),
+                            .child(framed_input_state(
+                                ui,
+                                ui.l.t("rules.eval_case_cmd_label"),
+                                &this.inp.eval_case_lead_cmd,
+                                false,
+                            )),
                     )
                     .child(
                         div()
@@ -1465,7 +1486,12 @@ fn structures_list(
                             .flex_col()
                             .w(px(140.))
                             .child(ui.field_label(ui.l.t("rules.eval_case_lang_label")))
-                            .child(framed_input_state(ui, &this.inp.eval_case_language, false)),
+                            .child(framed_input_state(
+                                ui,
+                                ui.l.t("rules.eval_case_lang_label"),
+                                &this.inp.eval_case_language,
+                                false,
+                            )),
                     )
                     .child(editor_action_buttons(
                         this,
@@ -1574,6 +1600,7 @@ fn structures_list(
                         .child(
                             ui.toggle(
                                 ("eval-case-toggle", i),
+                                case.name.clone(),
                                 case.enabled,
                                 this.focus.get(format!("eval-case-toggle:{}", case.id), cx),
                             )
@@ -1981,12 +2008,7 @@ fn prompt_preview_card(
 }
 
 pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
-    div()
-        .id("rules-scroll")
-        .track_scroll(&this.rules_scroll)
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
+    let content = div()
         .p(px(24.))
         .flex()
         .flex_col()
@@ -1999,8 +2021,13 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         })
         .when(this.show_prompt_preview, |d| {
             d.child(prompt_preview_card(this, ui, s, cx))
-        })
-        .into_any_element()
+        });
+    crate::widgets::reveal_scroll(
+        div().id("rules-scroll").flex_1().min_h_0(),
+        &this.rules_scroll,
+        content,
+    )
+    .into_any_element()
 }
 
 #[cfg(test)]

@@ -129,7 +129,8 @@ fn peek(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> A
         .border_color(p.primary())
         .bg(p.primary_tint())
         .cursor_pointer()
-        .focusable_ring(this.focus.get("mini-peek", cx), p);
+        .focusable_ring(this.focus.get("mini-peek", cx), p)
+        .aria_label(tip.clone());
     pill = if vertical {
         pill.flex_col()
             .when(anchor.is_left(), |d| {
@@ -205,6 +206,7 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
                         .hover(|h| h.bg(p.hover()).text_color(p.text()))
                 })
                 .focusable_ring(this.focus.get("mini-anchor", cx), p)
+                .aria_label(anchor_tip.clone())
                 .child(effective_anchor.glyph())
                 .tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::new(anchor_tip.clone()).build(window, cx)
@@ -232,6 +234,7 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
                         .hover(|h| h.bg(p.hover()).text_color(p.text()))
                 })
                 .focusable_ring(this.focus.get("mini-auto-hide", cx), p)
+                .aria_label(pin_label.clone())
                 .child(if auto_hide { "◐" } else { "◉" })
                 .tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::new(pin_label.clone()).build(window, cx)
@@ -256,6 +259,7 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
                 .text_color(p.text2())
                 .hover(|h| h.bg(p.hover()).text_color(p.text()))
                 .focusable_ring(this.focus.get("mini-to-floating", cx), p)
+                .aria_label(ui.l.t("ui.floating_mode"))
                 .child("⤢")
                 .tooltip({
                     let tip = ui.l.t("ui.floating_mode");
@@ -604,6 +608,7 @@ fn context_summary_bar(
                         .hover(|h| h.bg(p.hover()))
                 })
                 .focusable_ring(this.focus.get("mini-project", cx), p)
+                .aria_label(project_tip.clone())
                 .tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::new(project_tip.clone()).build(window, cx)
                 })
@@ -658,6 +663,7 @@ fn context_summary_bar(
                         .hover(|h| h.bg(p.hover()))
                 })
                 .focusable_ring(this.focus.get("mini-context", cx), p)
+                .aria_label(level_tip.clone())
                 .tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::new(level_tip.clone()).build(window, cx)
                 })
@@ -703,6 +709,7 @@ fn context_summary_bar(
                         .hover(|h| h.bg(p.hover()))
                 })
                 .focusable_ring(this.focus.get("mini-attachments", cx), p)
+                .aria_label(attach_tip.clone())
                 .tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::new(attach_tip.clone()).build(window, cx)
                 })

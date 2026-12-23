@@ -8,10 +8,42 @@ use crate::theme::{
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, Canvas, ClickEvent, Context, Div, Entity, FocusHandle,
     Focusable, FontWeight, Global, KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Rgba,
-    ScrollHandle, SharedString, Size, Stateful, Styled, WeakFocusHandle, Window, canvas, div,
-    point, prelude::*, px,
+    Role, ScrollHandle, SharedString, Size, Stateful, Styled, Text, Toggled, WeakFocusHandle,
+    Window, canvas, div, point, prelude::*, px,
 };
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
+
+thread_local! {
+    static SPOKEN: RefCell<HashMap<u64, usize>> = RefCell::default();
+}
+
+/// Recomeça a contagem de textos repetidos. Chamar no início de cada quadro da janela.
+pub fn begin_spoken_frame() {
+    SPOKEN.with_borrow_mut(HashMap::clear);
+}
+
+/// Identificador do texto para o leitor de tela: o mesmo entre quadros e único dentro de um quadro,
+/// porque a GPUI descarta o segundo nó com id repetido.
+pub fn spoken_id(text: &str) -> gpui::ElementId {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    let hash = hasher.finish();
+    let nth = SPOKEN.with_borrow_mut(|seen| {
+        let count = seen.entry(hash).or_default();
+        *count += 1;
+        *count
+    });
+    (gpui::ElementId::Integer(hash), nth.to_string()).into()
+}
+
+/// Texto que o leitor de tela anuncia. Uma `SharedString` solta só aparece na tela.
+pub fn spoken(text: impl Into<SharedString>) -> Text {
+    let text = text.into();
+    Text::new(spoken_id(&text), text)
+}
 
 /// Anel de foco tangerina (`p.primary()`) sem deslocar o layout. Fica por dentro porque a sombra
 /// externa é preenchida: atrás de um fundo translúcido ela cobriria o texto do item selecionado.
@@ -214,6 +246,7 @@ impl KeyboardControl for Stateful<Div> {
     fn focusable_ring(self, focus: FocusHandle, p: &'static Palette) -> Self {
         let focus = focus.tab_stop(true);
         self.track_focus(&focus)
+            .role(Role::Button)
             .focus(move |s| s.border_color(p.primary()).shadow(focus_ring(p)))
             .child(reveal_marker(move |_| focus.clone()))
     }
@@ -221,6 +254,7 @@ impl KeyboardControl for Stateful<Div> {
     fn focusable_primary_ring(self, focus: FocusHandle, p: &'static Palette) -> Self {
         let focus = focus.tab_stop(true);
         self.track_focus(&focus)
+            .role(Role::Button)
             .focus(move |s| s.shadow(focus_ring_primary(p)))
             .child(reveal_marker(move |_| focus.clone()))
     }
@@ -293,7 +327,7 @@ impl Ui {
             .text_size(px(TEXT_BODY))
             .line_height(px(20.))
             .text_color(self.p.text())
-            .child(s.into())
+            .child(spoken(s))
     }
 
     pub fn body_sm(&self, s: impl Into<SharedString>) -> Div {
@@ -301,7 +335,7 @@ impl Ui {
             .text_size(px(TEXT_SMALL))
             .line_height(px(18.))
             .text_color(self.p.text2())
-            .child(s.into())
+            .child(spoken(s))
     }
 
     /// `label-md`: 12px / 500.
@@ -311,7 +345,7 @@ impl Ui {
             .line_height(px(16.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(self.p.text2())
-            .child(s.into())
+            .child(spoken(s))
     }
 
     /// `label-sm`: 11px / 500 (piso tipográfico).
@@ -321,7 +355,7 @@ impl Ui {
             .line_height(px(14.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(self.p.text2())
-            .child(s.into())
+            .child(spoken(s))
     }
 
     pub fn title_md(&self, s: impl Into<SharedString>) -> Div {
@@ -330,7 +364,7 @@ impl Ui {
             .line_height(px(18.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(self.p.text())
-            .child(s.into())
+            .child(spoken(s))
     }
 
     pub fn headline_md(&self, s: impl Into<SharedString>) -> Div {
@@ -339,7 +373,7 @@ impl Ui {
             .line_height(px(20.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(self.p.text())
-            .child(s.into())
+            .child(spoken(s))
     }
 
     pub fn headline_lg(&self, s: impl Into<SharedString>) -> Div {
@@ -348,7 +382,7 @@ impl Ui {
             .line_height(px(24.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(self.p.text())
-            .child(s.into())
+            .child(spoken(s))
     }
 
     /// `mono-md`/`mono-sm`: caminhos, contadores e código.
@@ -358,7 +392,7 @@ impl Ui {
             .text_size(px(size.max(TEXT_MICRO)))
             .line_height(px(size.max(TEXT_MICRO) + 6.))
             .text_color(self.p.text())
-            .child(s.into())
+            .child(spoken(s))
     }
 
     /// Keycap (`Ctrl+Enter`, `Esc`...).
@@ -375,7 +409,7 @@ impl Ui {
             .line_height(px(14.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(self.p.text2())
-            .child(s.into())
+            .child(spoken(s))
     }
 
     /// Cartão `10px` com hairline `1px`.
@@ -423,7 +457,8 @@ impl Ui {
                 })
             })
             .focusable_ring(focus, p)
-            .child(label.into())
+            .aria_toggled(Toggled::from(active))
+            .child(spoken(label))
     }
 
     /// Chip de contexto com caixa de seleção (`✓ AGENTS.md`).
@@ -449,6 +484,8 @@ impl Ui {
             .when(!checked, |d| d.border_color(p.border()).bg(p.surface()))
             .hover(|s| s.bg(p.hover()).border_color(p.border_control()))
             .focusable_ring(focus, p)
+            .role(Role::CheckBox)
+            .aria_toggled(Toggled::from(checked))
             .child(self.checkbox_mark(checked))
             .child(
                 self.mono(label, TEXT_MICRO)
@@ -522,7 +559,8 @@ impl Ui {
                     .text_color(p.muted())
                     .opacity(0.45)
             })
-            .child(label.into())
+            .role(Role::Button)
+            .child(spoken(label))
             .when_some(key.map(str::to_string), |d, key| {
                 d.child(
                     div()
@@ -579,7 +617,8 @@ impl Ui {
                     .focusable_ring(focus, p)
             })
             .when(!enabled, |d| d.text_color(p.muted()).opacity(0.45))
-            .child(label.into())
+            .role(Role::Button)
+            .child(spoken(label))
     }
 
     pub fn btn_ghost(
@@ -630,7 +669,8 @@ impl Ui {
                     .focusable_ring(focus, p)
             })
             .when(!enabled, |d| d.text_color(p.muted()).opacity(0.45))
-            .child(label.into())
+            .role(Role::Button)
+            .child(spoken(label))
     }
 
     /// Trava de 2 cliques (D13): desarmado é um `btn_danger`; armado (1º clique dado) fica com
@@ -738,16 +778,19 @@ impl Ui {
                     .focusable_ring(focus, p)
             })
             .when(!enabled, |d| d.text_color(p.muted()).opacity(0.35))
+            .role(Role::Button)
+            .aria_label(tip.clone())
             .child(glyph.into())
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
     }
 
-    /// Interruptor (`Switch`) de `36×20`.
+    /// Interruptor (`Switch`) de `36×20`. O rótulo não é desenhado: é o nome para o leitor de tela.
     pub fn toggle(
         &self,
         id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
         on: bool,
         focus: FocusHandle,
     ) -> Stateful<Div> {
@@ -771,6 +814,9 @@ impl Ui {
                     .justify_start()
             })
             .focusable_primary_ring(focus, p)
+            .role(Role::Switch)
+            .aria_label(label)
+            .aria_toggled(Toggled::from(on))
             .child(div().size(px(14.)).rounded(px(RADIUS_FULL)).bg(if on {
                 p.on_primary()
             } else {
@@ -798,6 +844,7 @@ impl Ui {
             .when(active, |d| d.bg(p.primary_tint()))
             .hover(|s| s.bg(p.hover()))
             .focusable_ring(focus, p)
+            .aria_toggled(Toggled::from(active))
     }
 
     /// Selo com ponto colorido (`● Melhorado em 1.3s`).
@@ -950,7 +997,19 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_tab_index, reveal_delta};
+    use super::{begin_spoken_frame, next_tab_index, reveal_delta, spoken_id};
+
+    #[test]
+    fn spoken_ids_are_stable_between_frames_and_unique_inside_one() {
+        let frame = || {
+            begin_spoken_frame();
+            ["Versão 1", "Salvar", "Versão 1"].map(spoken_id)
+        };
+        let first = frame();
+        assert_ne!(first[0], first[2]);
+        assert_ne!(first[0], first[1]);
+        assert_eq!(first, frame());
+    }
 
     #[test]
     fn reveal_delta_scrolls_only_what_is_missing() {

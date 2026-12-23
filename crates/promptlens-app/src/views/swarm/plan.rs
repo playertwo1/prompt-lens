@@ -2,13 +2,15 @@
 
 use super::logic::{self, MAX_ROUNDS, Screen};
 use super::{actions, check_row, draft, element_id, focus, go, muted, tag};
-use crate::app::{PromptLens, framed_input};
+use crate::app::{PromptLens, framed_input, framed_input_state};
 use crate::i18n::L;
 use crate::state::AppState;
 use crate::views::area;
 use crate::views::history::short;
 use crate::widgets::{KeyboardControl as _, Ui, reveal_input};
-use gpui::{Context, Div, Entity, ParentElement, Styled, Window, div, prelude::*, px};
+use gpui::{
+    Context, Div, Entity, ParentElement, SharedString, Styled, Window, div, prelude::*, px,
+};
 use gpui_component::input::{Textarea, TextareaState};
 use promptlens_core::agent_chat::Conversation;
 use promptlens_core::agent_hub::AgentHub;
@@ -715,10 +717,13 @@ fn field(ui: &Ui, label: &'static str, control: impl IntoElement) -> Div {
         .child(control)
 }
 
-fn textarea(ui: &Ui, state: &Entity<TextareaState>) -> Div {
-    ui.field_frame()
-        .child(reveal_input(state))
-        .child(Textarea::new(state).appearance(false).bordered(false))
+fn textarea(ui: &Ui, label: impl Into<SharedString>, state: &Entity<TextareaState>) -> Div {
+    ui.field_frame().child(reveal_input(state)).child(
+        Textarea::new(state)
+            .aria_label(label)
+            .appearance(false)
+            .bordered(false),
+    )
 }
 
 fn section(ui: &Ui, title: &'static str) -> Div {
@@ -769,8 +774,16 @@ fn scope_step(
         .when(private, |d| {
             d.child(area::notice(ui, l.t("ui.swarm_private")))
         })
-        .child(field(ui, "ui.swarm_goal", textarea(ui, &view.goal)))
-        .child(field(ui, "ui.swarm_criteria", textarea(ui, &view.criteria)))
+        .child(field(
+            ui,
+            "ui.swarm_goal",
+            textarea(ui, l.t("ui.swarm_goal"), &view.goal),
+        ))
+        .child(field(
+            ui,
+            "ui.swarm_criteria",
+            textarea(ui, l.t("ui.swarm_criteria"), &view.criteria),
+        ))
         .child(section(ui, "ui.swarm_context"))
         .when(draft.plan.context.is_empty(), |d| {
             d.child(muted(ui, l.t("ui.swarm_context_none")))
@@ -1017,7 +1030,7 @@ fn roles_step(
                             .flex()
                             .flex_col()
                             .child(ui.field_label(field_name.clone()))
-                            .child(textarea(ui, area)),
+                            .child(textarea(ui, field_name.clone(), area)),
                     );
                 }
             }
@@ -1046,7 +1059,13 @@ fn roles_step(
             INTERVIEW
                 .iter()
                 .zip(&view.interview)
-                .map(|((question, _), input)| field(ui, question, framed_input(ui, input))),
+                .map(|((question, _), input)| {
+                    field(
+                        ui,
+                        question,
+                        framed_input_state(ui, l.t(question), input, false),
+                    )
+                }),
         );
     }
     main = main
@@ -1429,12 +1448,12 @@ fn task_editor(
         .child(field(
             ui,
             "ui.swarm_task_title",
-            framed_input(ui, &view.title),
+            framed_input_state(ui, l.t("ui.swarm_task_title"), &view.title, false),
         ))
         .child(field(
             ui,
             "ui.swarm_task_instructions",
-            textarea(ui, &view.instructions),
+            textarea(ui, l.t("ui.swarm_task_instructions"), &view.instructions),
         ))
         .child(buttons);
     if view.picking {

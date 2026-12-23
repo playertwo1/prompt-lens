@@ -1,7 +1,7 @@
 //! Aba **Configurações & Privacidade** (T7).
 
 use crate::app::{
-    CustomStyleEdit, HotkeyRebindError, HotkeyStatus, PromptLens, framed_input, framed_input_state,
+    CustomStyleEdit, HotkeyRebindError, HotkeyStatus, PromptLens, framed_input_state,
 };
 use crate::prefs::MiniAnchor;
 use crate::state::{AppState, Mode, SyncAction, Tab, clamp_timeout_seconds};
@@ -72,7 +72,7 @@ fn toggle_row(
         .py(px(10.))
         .child(ui.label(ui.l.t(label)))
         .child(
-            ui.toggle(id, on, this.focus.get(id, cx))
+            ui.toggle(id, ui.l.t(label), on, this.focus.get(id, cx))
                 .on_activate(cx, handler),
         )
 }
@@ -122,7 +122,11 @@ fn text_row(
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(div().flex_1().child(framed_input(ui, input)))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(framed_input_state(ui, ui.l.t(label), input, false)),
+                )
                 .child(apply_btn),
         )
         .children(note.map(|n| ui.micro(n).text_color(p.muted())))
@@ -677,6 +681,7 @@ fn timeout_row(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens
                 .gap(px(8.))
                 .child(div().flex_1().child(framed_input_state(
                     ui,
+                    ui.l.t("ui.timeout_label"),
                     &this.inp.timeout_secs,
                     this.timeout_error.is_some(),
                 )))
@@ -801,11 +806,12 @@ fn paste_shortcut_row(
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(framed_input(ui, &this.inp.paste_ctrl_shift_apps)),
-                            )
+                            .child(div().flex_1().child(framed_input_state(
+                                ui,
+                                ui.l.t("ui.paste_custom_apps"),
+                                &this.inp.paste_ctrl_shift_apps,
+                                false,
+                            )))
                             .child(apply_btn),
                     )
                     .child(
@@ -1227,6 +1233,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     .child(ui.field_label(ui.l.t("style.custom_name")))
                     .child(framed_input_state(
                         ui,
+                        ui.l.t("style.custom_name"),
                         &this.inp.custom_style_name,
                         edit.name_error.is_some(),
                     ))
@@ -1242,6 +1249,9 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     .child(ui.field_label(ui.l.t("style.custom_instructions")))
                     .child(
                         ui.field_frame_state(edit.instructions_error.is_some())
+                            .child(crate::widgets::reveal_input(
+                                &this.inp.custom_style_instructions,
+                            ))
                             .child(
                                 Textarea::new(&this.inp.custom_style_instructions)
                                     .appearance(false)
@@ -1444,12 +1454,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         ));
     }
 
-    div()
-        .id("settings-scroll")
-        .track_scroll(&this.settings_scroll)
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
+    let content = div()
         .p(px(24.))
         .flex()
         .flex_col()
@@ -1480,8 +1485,13 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                     ui.micro(ui.l.t("ui.privacy_footer"))
                         .text_color(p.success()),
                 ),
-        )
-        .into_any_element()
+        );
+    crate::widgets::reveal_scroll(
+        div().id("settings-scroll").flex_1().min_h_0(),
+        &this.settings_scroll,
+        content,
+    )
+    .into_any_element()
 }
 
 #[cfg(test)]

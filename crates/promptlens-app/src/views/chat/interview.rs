@@ -1011,6 +1011,7 @@ fn option_card(
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
         .focusable_ring(this.focus.get(key, cx), p)
+        .aria_toggled(gpui::Toggled::from(picked))
         .child(
             ui.label(if picked { "◉" } else { "○" })
                 .flex_none()

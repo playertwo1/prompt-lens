@@ -13,10 +13,10 @@ use crate::markdown::IncrementalMarkdown;
 use crate::state::{AppState, Tab};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_SMALL};
 use crate::views::history::short;
-use crate::widgets::{KeyboardControl as _, Ui};
+use crate::widgets::{KeyboardControl as _, Ui, spoken};
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, ParentElement,
-    SharedString, Stateful, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, ParentElement, Role,
+    SharedString, Stateful, Styled, Subscription, Toggled, Window, div, prelude::*, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use logic::{Screen, Target};
@@ -466,6 +466,8 @@ fn check_row(
         .cursor_pointer()
         .hover(|d| d.bg(p.hover()))
         .focusable_ring(focus, p)
+        .role(Role::CheckBox)
+        .aria_toggled(Toggled::from(checked))
         .child(ui.checkbox_mark(checked).flex_none())
         .child(
             div()
@@ -474,7 +476,7 @@ fn check_row(
                 .text_size(px(TEXT_SMALL))
                 .line_height(px(18.))
                 .text_color(p.text())
-                .child(label.into()),
+                .child(spoken(label)),
         )
 }
 
