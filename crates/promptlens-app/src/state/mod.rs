@@ -28,6 +28,7 @@ use models::attempt_reason;
 #[cfg(test)]
 use models::model_line;
 pub use models::{ago, format_warnings};
+pub use rules::{EvalMode, LiveEvalRunState};
 pub use types::*;
 
 use crate::app::set_capture_selection;
@@ -59,9 +60,13 @@ use promptlens_core::context::{
     DEFAULT_EXCLUDES, EphemeralMention, IgnoreFilesInfo, Level, OmittedItem, Request,
     discover_workspace_mcp_configs,
 };
+use promptlens_core::eval_live::{
+    LiveEvalOptions, LiveEvalProgress, LiveStructureEvalReport, compare_structures_live,
+};
 use promptlens_core::eval_structure::{
-    EvalCase, EvalContext, StructureEvalReport, compare_structures, default_eval_cases,
-    merge_eval_cases, reference_eval_cases,
+    EvalCase, EvalContext, OutputAssertionReport, OutputAssertions, StructureEvalReport,
+    compare_structures, default_eval_cases, evaluate_output_assertions, merge_eval_cases,
+    reference_eval_cases,
 };
 use promptlens_core::fallback::{
     Attempt, ErrorClass, FallbackOn, StreamEvent, Telemetry, classify_error,
@@ -398,18 +403,26 @@ pub struct AppState {
     pub ab_struct_b: Option<String>,
     /// Estado da comparação A/B ativa (dois slots paralelos com cancelamento independente).
     pub ab_compare: Option<AbCompareState>,
+    /// Asserções determinísticas de saída ativas para a próxima comparação A/B.
+    pub ab_assertions: OutputAssertions,
+    /// ID de um `EvalCase` selecionado como preset de asserções no A/B (`None` = manual/nenhum).
+    pub ab_assertions_case_id: Option<String>,
     /// Entradas do histórico SQLite com o mesmo prompt original para o seletor de base de comparação.
     pub compare_history_matches: Vec<Entry>,
     pub compare_history_for: Option<String>,
     compare_history_gen: u64,
     /// Base ativa no painel "Ver alterações".
     pub compare_base: CompareBase,
-    /// Estruturas selecionadas para avaliação offline em Regras & Estruturas -> Estruturas.
+    /// Estruturas selecionadas para avaliação em Regras & Estruturas -> Estruturas.
+    pub eval_mode: EvalMode,
+    pub eval_profile_id: Option<String>,
     pub eval_struct_a: Option<String>,
     pub eval_struct_b: Option<String>,
     pub eval_cases: Vec<EvalCase>,
     eval_cases_gen: u64,
     pub eval_report: Option<(StructureEvalReport, StructureEvalReport)>,
+    pub eval_live_run: Option<LiveEvalRunState>,
+    eval_live_gen: u64,
 }
 
 /// Overscan vertical (px) usado pela lista virtualizada do Histórico.
@@ -688,15 +701,21 @@ impl AppState {
             ab_struct_a: None,
             ab_struct_b: None,
             ab_compare: None,
+            ab_assertions: OutputAssertions::default(),
+            ab_assertions_case_id: None,
             compare_history_matches: Vec::new(),
             compare_history_for: None,
             compare_history_gen: 0,
             compare_base: CompareBase::Original,
+            eval_mode: EvalMode::Offline,
+            eval_profile_id: None,
             eval_struct_a: None,
             eval_struct_b: None,
             eval_cases: default_eval_cases(),
             eval_cases_gen: 0,
             eval_report: None,
+            eval_live_run: None,
+            eval_live_gen: 0,
         }
     }
 

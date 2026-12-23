@@ -504,6 +504,33 @@ impl PromptLens {
         self.inp.eval_case_max_chars.update(cx, |i, cx| {
             i.set_placeholder(l.t("rules.eval_case_max_ph"), window, cx)
         });
+        self.inp.eval_case_out_contains.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_out_contains_ph"), window, cx)
+        });
+        self.inp.eval_case_out_forbidden.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_out_forbidden_ph"), window, cx)
+        });
+        self.inp.eval_case_out_sections.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_out_sections_ph"), window, cx)
+        });
+        self.inp.eval_case_out_max_chars.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_case_max_ph"), window, cx)
+        });
+        self.inp.eval_case_out_max_latency.update(cx, |i, cx| {
+            i.set_placeholder(l.t("rules.eval_out_max_latency_ph"), window, cx)
+        });
+        self.inp.ab_assert_contains.update(cx, |i, cx| {
+            i.set_placeholder(l.t("improve.ab_assert_contains_ph"), window, cx)
+        });
+        self.inp.ab_assert_forbidden.update(cx, |i, cx| {
+            i.set_placeholder(l.t("improve.ab_assert_forbidden_ph"), window, cx)
+        });
+        self.inp.ab_assert_max_chars.update(cx, |i, cx| {
+            i.set_placeholder(l.t("improve.ab_assert_max_chars_ph"), window, cx)
+        });
+        self.inp.ab_assert_max_latency.update(cx, |i, cx| {
+            i.set_placeholder(l.t("improve.ab_assert_max_ms_ph"), window, cx)
+        });
         self.inp.quick_title.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_title_label"), window, cx)
         });

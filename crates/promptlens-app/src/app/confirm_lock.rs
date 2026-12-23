@@ -293,6 +293,11 @@ impl PromptLens {
                 &self.inp.eval_case_lead_cmd.read(cx).value(),
                 &self.inp.eval_case_language.read(cx).value(),
                 &self.inp.eval_case_max_chars.read(cx).value(),
+                &self.inp.eval_case_out_contains.read(cx).value(),
+                &self.inp.eval_case_out_forbidden.read(cx).value(),
+                &self.inp.eval_case_out_sections.read(cx).value(),
+                &self.inp.eval_case_out_max_chars.read(cx).value(),
+                &self.inp.eval_case_out_max_latency.read(cx).value(),
             )
         })
     }

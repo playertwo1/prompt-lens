@@ -41,6 +41,19 @@ impl PromptLens {
                 .eval_case_edit
                 .as_mut()
                 .and_then(|e| e.max_chars_error.take()),
+            "eval_case_out_forbidden" => self
+                .eval_case_edit
+                .as_mut()
+                .and_then(|e| e.out_regex_error.take())
+                .map(|_| "eval_case_out_forbidden"),
+            "eval_case_out_max_chars" => self
+                .eval_case_edit
+                .as_mut()
+                .and_then(|e| e.out_max_chars_error.take()),
+            "eval_case_out_max_latency" => self
+                .eval_case_edit
+                .as_mut()
+                .and_then(|e| e.out_max_latency_error.take()),
             "quick_text" => self.quick_edit.as_mut().and_then(|e| e.error.take()),
             "quick_trigger" => self
                 .quick_edit

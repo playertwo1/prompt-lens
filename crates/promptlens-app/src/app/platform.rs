@@ -22,6 +22,8 @@ pub enum Pop {
     CompareBase,
     EvalStructureA,
     EvalStructureB,
+    EvalProfile,
+    AbAssertionCase,
     Attachments,
     MiniAnchor,
 }
@@ -85,6 +87,12 @@ pub struct EvalCaseEditSnapshot {
     pub lead_cmd: String,
     pub language: String,
     pub max_chars: String,
+    pub out_contains: String,
+    pub out_forbidden: String,
+    pub out_sections: String,
+    pub out_max_chars: String,
+    pub out_max_latency: String,
+    pub out_must_be_json: bool,
 }
 
 /// Estado do editor inline de caso de teste na avaliação de estruturas.
@@ -93,13 +101,21 @@ pub struct EvalCaseEdit {
     pub id: Option<String>,
     pub name: String,
     pub enabled: bool,
+    pub out_must_be_json: bool,
     pub request_error: Option<&'static str>,
     pub regex_error: Option<String>,
     pub max_chars_error: Option<&'static str>,
+    pub out_regex_error: Option<String>,
+    pub out_max_chars_error: Option<&'static str>,
+    pub out_max_latency_error: Option<&'static str>,
     pub initial: EvalCaseEditSnapshot,
 }
 
 impl EvalCaseEdit {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Verifica alterações não salvas em todos os campos do editor de caso de avaliação."
+    )]
     pub fn is_dirty(
         &self,
         request: &str,
@@ -108,6 +124,11 @@ impl EvalCaseEdit {
         lead_cmd: &str,
         language: &str,
         max_chars: &str,
+        out_contains: &str,
+        out_forbidden: &str,
+        out_sections: &str,
+        out_max_chars: &str,
+        out_max_latency: &str,
     ) -> bool {
         request != self.initial.request
             || must_keep != self.initial.must_keep
@@ -115,6 +136,12 @@ impl EvalCaseEdit {
             || lead_cmd != self.initial.lead_cmd
             || language != self.initial.language
             || max_chars != self.initial.max_chars
+            || out_contains != self.initial.out_contains
+            || out_forbidden != self.initial.out_forbidden
+            || out_sections != self.initial.out_sections
+            || out_max_chars != self.initial.out_max_chars
+            || out_max_latency != self.initial.out_max_latency
+            || self.out_must_be_json != self.initial.out_must_be_json
     }
 }
 
@@ -253,6 +280,15 @@ pub struct Inputs {
     pub eval_case_lead_cmd: Entity<InputState>,
     pub eval_case_language: Entity<InputState>,
     pub eval_case_max_chars: Entity<InputState>,
+    pub eval_case_out_contains: Entity<InputState>,
+    pub eval_case_out_forbidden: Entity<InputState>,
+    pub eval_case_out_sections: Entity<InputState>,
+    pub eval_case_out_max_chars: Entity<InputState>,
+    pub eval_case_out_max_latency: Entity<InputState>,
+    pub ab_assert_contains: Entity<InputState>,
+    pub ab_assert_forbidden: Entity<InputState>,
+    pub ab_assert_max_chars: Entity<InputState>,
+    pub ab_assert_max_latency: Entity<InputState>,
     pub quick_title: Entity<InputState>,
     pub quick_trigger: Entity<InputState>,
     pub quick_text: Entity<TextareaState>,

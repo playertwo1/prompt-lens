@@ -4,7 +4,7 @@
 use crate::app::{
     EvalCaseEdit, EvalCaseEditSnapshot, PromptLens, RuleEdit, StructEdit, framed_input_state,
 };
-use crate::state::{AppState, QuickSel, RulesTab};
+use crate::state::{AppState, EvalMode, QuickSel, RulesTab};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::editor_action_buttons;
 use crate::widgets::{KeyboardControl as _, Ui};
@@ -13,8 +13,10 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 use gpui_component::input::Textarea;
+use promptlens_core::eval_live::LiveStructureEvalReport;
 use promptlens_core::eval_structure::{
-    CaseCheckResult, EvalCase, StructureEvalReport, validate_forbidden_pattern,
+    AssertionKind, CaseCheckResult, EvalCase, OutputAssertions, StructureEvalReport,
+    validate_forbidden_pattern,
 };
 use promptlens_core::prompts::{Style, SystemPromptInput, build_system_prompt};
 use promptlens_core::rules::{
@@ -402,7 +404,23 @@ impl PromptLens {
         ) {
             return;
         }
-        let (id, name, enabled, request, terms, forbidden, lead_cmd, lang, max_chars) = match case {
+        let (
+            id,
+            name,
+            enabled,
+            request,
+            terms,
+            forbidden,
+            lead_cmd,
+            lang,
+            max_chars,
+            out_contains,
+            out_forbidden,
+            out_sections,
+            out_max_chars,
+            out_max_latency,
+            out_must_be_json,
+        ) = match case {
             Some(c) => (
                 Some(c.id.clone()),
                 c.name.clone(),
@@ -413,6 +431,18 @@ impl PromptLens {
                 c.expected_lead_command.clone().unwrap_or_default(),
                 c.language.clone(),
                 c.max_chars.map(|n| n.to_string()).unwrap_or_default(),
+                c.output_assertions.contains.join(", "),
+                c.output_assertions.forbidden_regex.join(", "),
+                c.output_assertions.required_sections.join(", "),
+                c.output_assertions
+                    .max_chars
+                    .map(|n| n.to_string())
+                    .unwrap_or_default(),
+                c.output_assertions
+                    .max_latency_ms
+                    .map(|n| n.to_string())
+                    .unwrap_or_default(),
+                c.output_assertions.must_be_json,
             ),
             None => (
                 None,
@@ -424,15 +454,25 @@ impl PromptLens {
                 String::new(),
                 "auto".to_string(),
                 String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                false,
             ),
         };
         self.eval_case_edit = Some(EvalCaseEdit {
             id,
             name,
             enabled,
+            out_must_be_json,
             request_error: None,
             regex_error: None,
             max_chars_error: None,
+            out_regex_error: None,
+            out_max_chars_error: None,
+            out_max_latency_error: None,
             initial: EvalCaseEditSnapshot {
                 request: request.clone(),
                 must_keep: terms.clone(),
@@ -440,6 +480,12 @@ impl PromptLens {
                 lead_cmd: lead_cmd.clone(),
                 language: lang.clone(),
                 max_chars: max_chars.clone(),
+                out_contains: out_contains.clone(),
+                out_forbidden: out_forbidden.clone(),
+                out_sections: out_sections.clone(),
+                out_max_chars: out_max_chars.clone(),
+                out_max_latency: out_max_latency.clone(),
+                out_must_be_json,
             },
         });
         self.inp
@@ -460,6 +506,21 @@ impl PromptLens {
         self.inp
             .eval_case_max_chars
             .update(cx, |i, cx| i.set_value(max_chars, window, cx));
+        self.inp
+            .eval_case_out_contains
+            .update(cx, |i, cx| i.set_value(out_contains, window, cx));
+        self.inp
+            .eval_case_out_forbidden
+            .update(cx, |i, cx| i.set_value(out_forbidden, window, cx));
+        self.inp
+            .eval_case_out_sections
+            .update(cx, |i, cx| i.set_value(out_sections, window, cx));
+        self.inp
+            .eval_case_out_max_chars
+            .update(cx, |i, cx| i.set_value(out_max_chars, window, cx));
+        self.inp
+            .eval_case_out_max_latency
+            .update(cx, |i, cx| i.set_value(out_max_latency, window, cx));
         self.inp
             .eval_case_request
             .update(cx, |i, cx| i.focus(window, cx));
@@ -512,6 +573,28 @@ impl PromptLens {
             .value()
             .trim()
             .to_string();
+        let out_contains_raw = self.inp.eval_case_out_contains.read(cx).value().to_string();
+        let out_forbidden_raw = self
+            .inp
+            .eval_case_out_forbidden
+            .read(cx)
+            .value()
+            .to_string();
+        let out_sections_raw = self.inp.eval_case_out_sections.read(cx).value().to_string();
+        let out_max_raw = self
+            .inp
+            .eval_case_out_max_chars
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let out_latency_raw = self
+            .inp
+            .eval_case_out_max_latency
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
 
         let request_error = request
             .is_empty()
@@ -533,6 +616,22 @@ impl PromptLens {
             }
         }
 
+        let out_forbidden_patterns: Vec<String> = out_forbidden_raw
+            .split([',', '\n'])
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        let mut out_regex_error = None;
+        for pat in &out_forbidden_patterns {
+            if let Err(err) = validate_forbidden_pattern(pat) {
+                out_regex_error = Some(l.f(
+                    "rules.eval_err_invalid_regex",
+                    &[("pattern", pat), ("error", &err)],
+                ));
+                break;
+            }
+        }
+
         let (max_chars, max_chars_error) = if max_raw.is_empty() {
             (None, None)
         } else {
@@ -542,11 +641,38 @@ impl PromptLens {
             }
         };
 
-        if request_error.is_some() || regex_error.is_some() || max_chars_error.is_some() {
+        let (out_max_chars, out_max_chars_error) = if out_max_raw.is_empty() {
+            (None, None)
+        } else {
+            match out_max_raw.parse::<usize>() {
+                Ok(n) if n > 0 => (Some(n), None),
+                _ => (None, Some("rules.eval_err_invalid_max_chars")),
+            }
+        };
+
+        let (out_max_latency_ms, out_max_latency_error) = if out_latency_raw.is_empty() {
+            (None, None)
+        } else {
+            match out_latency_raw.parse::<u64>() {
+                Ok(n) if n > 0 => (Some(n), None),
+                _ => (None, Some("rules.eval_err_invalid_max_latency")),
+            }
+        };
+
+        if request_error.is_some()
+            || regex_error.is_some()
+            || max_chars_error.is_some()
+            || out_regex_error.is_some()
+            || out_max_chars_error.is_some()
+            || out_max_latency_error.is_some()
+        {
             if let Some(edit) = &mut self.eval_case_edit {
                 edit.request_error = request_error;
                 edit.regex_error = regex_error;
                 edit.max_chars_error = max_chars_error;
+                edit.out_regex_error = out_regex_error;
+                edit.out_max_chars_error = out_max_chars_error;
+                edit.out_max_latency_error = out_max_latency_error;
             }
             if request_error.is_some() {
                 self.inp
@@ -560,9 +686,25 @@ impl PromptLens {
                 self.inp
                     .eval_case_forbidden
                     .update(cx, |i, cx| i.focus(window, cx));
-            } else {
+            } else if max_chars_error.is_some() {
                 self.inp
                     .eval_case_max_chars
+                    .update(cx, |i, cx| i.focus(window, cx));
+            } else if self
+                .eval_case_edit
+                .as_ref()
+                .is_some_and(|e| e.out_regex_error.is_some())
+            {
+                self.inp
+                    .eval_case_out_forbidden
+                    .update(cx, |i, cx| i.focus(window, cx));
+            } else if out_max_chars_error.is_some() {
+                self.inp
+                    .eval_case_out_max_chars
+                    .update(cx, |i, cx| i.focus(window, cx));
+            } else {
+                self.inp
+                    .eval_case_out_max_latency
                     .update(cx, |i, cx| i.focus(window, cx));
             }
             cx.notify();
@@ -570,6 +712,16 @@ impl PromptLens {
         }
 
         let must_keep: Vec<String> = terms_raw
+            .split([',', '\n'])
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let out_contains: Vec<String> = out_contains_raw
+            .split([',', '\n'])
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let out_sections: Vec<String> = out_sections_raw
             .split([',', '\n'])
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
@@ -591,6 +743,15 @@ impl PromptLens {
             expected_lead_command,
             max_chars,
             enabled: current.enabled,
+            output_assertions: OutputAssertions {
+                contains: out_contains,
+                forbidden_regex: out_forbidden_patterns,
+                must_be_json: current.out_must_be_json,
+                required_sections: out_sections,
+                max_chars: out_max_chars,
+                max_latency_ms: out_max_latency_ms,
+            }
+            .sanitize(),
         };
         self.eval_case_edit = None;
         self.st.update(cx, |s, cx| s.save_eval_case(case, cx));
@@ -632,6 +793,7 @@ fn tabs(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> i
                     )
                     .on_activate(cx, |this, _w, cx| {
                         this.st.update(cx, |s, cx| {
+                            s.cancel_live_structure_eval(cx);
                             s.rules_tab = RulesTab::Rules;
                             cx.notify();
                         })
@@ -1123,6 +1285,12 @@ fn structures_list(
     });
 
     let (eval_a, eval_b) = s.effective_eval_structures();
+    let eval_mode = s.eval_mode;
+    let eval_profile_id = s.effective_eval_profile();
+    let eval_profile_label = s
+        .ab_model_label(eval_profile_id.as_deref())
+        .unwrap_or_else(|| ui.l.t("rules.eval_select_profile").to_string());
+    let live_running = s.is_live_eval_running();
     let eval_a_label = eval_a.as_ref().map_or_else(
         || ui.l.t("ui.structure_none").to_string(),
         |st| crate::views::shared::structure_label(ui.l.lang(), &st.id, &st.label),
@@ -1132,9 +1300,18 @@ fn structures_list(
         |st| crate::views::shared::structure_label(ui.l.lang(), &st.id, &st.label),
     );
     let enabled_cases_count = s.eval_cases.iter().filter(|c| c.enabled).count();
-    let eval_disabled_hint =
-        eval_run_disabled_hint(eval_a.is_some(), eval_b.is_some(), enabled_cases_count);
-    let can_eval = eval_disabled_hint.is_none();
+    let eval_disabled_hint = match eval_mode {
+        EvalMode::Offline => {
+            eval_run_disabled_hint(eval_a.is_some(), eval_b.is_some(), enabled_cases_count)
+        }
+        EvalMode::Live => eval_live_run_disabled_hint(
+            eval_a.is_some(),
+            eval_b.is_some(),
+            eval_profile_id.is_some(),
+            enabled_cases_count,
+        ),
+    };
+    let can_eval = eval_disabled_hint.is_none() && !live_running;
     let eval_ctx = s.build_eval_context();
     let active_rules_text = if eval_ctx.rules.len() == 1 {
         ui.l.t("rules.preview_rules_one").to_string()
@@ -1481,6 +1658,99 @@ fn structures_list(
                         cx,
                     )),
             )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(180.))
+                            .child(ui.field_label(ui.l.t("rules.eval_out_contains_label")))
+                            .child(framed_input_state(
+                                ui,
+                                &this.inp.eval_case_out_contains,
+                                false,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(180.))
+                            .child(ui.field_label(ui.l.t("rules.eval_out_forbidden_label")))
+                            .child(framed_input_state(
+                                ui,
+                                &this.inp.eval_case_out_forbidden,
+                                edit.out_regex_error.is_some(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(px(160.))
+                            .child(ui.field_label(ui.l.t("rules.eval_out_sections_label")))
+                            .child(framed_input_state(
+                                ui,
+                                &this.inp.eval_case_out_sections,
+                                false,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(px(110.))
+                            .child(ui.field_label(ui.l.t("rules.eval_out_max_chars_label")))
+                            .child(framed_input_state(
+                                ui,
+                                &this.inp.eval_case_out_max_chars,
+                                edit.out_max_chars_error.is_some(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(px(110.))
+                            .child(ui.field_label(ui.l.t("rules.eval_out_max_latency_label")))
+                            .child(framed_input_state(
+                                ui,
+                                &this.inp.eval_case_out_max_latency,
+                                edit.out_max_latency_error.is_some(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .pb(px(5.))
+                            .child(
+                                ui.toggle(
+                                    "eval-case-out-json",
+                                    edit.out_must_be_json,
+                                    this.focus.get("eval-case-out-json", cx),
+                                )
+                                .on_activate(cx, |this, _w, cx| {
+                                    if let Some(edit) = &mut this.eval_case_edit {
+                                        edit.out_must_be_json = !edit.out_must_be_json;
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .child(
+                                ui.micro(ui.l.t("rules.eval_out_json_label"))
+                                    .text_color(p.text2()),
+                            ),
+                    ),
+            )
             .when_some(edit.request_error, |d, key| {
                 d.child(ui.field_error(ui.l.t(key)))
             })
@@ -1488,6 +1758,15 @@ fn structures_list(
                 d.child(ui.field_error(msg))
             })
             .when_some(edit.max_chars_error, |d, key| {
+                d.child(ui.field_error(ui.l.t(key)))
+            })
+            .when_some(edit.out_regex_error.clone(), |d, msg| {
+                d.child(ui.field_error(msg))
+            })
+            .when_some(edit.out_max_chars_error, |d, key| {
+                d.child(ui.field_error(ui.l.t(key)))
+            })
+            .when_some(edit.out_max_latency_error, |d, key| {
                 d.child(ui.field_error(ui.l.t(key)))
             })
     };
@@ -1554,6 +1833,15 @@ fn structures_list(
                 chips.push(meta_chip(
                     ui.l.f("rules.eval_case_max_chip", &[("max", &max.to_string())]),
                 ));
+            }
+            if !case.output_assertions.is_empty() {
+                chips.push(meta_chip(ui.l.f(
+                    "rules.eval_case_assertions_chip",
+                    &[(
+                        "count",
+                        &case.output_assertions.assertion_count().to_string(),
+                    )],
+                )));
             }
             div()
                 .flex()
@@ -1623,6 +1911,252 @@ fn structures_list(
                 )
         }));
 
+    let render_live_eval_card = |slot: &'static str, report: &LiveStructureEvalReport| {
+        let passed = report.passed();
+        let passed_cases = report.passed_cases_count();
+        let total_cases = report.cases.len();
+        let pass_rate = report.pass_rate().round() as usize;
+        let display_label = crate::views::shared::structure_label(
+            ui.l.lang(),
+            &report.structure_id,
+            &report.structure_label,
+        );
+        let status_label = if report.cancelled {
+            ui.l.t("rules.eval_live_cancelled").to_string()
+        } else {
+            ui.l.f(
+                "rules.eval_live_pass_rate",
+                &[
+                    ("passed", &passed_cases.to_string()),
+                    ("total", &total_cases.to_string()),
+                    ("rate", &pass_rate.to_string()),
+                ],
+            )
+        };
+        let avg_ms_label = ui.l.f(
+            "rules.eval_live_avg_ms",
+            &[("ms", &report.avg_latency_ms().to_string())],
+        );
+        let badge_fg = if report.cancelled {
+            p.muted()
+        } else if passed {
+            p.success()
+        } else {
+            p.danger()
+        };
+        let badge_bg = if report.cancelled {
+            p.surface()
+        } else if passed {
+            p.success_tint()
+        } else {
+            p.danger_tint()
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.surface())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .border_color(p.border())
+                                    .bg(p.surface())
+                                    .child(ui.mono(slot, TEXT_MICRO).text_color(p.muted())),
+                            )
+                            .child(ui.title_md(display_label).min_w_0().truncate()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .flex_none()
+                            .child(ui.mono(avg_ms_label, TEXT_MICRO).text_color(p.muted()))
+                            .child(ui.status_badge(badge_fg, badge_bg, status_label)),
+                    ),
+            )
+            .children(report.cases.iter().map(|case| {
+                let case_ok = case.passed();
+                let case_fg = if case.cancelled {
+                    p.muted()
+                } else if case_ok {
+                    p.success()
+                } else {
+                    p.danger()
+                };
+                let case_bg = if case.cancelled {
+                    p.surface()
+                } else if case_ok {
+                    p.success_tint()
+                } else {
+                    p.danger_tint()
+                };
+                let case_glyph = if case.cancelled {
+                    "–"
+                } else if case_ok {
+                    "✓"
+                } else {
+                    "✕"
+                };
+                let reasons: Vec<String> = case
+                    .assertions
+                    .failure_reasons()
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(p.border())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .px(px(5.))
+                                            .py(px(1.))
+                                            .rounded(px(RADIUS_SM))
+                                            .border_1()
+                                            .border_color(case_fg)
+                                            .bg(case_bg)
+                                            .flex_none()
+                                            .child(ui.micro(case_glyph).text_color(case_fg)),
+                                    )
+                                    .child(
+                                        ui.body_sm(case.request.clone())
+                                            .text_color(p.text())
+                                            .min_w_0()
+                                            .truncate(),
+                                    ),
+                            )
+                            .child(
+                                ui.mono(format!("{} ms", case.latency_ms), TEXT_MICRO)
+                                    .text_color(p.muted())
+                                    .flex_none(),
+                            ),
+                    )
+                    .child(if case.assertions.is_empty() {
+                        div()
+                            .child(
+                                ui.micro(ui.l.t("rules.eval_live_no_assertions"))
+                                    .text_color(p.muted()),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(4.))
+                            .children(case.assertions.checks.iter().map(|chk| {
+                                let fg = if chk.passed { p.success() } else { p.danger() };
+                                let bg = if chk.passed {
+                                    p.success_tint()
+                                } else {
+                                    p.danger_tint()
+                                };
+                                let glyph = if chk.passed { "✓" } else { "✕" };
+                                let kind_label = ui.l.t(assertion_kind_key(chk.kind));
+                                div()
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(RADIUS_SM))
+                                    .border_1()
+                                    .border_color(fg)
+                                    .bg(bg)
+                                    .child(
+                                        ui.micro(format!("{glyph} {kind_label}: {}", chk.target))
+                                            .text_color(fg),
+                                    )
+                            }))
+                            .into_any_element()
+                    })
+                    .when(!case.raw_output_preview.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .px(px(8.))
+                                .py(px(6.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .border_color(p.border())
+                                .bg(p.card())
+                                .child(
+                                    ui.micro(case.raw_output_preview.clone())
+                                        .text_color(p.text2()),
+                                ),
+                        )
+                    })
+                    .when_some(case.error.as_ref(), |d, err| {
+                        d.child(ui.micro(err.clone()).text_color(p.danger()))
+                    })
+                    .when(!reasons.is_empty(), |d| {
+                        d.child(
+                            div().flex().flex_col().gap(px(2.)).children(
+                                reasons
+                                    .into_iter()
+                                    .map(|reason| ui.micro(reason).text_color(p.danger())),
+                            ),
+                        )
+                    })
+            }))
+    };
+
+    let eval_mode_btn = |id: &'static str, label_key: &'static str, target: EvalMode| {
+        let active = eval_mode == target;
+        div()
+            .id(id)
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(4.))
+            .cursor_pointer()
+            .focusable_ring(this.focus.get(id, cx), p)
+            .when(active, |d| d.bg(p.primary()).text_color(p.on_primary()))
+            .when(!active, |d| {
+                d.text_color(p.text2())
+                    .hover(move |h| h.bg(p.hover()).text_color(p.text()))
+            })
+            .child(ui.micro(ui.l.t(label_key)).text_color(if active {
+                p.on_primary()
+            } else {
+                p.text2()
+            }))
+            .on_activate(cx, move |this, _w, cx| {
+                this.st.update(cx, |s, cx| s.set_eval_mode(target, cx));
+            })
+    };
+
     let evaluator_panel = ui
         .card()
         .flex()
@@ -1642,13 +2176,50 @@ fn structures_list(
                         .flex()
                         .flex_wrap()
                         .items_center()
+                        .justify_between()
                         .gap(px(8.))
-                        .child(ui.title_md(ui.l.t("rules.eval_title")))
-                        .child(ui.status_badge(
-                            p.success(),
-                            p.success_tint(),
-                            ui.l.t("rules.eval_offline_badge"),
-                        )),
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(ui.title_md(ui.l.t("rules.eval_title")))
+                                .child(if eval_mode == EvalMode::Offline {
+                                    ui.status_badge(
+                                        p.success(),
+                                        p.success_tint(),
+                                        ui.l.t("rules.eval_offline_badge"),
+                                    )
+                                } else {
+                                    ui.status_badge(
+                                        p.primary(),
+                                        p.primary_tint(),
+                                        ui.l.t("rules.eval_live_badge"),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .p(px(2.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .border_color(p.border())
+                                .bg(p.surface())
+                                .child(eval_mode_btn(
+                                    "eval-mode-offline",
+                                    "rules.eval_mode_offline",
+                                    EvalMode::Offline,
+                                ))
+                                .child(eval_mode_btn(
+                                    "eval-mode-live",
+                                    "rules.eval_mode_live",
+                                    EvalMode::Live,
+                                )),
+                        ),
                 )
                 .child(ui.body_sm(context_summary).text_color(p.muted()))
                 .child(ui.micro(ui.l.t("rules.eval_sub")).text_color(p.muted())),
@@ -1676,20 +2247,72 @@ fn structures_list(
                             eval_b_label,
                             crate::app::Pop::EvalStructureB,
                         ))
-                        .child(
+                        .when(eval_mode == EvalMode::Live, |d| {
+                            d.child(eval_select(
+                                "eval-profile",
+                                "rules.eval_profile",
+                                eval_profile_label,
+                                crate::app::Pop::EvalProfile,
+                            ))
+                        })
+                        .child(if eval_mode == EvalMode::Live && live_running {
+                            let progress_text = s.eval_live_run.as_ref().map_or_else(
+                                || ui.l.t("rules.eval_cancel").to_string(),
+                                |r| {
+                                    ui.l.f(
+                                        "rules.eval_live_progress",
+                                        &[
+                                            ("completed", &r.completed.to_string()),
+                                            ("total", &r.total.to_string()),
+                                        ],
+                                    )
+                                },
+                            );
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(ui.micro(progress_text).text_color(p.primary()))
+                                .child(
+                                    ui.btn_secondary(
+                                        "eval-live-cancel",
+                                        ui.l.t("rules.eval_cancel"),
+                                        this.focus.get("eval-live-cancel", cx),
+                                    )
+                                    .text_color(p.danger())
+                                    .on_activate(
+                                        cx,
+                                        |this, _w, cx| {
+                                            this.st.update(cx, |s, cx| {
+                                                s.cancel_live_structure_eval(cx)
+                                            });
+                                        },
+                                    ),
+                                )
+                                .into_any_element()
+                        } else {
+                            let run_label = if eval_mode == EvalMode::Live {
+                                ui.l.t("rules.eval_run_live")
+                            } else {
+                                ui.l.t("rules.eval_run")
+                            };
                             ui.btn_primary_state(
                                 "eval-struct-run",
-                                ui.l.t("rules.eval_run"),
+                                run_label,
                                 None,
                                 can_eval,
                                 this.focus.get("eval-struct-run", cx),
                             )
                             .when(can_eval, |b| {
-                                b.on_activate(cx, |this, _w, cx| {
-                                    this.st.update(cx, |s, cx| s.run_structure_eval(cx));
+                                b.on_activate(cx, move |this, _w, cx| {
+                                    this.st.update(cx, |s, cx| match s.eval_mode {
+                                        EvalMode::Offline => s.run_structure_eval(cx),
+                                        EvalMode::Live => s.run_live_structure_eval(cx),
+                                    });
                                 })
-                            }),
-                        ),
+                            })
+                            .into_any_element()
+                        }),
                 )
                 .when_some(eval_disabled_hint, |d, hint_key| {
                     d.child(ui.micro(ui.l.t(hint_key)).text_color(p.muted()))
@@ -1775,15 +2398,40 @@ fn structures_list(
                 )
                 .child(cases_list),
         )
-        .when_some(s.eval_report.as_ref(), |d, (rep_a, rep_b)| {
-            d.child(
-                div()
-                    .flex()
-                    .gap(px(10.))
-                    .child(render_eval_card("A", rep_a))
-                    .child(render_eval_card("B", rep_b)),
-            )
-        });
+        .when_some(
+            (eval_mode == EvalMode::Offline)
+                .then_some(s.eval_report.as_ref())
+                .flatten(),
+            |d, (rep_a, rep_b)| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .child(render_eval_card("A", rep_a))
+                        .child(render_eval_card("B", rep_b)),
+                )
+            },
+        )
+        .when_some(
+            (eval_mode == EvalMode::Live)
+                .then_some(s.eval_live_run.as_ref().and_then(|r| r.error.as_ref()))
+                .flatten(),
+            |d, err| d.child(ui.field_error(err.clone())),
+        )
+        .when_some(
+            (eval_mode == EvalMode::Live)
+                .then_some(s.eval_live_run.as_ref().and_then(|r| r.report.as_ref()))
+                .flatten(),
+            |d, (rep_a, rep_b)| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .child(render_live_eval_card("A", rep_a))
+                        .child(render_live_eval_card("B", rep_b)),
+                )
+            },
+        );
 
     div()
         .flex()
@@ -1835,6 +2483,34 @@ fn eval_run_disabled_hint(
         Some("rules.eval_disabled_no_cases")
     } else {
         None
+    }
+}
+
+fn eval_live_run_disabled_hint(
+    has_eval_a: bool,
+    has_eval_b: bool,
+    has_profile: bool,
+    enabled_cases_count: usize,
+) -> Option<&'static str> {
+    if !has_eval_a || !has_eval_b {
+        Some("rules.eval_disabled_missing_structures")
+    } else if !has_profile {
+        Some("rules.eval_disabled_no_profile")
+    } else if enabled_cases_count == 0 {
+        Some("rules.eval_disabled_no_cases")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn assertion_kind_key(kind: AssertionKind) -> &'static str {
+    match kind {
+        AssertionKind::Contains => "rules.eval_assert_contains",
+        AssertionKind::ForbiddenRegex => "rules.eval_assert_regex",
+        AssertionKind::ValidJson => "rules.eval_assert_json",
+        AssertionKind::RequiredSection => "rules.eval_assert_section",
+        AssertionKind::MaxChars => "rules.eval_assert_max_chars",
+        AssertionKind::MaxLatencyMs => "rules.eval_assert_latency",
     }
 }
 
@@ -2019,6 +2695,7 @@ mod tests {
             language: "auto".to_string(),
             max_chars: None,
             enabled,
+            output_assertions: Default::default(),
         }
     }
 
