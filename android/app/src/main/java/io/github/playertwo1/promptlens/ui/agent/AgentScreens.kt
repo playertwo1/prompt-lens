@@ -383,13 +383,11 @@ fun ConversaContent(
             )
         } else {
             if (skillHost != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ActiveSkillBar(
-                        session = session,
-                        host = skillHost,
-                        onCustomizeSection = if (canCustomizeSection) ({ showSectionEditor = true }) else null,
-                    ) { skillView = SkillView.Interview }
-                }
+                ActiveSkillBar(
+                    session = session,
+                    host = skillHost,
+                    onCustomizeSection = if (canCustomizeSection) ({ showSectionEditor = true }) else null,
+                ) { skillView = SkillView.Interview }
                 if (canCustomizeSection) SectionConflictBanner(session, skillHost)
             }
             val omittedHistory = remember(session.messages, session.revision) {

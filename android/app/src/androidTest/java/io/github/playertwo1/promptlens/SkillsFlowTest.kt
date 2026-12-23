@@ -54,6 +54,20 @@ class SkillsFlowTest {
         rule.waitForIdle()
     }
 
+    /** Para botões fora de lista rolável, como os do cartão de versão. */
+    private fun tapFixed(text: String) {
+        rule.onNode(hasText(text) and hasClickAction()).assertIsDisplayed().performClick()
+        rule.waitForIdle()
+    }
+
+    /** Conversa criada por código fica na lista: abre como a pessoa faria. */
+    private fun openConversation() {
+        rule.openArea(str(R.string.area_agentes))
+        // Sem mensagens, a lista mostra o nome padrão, igual ao do botão de nova conversa; a lista vem antes dele.
+        rule.onAllNodes(hasText(session()!!.title.ifEmpty { str(R.string.agents_untitled) }) and hasClickAction()).onFirst().clickWhenSettled()
+        rule.waitForIdle()
+    }
+
     private fun waitQuestion(id: String) = rule.waitUntil(15_000) {
         session()?.activeRequestId == null && interview()?.currentId == id
     }
@@ -160,13 +174,13 @@ class SkillsFlowTest {
             assertTrue(runBlocking { graph.skillCatalog.install(v2.preview) })
 
             val before = simulatedRequests()
-            rule.openArea(str(R.string.area_agentes))
-            rule.onNode(hasText(str(R.string.skill_version_keep_previous))).assertExists()
-            rule.onNode(hasText(str(R.string.skill_version_use_new))).assertExists()
+            openConversation()
+            rule.onNode(hasText(str(R.string.skill_version_keep_previous))).assertIsDisplayed()
+            rule.onNode(hasText(str(R.string.skill_version_use_new))).assertIsDisplayed()
             assertEquals(before, simulatedRequests())
 
             // Cancelar não muda nada.
-            tap(str(R.string.action_cancel))
+            tapFixed(str(R.string.action_cancel))
             assertEquals(1, graph.sessions.sessions.value.first { it.id == id }.skill?.version)
             assertFalse(graph.sessions.sessions.value.first { it.id == id }.skillPinned)
             assertEquals(before, simulatedRequests())
@@ -180,10 +194,10 @@ class SkillsFlowTest {
         val id = runBlocking { graph.agents.newConversation() }!!
         assertTrue(graph.sessions.setSkill(id, SkillRef(BuiltInSkills.QUESTIONNAIRE, 1, digest = null)))
         val before = simulatedRequests()
-        rule.openArea(str(R.string.area_agentes))
-        rule.onNode(hasText(str(R.string.skill_version_unknown_title))).assertExists()
+        openConversation()
+        rule.onNode(hasText(str(R.string.skill_version_unknown_title))).assertIsDisplayed()
         assertEquals(before, simulatedRequests())
-        tap(str(R.string.skill_version_use_current))
+        tapFixed(str(R.string.skill_version_use_current))
         assertEquals(BuiltInSkills.all.first { it.id == BuiltInSkills.QUESTIONNAIRE }.version, graph.sessions.sessions.value.first { it.id == id }.skill?.version)
         assertEquals(before, simulatedRequests())
     }
@@ -212,7 +226,7 @@ class SkillsFlowTest {
         )
         val id = runBlocking { graph.agents.newConversation() }!!
         graph.skills.start(id, BuiltInSkills.ASSESS, "Sincronizar entrevistas", "Sincronizar entrevistas")
-        rule.openArea(str(R.string.area_agentes))
+        openConversation()
         rule.waitUntil(15_000) { session()?.activeRequestId == null && interview()?.assessment != null }
 
         // Recomendação do modelo não vira veredito.
@@ -261,7 +275,7 @@ class SkillsFlowTest {
         )
         val id = runBlocking { graph.agents.newConversation() }!!
         graph.skills.start(id, BuiltInSkills.QUALITY_REVIEW, "Sincronizar rapidamente mesmo offline", "Sincronizar rapidamente mesmo offline")
-        rule.openArea(str(R.string.area_agentes))
+        openConversation()
         rule.waitUntil(15_000) { session()?.activeRequestId == null && interview()?.findings?.size == 2 }
 
         rule.onNode(hasText(str(R.string.quality_title))).assertExists()
@@ -305,7 +319,7 @@ class SkillsFlowTest {
         )
         val id = runBlocking { graph.agents.newConversation() }!!
         graph.skills.start(id, BuiltInSkills.INVESTIGATE_BUG, "Perda da última resposta após reiniciar", "Perda da última resposta após reiniciar")
-        rule.openArea(str(R.string.area_agentes))
+        openConversation()
         rule.waitUntil(15_000) { session()?.activeRequestId == null && interview()?.bug != null }
 
         rule.onNode(hasText(str(R.string.bug_uncertain))).assertExists()

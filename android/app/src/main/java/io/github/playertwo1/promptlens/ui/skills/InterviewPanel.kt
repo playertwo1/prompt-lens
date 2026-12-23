@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,8 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -197,20 +199,24 @@ internal fun SkillVersionChoiceCard(
                     color = LensTheme.colors.textSecondary,
                 )
                 if (resolution.previous != null) {
+                    ButtonGap()
                     LensPrimaryButton(
                         text = stringResource(R.string.skill_version_keep_previous),
                         onClick = { host.skills.keepPreviousSkill(session.id) },
                     )
+                    ButtonGap()
                     LensSecondaryButton(
                         text = stringResource(R.string.skill_version_use_new),
                         onClick = { host.skills.useCurrentSkill(session.id) },
                     )
                 } else {
+                    ButtonGap()
                     LensPrimaryButton(
                         text = stringResource(R.string.skill_version_use_new),
                         onClick = { host.skills.useCurrentSkill(session.id) },
                     )
                 }
+                ButtonGap()
                 LensSecondaryButton(text = stringResource(R.string.action_cancel), onClick = onDismiss)
             }
             is SkillResolution.UnknownVersion -> {
@@ -229,10 +235,12 @@ internal fun SkillVersionChoiceCard(
                     style = LensTheme.type.body,
                     color = LensTheme.colors.textSecondary,
                 )
+                ButtonGap()
                 LensPrimaryButton(
                     text = stringResource(R.string.skill_version_use_current),
                     onClick = { host.skills.useCurrentSkill(session.id) },
                 )
+                ButtonGap()
                 LensSecondaryButton(text = stringResource(R.string.action_cancel), onClick = onDismiss)
             }
             else -> Unit
@@ -618,6 +626,10 @@ private fun findingStatusLabel(status: FindingStatus): String = stringResource(
     },
 )
 
+/** Nos cartões, cada botão respira do que vem antes. */
+@Composable
+private fun ButtonGap() = Spacer(modifier = Modifier.height(8.dp))
+
 /** Achados de revisão de qualidade (S13): corrigir com diff antes de aceitar, inaplicável com motivo ou manter pendente. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -674,6 +686,7 @@ private fun QualityReviewCard(
                 val diff = remember(interview.goal, editedGoal) { lineDiff(interview.goal, editedGoal) }
                 LensCaption(stringResource(R.string.quality_fix_diff))
                 DiffLines(diff.filter { it.kind == DiffKind.Same || it.text.isNotBlank() })
+                ButtonGap()
                 LensPrimaryButton(
                     text = stringResource(R.string.quality_fix_accept),
                     onClick = {
@@ -682,6 +695,7 @@ private fun QualityReviewCard(
                     },
                     enabled = editedGoal.isNotBlank() && editedGoal.trim() != interview.goal.trim(),
                 )
+                ButtonGap()
                 LensSecondaryButton(text = stringResource(R.string.action_cancel), onClick = { fixingId = null })
             } else if (inapplicableId == finding.id) {
                 SkillTextField(
@@ -690,6 +704,7 @@ private fun QualityReviewCard(
                     label = stringResource(R.string.quality_inapplicable_reason),
                     minLines = 2,
                 )
+                ButtonGap()
                 LensPrimaryButton(
                     text = stringResource(R.string.quality_inapplicable_confirm),
                     onClick = {
@@ -699,6 +714,7 @@ private fun QualityReviewCard(
                     },
                     enabled = inapplicableNote.isNotBlank(),
                 )
+                ButtonGap()
                 LensSecondaryButton(text = stringResource(R.string.action_cancel), onClick = { inapplicableId = null })
             } else {
                 FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -722,11 +738,13 @@ private fun QualityReviewCard(
         }
         val pendingIds = interview.pendingFindings.map { it.id }
         if (pendingIds.isNotEmpty()) {
+            ButtonGap()
             LensPrimaryButton(
                 text = stringResource(R.string.quality_reevaluate),
                 onClick = { report(host.skills.reevaluateFindings(session.id, pendingIds, reevaluateTurn)) },
             )
         }
+        ButtonGap()
         LensSecondaryButton(
             text = stringResource(R.string.quality_export_editor),
             onClick = { host.useInEditor(interview.exportPromptWithPendingFindings(openHeading)) },
@@ -787,10 +805,12 @@ private fun BugInvestigationCard(
             }
         }
         if (normalized.canApprove && !normalized.approved) {
+            ButtonGap()
             LensPrimaryButton(
                 text = stringResource(R.string.bug_approve),
                 onClick = { report(host.skills.approveBugDiagnosis(session.id, approved = true)) },
             )
+            ButtonGap()
             LensSecondaryButton(
                 text = stringResource(R.string.bug_reject),
                 onClick = { report(host.skills.approveBugDiagnosis(session.id, approved = false)) },
@@ -809,6 +829,7 @@ private fun BugInvestigationCard(
                 onValueChange = { proofConfig = it },
                 label = stringResource(R.string.bug_proof_config),
             )
+            ButtonGap()
             LensSecondaryButton(
                 text = stringResource(R.string.bug_proof_before_fail),
                 onClick = {
@@ -816,6 +837,7 @@ private fun BugInvestigationCard(
                 },
                 enabled = proofConfig.isNotBlank(),
             )
+            ButtonGap()
             LensSecondaryButton(
                 text = stringResource(R.string.bug_proof_after_pass),
                 onClick = {
@@ -824,6 +846,7 @@ private fun BugInvestigationCard(
                 enabled = proofConfig.isNotBlank(),
             )
             interview.bugFixPrompt()?.let { prompt ->
+                ButtonGap()
                 LensPrimaryButton(
                     text = stringResource(R.string.bug_use_fix_prompt),
                     onClick = { host.useInEditor(prompt) },
@@ -869,6 +892,7 @@ private fun BugReport(
             label = stringResource(label),
         )
     }
+    ButtonGap()
     LensPrimaryButton(
         text = stringResource(R.string.bug_report_save),
         onClick = {
@@ -881,6 +905,7 @@ private fun BugReport(
             editing = false
         },
     )
+    ButtonGap()
     LensSecondaryButton(text = stringResource(R.string.action_cancel), onClick = { editing = false })
 }
 
@@ -965,6 +990,7 @@ private fun AssessmentCard(
             label = stringResource(R.string.assess_reason_label),
             minLines = 2,
         )
+        ButtonGap()
         LensPrimaryButton(
             text = stringResource(R.string.assess_save_verdict),
             onClick = { report(host.skills.recordAssessmentVerdict(session.id, chosen, reason)) },
@@ -976,6 +1002,7 @@ private fun AssessmentCard(
                 borderColor = LensTheme.colors.success,
             )
             if (saved == AssessmentVerdict.Avancar) {
+                ButtonGap()
                 LensSecondaryButton(
                     text = stringResource(
                         if (assessment.specSessionId != null) R.string.assess_reopen_plan else R.string.assess_open_plan,

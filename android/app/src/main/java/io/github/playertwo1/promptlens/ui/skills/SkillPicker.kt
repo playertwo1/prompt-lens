@@ -2,6 +2,8 @@ package io.github.playertwo1.promptlens.ui.skills
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -10,6 +12,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -99,49 +102,66 @@ fun ActiveSkillBar(
             host.skills.catalog.resolve(ref, session.skillPinned)
         }
         val name = skill?.let { skillName(it) } ?: ref.id
+        val needsChoice = interview == null &&
+            (resolution is SkillResolution.Changed || resolution is SkillResolution.UnknownVersion)
         var showVersionChoice by remember(session.id, ref, resolution) {
-            mutableStateOf(interview == null && (resolution is SkillResolution.Changed || resolution is SkillResolution.UnknownVersion))
+            mutableStateOf(needsChoice)
         }
-        LensChip(
-            label = if (session.skillOnce) stringResource(R.string.skill_chip_once, name) else name,
-            icon = skill?.let { skillIcon(it) },
-            onRemove = {
-                val once = session.skillOnce
-                val done = if (interview == null) host.skills.stopGuiding(session.id) else host.skills.leave(session.id)
-                if (done && interview == null) removed = ref.id to once
-            },
-            removeContentDescription = stringResource(R.string.skill_chip_remove, name),
-        )
-        if (session.skillPinned) {
-            LensCaption(stringResource(R.string.skill_version_pinned_badge, ref.version))
-        }
-        if (onCustomizeSection != null && host.skills.canCustomizeSection(session)) {
-            QuietButton(R.string.section_customize_action, onCustomizeSection)
-        }
-        if (interview != null) QuietButton(R.string.interview_back, onOpenInterview)
-        if (interview == null && (resolution is SkillResolution.Changed || resolution is SkillResolution.UnknownVersion)) {
-            if (showVersionChoice) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SkillBarRow {
+                LensChip(
+                    label = if (session.skillOnce) stringResource(R.string.skill_chip_once, name) else name,
+                    icon = skill?.let { skillIcon(it) },
+                    onRemove = {
+                        val once = session.skillOnce
+                        val done = if (interview == null) host.skills.stopGuiding(session.id) else host.skills.leave(session.id)
+                        if (done && interview == null) removed = ref.id to once
+                    },
+                    removeContentDescription = stringResource(R.string.skill_chip_remove, name),
+                )
+                if (session.skillPinned) {
+                    LensCaption(stringResource(R.string.skill_version_pinned_badge, ref.version))
+                }
+                if (onCustomizeSection != null && host.skills.canCustomizeSection(session)) {
+                    QuietButton(R.string.section_customize_action, onCustomizeSection)
+                }
+                if (interview != null) QuietButton(R.string.interview_back, onOpenInterview)
+                if (needsChoice && !showVersionChoice) {
+                    QuietButton(R.string.skill_version_choose) { showVersionChoice = true }
+                }
+            }
+            // O cartão tem texto e botões: precisa da largura toda, abaixo do nome da skill.
+            if (needsChoice && showVersionChoice) {
                 SkillVersionChoiceCard(
                     session = session,
                     resolution = resolution,
                     host = host,
                     onDismiss = { showVersionChoice = false },
                 )
-            } else {
-                QuietButton(R.string.skill_version_choose) { showVersionChoice = true }
             }
         }
         return
     }
     val last = removed
-    when {
-        interview != null -> {
-            LensCaption(stringResource(R.string.interview_paused_short))
-            QuietButton(R.string.interview_resume) { if (host.skills.resume(session.id)) onOpenInterview() }
-        }
-        last != null -> {
-            LensCaption(stringResource(R.string.skill_removed))
-            QuietButton(R.string.action_undo) { if (host.skills.guide(session.id, last.first, last.second)) removed = null }
+    SkillBarRow {
+        when {
+            interview != null -> {
+                LensCaption(stringResource(R.string.interview_paused_short))
+                QuietButton(R.string.interview_resume) { if (host.skills.resume(session.id)) onOpenInterview() }
+            }
+            last != null -> {
+                LensCaption(stringResource(R.string.skill_removed))
+                QuietButton(R.string.action_undo) { if (host.skills.guide(session.id, last.first, last.second)) removed = null }
+            }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SkillBarRow(content: @Composable () -> Unit) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) { content() }
 }

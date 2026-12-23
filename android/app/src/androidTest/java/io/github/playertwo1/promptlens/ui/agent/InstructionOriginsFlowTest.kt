@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AccountRef
@@ -117,10 +118,10 @@ class InstructionOriginsFlowTest {
 
         rule.onNode(hasText(str(R.string.origins_view_action)) and hasClickAction()).performClick()
 
-        rule.onNodeWithText(str(R.string.origins_kind_instrucao_interna)).assertIsDisplayed()
-        rule.onNodeWithText(str(R.string.origins_kind_skill_importada)).assertIsDisplayed()
-        rule.onNodeWithText(str(R.string.origins_kind_regra_projeto)).assertIsDisplayed()
-        rule.onNodeWithText(str(R.string.origins_kind_alteracao_usuario)).assertIsDisplayed()
-        rule.onNodeWithText(str(R.string.origins_unavailable_title)).assertIsDisplayed()
+        rule.onNodeWithText(str(R.string.origins_kind_instrucao_interna)).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText(str(R.string.origins_kind_skill_importada)).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText(str(R.string.origins_kind_regra_projeto)).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText(str(R.string.origins_kind_alteracao_usuario)).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText(str(R.string.origins_unavailable_title)).performScrollTo().assertIsDisplayed()
     }
 }
