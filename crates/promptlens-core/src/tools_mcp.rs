@@ -6134,6 +6134,7 @@ sys.stdout.flush()
         assert_eq!(stdio_tools.len(), 4);
         assert!(client.has_active_stdio_session("srv-stdio"));
         let stdio_pid = client.stdio_session_pid("srv-stdio").unwrap();
+        assert!(stdio_pid > 0);
 
         client.disconnect_all().await;
         assert!(client.session_id("srv-http").is_none());
