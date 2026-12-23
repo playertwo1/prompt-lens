@@ -14,7 +14,7 @@ mod loopback;
 mod models;
 mod oauth;
 mod reader;
-mod sha256;
+pub(crate) mod sha256;
 mod sources;
 mod store;
 mod vault;

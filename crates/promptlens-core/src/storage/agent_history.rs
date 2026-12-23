@@ -539,10 +539,11 @@ fn read_record(root: &Value) -> Option<Conversation> {
     messages.sort_by_key(|(seq, _)| *seq);
     // O contrato guarda a skill em campos soltos; aqui eles formam o estado opaco.
     let skill_state = root.get("skillState").cloned().or_else(|| {
-        let fields: serde_json::Map<String, Value> = ["skill", "skillOnce", "interview"]
-            .into_iter()
-            .filter_map(|key| Some((key.to_owned(), root.get(key)?.clone())))
-            .collect();
+        let fields: serde_json::Map<String, Value> =
+            ["skill", "skillOnce", "skillPinned", "interview"]
+                .into_iter()
+                .filter_map(|key| Some((key.to_owned(), root.get(key)?.clone())))
+                .collect();
         (!fields.is_empty()).then_some(Value::Object(fields))
     });
     Some(Conversation {

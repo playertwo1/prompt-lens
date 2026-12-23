@@ -14,6 +14,122 @@ use super::{DecodeError, versioned};
 pub const INTERVIEW_SCHEMA_VERSION: u32 = 1;
 /// Limite de decisões por entrevista.
 pub const MAX_DECISIONS: usize = 40;
+/// Quantidade padrão de perguntas novas por ciclo (S12).
+pub const DEFAULT_CYCLE_LIMIT: u32 = 5;
+
+/// Dimensão avaliada no pedido (S12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DimensionId {
+    Objetivo,
+    Atores,
+    Dados,
+    Permissoes,
+    Falhas,
+    Sucesso,
+}
+
+impl DimensionId {
+    pub const ALL: [Self; 6] = [
+        Self::Objetivo,
+        Self::Atores,
+        Self::Dados,
+        Self::Permissoes,
+        Self::Falhas,
+        Self::Sucesso,
+    ];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Objetivo => "objetivo",
+            Self::Atores => "atores",
+            Self::Dados => "dados",
+            Self::Permissoes => "permissoes",
+            Self::Falhas => "falhas",
+            Self::Sucesso => "sucesso",
+        }
+    }
+
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_lowercase().as_str() {
+            "objetivo" => Some(Self::Objetivo),
+            "atores" => Some(Self::Atores),
+            "dados" => Some(Self::Dados),
+            "permissoes" => Some(Self::Permissoes),
+            "falhas" => Some(Self::Falhas),
+            "sucesso" => Some(Self::Sucesso),
+            _ => None,
+        }
+    }
+}
+
+/// Classificação de uma dimensão do pedido (S12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DimensionState {
+    Clara,
+    Parcial,
+    Ausente,
+}
+
+impl DimensionState {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Clara => "clara",
+            Self::Parcial => "parcial",
+            Self::Ausente => "ausente",
+        }
+    }
+
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_lowercase().as_str() {
+            "clara" => Some(Self::Clara),
+            "parcial" => Some(Self::Parcial),
+            "ausente" => Some(Self::Ausente),
+            _ => None,
+        }
+    }
+}
+
+/// Avaliação de uma dimensão do pedido. Citação só vale se existir literalmente no pedido ou em uma resposta.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DimensionAssessment {
+    pub id: DimensionId,
+    pub state: DimensionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
+}
+
+impl fmt::Debug for DimensionAssessment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DimensionAssessment")
+            .field("id", &self.id)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Controle de ciclo de perguntas novas (S12). Ao atingir `limit`, só uma nova rodada explícita continua.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterviewCycle {
+    pub asked: u32,
+    pub limit: u32,
+}
+
+impl Default for InterviewCycle {
+    fn default() -> Self {
+        Self {
+            asked: 0,
+            limit: DEFAULT_CYCLE_LIMIT,
+        }
+    }
+}
+
+impl InterviewCycle {
+    pub fn reached_limit(self) -> bool {
+        self.limit > 0 && self.asked >= self.limit
+    }
+}
 
 /// Situação da entrevista.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +183,8 @@ pub struct Decision {
     pub depends_on: Vec<String>,
     /// Skill que levantou a decisão.
     pub skill_id: Option<String>,
+    /// Impacto da lacuna na solução, de 1 (menor) a 3 (maior).
+    pub impact: Option<u8>,
 }
 
 /// Sem os textos: são conteúdo da conversa.
@@ -122,7 +240,11 @@ pub struct Interview {
     pub exhausted: bool,
     /// Cresce a cada resposta da pessoa.
     pub revision: u32,
+    /// Cresce quando a pessoa troca a versão do roteiro, independente de `revision`.
+    pub script_revision: u32,
     pub proposal: Option<Proposal>,
+    pub dimensions: Vec<DimensionAssessment>,
+    pub cycle: Option<InterviewCycle>,
 }
 
 impl fmt::Debug for Interview {
@@ -148,7 +270,10 @@ impl Interview {
             current_id: None,
             exhausted: false,
             revision: 0,
+            script_revision: 0,
             proposal: None,
+            dimensions: Vec::new(),
+            cycle: None,
         }
     }
 
@@ -185,6 +310,30 @@ impl Interview {
         self.decisions
             .iter()
             .filter(|d| d.status != DecisionStatus::Decided)
+    }
+
+    /// Perguntas pendentes ordenadas do maior impacto para o menor (S12).
+    pub fn pending_by_impact(&self) -> Vec<&Decision> {
+        let mut pending: Vec<&Decision> = self
+            .decisions
+            .iter()
+            .filter(|d| d.status == DecisionStatus::Pending)
+            .collect();
+        pending.sort_by_key(|a| std::cmp::Reverse(a.impact.unwrap_or(0)));
+        pending
+    }
+
+    /// Atualiza a referência do roteiro (S8) e soma 1 na revisão do roteiro, sem mexer na revisão das respostas.
+    pub fn use_skill(&mut self, skill: SkillRef) {
+        self.skill = skill;
+        self.script_revision = self.script_revision.saturating_add(1);
+    }
+
+    /// Inicia uma nova rodada de perguntas por toque explícito da pessoa (S12).
+    pub fn start_new_round(&mut self) {
+        let limit = self.cycle.map_or(DEFAULT_CYCLE_LIMIT, |c| c.limit);
+        self.cycle = Some(InterviewCycle { asked: 0, limit });
+        self.exhausted = false;
     }
 
     /// A proposta foi escrita antes da última mudança.
@@ -285,6 +434,7 @@ impl Interview {
         self.status = InterviewStatus::Active;
         self.current_id = None;
         self.exhausted = false;
+        self.cycle = None;
     }
 
     /// Volta ao estado anterior à última resposta. A revisão continua crescendo.
@@ -321,13 +471,32 @@ impl Interview {
 
     /// Acrescenta o que a IA perguntou. Decisões já respondidas ficam como a pessoa deixou.
     pub fn merge(&mut self, reply: &SkillReply) {
+        // resolved só retira pergunta pendente e nunca respondida.
+        let mut removed_ids: HashSet<String> = HashSet::new();
+        for id in &reply.resolved {
+            if self
+                .decision(id)
+                .is_some_and(|d| d.status == DecisionStatus::Pending && d.answer.is_none())
+            {
+                removed_ids.insert(id.clone());
+            }
+        }
+        if !removed_ids.is_empty() {
+            self.decisions.retain(|d| !removed_ids.contains(&d.id));
+            for d in &mut self.decisions {
+                d.depends_on.retain(|dep| !removed_ids.contains(dep));
+            }
+        }
+
         let round: Vec<&Decision> = reply
             .gaps
             .iter()
             .chain(reply.next.as_ref())
             .filter(|d| {
-                self.decision(&d.id)
-                    .is_none_or(|k| k.status != DecisionStatus::Decided)
+                !removed_ids.contains(&d.id)
+                    && self
+                        .decision(&d.id)
+                        .is_none_or(|k| k.status != DecisionStatus::Decided)
             })
             .collect();
         for incoming in &round {
@@ -344,6 +513,9 @@ impl Interview {
                 }
                 if !incoming.options.is_empty() {
                     known.options.clone_from(&incoming.options);
+                }
+                if incoming.impact.is_some() {
+                    known.impact = incoming.impact;
                 }
             } else if self.decisions.len() < MAX_DECISIONS {
                 self.decisions.push(Decision {
@@ -369,13 +541,105 @@ impl Interview {
                 }
             }
         }
-        self.current_id = reply
+
+        // conflicts leva decisão respondida para revisão, sem nunca alterar a resposta da pessoa.
+        let mut first_conflict: Option<String> = None;
+        for id in &reply.conflicts {
+            if let Some(d) = self
+                .decisions
+                .iter_mut()
+                .find(|d| d.id == *id && d.status == DecisionStatus::Decided)
+            {
+                d.status = DecisionStatus::Review;
+                if first_conflict.is_none() {
+                    first_conflict = Some(id.clone());
+                }
+            }
+        }
+
+        self.merge_dimensions(&reply.dimensions);
+
+        let current_cycle = self.cycle.unwrap_or_default();
+        let candidate_next = reply
             .next
             .as_ref()
-            .and_then(|next| self.decision(&next.id))
-            .filter(|d| d.status != DecisionStatus::Decided)
-            .map(|d| d.id.clone());
-        self.exhausted = self.current_id.is_none() && reply.done;
+            .map(|n| n.id.as_str())
+            .filter(|id| {
+                !removed_ids.contains(*id)
+                    && self
+                        .decision(id)
+                        .is_some_and(|d| d.status != DecisionStatus::Decided)
+            })
+            .map(str::to_string);
+
+        if let Some(conflict) = first_conflict {
+            self.current_id = Some(conflict);
+            self.exhausted = false;
+        } else if candidate_next.is_some() && current_cycle.reached_limit() {
+            // A última resposta da rodada ainda é avaliada, mas a pergunta nova espera Nova rodada.
+            self.current_id = None;
+            self.cycle = Some(current_cycle);
+            self.exhausted = false;
+        } else if let Some(next_id) = candidate_next {
+            let is_new_in_cycle = self.current_id.as_deref() != Some(next_id.as_str());
+            self.cycle = Some(if is_new_in_cycle {
+                InterviewCycle {
+                    asked: current_cycle.asked.saturating_add(1),
+                    limit: current_cycle.limit,
+                }
+            } else {
+                current_cycle
+            });
+            self.current_id = Some(next_id);
+            self.exhausted = false;
+        } else {
+            self.current_id = None;
+            self.exhausted = reply.done
+                && !self
+                    .decisions
+                    .iter()
+                    .any(|d| d.status == DecisionStatus::Review);
+        }
+    }
+
+    fn merge_dimensions(&mut self, incoming: &[DimensionAssessment]) {
+        if incoming.is_empty() {
+            return;
+        }
+        let mut sources: Vec<&str> = Vec::with_capacity(1 + self.decisions.len());
+        sources.push(&self.goal);
+        for d in &self.decisions {
+            if let Some(answer) = &d.answer {
+                sources.push(answer);
+            }
+        }
+        let mut by_id: std::collections::HashMap<DimensionId, DimensionAssessment> =
+            self.dimensions.iter().cloned().map(|d| (d.id, d)).collect();
+        for item in incoming {
+            let quote = item
+                .quote
+                .as_deref()
+                .map(str::trim)
+                .filter(|q| !q.is_empty() && sources.iter().any(|src| src.contains(q)))
+                .map(str::to_string);
+            let state = if quote.is_none() && item.state == DimensionState::Clara {
+                DimensionState::Parcial
+            } else {
+                item.state
+            };
+            by_id.insert(
+                item.id,
+                DimensionAssessment {
+                    id: item.id,
+                    state,
+                    quote,
+                },
+            );
+        }
+        self.dimensions = DimensionId::ALL
+            .into_iter()
+            .filter_map(|id| by_id.remove(&id))
+            .collect();
     }
 
     /// Se `from` já depende de `target`: aceitar a ligação inversa criaria um ciclo.
@@ -417,6 +681,8 @@ struct WireDecision {
     #[serde(default)]
     depends_on: Vec<String>,
     skill_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    impact: Option<u8>,
 }
 
 impl From<WireDecision> for Decision {
@@ -443,6 +709,7 @@ impl From<WireDecision> for Decision {
             revision: w.revision,
             depends_on: w.depends_on,
             skill_id: w.skill_id,
+            impact: w.impact.filter(|&v| (1..=3).contains(&v)),
         }
     }
 }
@@ -465,8 +732,13 @@ impl From<Decision> for WireDecision {
             revision: d.revision,
             depends_on: d.depends_on,
             skill_id: d.skill_id,
+            impact: d.impact.filter(|&v| (1..=3).contains(&v)),
         }
     }
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 #[derive(Serialize, Deserialize)]
@@ -480,8 +752,14 @@ struct WireInterview {
     #[serde(default)]
     exhausted: bool,
     revision: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    script_revision: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     proposal: Option<Proposal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dimensions: Vec<DimensionAssessment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cycle: Option<InterviewCycle>,
     decisions: Vec<Decision>,
 }
 
@@ -503,6 +781,18 @@ impl TryFrom<WireInterview> for Interview {
         for d in &mut decisions {
             d.depends_on.retain(|id| ids.contains(id));
         }
+        let dimensions = w
+            .dimensions
+            .into_iter()
+            .map(|mut d| {
+                d.quote = d.quote.filter(|q| !q.is_empty());
+                d
+            })
+            .collect();
+        let cycle = w.cycle.map(|c| InterviewCycle {
+            asked: c.asked,
+            limit: c.limit.max(1),
+        });
         Ok(Self {
             skill: w.skill,
             goal: w.goal,
@@ -511,7 +801,10 @@ impl TryFrom<WireInterview> for Interview {
             current_id: w.current_id.filter(|id| ids.contains(id)),
             exhausted: w.exhausted,
             revision,
+            script_revision: w.script_revision,
             proposal: w.proposal,
+            dimensions,
+            cycle,
         })
     }
 }
@@ -526,7 +819,10 @@ impl From<Interview> for WireInterview {
             current_id: i.current_id,
             exhausted: i.exhausted,
             revision: Some(i.revision),
+            script_revision: i.script_revision,
             proposal: i.proposal,
+            dimensions: i.dimensions,
+            cycle: i.cycle,
             decisions: i.decisions,
         }
     }
@@ -552,6 +848,9 @@ pub(super) mod tests {
             next,
             done,
             summary: String::new(),
+            dimensions: Vec::new(),
+            resolved: Vec::new(),
+            conflicts: Vec::new(),
         }
     }
 
@@ -559,6 +858,7 @@ pub(super) mod tests {
         let skill = SkillRef {
             id: "questionario".into(),
             version: 1,
+            digest: None,
         };
         Interview::new(skill, "Reduzir o tempo de atendimento")
     }
@@ -785,5 +1085,158 @@ pub(super) mod tests {
         i.answer("a", "resposta privada", Some("motivo privado"));
         let shown = format!("{i:?}");
         assert!(!shown.contains("privad") && !shown.contains("atendimento"));
+    }
+
+    #[test]
+    fn new_fixture_entrevista_json_decodes_and_round_trips() {
+        let text = include_str!("../../../../docs/qa/spec-kit/fixtures/entrevista.json");
+        let root: Value = serde_json::from_str(text).expect("fixture");
+        let cases: Vec<&Value> = root["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .filter(|c| c["contract"] == "interview" && c["expect"] == "ok")
+            .collect();
+        assert!(cases.len() >= 3);
+        for case in cases {
+            let name = case["name"].as_str().expect("name");
+            let value = case["value"].to_string();
+            let decoded = Interview::from_json(&value).expect(name);
+            let encoded = decoded.to_json().expect("json");
+            let again = Interview::from_json(&encoded).expect("round-trip");
+            assert_eq!(again, decoded, "{name}");
+        }
+    }
+
+    #[test]
+    fn s12_invented_quote_is_discarded_and_downgrades_clara_to_parcial() {
+        let mut i = empty();
+        i.merge(&SkillReply {
+            gaps: vec![],
+            next: None,
+            done: true,
+            summary: "ok".into(),
+            dimensions: vec![
+                DimensionAssessment {
+                    id: DimensionId::Objetivo,
+                    state: DimensionState::Clara,
+                    quote: Some("Reduzir o tempo".into()),
+                },
+                DimensionAssessment {
+                    id: DimensionId::Atores,
+                    state: DimensionState::Clara,
+                    quote: Some("texto inventado pelo modelo".into()),
+                },
+                DimensionAssessment {
+                    id: DimensionId::Dados,
+                    state: DimensionState::Ausente,
+                    quote: Some("inexistente".into()),
+                },
+            ],
+            resolved: vec![],
+            conflicts: vec![],
+        });
+        assert_eq!(i.dimensions.len(), 3);
+        assert_eq!(i.dimensions[0].state, DimensionState::Clara);
+        assert_eq!(i.dimensions[0].quote.as_deref(), Some("Reduzir o tempo"));
+        assert_eq!(i.dimensions[1].state, DimensionState::Parcial);
+        assert_eq!(i.dimensions[1].quote, None);
+        assert_eq!(i.dimensions[2].state, DimensionState::Ausente);
+        assert_eq!(i.dimensions[2].quote, None);
+    }
+
+    #[test]
+    fn s12_resolved_removes_only_pending_and_conflicts_moves_decided_to_review_without_altering_answer()
+     {
+        let mut i = empty();
+        i.merge(&reply(
+            Some(q("acesso", &[])),
+            vec![q("convite", &["acesso"]), q("formato", &[])],
+            false,
+        ));
+        assert!(i.answer("acesso", "Somente eu", None));
+        i.merge(&SkillReply {
+            gaps: vec![],
+            next: Some(q("formato", &[])),
+            done: false,
+            summary: String::new(),
+            dimensions: vec![],
+            // Tenta resolver tanto pendente (convite) quanto respondida (acesso).
+            resolved: vec!["convite".into(), "acesso".into()],
+            conflicts: vec!["acesso".into()],
+        });
+        // convite pendente foi removido; acesso respondida continuou com a resposta intacta em Review.
+        assert!(i.decision("convite").is_none());
+        let acesso = i.decision("acesso").expect("acesso");
+        assert_eq!(acesso.answer.as_deref(), Some("Somente eu"));
+        assert_eq!(acesso.status, DecisionStatus::Review);
+        assert_eq!(i.current_id.as_deref(), Some("acesso"));
+    }
+
+    #[test]
+    fn s12_fifth_answer_is_evaluated_and_sixth_question_waits_for_new_round() {
+        // Caso 1: 5a resposta com lacuna restante -> 6a pergunta fica pendente até Nova rodada.
+        let mut i = empty();
+        for n in 1..=5 {
+            let id = format!("q{n}");
+            ask(&mut i, q(&id, &[]));
+            assert_eq!(i.current_id.as_deref(), Some(id.as_str()));
+            assert!(i.answer(&id, "ok", None));
+        }
+        assert_eq!(i.cycle, Some(InterviewCycle { asked: 5, limit: 5 }));
+        // A 5a resposta é avaliada pela IA, que propõe q6.
+        ask(&mut i, q("q6", &[]));
+        assert!(i.decision("q6").is_some());
+        assert_eq!(i.current_id, None);
+        assert!(!i.exhausted);
+        assert!(i.cycle.is_some_and(InterviewCycle::reached_limit));
+
+        // Nova rodada zera contador e permite mostrar q6.
+        i.start_new_round();
+        assert_eq!(i.cycle, Some(InterviewCycle { asked: 0, limit: 5 }));
+        ask(&mut i, q("q6", &[]));
+        assert_eq!(i.current_id.as_deref(), Some("q6"));
+        assert_eq!(i.cycle, Some(InterviewCycle { asked: 1, limit: 5 }));
+
+        // Caso 2: 5a resposta sem lacunas -> termina (exhausted = true).
+        let mut done_on_5 = empty();
+        for n in 1..=5 {
+            let id = format!("p{n}");
+            ask(&mut done_on_5, q(&id, &[]));
+            assert!(done_on_5.answer(&id, "ok", None));
+        }
+        done_on_5.merge(&reply(None, vec![], true));
+        assert!(done_on_5.exhausted);
+        assert_eq!(done_on_5.current_id, None);
+    }
+
+    #[test]
+    fn s12_complete_request_generates_zero_questions_and_pending_sorts_by_impact() {
+        let mut complete = empty();
+        complete.merge(&reply(None, vec![], true));
+        assert!(complete.decisions.is_empty());
+        assert!(complete.exhausted);
+        assert!(complete.current_id.is_none());
+
+        let mut ranked = empty();
+        let low = Decision {
+            impact: Some(1),
+            ..q("formato", &[])
+        };
+        let high = Decision {
+            impact: Some(3),
+            ..q("acesso", &[])
+        };
+        let mid = Decision {
+            impact: Some(2),
+            ..q("retencao", &[])
+        };
+        ranked.merge(&reply(Some(low), vec![mid, high], false));
+        let ordered: Vec<&str> = ranked
+            .pending_by_impact()
+            .into_iter()
+            .map(|d| d.id.as_str())
+            .collect();
+        assert_eq!(ordered, ["acesso", "retencao", "formato"]);
     }
 }

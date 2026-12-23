@@ -4,7 +4,9 @@ use promptlens_core::agent_chat::{ChatError, Summary, TurnFailure, TurnState};
 use promptlens_core::agent_hub::SendError;
 use promptlens_core::remote::SourceState;
 use promptlens_core::skills::catalog::{BRAINSTORM, GRILL_ME};
-use promptlens_core::skills::interview::{Decision, DecisionOption, InterviewStatus};
+use promptlens_core::skills::interview::{
+    Decision, DecisionOption, Interview, InterviewCycle, InterviewStatus,
+};
 use promptlens_core::skills::session::{SkillError, SkillState};
 
 /// Total de texto anexado a um envio, em caracteres.
@@ -135,6 +137,20 @@ pub fn confirm_label(
     (key, n)
 }
 
+/// Rótulo traduzido para o impacto de uma pergunta (S12).
+pub fn impact_key(impact: u8) -> &'static str {
+    match impact {
+        3 => "ui.chat_impact_high",
+        2 => "ui.chat_impact_medium",
+        _ => "ui.chat_impact_low",
+    }
+}
+
+/// Verdadeiro quando a entrevista atingiu o limite do ciclo e aguarda Nova rodada (S12).
+pub fn at_cycle_limit(interview: &Interview) -> bool {
+    interview.cycle.is_some_and(InterviewCycle::reached_limit) && !interview.exhausted
+}
+
 /// Parte já decidida, de 0 a 100.
 pub fn percent(decided: usize, total: usize) -> usize {
     (decided * 100).checked_div(total).unwrap_or(0)
@@ -221,6 +237,7 @@ pub fn send_error_key(error: SendError) -> &'static str {
         SendError::Chat(chat) => chat_error_key(chat),
         SendError::Skill(skill) => match skill {
             SkillError::SkillUnavailable => "ui.chat_skill_unavailable",
+            SkillError::SkillVersionChanged => "ui.chat_skill_version_changed",
             SkillError::ReviewPending => "ui.chat_review_pending",
             SkillError::EmptyText => "ui.chat_need_goal",
             SkillError::DecisionMissing => "ui.chat_decision_missing",
@@ -385,6 +402,7 @@ mod tests {
         let skill = SkillRef {
             id: "questionario".into(),
             version: 1,
+            digest: None,
         };
         let mut state = SkillState::default();
         state.skill = Some(skill.clone());
@@ -408,6 +426,7 @@ mod tests {
         state.skill = Some(SkillRef {
             id: "tom".into(),
             version: 1,
+            digest: None,
         });
         assert_eq!(default_view(&state), InterviewView::Messages);
         assert_eq!(step(&state, false, false), InterviewStep::Paused);
@@ -441,5 +460,30 @@ mod tests {
         assert!(!fits_attachments([big.as_str()].into_iter(), "bc"));
         assert_eq!(percent(1, 0), 0);
         assert_eq!(percent(2, 4), 50);
+    }
+
+    #[test]
+    fn s8_and_s12_model_helpers_cover_version_change_impact_and_cycle_limit() {
+        assert_eq!(
+            send_error_key(SendError::Skill(SkillError::SkillVersionChanged)),
+            "ui.chat_skill_version_changed"
+        );
+        assert_eq!(impact_key(3), "ui.chat_impact_high");
+        assert_eq!(impact_key(2), "ui.chat_impact_medium");
+        assert_eq!(impact_key(1), "ui.chat_impact_low");
+
+        let mut interview = Interview::new(
+            SkillRef {
+                id: "questionario".into(),
+                version: 2,
+                digest: None,
+            },
+            "pedido",
+        );
+        assert!(!at_cycle_limit(&interview));
+        interview.cycle = Some(InterviewCycle { asked: 5, limit: 5 });
+        assert!(at_cycle_limit(&interview));
+        interview.exhausted = true;
+        assert!(!at_cycle_limit(&interview));
     }
 }

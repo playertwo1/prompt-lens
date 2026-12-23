@@ -55,6 +55,8 @@ pub struct View {
     hits: Option<HashSet<String>>,
     /// Aviso do último envio, preso à conversa em que aconteceu.
     notice: Option<(String, &'static str)>,
+    /// Escolha de versão do roteiro dispensada (Cancelar) para esta conversa/referência (S8).
+    version_choice_dismissed: Option<String>,
     invite_dismissed: bool,
     retention: u32,
     /// Ignora a leitura de fonte que a pessoa já abandonou.
@@ -93,6 +95,7 @@ impl View {
             show_history: false,
             hits: None,
             notice: None,
+            version_choice_dismissed: None,
             invite_dismissed: false,
             retention: 0,
             load_seq: 0,
@@ -235,6 +238,7 @@ fn sync(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>
         v.proposal_for = None;
         v.choice = Default::default();
         v.focused_step = None;
+        v.version_choice_dismissed = None;
         v.load_seq += 1;
         v.markdown.borrow_mut().clear();
         v.interview_view = match &state {
@@ -357,6 +361,14 @@ fn step<F>(
 }
 
 fn report(this: &mut PromptLens, conversation: String, result: Result<(), SendError>) {
+    if matches!(
+        result,
+        Err(SendError::Skill(SkillError::SkillVersionChanged))
+    ) {
+        this.areas.chat.version_choice_dismissed = None;
+        this.areas.chat.notice = None;
+        return;
+    }
     this.areas.chat.notice = result
         .err()
         .map(|e| (conversation, model::send_error_key(e)));

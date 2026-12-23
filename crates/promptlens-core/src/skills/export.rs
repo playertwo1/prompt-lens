@@ -148,6 +148,7 @@ mod tests {
         let skill = SkillRef {
             id: "questionario".into(),
             version: 1,
+            digest: None,
         };
         let mut i = Interview::new(skill, "Organizar a triagem");
         let options = ["Plantão", "Rodízio"]

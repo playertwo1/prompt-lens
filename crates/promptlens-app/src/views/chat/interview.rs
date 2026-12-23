@@ -1,8 +1,8 @@
 //! Entrevista dentro da conversa: pergunta, decisões e proposta.
 
 use super::model::{
-    InterviewStep, InterviewView, choice_key, confirm_label, initial_choice, interview_step,
-    options_of, percent,
+    InterviewStep, InterviewView, at_cycle_limit, choice_key, confirm_label, impact_key,
+    initial_choice, interview_step, options_of, percent,
 };
 use super::{area, eid, panels, step};
 use crate::app::PromptLens;
@@ -15,11 +15,11 @@ use gpui_component::input::{Input, Textarea};
 use promptlens_core::agent_chat::{Conversation, Turn, TurnState};
 use promptlens_core::agent_hub::AgentHub;
 use promptlens_core::providers::ChatRole;
-use promptlens_core::skills::catalog::{BRAINSTORM, GRILL_ME, built_in};
+use promptlens_core::skills::catalog::{BRAINSTORM, GRILL_ME, SkillResolution, built_in};
 use promptlens_core::skills::export::{DiffKind, InterviewExportLabels, line_diff};
 use promptlens_core::skills::interview::{Decision, DecisionStatus, Interview};
 use promptlens_core::skills::protocol::{parse_reply, with_open_items};
-use promptlens_core::skills::session::SkillState;
+use promptlens_core::skills::session::{SkillError, SkillState};
 use std::sync::Arc;
 
 /// Escolha marcada na pergunta aberta.
@@ -373,6 +373,210 @@ fn next_turn(this: &PromptLens, writes: bool, cx: &Context<PromptLens>) -> Strin
         .to_string()
 }
 
+fn new_round(this: &mut PromptLens, id: &str, window: &mut Window, cx: &mut Context<PromptLens>) {
+    let turn = this.st.read(cx).l().t("ui.chat_new_round_turn").to_string();
+    step(
+        this,
+        id.to_string(),
+        move |state, catalog| state.new_round(catalog, &turn),
+        window,
+        cx,
+    );
+}
+
+fn version_choice_key(conversation_id: &str, state: &SkillState) -> Option<String> {
+    let r = state.skill.as_ref()?;
+    Some(format!(
+        "{conversation_id}:{}:{}:{}",
+        r.id,
+        r.version,
+        r.digest.as_deref().unwrap_or("")
+    ))
+}
+
+/// Cartão de escolha de versão quando o roteiro mudou ou a sessão antiga não tem digest (S8).
+/// Cancelar mantém o botão "Escolher a versão do roteiro" na tela. Nada é enviado sozinho.
+pub(super) fn version_choice_card(
+    this: &PromptLens,
+    ui: &Ui,
+    hub: &Arc<AgentHub>,
+    c: &Conversation,
+    state: &SkillState,
+    cx: &Context<PromptLens>,
+) -> Option<Div> {
+    let reference = state.skill.as_ref()?;
+    let lang = ui.l.lang();
+    enum Kind {
+        Changed {
+            name: String,
+            old_version: u32,
+            new_version: u32,
+            has_previous: bool,
+        },
+        Unknown {
+            name: String,
+            current_version: u32,
+        },
+    }
+    let kind = hub.catalog(
+        |catalog| match catalog.resolve(reference, state.skill_pinned) {
+            SkillResolution::Changed { current, previous } => Some(Kind::Changed {
+                name: current.title(lang).to_string(),
+                old_version: reference.version,
+                new_version: current.version,
+                has_previous: previous.is_some(),
+            }),
+            SkillResolution::UnknownVersion { current } => Some(Kind::Unknown {
+                name: current.title(lang).to_string(),
+                current_version: current.version,
+            }),
+            SkillResolution::Matched { .. } | SkillResolution::Unavailable => None,
+        },
+    )?;
+    let dismiss_key = version_choice_key(&c.id, state)?;
+    if this.areas.chat.version_choice_dismissed.as_deref() == Some(dismiss_key.as_str()) {
+        return Some(
+            div().flex().child(
+                ui.btn_ghost(
+                    "chat-version-choose",
+                    ui.l.t("ui.chat_skill_version_choose"),
+                    this.focus.get("chat-version-choose", cx),
+                )
+                .on_activate(cx, |this, _, cx| {
+                    this.areas.chat.version_choice_dismissed = None;
+                    cx.notify();
+                }),
+            ),
+        );
+    }
+    let id_use = c.id.clone();
+    let cancel_key = dismiss_key.clone();
+    let cancel_btn = ui
+        .btn_secondary(
+            "chat-version-cancel",
+            ui.l.t("ui.skills_cancel"),
+            this.focus.get("chat-version-cancel", cx),
+        )
+        .on_activate(cx, move |this, _, cx| {
+            this.areas.chat.version_choice_dismissed = Some(cancel_key.clone());
+            cx.notify();
+        });
+    let panel = match kind {
+        Kind::Changed {
+            name,
+            old_version,
+            new_version,
+            has_previous,
+        } => {
+            let mut buttons = div().flex().flex_wrap().gap(px(8.));
+            if has_previous {
+                let id_prev = c.id.clone();
+                buttons = buttons
+                    .child(
+                        ui.btn_primary(
+                            "chat-version-keep-prev",
+                            ui.l.t("ui.chat_skill_version_keep_previous"),
+                            None,
+                            this.focus.get("chat-version-keep-prev", cx),
+                        )
+                        .on_activate(cx, move |this, _, cx| {
+                            if let Some(hub) = this.agents(cx) {
+                                let _ = hub.edit_skill(&id_prev, |state, catalog| {
+                                    state.keep_previous_skill(catalog)
+                                });
+                                this.areas.chat.version_choice_dismissed = None;
+                                this.areas.chat.notice = None;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(
+                        ui.btn_secondary(
+                            "chat-version-use-new",
+                            ui.l.t("ui.chat_skill_version_use_new"),
+                            this.focus.get("chat-version-use-new", cx),
+                        )
+                        .on_activate(cx, move |this, _, cx| {
+                            if let Some(hub) = this.agents(cx) {
+                                let _ = hub.edit_skill(&id_use, |state, catalog| {
+                                    state.use_current_skill(catalog)
+                                });
+                                this.areas.chat.version_choice_dismissed = None;
+                                this.areas.chat.notice = None;
+                                cx.notify();
+                            }
+                        }),
+                    );
+            } else {
+                buttons = buttons.child(
+                    ui.btn_primary(
+                        "chat-version-use-new",
+                        ui.l.t("ui.chat_skill_version_use_new"),
+                        None,
+                        this.focus.get("chat-version-use-new", cx),
+                    )
+                    .on_activate(cx, move |this, _, cx| {
+                        if let Some(hub) = this.agents(cx) {
+                            let _ = hub.edit_skill(&id_use, |state, catalog| {
+                                state.use_current_skill(catalog)
+                            });
+                            this.areas.chat.version_choice_dismissed = None;
+                            this.areas.chat.notice = None;
+                            cx.notify();
+                        }
+                    }),
+                );
+            }
+            area::panel(ui)
+                .child(ui.title_md(ui.l.t("ui.chat_skill_version_changed_title")))
+                .child(ui.body_sm(ui.l.f(
+                    "ui.chat_skill_version_changed_body",
+                    &[
+                        ("old", &old_version.to_string()),
+                        ("name", &name),
+                        ("new", &new_version.to_string()),
+                    ],
+                )))
+                .child(buttons.child(cancel_btn))
+        }
+        Kind::Unknown {
+            name,
+            current_version,
+        } => area::panel(ui)
+            .child(ui.title_md(ui.l.t("ui.chat_skill_version_unknown_title")))
+            .child(ui.body_sm(ui.l.f(
+                "ui.chat_skill_version_unknown_body",
+                &[("name", &name), ("version", &current_version.to_string())],
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(
+                        ui.btn_primary(
+                            "chat-version-use-current",
+                            ui.l.t("ui.chat_skill_version_use_current"),
+                            None,
+                            this.focus.get("chat-version-use-current", cx),
+                        )
+                        .on_activate(cx, move |this, _, cx| {
+                            if let Some(hub) = this.agents(cx) {
+                                let _ = hub.edit_skill(&id_use, |state, catalog| {
+                                    state.use_current_skill(catalog)
+                                });
+                                this.areas.chat.version_choice_dismissed = None;
+                                this.areas.chat.notice = None;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(cancel_btn),
+            ),
+    };
+    Some(panel)
+}
+
 /// Ação principal do passo aberto (`Ctrl+Enter`).
 pub(super) fn primary(
     this: &mut PromptLens,
@@ -400,8 +604,12 @@ pub(super) fn primary(
         InterviewStep::Question => confirm_answer(this, id, window, cx),
         InterviewStep::Paused => resume(this, id, window, cx),
         InterviewStep::Next if !interview.exhausted && state.skill.is_some() => {
-            let turn = next_turn(this, writes, cx);
-            ask_next(this, id, turn, window, cx);
+            if at_cycle_limit(interview) {
+                new_round(this, id, window, cx);
+            } else {
+                let turn = next_turn(this, writes, cx);
+                ask_next(this, id, turn, window, cx);
+            }
         }
         InterviewStep::Proposal => use_in_editor(this, id, window, cx),
         InterviewStep::Decisions => {
@@ -531,7 +739,15 @@ pub(super) fn render(
     let facts = facts(ui, hub, c, interview);
     let step = current_step(this, state, c, interview, &facts);
     let mut out = div().flex().flex_col().gap(px(14.));
-    if let Some(refusal) = hub.catalog(|catalog| state.refusal(catalog)) {
+    if step != InterviewStep::Decisions
+        && !facts.busy
+        && let Some(card) = version_choice_card(this, ui, hub, c, state, cx)
+    {
+        out = out.child(card);
+    }
+    if let Some(refusal) = hub.catalog(|catalog| state.refusal(catalog))
+        && refusal != SkillError::SkillVersionChanged
+    {
         let key = super::model::send_error_key(refusal.into());
         out = out.child(area::notice(ui, ui.l.t(key)));
     }
@@ -790,6 +1006,12 @@ fn question(
                 .text_color(ui.p.muted()),
         );
     }
+    if let Some(impact) = decision.impact {
+        out = out.child(
+            ui.micro(ui.l.t(impact_key(impact)))
+                .text_color(ui.p.muted()),
+        );
+    }
     out = out.child(ui.headline_md(decision.question.clone()));
     if !decision.context.is_empty() {
         out = if grill {
@@ -1023,6 +1245,7 @@ fn next(
             .child(area::notice(ui, ui.l.t("ui.chat_unreadable_reply")))
             .child(area::panel(ui).child(ui.text(turn.text.clone())));
     }
+    let cycle_limit = at_cycle_limit(interview);
     if failed.is_none() && !unreadable {
         if interview.exhausted {
             out = out.child(ui.title_md(ui.l.t("ui.chat_done")));
@@ -1033,30 +1256,65 @@ fn next(
             {
                 out = out.child(ui.text(summary));
             }
+        } else if cycle_limit && let Some(cycle) = interview.cycle {
+            out = out
+                .child(ui.title_md(ui.l.f(
+                    "ui.chat_cycle_limit_title",
+                    &[
+                        ("asked", &cycle.asked.to_string()),
+                        ("limit", &cycle.limit.to_string()),
+                    ],
+                )))
+                .child(ui.body_sm(ui.l.t("ui.chat_cycle_limit_body")));
+            let remaining = interview.pending_by_impact();
+            if !remaining.is_empty() {
+                out = out.child(
+                    ui.micro(ui.l.t("ui.chat_remaining_gaps"))
+                        .text_color(ui.p.muted()),
+                );
+                for gap in remaining {
+                    out = out.child(ui.body_sm(format!("• {}", gap.question)));
+                }
+            }
         } else {
             out = out.child(ui.title_md(ui.l.t("ui.chat_registered")));
         }
     }
     if failed.is_none() && !interview.exhausted && state.skill.is_some() {
         let id = c.id.clone();
-        let writes = facts.writes;
-        out = out.child(
-            area::cta(
-                ui,
-                "chat-next",
-                ui.l.t(if writes {
-                    "ui.chat_regenerate"
-                } else {
-                    "ui.chat_next_question"
+        if cycle_limit {
+            out = out.child(
+                area::cta(
+                    ui,
+                    "chat-next",
+                    ui.l.t("ui.chat_new_round"),
+                    true,
+                    this.focus.get("chat-next", cx),
+                )
+                .on_activate(cx, move |this, window, cx| {
+                    new_round(this, &id, window, cx);
                 }),
-                true,
-                this.focus.get("chat-next", cx),
-            )
-            .on_activate(cx, move |this, window, cx| {
-                let turn = next_turn(this, writes, cx);
-                ask_next(this, &id, turn, window, cx);
-            }),
-        );
+            );
+        } else {
+            let writes = facts.writes;
+            out = out.child(
+                area::cta(
+                    ui,
+                    "chat-next",
+                    ui.l.t(if writes {
+                        "ui.chat_regenerate"
+                    } else {
+                        "ui.chat_next_question"
+                    }),
+                    true,
+                    this.focus.get("chat-next", cx),
+                )
+                .on_activate(cx, move |this, window, cx| {
+                    let turn = next_turn(this, writes, cx);
+                    ask_next(this, &id, turn, window, cx);
+                }),
+            );
+        }
     }
     out = out.child(
         ui.micro(ui.l.t("ui.chat_continue_with"))

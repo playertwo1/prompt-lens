@@ -16,7 +16,7 @@ use promptlens_core::agent_chat::{Conversation, Turn, TurnState};
 use promptlens_core::agent_hub::{AgentHub, HistoryHealth};
 use promptlens_core::providers::ChatRole;
 use promptlens_core::skills::protocol::{parse_reply, readable};
-use promptlens_core::skills::session::SkillState;
+use promptlens_core::skills::session::{SkillError, SkillState};
 use std::sync::Arc;
 
 pub(super) fn render(
@@ -42,6 +42,11 @@ pub(super) fn render(
     if interviewing {
         main = main.child(interview::render(this, ui, hub, c, &state, cx));
         return (main, None);
+    }
+    if c.active_request().is_none()
+        && let Some(card) = interview::version_choice_card(this, ui, hub, c, &state, cx)
+    {
+        main = main.child(card);
     }
     let mut previous = None;
     for (index, turn) in c.turns.iter().enumerate() {
@@ -339,6 +344,17 @@ fn chips(
                         }
                     }),
                 );
+            if state.skill_pinned
+                && let Some(r) = &state.skill
+            {
+                row = row.child(
+                    ui.micro(ui.l.f(
+                        "ui.chat_skill_version_pinned_badge",
+                        &[("version", &r.version.to_string())],
+                    ))
+                    .text_color(ui.p.muted()),
+                );
+            }
         }
         None => {
             row = row.child(
@@ -648,7 +664,9 @@ fn composer(
     let draft = hub.draft(&c.id);
     let busy = c.active_request().is_some();
     let mut out = div();
-    if let Some(refusal) = hub.catalog(|catalog| state.refusal(catalog)) {
+    if let Some(refusal) = hub.catalog(|catalog| state.refusal(catalog))
+        && refusal != SkillError::SkillVersionChanged
+    {
         let key = super::model::send_error_key(refusal.into());
         out = out.child(area::notice(ui, ui.l.t(key)));
     }

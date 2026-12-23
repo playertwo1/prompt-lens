@@ -13,6 +13,7 @@ use unicode_normalization::char::is_combining_mark;
 
 use super::{DecodeError, dashed, versioned};
 use crate::i18n::Lang;
+use crate::remote::sha256;
 use crate::storage::{backup_corrupt_file, write_text_atomic};
 
 /// Id do roteiro Questionário.
@@ -63,11 +64,21 @@ pub enum SkillBlock {
     TooLarge,
 }
 
-/// Identificador e versão de uma skill.
+/// 16 primeiros hex do SHA-256 do texto das instruções em UTF-8 com quebras LF.
+pub fn skill_digest(instructions: &str) -> String {
+    let text = instructions.replace("\r\n", "\n").replace('\r', "\n");
+    let mut hex = sha256::hex(&sha256::digest(text.as_bytes()));
+    hex.truncate(16);
+    hex
+}
+
+/// Identificador, versão e resumo do conteúdo de uma skill.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillRef {
     pub id: String,
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
 }
 
 /// Uma skill pronta para o catálogo.
@@ -100,11 +111,17 @@ impl std::fmt::Debug for Skill {
 }
 
 impl Skill {
+    /// 16 primeiros hex do SHA-256 das instruções (UTF-8, LF).
+    pub fn digest(&self) -> String {
+        skill_digest(&self.instructions)
+    }
+
     /// Referência gravada junto da conversa.
     pub fn skill_ref(&self) -> SkillRef {
         SkillRef {
             id: self.id.clone(),
             version: self.version,
+            digest: Some(self.digest()),
         }
     }
 
@@ -148,6 +165,7 @@ impl Skill {
 
 struct Script {
     id: &'static str,
+    version: u32,
     group: SkillGroup,
     capability: SkillCapability,
     pt: (&'static str, &'static str),
@@ -158,29 +176,42 @@ struct Script {
 const SCRIPTS: [Script; 5] = [
     Script {
         id: QUESTIONNAIRE,
+        version: 2,
         group: SkillGroup::Discovery,
         capability: SkillCapability::AsksQuestions,
         pt: ("Questionário", "Registrar uma decisão de cada vez"),
         en: ("Questionnaire", "Record one decision at a time"),
         instructions: r#"Você conduz um questionário para fechar um pedido ainda vago.
-Leia o pedido e o registro, encontre as lacunas que mudariam o resultado e pergunte uma por vez, da mais
-importante para a menos importante. Para cada pergunta, ofereça de duas a quatro opções concretas, com a
-consequência de cada uma, e recomende uma delas com o motivo. Não pergunte o que o pedido já responde."#,
+Primeiro, extraia do pedido e das respostas as dimensões objetivo, atores, dados, permissoes, falhas e
+sucesso em "dimensions", classificando cada uma como clara, parcial ou ausente e citando literalmente o
+trecho em "quote". Priorize as lacunas pelo maior impacto na solução ("impact" de 1 a 3, custo de erro e
+dependências — por exemplo, quem acessa antes do formato). Faça uma pergunta por vez, até cinco no
+primeiro ciclo, com resposta livre, de duas a quatro opções concretas, recomendação justificada e opção de
+adiar. Não pergunte detalhes internos que cabem no plano nem o que o pedido já responde. Quando uma
+resposta eliminar perguntas pendentes, liste os ids em "resolved"; quando tornar uma decisão anterior
+incompatível, liste os ids em "conflicts". Se o pedido já estiver completo, devolva "next":null e
+"done":true sem fazer perguntas."#,
     },
     Script {
         id: GRILL_ME,
+        version: 2,
         group: SkillGroup::Discovery,
         capability: SkillCapability::AsksQuestions,
         pt: ("Grill Me", "Testar premissas e encontrar lacunas"),
         en: ("Grill Me", "Test assumptions and find gaps"),
         instructions: r#"Você testa as premissas de um plano, com firmeza e respeito.
-Escolha a suposição de maior impacto que ainda não foi testada. Em "context", mostre um contraexemplo
-realista em que ela falha. Em "question", pergunte o que deve acontecer nesse caso. Em "recommendation",
-dê a saída que você defenderia e, em "why", o motivo. Prefira riscos concretos a dúvidas genéricas.
-Quando uma resposta contradisser outra do registro, aponte a contradição na próxima pergunta."#,
+Avalie em "dimensions" objetivo, atores, dados, permissoes, falhas e sucesso com citações literais em
+"quote". Escolha a suposição de maior impacto ("impact" de 1 a 3) que ainda não foi testada, até cinco
+perguntas por ciclo. Em "context", mostre um contraexemplo realista em que ela falha. Em "question",
+pergunte o que deve acontecer nesse caso. Em "recommendation", dê a saída que você defenderia e, em "why",
+o motivo. Prefira riscos concretos a dúvidas genéricas e ignore detalhes internos que cabem no plano.
+Quando uma resposta eliminar perguntas pendentes, informe em "resolved". Quando uma resposta contradisser
+outra decisão do registro, liste o id em "conflicts" e aponte a contradição. Se não restar lacuna crítica,
+devolva "next":null e "done":true."#,
     },
     Script {
         id: BRAINSTORM,
+        version: 1,
         group: SkillGroup::Discovery,
         capability: SkillCapability::AsksQuestions,
         pt: ("Brainstorm", "Comparar caminhos antes de escolher"),
@@ -194,6 +225,7 @@ Depois da escolha, só pergunte de novo se ela abrir outra decisão do mesmo tam
     },
     Script {
         id: PLAN,
+        version: 1,
         group: SkillGroup::Production,
         capability: SkillCapability::WritesDocument,
         pt: ("Planejar", "Dividir em entregas verificáveis"),
@@ -205,6 +237,7 @@ motivo das decisões e não ressuscite alternativas descartadas."#,
     },
     Script {
         id: REVIEW,
+        version: 1,
         group: SkillGroup::Production,
         capability: SkillCapability::WritesDocument,
         pt: ("Revisar prompt", "Conferir restrições e ambiguidades"),
@@ -222,7 +255,7 @@ static BUILT_IN: LazyLock<Vec<Skill>> = LazyLock::new(|| {
         .iter()
         .map(|s| Skill {
             id: s.id.into(),
-            version: 1,
+            version: s.version,
             name: s.pt.0.into(),
             description: String::new(),
             group: s.group,
@@ -315,6 +348,25 @@ impl SkillPreview {
     }
 }
 
+/// Resultado da comparação entre a referência da conversa e o catálogo atual (S8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillResolution<'a> {
+    /// A referência bate com a skill utilizável (atual ou anterior fixada).
+    Matched {
+        skill: &'a Skill,
+        using_previous: bool,
+    },
+    /// A skill mudou no catálogo desde que a conversa começou. `previous` só existe se o digest bater.
+    Changed {
+        current: &'a Skill,
+        previous: Option<&'a Skill>,
+    },
+    /// Registro antigo sem digest: versão desconhecida até confirmar uso da atual.
+    UnknownVersion { current: &'a Skill },
+    /// A skill saiu do catálogo ou ficou incompatível. Leitura e exportação continuam.
+    Unavailable,
+}
+
 type Mask = Box<dyn Fn(&str) -> String + Send + Sync>;
 
 /// Catálogo: os roteiros do app mais as skills importadas.
@@ -323,31 +375,36 @@ pub struct SkillCatalog<F: SkillFile> {
     /// Retira segredos antes da prévia, do registro e do disco.
     mask: Mask,
     imported: Vec<Skill>,
+    /// Última versão substituída de cada skill importada, no máximo uma por id.
+    previous: Vec<Skill>,
     status: CatalogStatus,
 }
 
 impl<F: SkillFile> SkillCatalog<F> {
     /// Lê o arquivo. `mask` retira segredos de todo texto que entra.
     pub fn load(mut file: F, mask: impl Fn(&str) -> String + Send + Sync + 'static) -> Self {
-        let (imported, status) = match file.read() {
-            Err(_) => (Vec::new(), CatalogStatus::ReadFailed),
-            Ok(None) => (Vec::new(), CatalogStatus::Ready),
+        let (imported, previous, status) = match file.read() {
+            Err(_) => (Vec::new(), Vec::new(), CatalogStatus::ReadFailed),
+            Ok(None) => (Vec::new(), Vec::new(), CatalogStatus::Ready),
             Ok(Some(bytes)) => match std::str::from_utf8(&bytes)
                 .map_err(|_| DecodeError::Invalid)
                 .and_then(decode)
             {
-                Ok(skills) => (skills, CatalogStatus::Ready),
-                Err(DecodeError::Future(_)) => (Vec::new(), CatalogStatus::NewerVersion),
-                Err(DecodeError::Invalid) if file.quarantine() => {
-                    (Vec::new(), CatalogStatus::Recovered)
+                Ok((skills, previous)) => (skills, previous, CatalogStatus::Ready),
+                Err(DecodeError::Future(_)) => {
+                    (Vec::new(), Vec::new(), CatalogStatus::NewerVersion)
                 }
-                Err(DecodeError::Invalid) => (Vec::new(), CatalogStatus::ReadFailed),
+                Err(DecodeError::Invalid) if file.quarantine() => {
+                    (Vec::new(), Vec::new(), CatalogStatus::Recovered)
+                }
+                Err(DecodeError::Invalid) => (Vec::new(), Vec::new(), CatalogStatus::ReadFailed),
             },
         };
         Self {
             file,
             mask: Box::new(mask),
             imported,
+            previous,
             status,
         }
     }
@@ -370,6 +427,11 @@ impl<F: SkillFile> SkillCatalog<F> {
         &self.imported
     }
 
+    /// Última versão substituída de cada skill importada.
+    pub fn previous(&self) -> &[Skill] {
+        &self.previous
+    }
+
     /// Aplica a máscara de segredos do catálogo.
     pub fn mask(&self, text: &str) -> String {
         (self.mask)(text)
@@ -380,9 +442,46 @@ impl<F: SkillFile> SkillCatalog<F> {
         built_in().iter().chain(&self.imported).find(|s| s.id == id)
     }
 
-    /// Skill pronta para uso, ou `None` se saiu do catálogo ou é incompatível.
-    pub fn usable(&self, reference: &SkillRef) -> Option<&Skill> {
-        self.find(&reference.id).filter(|s| s.compatible())
+    /// Última versão substituída da skill importada, se houver.
+    pub fn find_previous(&self, id: &str) -> Option<&Skill> {
+        self.previous.iter().find(|s| s.id == id)
+    }
+
+    /// Compara a referência da conversa com o catálogo. Com `pinned`, aceita a versão anterior se o digest bater.
+    pub fn resolve(&self, reference: &SkillRef, pinned: bool) -> SkillResolution<'_> {
+        let Some(current) = self.find(&reference.id).filter(|s| s.compatible()) else {
+            return SkillResolution::Unavailable;
+        };
+        let Some(digest) = reference.digest.as_deref().filter(|d| !d.is_empty()) else {
+            return SkillResolution::UnknownVersion { current };
+        };
+        if current.version == reference.version && current.digest() == digest {
+            return SkillResolution::Matched {
+                skill: current,
+                using_previous: false,
+            };
+        }
+        let prev = self
+            .find_previous(&reference.id)
+            .filter(|s| s.compatible() && s.digest() == digest);
+        if pinned && let Some(skill) = prev {
+            return SkillResolution::Matched {
+                skill,
+                using_previous: true,
+            };
+        }
+        SkillResolution::Changed {
+            current,
+            previous: prev,
+        }
+    }
+
+    /// Skill pronta para uso, ou `None` se saiu do catálogo, é incompatível ou mudou de versão.
+    pub fn usable(&self, reference: &SkillRef, pinned: bool) -> Option<&Skill> {
+        match self.resolve(reference, pinned) {
+            SkillResolution::Matched { skill, .. } => Some(skill),
+            _ => None,
+        }
     }
 
     /// Lê um `SKILL.md` sem gravar nada.
@@ -413,26 +512,41 @@ impl<F: SkillFile> SkillCatalog<F> {
 
     /// Guarda a skill da prévia. Falso se o arquivo não aceitou; o catálogo anterior continua.
     pub fn install(&mut self, preview: &SkillPreview) -> bool {
+        let replaced = self
+            .imported
+            .iter()
+            .find(|s| s.id == preview.skill.id)
+            .cloned();
         let mut next = self.imported.clone();
         next.retain(|s| s.id != preview.skill.id);
         next.push(preview.skill.clone());
-        self.save(next)
+        let mut next_previous = self.previous.clone();
+        if let Some(old) = replaced
+            && (old.version != preview.skill.version || old.digest() != preview.skill.digest())
+        {
+            next_previous.retain(|s| s.id != preview.skill.id);
+            next_previous.push(old);
+        }
+        self.save(next, next_previous)
     }
 
-    /// Remove uma skill importada.
+    /// Remove uma skill importada e também sua versão anterior, se houver.
     pub fn remove(&mut self, id: &str) -> bool {
         let mut next = self.imported.clone();
         next.retain(|s| s.id != id);
-        self.save(next)
+        let mut next_previous = self.previous.clone();
+        next_previous.retain(|s| s.id != id);
+        self.save(next, next_previous)
     }
 
-    fn save(&mut self, next: Vec<Skill>) -> bool {
+    fn save(&mut self, next: Vec<Skill>, next_previous: Vec<Skill>) -> bool {
         if !self.writable() {
             return false;
         }
-        let saved = encode(&next).is_ok_and(|text| self.file.write(&text));
+        let saved = encode(&next, &next_previous).is_ok_and(|text| self.file.write(&text));
         if saved {
             self.imported = next;
+            self.previous = next_previous;
             self.status = CatalogStatus::Ready;
         } else {
             self.status = CatalogStatus::SaveFailed;
@@ -445,6 +559,8 @@ impl<F: SkillFile> SkillCatalog<F> {
 struct StoredFile {
     schema: u32,
     skills: Vec<StoredSkill>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    previous: Vec<StoredSkill>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -461,48 +577,58 @@ struct StoredSkill {
     blocks: Vec<SkillBlock>,
 }
 
-fn encode(skills: &[Skill]) -> serde_json::Result<String> {
-    let skills = skills
-        .iter()
-        .map(|s| StoredSkill {
-            id: s.id.clone(),
-            version: s.version,
-            name: s.name.clone(),
-            description: s.description.clone(),
-            instructions: s.instructions.clone(),
-            license: s.license.clone(),
-            source: s.source.clone(),
-            language: s.language.clone(),
-            blocks: s.blocks.clone(),
-        })
-        .collect();
+fn to_stored(s: &Skill) -> StoredSkill {
+    StoredSkill {
+        id: s.id.clone(),
+        version: s.version,
+        name: s.name.clone(),
+        description: s.description.clone(),
+        instructions: s.instructions.clone(),
+        license: s.license.clone(),
+        source: s.source.clone(),
+        language: s.language.clone(),
+        blocks: s.blocks.clone(),
+    }
+}
+
+fn from_stored(s: StoredSkill) -> Skill {
+    Skill {
+        id: s.id,
+        version: s.version,
+        name: s.name,
+        description: s.description,
+        group: SkillGroup::Imported,
+        origin: SkillOrigin::Imported,
+        capability: SkillCapability::GuidesChat,
+        instructions: s.instructions,
+        license: s.license,
+        source: s.source,
+        language: s.language,
+        blocks: s.blocks,
+    }
+}
+
+fn encode(skills: &[Skill], previous: &[Skill]) -> serde_json::Result<String> {
     serde_json::to_string(&StoredFile {
         schema: FILE_SCHEMA,
-        skills,
+        skills: skills.iter().map(to_stored).collect(),
+        previous: previous.iter().map(to_stored).collect(),
     })
 }
 
-fn decode(text: &str) -> Result<Vec<Skill>, DecodeError> {
+fn decode(text: &str) -> Result<(Vec<Skill>, Vec<Skill>), DecodeError> {
     let file: StoredFile =
         serde_json::from_value(versioned(text, FILE_SCHEMA)?).map_err(|_| DecodeError::Invalid)?;
-    Ok(file
-        .skills
+    let imported: Vec<Skill> = file.skills.into_iter().map(from_stored).collect();
+    let ids: std::collections::HashSet<&str> = imported.iter().map(|s| s.id.as_str()).collect();
+    let mut seen_prev = std::collections::HashSet::new();
+    let previous: Vec<Skill> = file
+        .previous
         .into_iter()
-        .map(|s| Skill {
-            id: s.id,
-            version: s.version,
-            name: s.name,
-            description: s.description,
-            group: SkillGroup::Imported,
-            origin: SkillOrigin::Imported,
-            capability: SkillCapability::GuidesChat,
-            instructions: s.instructions,
-            license: s.license,
-            source: s.source,
-            language: s.language,
-            blocks: s.blocks,
-        })
-        .collect())
+        .map(from_stored)
+        .filter(|s| ids.contains(s.id.as_str()) && seen_prev.insert(s.id.clone()))
+        .collect();
+    Ok((imported, previous))
 }
 
 static SCRIPT: LazyLock<Option<Regex>> = LazyLock::new(|| {
@@ -684,7 +810,7 @@ pub(super) mod tests {
         for skill in built_in() {
             assert!(skill.instructions.starts_with("Você ") && skill.compatible());
             assert!(!skill.summary(Lang::PtBr).is_empty() && !skill.summary(Lang::En).is_empty());
-            assert!(c.usable(&skill.skill_ref()).is_some());
+            assert!(c.usable(&skill.skill_ref(), false).is_some());
         }
         assert_eq!(built_in()[3].title(Lang::En), "Plan");
     }
@@ -704,7 +830,7 @@ pub(super) mod tests {
         assert!(c.install(&preview));
         let again = catalog(c.file);
         assert!(again.imported() == [preview.skill.clone()]);
-        assert!(again.usable(&preview.skill.skill_ref()).is_some());
+        assert!(again.usable(&preview.skill.skill_ref(), false).is_some());
     }
 
     #[test]
@@ -724,7 +850,7 @@ pub(super) mod tests {
         assert_eq!(large.skill.blocks, [SkillBlock::TooLarge]);
         assert!(c.install(&tools));
         assert!(c.find("deploy").is_some());
-        assert!(c.usable(&tools.skill.skill_ref()).is_none());
+        assert!(c.usable(&tools.skill.skill_ref(), false).is_none());
     }
 
     #[test]
@@ -821,5 +947,95 @@ pub(super) mod tests {
         assert!(c.install(&preview));
         let again = SkillCatalog::load(DiskSkillFile(path), str::to_string);
         assert!(again.imported() == [preview.skill]);
+    }
+
+    #[test]
+    fn built_in_v2_digests_match_fixed_cross_platform_values() {
+        let q = built_in()
+            .iter()
+            .find(|s| s.id == QUESTIONNAIRE)
+            .expect("questionario");
+        let g = built_in()
+            .iter()
+            .find(|s| s.id == GRILL_ME)
+            .expect("grill-me");
+        assert_eq!(q.version, 2);
+        assert_eq!(g.version, 2);
+        assert_eq!(q.digest(), "8b1a9fdfbb62a2f6");
+        assert_eq!(g.digest(), "2267c45438736f05");
+        assert_eq!(
+            skill_digest(&q.instructions.replace('\n', "\r\n")),
+            "8b1a9fdfbb62a2f6"
+        );
+    }
+
+    #[test]
+    fn previous_keeps_only_last_replaced_version_and_is_removed_with_skill() {
+        let mut c = catalog(Memory::default());
+        let v1 = open(&c, "---\nname: Tom\nversion: 1\n---\nTexto v1.");
+        assert!(c.install(&v1));
+        assert!(c.previous().is_empty());
+
+        let v2 = open(&c, "---\nname: Tom\nversion: 2\n---\nTexto v2.");
+        assert!(c.install(&v2));
+        assert_eq!(c.previous().len(), 1);
+        assert_eq!(c.find_previous("tom").map(|s| s.version), Some(1));
+
+        let v3 = open(&c, "---\nname: Tom\nversion: 3\n---\nTexto v3.");
+        assert!(c.install(&v3));
+        assert_eq!(c.previous().len(), 1);
+        assert_eq!(c.find_previous("tom").map(|s| s.version), Some(2));
+
+        let reloaded = catalog(c.file);
+        assert_eq!(reloaded.find_previous("tom").map(|s| s.version), Some(2));
+        let mut reloaded = reloaded;
+        assert!(reloaded.remove("tom"));
+        assert!(reloaded.imported().is_empty());
+        assert!(reloaded.previous().is_empty());
+    }
+
+    #[test]
+    fn resolve_distinguishes_matched_changed_unknown_version_and_unavailable() {
+        let mut c = catalog(Memory::default());
+        let v1 = open(&c, "---\nname: Tom\nversion: 1\n---\nTexto v1.");
+        assert!(c.install(&v1));
+        let v1_ref = v1.skill.skill_ref();
+        assert!(matches!(
+            c.resolve(&v1_ref, false),
+            SkillResolution::Matched {
+                using_previous: false,
+                ..
+            }
+        ));
+
+        let legacy_ref = SkillRef {
+            id: "tom".into(),
+            version: 1,
+            digest: None,
+        };
+        assert!(matches!(
+            c.resolve(&legacy_ref, false),
+            SkillResolution::UnknownVersion { .. }
+        ));
+
+        let v2 = open(&c, "---\nname: Tom\nversion: 2\n---\nTexto v2.");
+        assert!(c.install(&v2));
+        assert!(matches!(
+            c.resolve(&v1_ref, false),
+            SkillResolution::Changed {
+                previous: Some(prev),
+                ..
+            } if prev.instructions == "Texto v1."
+        ));
+        assert!(matches!(
+            c.resolve(&v1_ref, true),
+            SkillResolution::Matched {
+                skill,
+                using_previous: true
+            } if skill.instructions == "Texto v1."
+        ));
+
+        assert!(c.remove("tom"));
+        assert_eq!(c.resolve(&v1_ref, true), SkillResolution::Unavailable);
     }
 }

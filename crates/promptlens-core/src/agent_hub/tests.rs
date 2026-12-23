@@ -332,3 +332,57 @@ fn a_remote_excerpt_without_its_source_is_not_sent() {
     assert!(hub.draft(&id).attachments.is_empty());
     assert!(hub.chat().get(&id).unwrap().turns.is_empty());
 }
+
+#[test]
+fn s8_version_change_between_reopens_makes_zero_calls_and_pin_uses_v1() {
+    use crate::skills::session::SkillError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let first = Arc::new(model(&["ok v1"]));
+    let hub = open(dir.path(), &first, config(true));
+    let v1 = hub.catalog(|c| {
+        let p = c
+            .preview("---\nname: Tom\nversion: 1\n---\nPrompt exato V1.", None)
+            .unwrap();
+        assert!(c.install(&p));
+        p.skill
+    });
+    let id = hub.edit(|chat| chat.create(new_chat(&hub)));
+    hub.edit_skill(&id, |s, c| s.guide(c, &v1.id, false))
+        .unwrap()
+        .unwrap();
+    shared().block_on(hub.send(&id, "Primeira")).unwrap();
+    assert_eq!(settle(&hub, &id), TurnState::Completed);
+    assert_eq!(lock(&first.seen)[0].1.system, "Prompt exato V1.");
+
+    // Troca v1 por v2 no catálogo e fecha/reabre offline.
+    hub.catalog(|c| {
+        let p = c
+            .preview("---\nname: Tom\nversion: 2\n---\nPrompt novo V2.", None)
+            .unwrap();
+        assert!(c.install(&p));
+    });
+    assert!(hub.save_now());
+    drop(hub);
+
+    let second = Arc::new(model(&["ok ainda v1"]));
+    let hub = open(dir.path(), &second, config(true));
+    // Reabrir não chama a rede e tentar enviar antes de escolher é recusado sem chamadas.
+    assert!(lock(&second.seen).is_empty());
+    assert_eq!(
+        shared().block_on(hub.send(&id, "Segunda")),
+        Err(SendError::Skill(SkillError::SkillVersionChanged))
+    );
+    assert!(lock(&second.seen).is_empty());
+
+    // Escolher continuar com a versão anterior fixa v1 e usa exatamente o prompt v1.
+    assert!(
+        hub.edit_skill(&id, |s, c| s.keep_previous_skill(c))
+            .unwrap()
+    );
+    shared().block_on(hub.send(&id, "Segunda")).unwrap();
+    assert_eq!(settle(&hub, &id), TurnState::Completed);
+    let seen = lock(&second.seen);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].1.system, "Prompt exato V1.");
+}

@@ -8,7 +8,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::catalog::{SkillCatalog, SkillFile, SkillOrigin, SkillRef};
+use super::catalog::{SkillCatalog, SkillFile, SkillOrigin, SkillRef, SkillResolution};
 use super::interview::{DecisionStatus, Interview, InterviewStatus, Proposal};
 use super::protocol::{answer_turn, parse_reply, skip_turn, system_prompt, with_open_items};
 
@@ -35,11 +35,17 @@ impl fmt::Debug for Step {
 pub enum SkillError {
     /// Saiu do catálogo ou é incompatível.
     SkillUnavailable,
+    /// O roteiro mudou no catálogo ou a sessão antiga não tem digest (S8).
+    SkillVersionChanged,
     /// Há decisão em revisão a confirmar antes de enviar.
     ReviewPending,
     EmptyText,
     DecisionMissing,
     NoInterview,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// Skill ativa e registro de decisões de uma conversa.
@@ -48,8 +54,11 @@ pub enum SkillError {
 pub struct SkillState {
     pub skill: Option<SkillRef>,
     /// Vale só para a próxima resposta.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub skill_once: bool,
+    /// A pessoa fixou a versão anterior do roteiro (S8).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skill_pinned: bool,
     pub interview: Option<Interview>,
     /// Registro antes da última resposta; não é gravado.
     #[serde(skip)]
@@ -74,6 +83,7 @@ impl SkillState {
         }
         self.skill = Some(reference);
         self.skill_once = false;
+        self.skill_pinned = false;
         self.previous = None;
         let turn = if turn.trim().is_empty() { goal } else { turn };
         self.advance(catalog, catalog.mask(turn))
@@ -89,6 +99,7 @@ impl SkillState {
         let skill = catalog.find(skill_id).filter(|s| s.compatible());
         self.skill = Some(skill.ok_or(SkillError::SkillUnavailable)?.skill_ref());
         self.skill_once = once;
+        self.skill_pinned = false;
         Ok(())
     }
 
@@ -96,6 +107,7 @@ impl SkillState {
     pub fn stop_guiding(&mut self) {
         self.skill = None;
         self.skill_once = false;
+        self.skill_pinned = false;
     }
 
     /// Volta à conversa comum; as decisões ficam guardadas.
@@ -122,6 +134,55 @@ impl SkillState {
         self.skill = Some(interview.skill.clone());
         self.skill_once = false;
         true
+    }
+
+    /// Fixa a versão anterior da skill (S8) quando o digest bate com [`SkillCatalog::find_previous`].
+    /// Nada é enviado.
+    pub fn keep_previous_skill<F: SkillFile>(&mut self, catalog: &SkillCatalog<F>) -> bool {
+        let Some(reference) = &self.skill else {
+            return false;
+        };
+        if !matches!(
+            catalog.resolve(reference, false),
+            SkillResolution::Changed {
+                previous: Some(_),
+                ..
+            }
+        ) {
+            return false;
+        }
+        self.skill_pinned = true;
+        true
+    }
+
+    /// Adota a versão atual do catálogo (S8), somando 1 na revisão do roteiro sem mexer na revisão
+    /// das respostas. Nada é enviado automaticamente.
+    pub fn use_current_skill<F: SkillFile>(&mut self, catalog: &SkillCatalog<F>) -> bool {
+        let Some(reference) = &self.skill else {
+            return false;
+        };
+        let target = match catalog.resolve(reference, false) {
+            SkillResolution::Changed { current, .. }
+            | SkillResolution::UnknownVersion { current } => current.skill_ref(),
+            _ => return false,
+        };
+        if let Some(interview) = &mut self.interview {
+            interview.use_skill(target.clone());
+        }
+        self.skill = Some(target);
+        self.skill_pinned = false;
+        true
+    }
+
+    /// Inicia uma nova rodada de perguntas por toque explícito (S12) após atingir o limite do ciclo.
+    pub fn new_round<F: SkillFile>(
+        &mut self,
+        catalog: &SkillCatalog<F>,
+        turn: &str,
+    ) -> Result<Step, SkillError> {
+        let interview = self.interview.as_mut().ok_or(SkillError::NoInterview)?;
+        interview.start_new_round();
+        self.advance(catalog, catalog.mask(turn))
     }
 
     /// Grava a resposta. Com `ask_next` falso a pessoa vai levar a decisão para outra skill.
@@ -232,17 +293,24 @@ impl SkillState {
     /// Consulte antes de qualquer envio, inclusive o do compositor.
     pub fn refusal<F: SkillFile>(&self, catalog: &SkillCatalog<F>) -> Option<SkillError> {
         let reference = self.skill.as_ref()?;
-        if catalog.usable(reference).is_none() {
-            return Some(SkillError::SkillUnavailable);
+        match catalog.resolve(reference, self.skill_pinned) {
+            SkillResolution::Unavailable => Some(SkillError::SkillUnavailable),
+            SkillResolution::Changed { .. } | SkillResolution::UnknownVersion { .. } => {
+                Some(SkillError::SkillVersionChanged)
+            }
+            SkillResolution::Matched { .. } => {
+                let decisions = self.interview.iter().flat_map(|i| &i.decisions);
+                let review = { decisions }.any(|d| d.status == DecisionStatus::Review);
+                review.then_some(SkillError::ReviewPending)
+            }
         }
-        let decisions = self.interview.iter().flat_map(|i| &i.decisions);
-        let review = { decisions }.any(|d| d.status == DecisionStatus::Review);
-        review.then_some(SkillError::ReviewPending)
     }
 
     /// Prompt de sistema do envio; `None` na conversa comum. `mark` é um valor aleatório novo.
     pub fn system<F: SkillFile>(&self, catalog: &SkillCatalog<F>, mark: &str) -> Option<String> {
-        let mut skill = catalog.usable(self.skill.as_ref()?)?.clone();
+        let mut skill = catalog
+            .usable(self.skill.as_ref()?, self.skill_pinned)?
+            .clone();
         if skill.origin == SkillOrigin::Imported {
             skill.instructions = catalog.mask(&skill.instructions);
         }
@@ -256,7 +324,11 @@ impl SkillState {
         message_id: &str,
         text: &str,
     ) {
-        let Some(skill) = self.skill.as_ref().and_then(|r| catalog.usable(r)) else {
+        let Some(skill) = self
+            .skill
+            .as_ref()
+            .and_then(|r| catalog.usable(r, self.skill_pinned))
+        else {
             return;
         };
         if let Some(interview) = &mut self.interview {
@@ -558,5 +630,106 @@ mod tests {
             s.answer(&c, "z", "x", None, true),
             Err(SkillError::DecisionMissing)
         );
+    }
+
+    #[test]
+    fn s8_version_change_blocks_until_choice_cancel_keeps_state_and_pin_uses_v1_prompt() {
+        let mut c = SkillCatalog::load(Memory::default(), str::to_string);
+        let v1 = c
+            .preview("---\nname: Tom\nversion: 1\n---\nInstrucao V1 exata.", None)
+            .expect("v1");
+        assert!(c.install(&v1));
+
+        let mut s = SkillState::default();
+        assert_eq!(s.guide(&c, "tom", false), Ok(()));
+        assert_eq!(s.system(&c, "m").as_deref(), Some("Instrucao V1 exata."));
+
+        // Simula troca de v1 para v2 no catálogo e reabertura offline.
+        let v2 = c
+            .preview("---\nname: Tom\nversion: 2\n---\nInstrucao V2 nova.", None)
+            .expect("v2");
+        assert!(c.install(&v2));
+        let saved = serde_json::to_string(&s).expect("json");
+        let mut reopened: SkillState = serde_json::from_str(&saved).expect("reopen");
+
+        // Nenhuma chamada sai antes da escolha; cancelar não muda o estado.
+        assert_eq!(reopened.refusal(&c), Some(SkillError::SkillVersionChanged));
+        assert_eq!(reopened.system(&c, "m"), None);
+
+        // Fixar v1 usa exatamente as instruções da v1.
+        let mut pinned = reopened.clone();
+        assert!(pinned.keep_previous_skill(&c));
+        assert!(pinned.skill_pinned);
+        assert_eq!(pinned.refusal(&c), None);
+        assert_eq!(
+            pinned.system(&c, "m").as_deref(),
+            Some("Instrucao V1 exata.")
+        );
+
+        // Usar v2 atualiza a referência e soma 1 em script_revision sem mexer em revision.
+        reopened.interview = Some(Interview::new(v1.skill.skill_ref(), "pedido"));
+        let rev_before = record(&reopened).revision;
+        assert!(reopened.use_current_skill(&c));
+        assert!(!reopened.skill_pinned);
+        assert_eq!(reopened.skill.as_ref().map(|r| r.version), Some(2));
+        assert_eq!(record(&reopened).revision, rev_before);
+        assert_eq!(record(&reopened).script_revision, 1);
+        assert_eq!(reopened.refusal(&c), None);
+        assert!(
+            reopened
+                .system(&c, "m")
+                .is_some_and(|p| p.contains("Instrucao V2 nova."))
+        );
+
+        // Sessão legada sem digest abre, pede confirmação e segue com a atual após confirmar.
+        let legacy_json = r#"{"skill":{"id":"questionario","version":1},"interview":{"schema":1,"skill":{"id":"questionario","version":1},"status":"active","goal":"pedido","decisions":[]}}"#;
+        let mut legacy: SkillState = serde_json::from_str(legacy_json).expect("legacy");
+        assert_eq!(legacy.refusal(&c), Some(SkillError::SkillVersionChanged));
+        assert!(legacy.use_current_skill(&c));
+        assert_eq!(legacy.refusal(&c), None);
+        assert_eq!(legacy.skill.as_ref().map(|r| r.version), Some(2));
+        assert_eq!(record(&legacy).script_revision, 1);
+    }
+
+    #[test]
+    fn s12_skip_keeps_open_item_in_export_and_new_round_resumes_after_limit() {
+        use crate::skills::export::InterviewExportLabels;
+
+        let c = catalog();
+        let mut s = SkillState::default();
+        assert!(is_ask(s.start(
+            &c,
+            QUESTIONNAIRE,
+            "Compartilhar resumo",
+            ""
+        )));
+        s.apply_reply(
+            &c,
+            "m1",
+            r#"{"gaps":[{"id":"retencao","question":"Por quanto tempo guardar?","impact":2}],"next":{"id":"acesso","question":"Quem acessa?","impact":3,"options":[{"title":"Somente eu"}]},"done":false}"#,
+        );
+        assert!(is_ask(s.answer(&c, "acesso", "Somente eu", None, true)));
+        s.apply_reply(
+            &c,
+            "m2",
+            r#"{"gaps":[],"next":{"id":"retencao","question":"Por quanto tempo guardar?","impact":2},"resolved":["convite"],"done":false}"#,
+        );
+        assert!(is_ask(s.skip(&c, "retencao", "Deixar em aberto")));
+        s.apply_reply(&c, "m3", r#"{"next":null,"done":true,"summary":"fim"}"#);
+
+        let exported = record(&s).to_markdown(&InterviewExportLabels {
+            title: "Decisões",
+            goal: "Pedido",
+            decided: "Decididas",
+            open: "Em aberto",
+            reason: "Motivo",
+            discarded: "Descartadas",
+            review: "antes",
+        });
+        assert!(exported.contains("- Por quanto tempo guardar?"));
+
+        // Nova rodada reinicia o ciclo e pede a próxima pergunta.
+        assert!(is_ask(s.new_round(&c, "Iniciar nova rodada")));
+        assert_eq!(record(&s).cycle.map(|cy| cy.asked), Some(0));
     }
 }
