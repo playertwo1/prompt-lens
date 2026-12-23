@@ -187,6 +187,9 @@
     <string name="prompt_text_label">Texto</string>
     <string name="prompt_text_placeholder">Texto que será inserido no editor</string>
     <string name="prompt_counter">%1$d/%2$d</string>
+    <string name="prompt_error_title_too_long">O título passa do limite de %1$d caracteres.</string>
+    <string name="prompt_error_text_too_long">O texto passa do limite de %1$d caracteres.</string>
+    <string name="prompt_error_limits_exceeded">O título (máximo de %1$d caracteres) e o texto (máximo de %2$d caracteres) passam do limite.</string>
     <string name="prompt_slot_title">Slot de atalho</string>
     <string name="prompt_slot_none">Sem slot</string>
     <string name="prompt_save">Salvar</string>
@@ -203,7 +206,10 @@
     <string name="rules_empty_body">Regras globais valem em todos os envios de melhoria.</string>
     <string name="rules_placeholder">Ex.: Responda em português</string>
     <string name="rules_save">Salvar regra</string>
-    <string name="rules_delete_cd">Excluir regra</string>
+    <string name="rules_delete">Excluir regra</string>
+    <string name="rules_delete_title">Excluir regra?</string>
+    <string name="rules_delete_body">A regra sai da biblioteca. Esta ação não pode ser desfeita.</string>
+    <string name="rules_delete_confirm">Excluir</string>
     <string name="failure_reauth">A conta precisa ser conectada de novo em Contas e modelos. Seu rascunho continua aqui.</string>
     <string name="failure_usage_limit">Limite de uso atingido. Tente de novo mais tarde. Seu rascunho continua aqui.</string>
     <string name="failure_offline">Sem conexão. Tente de novo quando a rede voltar.</string>

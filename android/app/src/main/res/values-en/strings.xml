@@ -187,6 +187,9 @@
     <string name="prompt_text_label">Text</string>
     <string name="prompt_text_placeholder">Text that will be inserted into the editor</string>
     <string name="prompt_counter">%1$d/%2$d</string>
+    <string name="prompt_error_title_too_long">The title exceeds the %1$d-character limit.</string>
+    <string name="prompt_error_text_too_long">The text exceeds the %1$d-character limit.</string>
+    <string name="prompt_error_limits_exceeded">The title (limit %1$d characters) and text (limit %2$d characters) exceed their limits.</string>
     <string name="prompt_slot_title">Shortcut slot</string>
     <string name="prompt_slot_none">No slot</string>
     <string name="prompt_save">Save</string>
@@ -203,7 +206,10 @@
     <string name="rules_empty_body">Global rules apply to every improvement request.</string>
     <string name="rules_placeholder">E.g.: Answer in English</string>
     <string name="rules_save">Save rule</string>
-    <string name="rules_delete_cd">Delete rule</string>
+    <string name="rules_delete">Delete rule</string>
+    <string name="rules_delete_title">Delete rule?</string>
+    <string name="rules_delete_body">The rule leaves the library. This cannot be undone.</string>
+    <string name="rules_delete_confirm">Delete</string>
     <string name="failure_reauth">The account must be connected again in Accounts and models. Your draft stays here.</string>
     <string name="failure_usage_limit">Usage limit reached. Try again later. Your draft stays here.</string>
     <string name="failure_offline">No connection. Try again when the network returns.</string>
