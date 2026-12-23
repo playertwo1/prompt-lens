@@ -20,7 +20,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
-pub use agent::{CompleterAgent, SwarmAgent, SwarmCall, SwarmCallError};
+pub use agent::{CompleterAgent, SwarmAgent, SwarmCall, SwarmCallError, call_profile};
 pub use codec::Decoded;
 pub use engine::{SwarmAccess, SwarmEngine, SwarmServices, SwarmSnapshot};
 pub use hub::{SwarmDraft, SwarmHub, SwarmStart};

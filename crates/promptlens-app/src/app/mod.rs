@@ -38,6 +38,7 @@ use crate::theme::{
     self, FLOATING_MAX_HEIGHT, FLOATING_SIZE, Fonts, MINI_PEEK_HORIZONTAL_SIZE,
     MINI_PEEK_VERTICAL_SIZE, MINI_SIZE, Palette, WORKBENCH_MIN_SIZE, WORKBENCH_SIZE,
 };
+use crate::views::area::Areas;
 use crate::views::improve::comparison::{self, AbDiffMode, DiffResult};
 use crate::views::shared::{CachedPackedContextPreview, ParsedCodePreview, parse_code_preview};
 use crate::widgets::Ui;
@@ -353,10 +354,12 @@ pub struct PromptLens {
     /// Último `offset().y` observado no `stream_scroll` para distinguir rolagem do usuário.
     last_stream_scroll_y: f32,
     pub fonts: Fonts,
+    /// Campos e escolhas das áreas de agentes.
+    pub areas: Areas,
     _subs: Vec<Subscription>,
 }
 
-fn input(
+pub(crate) fn input(
     window: &mut Window,
     cx: &mut Context<PromptLens>,
     placeholder: &str,
@@ -365,7 +368,7 @@ fn input(
     cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
 }
 
-fn textarea(
+pub(crate) fn textarea(
     window: &mut Window,
     cx: &mut Context<PromptLens>,
     placeholder: &str,
@@ -455,6 +458,7 @@ impl PromptLens {
     /// Atualiza os placeholders dos campos localizados ao carregar ou trocar o idioma.
     pub fn sync_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let l = self.st.read(cx).l();
+        self.areas.set_placeholders(l, window, cx);
         self.inp.composer.update(cx, |i, cx| {
             i.set_placeholder(l.t("improve.placeholder"), window, cx)
         });
@@ -725,8 +729,14 @@ impl Render for PromptLens {
                     let s = this.st.read(cx);
                     (s.mode, s.tab)
                 };
-                if can_paste_to_previous(this.focus_scope(cx), mode, tab) {
+                let scope = this.focus_scope(cx);
+                if can_paste_to_previous(scope, mode, tab) {
                     this.paste_back(window, cx);
+                } else if mode == Mode::Workbench
+                    && tab.is_agent_area()
+                    && scope.allows_window_shortcuts()
+                {
+                    this.confirm_area(tab, window, cx);
                 }
             }))
             .capture_action(cx.listener(|this, _: &ToggleSkills, window, cx| {
@@ -888,6 +898,15 @@ impl Render for PromptLens {
             }))
             .capture_action(cx.listener(|this, _: &Tab7, window, cx| {
                 this.switch_workbench_tab(Tab::Agent, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab8, window, cx| {
+                this.switch_workbench_tab(Tab::Skills, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab9, window, cx| {
+                this.switch_workbench_tab(Tab::Swarm, window, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &Tab0, window, cx| {
+                this.switch_workbench_tab(Tab::Projects, window, cx)
             }))
             .child(body)
             .children(quick_form)

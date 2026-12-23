@@ -4,6 +4,7 @@
 //! plano (`background_executor` ou runtime do núcleo), nunca na thread de UI do GPUI.
 
 use crate::prefs::Prefs;
+use promptlens_core::agent_hub::{AgentHub, HubConfig};
 use promptlens_core::attachments::{AttachmentStore, RedactedAttachment};
 use promptlens_core::cli_runner::{CliKind, DetectedCli, detect_installed_clis};
 use promptlens_core::context::{ContextEngine, Level};
@@ -129,6 +130,7 @@ pub struct Backend {
     pub secrets: WindowsSecretStore,
     pub engine: Arc<ContextEngine>,
     http_client: Mutex<Option<HttpClient>>,
+    agents: Mutex<Option<Arc<AgentHub>>>,
 }
 
 /// Domínio de armazenamento local cuja leitura falhou e caiu nos valores padrão.
@@ -249,6 +251,7 @@ impl Backend {
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
+            agents: Mutex::new(None),
         })
     }
 
@@ -261,6 +264,7 @@ impl Backend {
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
+            agents: Mutex::new(None),
         });
         let file_stamps = StorageFileStamps::capture(backend.storage.dir());
         let snapshot = backend.snapshot();
@@ -274,6 +278,7 @@ impl Backend {
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
+            agents: Mutex::new(None),
         })
     }
 
@@ -404,6 +409,27 @@ impl Backend {
         let client = build_client()?;
         *guard = Some(client.clone());
         Ok(client)
+    }
+
+    /// Serviço de agentes do processo, aberto no primeiro uso com `config`. Bloqueia.
+    pub fn agents(&self, config: HubConfig) -> Option<Arc<AgentHub>> {
+        let mut guard = self.agents.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = crate::agents::open(self, config);
+        }
+        guard.clone()
+    }
+
+    /// Grava já as conversas pendentes, antes de encerrar o processo. Bloqueia.
+    pub fn save_agents(&self) {
+        let hub = self
+            .agents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(hub) = hub {
+            hub.save_now();
+        }
     }
 
     /// Sync automático com o arquivo configurado (se houver). Retorna `None` quando o sync não está
@@ -698,6 +724,7 @@ mod tests {
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
+            agents: Mutex::new(None),
         };
         let snap = backend.snapshot();
         assert!(
@@ -745,6 +772,7 @@ mod tests {
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
+            agents: Mutex::new(None),
         };
         let snap = backend.snapshot();
         let domains: Vec<_> = snap.warnings.iter().map(|w| w.domain).collect();
@@ -844,6 +872,7 @@ mod tests {
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
+            agents: Mutex::new(None),
         };
         let initial_settings = Settings::default();
         backend.storage.save_settings(&initial_settings).unwrap();
@@ -1026,6 +1055,7 @@ mod tests {
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
+            agents: Mutex::new(None),
         };
         assert!(backend.http_client.lock().unwrap().is_none());
 

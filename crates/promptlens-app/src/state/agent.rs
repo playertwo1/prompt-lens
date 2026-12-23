@@ -40,18 +40,16 @@ pub enum AgentSubTab {
     Memory,
     Workspace,
     Tools,
-    Swarm,
 }
 
 impl AgentSubTab {
     /// Lista ordenada de todas as sub-abas do Hub de Agentes.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Session,
         Self::Accounts,
         Self::Memory,
         Self::Workspace,
         Self::Tools,
-        Self::Swarm,
     ];
 }
 
@@ -86,15 +84,6 @@ impl RoutingMode {
             }
         }
     }
-}
-
-/// Estado operacional do enxame (Swarm) de agentes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SwarmStatus {
-    #[default]
-    Idle,
-    Running,
-    Paused,
 }
 
 /// Representação leve de uma aprovação pendente para exibição na UI.
@@ -162,11 +151,6 @@ pub struct AgentHubState {
     pub mcp_gate: McpGate,
     pub mcp_warnings: Vec<McpImportWarning>,
     disabled_workspace_servers: BTreeMap<String, BTreeSet<String>>,
-
-    // W7: Enxame (Swarm)
-    pub swarm_status: SwarmStatus,
-    pub swarm_paused: bool,
-    pub swarm_task_count: usize,
 }
 
 impl Default for AgentHubState {
@@ -221,9 +205,6 @@ impl AgentHubState {
             mcp_gate: McpGate::new(),
             mcp_warnings: Vec::new(),
             disabled_workspace_servers: BTreeMap::new(),
-            swarm_status: SwarmStatus::Idle,
-            swarm_paused: false,
-            swarm_task_count: 0,
         }
     }
 
@@ -731,28 +712,6 @@ impl AgentHubState {
         preview.sanitized_text
     }
 
-    /// Indica se o enxame possui tarefas ativas para pausar ou retomar.
-    #[must_use]
-    pub fn can_toggle_swarm(&self) -> bool {
-        self.swarm_task_count > 0
-    }
-
-    /// Alterna pausa/retomada do enxame quando há tarefas ativas; ocioso permanece inalterado.
-    pub fn toggle_swarm_pause(&mut self) -> bool {
-        if !self.can_toggle_swarm() {
-            self.swarm_paused = false;
-            self.swarm_status = SwarmStatus::Idle;
-            return false;
-        }
-        self.swarm_paused = !self.swarm_paused;
-        self.swarm_status = if self.swarm_paused {
-            SwarmStatus::Paused
-        } else {
-            SwarmStatus::Running
-        };
-        self.swarm_paused
-    }
-
     /// Texto curto localizado para badge de resumo no Workbench e Modo Flutuante.
     #[must_use]
     pub fn summary_badge(&self, lang: Lang) -> String {
@@ -845,7 +804,7 @@ mod tests {
     }
 
     #[test]
-    fn project_sync_and_swarm_status_transitions() {
+    fn project_sync_switches_the_session() {
         let mut state = AgentHubState::new();
         assert_eq!(state.project_key, "global");
         assert_eq!(state.session_id, "project:global");
@@ -857,23 +816,6 @@ mod tests {
         state.sync_project(None);
         assert_eq!(state.project_key, "global");
         assert_eq!(state.session_id, "project:global");
-
-        // Idle guard: toggling with zero tasks is a no-op.
-        assert!(!state.can_toggle_swarm());
-        assert_eq!(state.swarm_status, SwarmStatus::Idle);
-        assert!(!state.toggle_swarm_pause());
-        assert!(!state.swarm_paused);
-        assert_eq!(state.swarm_status, SwarmStatus::Idle);
-
-        // With active tasks, pause and resume transition between Paused and Running.
-        state.swarm_task_count = 2;
-        assert!(state.can_toggle_swarm());
-        assert!(state.toggle_swarm_pause());
-        assert!(state.swarm_paused);
-        assert_eq!(state.swarm_status, SwarmStatus::Paused);
-        assert!(!state.toggle_swarm_pause());
-        assert!(!state.swarm_paused);
-        assert_eq!(state.swarm_status, SwarmStatus::Running);
     }
 
     #[test]

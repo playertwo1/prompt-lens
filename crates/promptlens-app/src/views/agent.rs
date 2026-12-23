@@ -1,11 +1,11 @@
-//! Aba **Agente V3** no Workbench (integração GPUI de W1–W7).
+//! Tela **Contas e ferramentas** dos agentes no Workbench.
 //!
 //! Sem I/O síncrono na renderização: lê apenas `s.agent` (`AgentHubState`) e dispara
 //! mutações reativas no `AppState`.
 
 use crate::app::PromptLens;
 use crate::i18n::L;
-use crate::state::{AgentSubTab, AppState, SwarmStatus};
+use crate::state::{AgentSubTab, AppState};
 use crate::theme::{RADIUS_FULL, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
@@ -23,7 +23,6 @@ fn sub_tab_label(ui: &Ui, tab: AgentSubTab) -> SharedString {
         AgentSubTab::Memory => ui.l.t("ui.agent_tab_memory"),
         AgentSubTab::Workspace => ui.l.t("ui.agent_tab_workspace"),
         AgentSubTab::Tools => ui.l.t("ui.agent_tab_tools"),
-        AgentSubTab::Swarm => ui.l.t("ui.agent_tab_swarm"),
     }
 }
 
@@ -73,24 +72,6 @@ fn turn_state_badge(ui: &Ui, state: TurnState) -> Div {
         .line_height(px(14.))
         .font_weight(FontWeight::MEDIUM)
         .child(turn_state_label(ui.l, state))
-}
-
-fn swarm_status_label(l: L, status: SwarmStatus) -> SharedString {
-    match status {
-        SwarmStatus::Idle => l.t("ui.agent_swarm_idle"),
-        SwarmStatus::Running => l.t("ui.agent_swarm_running"),
-        SwarmStatus::Paused => l.t("ui.agent_swarm_paused"),
-    }
-}
-
-fn format_task_count(l: L, count: usize) -> String {
-    let count_str = count.to_string();
-    let key = if count == 1 {
-        "ui.agent_task_count_one"
-    } else {
-        "ui.agent_task_count_many"
-    };
-    l.f(key, &[("count", &count_str)])
 }
 
 fn format_retention_ttl(l: L, ttl_ms: Option<i64>) -> String {
@@ -158,7 +139,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .flex_col()
                 .gap(px(4.))
                 .min_w_0()
-                .child(ui.headline_lg(ui.l.t("ui.agent_title")))
+                .child(ui.headline_lg(ui.l.t("ui.nav_tools")))
                 .child(
                     ui.body_sm(agent.summary_badge(ui.l.lang()))
                         .text_color(p.text2()),
@@ -209,7 +190,6 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         AgentSubTab::Memory => render_memory(this, ui, s, cx),
         AgentSubTab::Workspace => render_workspace(ui, s),
         AgentSubTab::Tools => render_tools(this, ui, s, cx),
-        AgentSubTab::Swarm => render_swarm(this, ui, s, cx),
     };
 
     div()
@@ -885,58 +865,6 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
         .into_any_element()
 }
 
-fn render_swarm(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
-    let p = ui.p;
-    let agent = &s.agent;
-    let can_toggle = agent.can_toggle_swarm();
-
-    let toggle_label = if agent.swarm_paused {
-        ui.l.t("ui.agent_swarm_resume")
-    } else {
-        ui.l.t("ui.agent_swarm_pause")
-    };
-
-    ui.card()
-        .p(px(14.))
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(8.))
-                .child(ui.headline_md(ui.l.t("ui.agent_tab_swarm")))
-                .child(
-                    ui.btn_secondary_state(
-                        "agent-swarm-toggle",
-                        toggle_label,
-                        can_toggle,
-                        this.focus.get("agent-swarm-toggle", cx),
-                    )
-                    .when(can_toggle, |d| {
-                        d.on_activate(cx, |this, _window, cx| {
-                            this.st.update(cx, |s, cx| {
-                                s.agent.toggle_swarm_pause();
-                                cx.notify();
-                            });
-                        })
-                    }),
-                ),
-        )
-        .child(
-            ui.body_sm(format!(
-                "{} · {}",
-                swarm_status_label(ui.l, agent.swarm_status),
-                format_task_count(ui.l, agent.swarm_task_count),
-            ))
-            .text_color(p.text2()),
-        )
-        .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -969,7 +897,7 @@ mod tests {
     }
 
     #[test]
-    fn retention_ttl_and_swarm_labels_format_in_both_languages() {
+    fn retention_ttl_formats_in_both_languages() {
         let pt = L(Lang::PtBr);
         let en = L(Lang::En);
 
@@ -989,19 +917,5 @@ mod tests {
         assert_eq!(format_retention_ttl(en, Some(86_400_000)), "1 day");
         assert_eq!(format_retention_ttl(pt, Some(7 * 86_400_000)), "7 dias");
         assert_eq!(format_retention_ttl(en, Some(7 * 86_400_000)), "7 days");
-
-        assert_eq!(swarm_status_label(pt, SwarmStatus::Idle), "Ocioso");
-        assert_eq!(swarm_status_label(en, SwarmStatus::Idle), "Idle");
-        assert_eq!(swarm_status_label(pt, SwarmStatus::Running), "Ativo");
-        assert_eq!(swarm_status_label(en, SwarmStatus::Running), "Running");
-        assert_eq!(swarm_status_label(pt, SwarmStatus::Paused), "Pausado");
-        assert_eq!(swarm_status_label(en, SwarmStatus::Paused), "Paused");
-
-        assert_eq!(format_task_count(pt, 0), "0 tarefas");
-        assert_eq!(format_task_count(en, 0), "0 tasks");
-        assert_eq!(format_task_count(pt, 1), "1 tarefa");
-        assert_eq!(format_task_count(en, 1), "1 task");
-        assert_eq!(format_task_count(pt, 3), "3 tarefas");
-        assert_eq!(format_task_count(en, 3), "3 tasks");
     }
 }

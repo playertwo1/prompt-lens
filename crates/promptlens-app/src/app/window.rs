@@ -308,7 +308,7 @@ pub(super) fn visible_inline_edit(
             }
         }
         Tab::Settings if open.custom_style => Some(VisibleInlineEdit::CustomStyle),
-        Tab::Improve | Tab::Models | Tab::History | Tab::Settings | Tab::Agent => None,
+        _ => None,
     }
 }
 

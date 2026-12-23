@@ -73,7 +73,7 @@ sequenceDiagram
    - **Token de acesso (Bearer)**, se o servidor exigir autenticação.
 2. **Abra a Central MCP no PromptLens:**
    - **No Android:** abra o app → menu **Ferramentas / Central MCP** → toque em **Adicionar servidor**.
-   - **No Windows (`v0.3.0+`):** abra o Workbench → pressione **`Alt+7`** (aba **Agente**) → clique na sub-aba **Skills & MCP**.
+   - **No Windows (`v0.3.0+`):** abra o Workbench → pressione **`Alt+7`** (**Agentes**) → **Contas e ferramentas** → sub-aba **Skills & MCP**.
 3. **Preencha os campos:**
    - **Nome amigável:** ex. `Meu Notion` ou `Servidor da Empresa`.
    - **URL:** ex. `https://mcp.seudominio.com/rpc`.
@@ -133,7 +133,7 @@ Para conectar sua conta sem dar poder total demais, use um **Fine-Grained Person
 ### 3.3 Como conectar no PromptLens (Android e Windows)
 
 - **No Android:** abra o PromptLens → vá em **Projetos / GitHub** → toque em **Conectar GitHub** → cole o token `github_pat_...` → salve.
-- **No Windows (`v0.3.0+`):** abra o Workbench → pressione **`Alt+7`** (aba **Agente**) → sub-aba **Projeto & GitHub** (credenciais protegidas pelo Windows Credential Manager).
+- **No Windows (`v0.3.0+`):** abra o Workbench → pressione **`Alt+7`** (**Agentes**) → **Contas e ferramentas** → sub-aba **Projeto & GitHub** (credenciais protegidas pelo Windows Credential Manager).
 
 > **Segurança:** o token é gravado exclusivamente no cofre do sistema operacional (Android Keystore / Windows Credential Manager) e **mascarado automaticamente** caso apareça em qualquer prévia ou log.
 

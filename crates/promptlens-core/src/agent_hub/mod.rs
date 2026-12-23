@@ -1,0 +1,400 @@
+//! Um serviço por processo que liga conversas, skills, enxame e fontes aos provedores e ao disco.
+//!
+//! As janelas leem o estado e chamam ações daqui; fechar uma janela não interrompe pedido algum.
+//! Nada é enviado nem repetido sem ação da pessoa.
+
+mod history;
+mod send;
+#[cfg(test)]
+mod tests;
+
+pub use history::HistoryHealth;
+pub use send::{SendError, payload_of};
+
+use crate::agent_chat::{AccountRef, ChatStore};
+use crate::context::CancellationToken;
+use crate::context::secrets::redact_secrets;
+use crate::fallback::{BoxFuture, ChainProfile, Completer};
+use crate::presets::Profile;
+use crate::remote::{
+    ProjectSources, RandomSource, RemoteConfig, RemoteDeps, SourceAttachmentId, SourceCheck,
+    SourceCipher, TokenVault,
+};
+use crate::skills::catalog::{DiskSkillFile, FILE_NAME as SKILLS_FILE, SkillCatalog};
+use crate::skills::session::SkillState;
+use crate::swarm::{
+    CompleterAgent, SwarmAccess, SwarmFileStore, SwarmHub, SwarmServices, SwarmStart,
+};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
+use std::time::Duration;
+use tokio::sync::{Notify, watch};
+
+/// Catálogo de skills em disco.
+pub type Catalog = SkillCatalog<DiskSkillFile>;
+
+/// Chave de um perfil. Pode bloquear (cofre do sistema): roda fora do executor.
+pub type KeyLookup = Arc<dyn Fn(&Profile) -> Option<String> + Send + Sync>;
+
+/// O que a plataforma fornece.
+pub struct HubDeps {
+    /// Pasta de dados do app.
+    pub dir: PathBuf,
+    pub completer: Arc<dyn Completer>,
+    pub keys: KeyLookup,
+    pub remote: RemoteConfig,
+    pub vault: Arc<dyn TokenVault>,
+    pub cipher: Arc<dyn SourceCipher>,
+    pub random: Arc<dyn RandomSource>,
+}
+
+/// Escolhas atuais da pessoa.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HubConfig {
+    pub profiles: Vec<Profile>,
+    /// A pessoa aceitou guardar conversas e execuções neste computador.
+    pub save_history: bool,
+    /// Prazo do que está parado, em dias. 0 guarda até apagar.
+    pub retention_days: u32,
+    pub timeout: Duration,
+}
+
+/// Trecho anexado ao próximo envio de uma conversa.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DraftAttachment {
+    /// [`SourceAttachmentId::encode`] quando veio de uma fonte remota.
+    pub id: String,
+    pub name: String,
+    pub text: String,
+}
+
+/// O que está no campo de mensagem de uma conversa, igual em todas as janelas.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ChatDraft {
+    pub text: String,
+    pub attachments: Vec<DraftAttachment>,
+}
+
+/// O estado da skill foi gravado por uma versão mais nova e não pode ser alterado aqui.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkillLocked;
+
+/// Identidade de um perfil de modelo.
+pub fn account_of(profile: &Profile) -> AccountRef {
+    AccountRef::new(&profile.preset, &profile.id)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Escolhas e cofre, à parte do hub para o enxame e as fontes os lerem.
+struct Accounts {
+    config: RwLock<HubConfig>,
+    keys: KeyLookup,
+}
+
+impl Accounts {
+    fn config(&self) -> HubConfig {
+        self.config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn profile(&self, account: &AccountRef) -> Option<Profile> {
+        self.config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .profiles
+            .iter()
+            .find(|p| p.enabled && account_of(p) == *account)
+            .cloned()
+    }
+
+    fn entry(&self, account: &AccountRef) -> Option<ChainProfile> {
+        let profile = self.profile(account)?;
+        let key = (self.keys)(&profile);
+        Some(ChainProfile { profile, key })
+    }
+}
+
+struct Access {
+    accounts: Arc<Accounts>,
+    sources: Option<ProjectSources>,
+}
+
+impl SwarmAccess for Access {
+    fn is_usable(&self, account: &AccountRef) -> bool {
+        self.accounts.profile(account).is_some()
+    }
+
+    fn check_sources<'a>(&'a self, context_ids: &'a [String]) -> BoxFuture<'a, SourceCheck> {
+        Box::pin(check_sources(self.sources.as_ref(), context_ids))
+    }
+}
+
+/// Sem o serviço de fontes, um trecho remoto não tem como ser conferido.
+async fn check_sources(sources: Option<&ProjectSources>, ids: &[String]) -> SourceCheck {
+    match sources {
+        Some(sources) => sources.check(ids).await,
+        None if ids.iter().any(|id| SourceAttachmentId::parse(id).is_some()) => {
+            SourceCheck::Unconfirmed
+        }
+        None => SourceCheck::Ok,
+    }
+}
+
+/// Estado e ações de agentes do processo.
+pub struct AgentHub {
+    accounts: Arc<Accounts>,
+    completer: Arc<dyn Completer>,
+    chat: ChatStore,
+    catalog: Mutex<Catalog>,
+    /// Estado vivo das skills: guarda também o "desfazer", que não vai para o disco.
+    skills: Mutex<HashMap<String, SkillState>>,
+    drafts: Mutex<HashMap<String, ChatDraft>>,
+    swarm: SwarmHub,
+    sources: Option<ProjectSources>,
+    history: Mutex<history::History>,
+    /// Pedidos na rede, pelo id do pedido.
+    calls: Mutex<HashMap<String, CancellationToken>>,
+    changes: watch::Sender<u64>,
+    dirty: Arc<Notify>,
+}
+
+impl AgentHub {
+    /// Abre os dados guardados. Bloqueia: chame fora da thread da interface.
+    pub fn open(deps: HubDeps, config: HubConfig) -> Arc<Self> {
+        let runtime = crate::runtime::shared();
+        let hub = Arc::new_cyclic(|weak: &Weak<Self>| {
+            let accounts = Arc::new(Accounts {
+                config: RwLock::new(config.clone()),
+                keys: deps.keys,
+            });
+            let blocked = weak.clone();
+            let sources = ProjectSources::open(
+                deps.remote,
+                RemoteDeps {
+                    data_dir: deps.dir.join("sources"),
+                    vault: deps.vault,
+                    cipher: deps.cipher,
+                    random: deps.random,
+                    on_blocked: Arc::new(move |ids| {
+                        if let Some(hub) = blocked.upgrade() {
+                            hub.drop_sources(ids);
+                        }
+                    }),
+                },
+            )
+            .ok();
+            let lookup = Arc::clone(&accounts);
+            let agent = CompleterAgent::new(
+                Arc::clone(&deps.completer),
+                Arc::new(move |account| lookup.entry(account)),
+                config.timeout,
+            );
+            let access = Access {
+                accounts: Arc::clone(&accounts),
+                sources: sources.clone(),
+            };
+            Self {
+                accounts,
+                completer: deps.completer,
+                chat: ChatStore::new(),
+                catalog: Mutex::new(SkillCatalog::load(
+                    DiskSkillFile(deps.dir.join(SKILLS_FILE)),
+                    redact_secrets,
+                )),
+                skills: Mutex::default(),
+                drafts: Mutex::default(),
+                swarm: SwarmHub::new(
+                    SwarmServices::new(Arc::new(agent), Arc::new(access)),
+                    Arc::new(SwarmFileStore::new(deps.dir.join("swarm"))),
+                ),
+                sources,
+                history: Mutex::new(history::History::new(&deps.dir)),
+                calls: Mutex::default(),
+                changes: watch::Sender::new(0),
+                dirty: Arc::new(Notify::new()),
+            }
+        });
+        hub.open_history(&config);
+        let swarm = hub.swarm.clone();
+        runtime.spawn(async move { swarm.restore(config.retention_days).await });
+        hub.watch_swarm();
+        hub.watch_history();
+        hub
+    }
+
+    /// Aumenta a cada mudança que a tela precisa mostrar.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// Conversas em memória. Para alterar, use [`Self::edit`].
+    pub fn chat(&self) -> &ChatStore {
+        &self.chat
+    }
+
+    /// Altera as conversas, avisa as janelas e agenda a gravação.
+    pub fn edit<R>(&self, change: impl FnOnce(&ChatStore) -> R) -> R {
+        let result = change(&self.chat);
+        self.touch();
+        result
+    }
+
+    pub fn swarm(&self) -> &SwarmHub {
+        &self.swarm
+    }
+
+    /// Nulo só quando o cliente HTTP não pôde ser criado.
+    pub fn sources(&self) -> Option<&ProjectSources> {
+        self.sources.as_ref()
+    }
+
+    pub fn config(&self) -> HubConfig {
+        self.accounts.config()
+    }
+
+    /// Lê ou altera o catálogo de skills. Importar e remover gravam em disco: fora da thread da interface.
+    pub fn catalog<R>(&self, use_it: impl FnOnce(&mut Catalog) -> R) -> R {
+        use_it(&mut lock(&self.catalog))
+    }
+
+    /// Avisa as janelas de uma mudança feita por fora, como uma skill importada ou uma fonte vinculada.
+    pub fn ring(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    fn touch(&self) {
+        self.dirty.notify_one();
+        self.ring();
+    }
+
+    /// Aplica as escolhas da pessoa. Um perfil removido ou desligado encerra os pedidos dele.
+    pub fn configure(self: &Arc<Self>, config: HubConfig) {
+        let before = self.accounts.config();
+        if before == config {
+            return;
+        }
+        let gone: Vec<AccountRef> = before
+            .profiles
+            .iter()
+            .filter(|p| p.enabled)
+            .map(account_of)
+            .filter(|account| {
+                !config
+                    .profiles
+                    .iter()
+                    .any(|p| p.enabled && account_of(p) == *account)
+            })
+            .collect();
+        let turned_on = config.save_history && !before.save_history;
+        *self
+            .accounts
+            .config
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = config;
+        for account in &gone {
+            for request in self.chat.disconnect(account) {
+                self.stop(&request);
+            }
+        }
+        if turned_on {
+            lock(&self.history).save_everything();
+        }
+        self.touch();
+    }
+
+    /// A conta pode ser usada agora?
+    pub fn is_usable(&self, account: &AccountRef) -> bool {
+        self.accounts.profile(account).is_some()
+    }
+
+    // --- Rascunhos ---
+
+    pub fn draft(&self, conversation: &str) -> ChatDraft {
+        lock(&self.drafts)
+            .get(conversation)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Altera o rascunho da conversa. Fica só na memória.
+    pub fn edit_draft(&self, conversation: &str, change: impl FnOnce(&mut ChatDraft)) {
+        {
+            let mut drafts = lock(&self.drafts);
+            let draft = drafts.entry(conversation.to_owned()).or_default();
+            change(draft);
+            if *draft == ChatDraft::default() {
+                drafts.remove(conversation);
+            }
+        }
+        self.ring();
+    }
+
+    /// Retira dos rascunhos e do enxame os trechos de fontes sem acesso.
+    fn drop_sources(&self, ids: &BTreeSet<String>) {
+        let lost = |id: &str| {
+            SourceAttachmentId::parse(id).is_some_and(|attached| ids.contains(&attached.source_id))
+        };
+        for draft in lock(&self.drafts).values_mut() {
+            draft.attachments.retain(|a| !lost(&a.id));
+        }
+        let ids: HashSet<String> = ids.iter().cloned().collect();
+        self.swarm.drop_sources(&ids);
+        self.ring();
+    }
+
+    // --- Skills ---
+
+    /// Skill e decisões da conversa.
+    pub fn skill(&self, conversation: &str) -> Result<SkillState, SkillLocked> {
+        if let Some(state) = lock(&self.skills).get(conversation) {
+            return Ok(state.clone());
+        }
+        let saved = self.chat.get(conversation).and_then(|c| c.skill_state);
+        saved.map_or_else(
+            || Ok(SkillState::default()),
+            |value| serde_json::from_value(value).map_err(|_| SkillLocked),
+        )
+    }
+
+    /// Altera a skill da conversa sem chamar o modelo.
+    pub fn edit_skill<R>(
+        &self,
+        conversation: &str,
+        change: impl FnOnce(&mut SkillState, &Catalog) -> R,
+    ) -> Result<R, SkillLocked> {
+        let mut state = self.skill(conversation)?;
+        let result = change(&mut state, &lock(&self.catalog));
+        let saved = serde_json::to_value(&state).map_err(|_| SkillLocked)?;
+        if self.chat.set_skill_state(conversation, Some(saved)).is_ok() {
+            lock(&self.skills).insert(conversation.to_owned(), state);
+        }
+        self.touch();
+        Ok(result)
+    }
+
+    // --- Enxame ---
+
+    /// Inicia o plano em montagem. Sem a escolha de guardar, a execução fica só na memória.
+    pub async fn start_swarm(&self) -> Result<String, SwarmStart> {
+        if !self.accounts.config().save_history {
+            self.swarm.edit_draft(|draft| draft.is_private = true);
+        }
+        self.swarm.start().await
+    }
+
+    fn watch_swarm(self: &Arc<Self>) {
+        let (weak, mut bell) = (Arc::downgrade(self), self.swarm.subscribe());
+        crate::runtime::shared().spawn(async move {
+            while bell.changed().await.is_ok() {
+                let Some(hub) = weak.upgrade() else { return };
+                hub.ring();
+            }
+        });
+    }
+}

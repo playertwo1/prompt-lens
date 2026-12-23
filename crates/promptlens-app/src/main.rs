@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod agents;
 mod app;
 mod backend;
 mod cache;
@@ -481,6 +482,11 @@ async fn desktop(
                                         None => promptlens_core::storage::clear_session_draft(&dir),
                                     };
                                 })
+                                .await;
+                        }
+                        if let Some(backend) = cx.update(|cx| cache::warm_backend(cx)) {
+                            cx.background_executor()
+                                .spawn(async move { backend.save_agents() })
                                 .await;
                         }
                         break;

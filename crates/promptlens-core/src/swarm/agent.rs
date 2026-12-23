@@ -119,6 +119,55 @@ impl CompleterAgent {
     }
 }
 
+/// Chama um perfil, sem trocar de modelo nem repetir. Serve à conversa e ao enxame.
+pub async fn call_profile(
+    completer: &dyn Completer,
+    entry: &ChainProfile,
+    request: &CompletionRequest,
+    timeout: Duration,
+    cancel: &CancellationToken,
+    partial: &(dyn Fn(&str) + Send + Sync),
+) -> Result<String, SwarmCallError> {
+    let options = ChainOptions {
+        timeout,
+        ..ChainOptions::default()
+    };
+    let (sender, mut events) = stream_channel();
+    // Um perfil só: não há para onde a cadeia trocar.
+    let chain = run_chain(
+        std::slice::from_ref(entry),
+        completer,
+        request,
+        &options,
+        cancel,
+        None,
+        Some(&sender),
+    );
+    tokio::pin!(chain);
+    let outcome = loop {
+        tokio::select! {
+            biased;
+            Some(event) = events.recv() => {
+                if let StreamEvent::Delta(text) = event {
+                    partial(&text);
+                }
+            }
+            outcome = &mut chain => break outcome,
+        }
+    };
+    // O fim pode chegar junto com o último trecho.
+    while let Ok(event) = events.try_recv() {
+        if let StreamEvent::Delta(text) = event {
+            partial(&text);
+        }
+    }
+    match outcome.result {
+        Ok(done) if done.truncated => Err(SwarmCallError::OutputLimit),
+        Ok(done) => Ok(done.text),
+        Err(error) => Err(classify(&error)),
+    }
+}
+
 impl SwarmAgent for CompleterAgent {
     fn call<'a>(
         &'a self,
@@ -133,44 +182,15 @@ impl SwarmAgent for CompleterAgent {
                 user: call.message.clone(),
                 ..CompletionRequest::default()
             };
-            let options = ChainOptions {
-                timeout: self.timeout,
-                ..ChainOptions::default()
-            };
-            let (sender, mut events) = stream_channel();
-            // Um perfil só: não há para onde a cadeia trocar.
-            let chain = run_chain(
-                std::slice::from_ref(&entry),
+            call_profile(
                 self.completer.as_ref(),
+                &entry,
                 &request,
-                &options,
+                self.timeout,
                 cancel,
-                None,
-                Some(&sender),
-            );
-            tokio::pin!(chain);
-            let outcome = loop {
-                tokio::select! {
-                    biased;
-                    Some(event) = events.recv() => {
-                        if let StreamEvent::Delta(text) = event {
-                            partial(&text);
-                        }
-                    }
-                    outcome = &mut chain => break outcome,
-                }
-            };
-            // O fim pode chegar junto com o último trecho.
-            while let Ok(event) = events.try_recv() {
-                if let StreamEvent::Delta(text) = event {
-                    partial(&text);
-                }
-            }
-            match outcome.result {
-                Ok(done) if done.truncated => Err(SwarmCallError::OutputLimit),
-                Ok(done) => Ok(done.text),
-                Err(error) => Err(classify(&error)),
-            }
+                partial,
+            )
+            .await
         })
     }
 }

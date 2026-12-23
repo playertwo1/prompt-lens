@@ -297,6 +297,7 @@ impl PromptLens {
         }
         self.pop = None;
         self.refocus(window, cx);
+        self.area_entered(tab, window, cx);
         cx.notify();
     }
 
@@ -471,6 +472,9 @@ impl PromptLens {
             self.has_active_inline_triggers(cx),
         ) {
             self.dismiss_inline_triggers(cx);
+            return;
+        }
+        if self.area_escape(window, cx) {
             return;
         }
         let (draft_open, mode, tab, has_visible_result, busy, ab_busy, ab_open) = {

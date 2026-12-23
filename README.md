@@ -34,7 +34,7 @@
 ```mermaid
 flowchart LR
     subgraph UI["Camada de Interface"]
-        W["Windows GPUI V3<br/>Flutuante · Workbench (Alt+7 Agente) · Mini"]
+        W["Windows GPUI V3<br/>Flutuante · Workbench (Alt+7 Agentes) · Mini"]
         A["Android V2<br/>Balão · Painel · Teclado · Captura"]
     end
 

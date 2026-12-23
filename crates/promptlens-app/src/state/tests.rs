@@ -76,6 +76,11 @@ fn ago_is_relative_and_localised() {
 fn quick_tab_follows_improve_and_slots_stay_positional_per_project() {
     use promptlens_core::quick::{QuickPrompt, QuickScope};
     assert_eq!(Tab::ALL[1], Tab::Quick);
+    // Os atalhos da V1 continuam nas mesmas abas; as novas usam 8, 9 e 0.
+    assert_eq!(Tab::Agent.digit(), Some(7));
+    assert_eq!(Tab::Projects.digit(), Some(0));
+    assert_eq!(Tab::Tools.digit(), None);
+    assert!(Tab::NAV.iter().all(|tab| tab.digit().is_some()));
     assert_eq!(Tab::Quick.label_key(), "ui.nav_quick");
 
     let mut state = AppState::new();

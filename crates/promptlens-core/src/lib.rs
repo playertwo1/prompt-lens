@@ -13,6 +13,7 @@
 
 pub mod accounts;
 pub mod agent_chat;
+pub mod agent_hub;
 pub mod agent_session;
 pub mod attachments;
 pub mod autonomy;

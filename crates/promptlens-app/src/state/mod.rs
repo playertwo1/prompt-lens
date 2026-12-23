@@ -7,6 +7,7 @@
 
 mod ab_compare;
 mod agent;
+mod agents;
 mod attachments;
 mod background;
 mod bootstrap;
@@ -23,7 +24,7 @@ mod sync;
 mod types;
 
 pub use ab_compare::{AbCompareMode, AbCompareState, AbSlot, AbSlotId, AbSlotPhase, CompareBase};
-pub use agent::{ActiveTurnHandle, AgentHubState, AgentSubTab, SwarmStatus};
+pub use agent::{ActiveTurnHandle, AgentHubState, AgentSubTab};
 use models::attempt_reason;
 #[cfg(test)]
 use models::model_line;
@@ -271,6 +272,8 @@ pub struct AppState {
     pub tab: Tab,
     pub rules_tab: RulesTab,
     pub agent: AgentHubState,
+    agents: Option<Arc<promptlens_core::agent_hub::AgentHub>>,
+    agents_failed: bool,
 
     pub backend: Option<Arc<Backend>>,
     pub loaded: bool,
@@ -580,6 +583,8 @@ impl AppState {
             tab: Tab::Improve,
             rules_tab: RulesTab::Rules,
             agent: AgentHubState::new(),
+            agents: None,
+            agents_failed: false,
             backend: None,
             loaded: false,
             notice: None,

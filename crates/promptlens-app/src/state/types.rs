@@ -16,11 +16,18 @@ pub enum Tab {
     Rules,
     History,
     Settings,
+    /// Conversas com agentes.
     Agent,
+    Skills,
+    Swarm,
+    Projects,
+    /// Contas, memória e ferramentas dos agentes. Sem item próprio na lateral.
+    Tools,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 7] = [
+    /// Ordem dos atalhos: `Alt+1..9` e `Alt+0`. [`Tab::Tools`] não tem atalho.
+    pub const ALL: [Tab; 11] = [
         Tab::Improve,
         Tab::Quick,
         Tab::Models,
@@ -28,7 +35,51 @@ impl Tab {
         Tab::History,
         Tab::Settings,
         Tab::Agent,
+        Tab::Skills,
+        Tab::Swarm,
+        Tab::Projects,
+        Tab::Tools,
     ];
+
+    /// Ordem na lateral.
+    pub const NAV: [Tab; 10] = [
+        Tab::Improve,
+        Tab::Agent,
+        Tab::Skills,
+        Tab::Swarm,
+        Tab::Projects,
+        Tab::Models,
+        Tab::Rules,
+        Tab::Quick,
+        Tab::History,
+        Tab::Settings,
+    ];
+
+    /// Dígito do atalho `Alt+n`.
+    pub fn digit(self) -> Option<usize> {
+        let index = Tab::ALL.iter().position(|tab| *tab == self)?;
+        (index < 10).then_some((index + 1) % 10)
+    }
+
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Tab::Improve => "✦",
+            Tab::Quick => "✎",
+            Tab::Models => "⚙",
+            Tab::Rules => "☰",
+            Tab::History => "↺",
+            Tab::Settings => "⛭",
+            Tab::Agent | Tab::Tools => "◈",
+            Tab::Skills => "⚡",
+            Tab::Swarm => "❖",
+            Tab::Projects => "▣",
+        }
+    }
+
+    /// Áreas de agentes, em que `Ctrl+Enter` confirma a ação principal da tela.
+    pub fn is_agent_area(self) -> bool {
+        matches!(self, Tab::Agent | Tab::Skills | Tab::Swarm | Tab::Projects)
+    }
 
     pub fn label_key(self) -> &'static str {
         match self {
@@ -39,6 +90,10 @@ impl Tab {
             Tab::History => "ui.nav_history",
             Tab::Settings => "ui.nav_settings",
             Tab::Agent => "ui.nav_agent",
+            Tab::Skills => "ui.nav_skills",
+            Tab::Swarm => "ui.nav_swarm",
+            Tab::Projects => "ui.nav_projects",
+            Tab::Tools => "ui.nav_tools",
         }
     }
 }

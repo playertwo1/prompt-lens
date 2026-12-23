@@ -32,6 +32,7 @@ impl AppState {
     pub fn sync_process_cache(&self, cx: &mut gpui::App) {
         if self.loaded && self.backend.is_some() {
             sync_cached_snapshot(cx, self.capture_snapshot());
+            self.configure_agents();
         }
     }
 
@@ -40,6 +41,7 @@ impl AppState {
             BackendLoad::Warm(backend, snapshot) => {
                 let file_stamps = cached_file_stamps(cx);
                 self.hydrate_loaded(backend, *snapshot, initial_prompt, cx);
+                self.open_agents(cx);
                 if let Some(stamps) = file_stamps {
                     self.revalidate_warm(stamps, cx);
                 }
@@ -50,6 +52,7 @@ impl AppState {
                     let _ = this.update(cx, |state, cx| match opened {
                         Ok(Ok((backend, snapshot))) => {
                             state.hydrate_loaded(backend, snapshot, initial_prompt, cx);
+                            state.open_agents(cx);
                         }
                         Ok(Err(error)) => {
                             state.apply_load_error(Some(&error), cx);

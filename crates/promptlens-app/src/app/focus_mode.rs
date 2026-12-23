@@ -252,6 +252,7 @@ impl PromptLens {
             self.fill_settings_inputs(window, cx);
         }
         self.set_mode(Mode::Workbench, window, cx);
+        self.area_entered(tab, window, cx);
     }
 
     /// Abre o Workbench na aba Modelos e, se houver perfil correspondente, abre o modal focado em `focus`.

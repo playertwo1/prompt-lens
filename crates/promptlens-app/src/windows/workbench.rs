@@ -1,11 +1,13 @@
-//! Janela Completa (`1280×820`): barra de título minimalista, sidebar de `200px` com as 5 abas e
+//! Janela Completa (`1280×820`): barra de título minimalista, sidebar de `200px` com as abas e
 //! os projetos, e o conteúdo da aba atual (T3–T8, T13, T14).
 
 use crate::app::PromptLens;
 use crate::state::{AppState, Mode, Tab};
 use crate::theme::{RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL, TITLEBAR_HEIGHT};
 use crate::views::shared::{drag_region, expand_button, overlay, window_controls};
-use crate::views::{agent, history, improve, models, quick, rules, settings};
+use crate::views::{
+    agent, area, chat, history, improve, models, projects, quick, rules, settings, skills, swarm,
+};
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
@@ -76,7 +78,11 @@ pub fn render(
         Tab::Rules => rules::render(this, ui, s, cx),
         Tab::History => history::render(this, ui, s, viewport_w, cx),
         Tab::Settings => settings::render(this, ui, s, cx),
-        Tab::Agent => agent::render(this, ui, s, cx),
+        Tab::Agent => chat::render(this, ui, s, viewport_w, cx),
+        Tab::Skills => skills::render(this, ui, s, viewport_w, cx),
+        Tab::Swarm => swarm::render(this, ui, s, viewport_w, cx),
+        Tab::Projects => projects::render(this, ui, s, viewport_w, cx),
+        Tab::Tools => agent::render(this, ui, s, cx),
     };
 
     div()
@@ -102,6 +108,7 @@ pub fn render(
                         .child(content),
                 ),
         )
+        .child(area::status_bar(ui, s))
         .children(overlay(this, ui, s, Mode::Workbench, window, cx))
         .children(models::provider_modal(this, ui, s, viewport, cx))
         .into_any_element()
@@ -115,9 +122,9 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
             .flex_col()
             .gap(px(2.))
             .p(px(10.))
-            .children(Tab::ALL.iter().enumerate().map(|(i, tab)| {
-                let active = s.tab == *tab;
-                let glyph = ["✦", "✎", "⚙", "☰", "↺", "⛭", "◈"][i];
+            .children(Tab::NAV.iter().enumerate().map(|(i, tab)| {
+                let active = s.tab == *tab || (*tab == Tab::Agent && s.tab == Tab::Tools);
+                let glyph = tab.glyph();
                 let tab = *tab;
                 div()
                     .id(("nav", i))
@@ -152,7 +159,7 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
                                     .truncate(),
                             ),
                     )
-                    .child(ui.kbd(format!("Alt+{}", i + 1)).flex_none())
+                    .children(tab.digit().map(|n| ui.kbd(format!("Alt+{n}")).flex_none()))
                     .on_activate(cx, move |this, window, cx| this.set_tab(tab, window, cx))
             }));
 

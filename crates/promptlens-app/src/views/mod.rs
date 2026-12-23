@@ -1,8 +1,13 @@
 pub mod agent;
+pub mod area;
+pub mod chat;
 pub mod history;
 pub mod improve;
 pub mod models;
+pub mod projects;
 pub mod quick;
 pub mod rules;
 pub mod settings;
 pub mod shared;
+pub mod skills;
+pub mod swarm;

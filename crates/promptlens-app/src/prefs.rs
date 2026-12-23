@@ -197,6 +197,12 @@ pub struct Prefs {
     /// Modo Mini: recolhe numa aba quando o mouse sai e reaparece ao passar o mouse por cima.
     #[serde(default = "default_true")]
     pub mini_auto_hide: bool,
+    /// A pessoa aceitou guardar conversas e execuções neste computador.
+    #[serde(default)]
+    pub agent_history: bool,
+    /// Prazo, em dias, do que está parado nas conversas. 0 guarda até apagar.
+    #[serde(default)]
+    pub agent_retention_days: u32,
 }
 
 impl Default for Prefs {
@@ -224,6 +230,8 @@ impl Default for Prefs {
             mini_anchor: None,
             mini_anchor_pos: default_mini_anchor_pos(),
             mini_auto_hide: true,
+            agent_history: false,
+            agent_retention_days: 0,
         }
     }
 }
@@ -295,6 +303,8 @@ mod tests {
         assert!(partial.online_models);
         assert_eq!(partial.mini_corner, MiniCorner::BottomRight);
         assert!(partial.mini_auto_hide);
+        // Atualizar da V1 não liga a gravação de conversas.
+        assert!(!partial.agent_history && partial.agent_retention_days == 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

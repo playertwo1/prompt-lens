@@ -123,8 +123,11 @@ actions!(
     ]
 );
 
-// Abas do Workbench (`Alt+1..7`), sem conflito com `Ctrl+1..8`.
-actions!(promptlens_tabs, [Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7]);
+// Abas do Workbench (`Alt+1..9` e `Alt+0`), sem conflito com `Ctrl+1..8`.
+actions!(
+    promptlens_tabs,
+    [Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, Tab0]
+);
 
 pub fn mode_size(mode: Mode) -> Size<Pixels> {
     let (w, h) = match mode {
@@ -225,6 +228,9 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("alt-5", Tab5, Some(ctx)),
             KeyBinding::new("alt-6", Tab6, Some(ctx)),
             KeyBinding::new("alt-7", Tab7, Some(ctx)),
+            KeyBinding::new("alt-8", Tab8, Some(ctx)),
+            KeyBinding::new("alt-9", Tab9, Some(ctx)),
+            KeyBinding::new("alt-0", Tab0, Some(ctx)),
         ]);
     }
 }
@@ -562,7 +568,8 @@ impl PromptLens {
             ),
         };
         let fonts = Fonts::cached(cx);
-        let mut subs = Vec::new();
+        let areas = Areas::new(window, cx, lang);
+        let mut subs = areas.subscribe(window, cx);
         subs.push(cx.observe(&st, |this, st, cx| {
             let s = st.read(cx);
             if let Some(id) = this.preview_context_id.as_deref()
@@ -930,6 +937,7 @@ impl PromptLens {
             last_stream_len: 0,
             last_stream_scroll_y: 0.0,
             fonts,
+            areas,
             _subs: subs,
         };
         if let Some(snap) = take_session_snapshot() {

@@ -3,6 +3,12 @@
 //! Chaves `ui.*` vivem aqui (telas do Stitch); o resto vem do dicionário do núcleo
 //! (`promptlens_core::i18n`). Chave desconhecida volta como está, nunca quebra a UI.
 
+mod area;
+mod chat;
+mod projects;
+mod skills;
+mod swarm;
+
 use crate::app::HotkeyRebindError;
 use crate::backend::{StorageDomain, StorageLoadWarning, StorageWarningKind};
 use crate::state::SaveError;
@@ -18,8 +24,20 @@ use promptlens_platform::traits::{
     TerminalLaunchError,
 };
 
-/// `(chave, PT-BR, EN)`. Uma única tabela garante paridade entre os idiomas.
-pub const TABLE: &[(&str, &str, &str)] = &[
+/// `(chave, PT-BR, EN)`: cada texto traz os dois idiomas, então nenhum fica sem par.
+type Entry = (&'static str, &'static str, &'static str);
+
+/// Uma tabela por área; uma chave existe em uma só.
+const TABLES: [&[Entry]; 6] = [
+    TABLE,
+    area::TABLE,
+    chat::TABLE,
+    skills::TABLE,
+    swarm::TABLE,
+    projects::TABLE,
+];
+
+const TABLE: &[Entry] = &[
     (
         "ui.ctx_basic",
         "Projeto, branch e agente",
@@ -743,9 +761,8 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.nav_rules", "Regras & Estruturas", "Rules & Structures"),
     ("ui.nav_history", "Histórico", "History"),
     ("ui.nav_settings", "Configurações", "Settings"),
-    ("ui.nav_agent", "Agente", "Agent"),
+    ("ui.nav_agent", "Agentes", "Agents"),
     // --- agent hub (V3) ---
-    ("ui.agent_title", "Agente V3", "Agent V3"),
     ("ui.agent_private_mode", "Modo Privado", "Private Mode"),
     ("ui.agent_private_badge", "Privado", "Private"),
     ("ui.agent_tab_session", "Sessão", "Session"),
@@ -765,7 +782,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Workspace & GitHub",
     ),
     ("ui.agent_tab_tools", "Skills & MCP", "Skills & MCP"),
-    ("ui.agent_tab_swarm", "Enxame", "Swarm"),
     (
         "ui.agent_autonomy_title",
         "Modo de Autonomia",
@@ -933,17 +949,6 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "ui.agent_mcp_import_none",
         "Nenhum servidor MCP válido importado. Verifique os avisos.",
         "No valid MCP servers imported. Check the warnings.",
-    ),
-    ("ui.agent_swarm_idle", "Ocioso", "Idle"),
-    ("ui.agent_swarm_running", "Ativo", "Running"),
-    ("ui.agent_swarm_paused", "Pausado", "Paused"),
-    ("ui.agent_swarm_pause", "Pausar enxame", "Pause swarm"),
-    ("ui.agent_swarm_resume", "Retomar enxame", "Resume swarm"),
-    ("ui.agent_task_count_one", "{count} tarefa", "{count} task"),
-    (
-        "ui.agent_task_count_many",
-        "{count} tarefas",
-        "{count} tasks",
     ),
     ("ui.projects_label", "PROJETOS", "PROJECTS"),
     ("ui.original_idea", "Ideia original", "Original idea"),
@@ -1982,8 +1987,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.quick_choice_group", "Opções {n}", "Options {n}"),
 ];
 
-fn find(key: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
-    TABLE.iter().find(|(k, _, _)| *k == key)
+fn find(key: &str) -> Option<&'static Entry> {
+    TABLES
+        .iter()
+        .flat_map(|table| table.iter())
+        .find(|(k, _, _)| *k == key)
 }
 
 /// Texto de `key` no idioma: tabela da interface primeiro, depois o dicionário do núcleo.
@@ -2766,7 +2774,7 @@ mod tests {
     #[test]
     fn both_languages_have_the_same_placeholders() {
         let mut seen = BTreeSet::new();
-        for (key, pt, en) in TABLE {
+        for (key, pt, en) in TABLES.into_iter().flatten() {
             assert!(seen.insert(*key), "chave repetida: {key}");
             assert!(key.starts_with("ui."), "{key}");
             assert!(!pt.trim().is_empty() && !en.trim().is_empty(), "{key}");
@@ -2795,7 +2803,10 @@ mod tests {
             for entry in std::fs::read_dir(path).unwrap().flatten() {
                 let p = entry.path();
                 if p.is_dir() {
-                    stack.push(p);
+                    // As tabelas das áreas declaram chaves; não contam como uso.
+                    if p.file_name().is_none_or(|n| n != "i18n") {
+                        stack.push(p);
+                    }
                     continue;
                 }
                 if p.extension().is_none_or(|e| e != "rs") {
@@ -2849,8 +2860,9 @@ mod tests {
     #[test]
     fn every_ui_key_in_table_is_used_in_sources() {
         let (used, _) = collect_used_ui_keys();
-        let unused: Vec<&str> = TABLE
-            .iter()
+        let unused: Vec<&str> = TABLES
+            .into_iter()
+            .flatten()
             .map(|(k, _, _)| *k)
             .filter(|k| !used.contains(*k))
             .collect();
