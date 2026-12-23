@@ -1757,13 +1757,17 @@ fn custom_style_and_eval_case_edit_dirty_checks() {
     style.color = CustomStyleColor::Amber;
     assert!(!style.is_dirty("Concise", "Keep answers brief"));
 
-    let eval_case = EvalCaseEdit {
+    let mut eval_case = EvalCaseEdit {
         id: Some("ec1".into()),
         name: "Case 1".into(),
         enabled: true,
+        out_must_be_json: false,
         request_error: None,
         regex_error: None,
         max_chars_error: None,
+        out_regex_error: None,
+        out_max_chars_error: None,
+        out_max_latency_error: None,
         initial: EvalCaseEditSnapshot {
             request: "Fix login bug".into(),
             must_keep: "OAuth, token".into(),
@@ -1771,6 +1775,12 @@ fn custom_style_and_eval_case_edit_dirty_checks() {
             lead_cmd: "/fix".into(),
             language: "en".into(),
             max_chars: "1200".into(),
+            out_contains: "steps".into(),
+            out_forbidden: "TBD".into(),
+            out_sections: "Plan".into(),
+            out_max_chars: "800".into(),
+            out_max_latency: "2500".into(),
+            out_must_be_json: false,
         },
     };
     assert!(!eval_case.is_dirty(
@@ -1779,7 +1789,12 @@ fn custom_style_and_eval_case_edit_dirty_checks() {
         "TODO",
         "/fix",
         "en",
-        "1200"
+        "1200",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
     ));
     assert!(eval_case.is_dirty(
         "Fix signup bug",
@@ -1787,16 +1802,38 @@ fn custom_style_and_eval_case_edit_dirty_checks() {
         "TODO",
         "/fix",
         "en",
-        "1200"
+        "1200",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
     ));
-    assert!(eval_case.is_dirty("Fix login bug", "OAuth", "TODO", "/fix", "en", "1200"));
+    assert!(eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth",
+        "TODO",
+        "/fix",
+        "en",
+        "1200",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
+    ));
     assert!(eval_case.is_dirty(
         "Fix login bug",
         "OAuth, token",
         "FIXME",
         "/fix",
         "en",
-        "1200"
+        "1200",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
     ));
     assert!(eval_case.is_dirty(
         "Fix login bug",
@@ -1804,7 +1841,12 @@ fn custom_style_and_eval_case_edit_dirty_checks() {
         "TODO",
         "/debug",
         "en",
-        "1200"
+        "1200",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
     ));
     assert!(eval_case.is_dirty(
         "Fix login bug",
@@ -1812,9 +1854,53 @@ fn custom_style_and_eval_case_edit_dirty_checks() {
         "TODO",
         "/fix",
         "pt-BR",
-        "1200"
+        "1200",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
     ));
-    assert!(eval_case.is_dirty("Fix login bug", "OAuth, token", "TODO", "/fix", "en", "800"));
+    assert!(eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth, token",
+        "TODO",
+        "/fix",
+        "en",
+        "800",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
+    ));
+    assert!(eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth, token",
+        "TODO",
+        "/fix",
+        "en",
+        "1200",
+        "other",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
+    ));
+    eval_case.out_must_be_json = true;
+    assert!(eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth, token",
+        "TODO",
+        "/fix",
+        "en",
+        "1200",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
+    ));
 }
 
 #[test]
@@ -2649,14 +2735,24 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         lead_cmd: "/fix".into(),
         language: "en".into(),
         max_chars: "1200".into(),
+        out_contains: String::new(),
+        out_forbidden: String::new(),
+        out_sections: String::new(),
+        out_max_chars: String::new(),
+        out_max_latency: String::new(),
+        out_must_be_json: false,
     };
     let mut eval_edit = Some(EvalCaseEdit {
         id: Some("ec1".into()),
         name: "Case 1".into(),
         enabled: true,
+        out_must_be_json: false,
         request_error: None,
         regex_error: None,
         max_chars_error: None,
+        out_regex_error: None,
+        out_max_chars_error: None,
+        out_max_latency_error: None,
         initial: eval_snapshot.clone(),
     });
     assert!(!invalidate_eval_case_edit(&mut eval_edit, "ec2"));
@@ -2668,9 +2764,13 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         id: None,
         name: String::new(),
         enabled: true,
+        out_must_be_json: false,
         request_error: None,
         regex_error: None,
         max_chars_error: None,
+        out_regex_error: None,
+        out_max_chars_error: None,
+        out_max_latency_error: None,
         initial: eval_snapshot,
     });
     assert!(!invalidate_eval_case_edit(&mut new_eval, "ec1"));

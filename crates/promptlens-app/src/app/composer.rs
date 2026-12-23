@@ -184,9 +184,84 @@ impl PromptLens {
         });
     }
 
+    /// Preenche os campos rápidos de asserções do A/B a partir de um [`OutputAssertions`].
+    pub fn fill_ab_assertion_inputs(
+        &mut self,
+        assertions: &promptlens_core::eval_structure::OutputAssertions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let contains = assertions.contains.join(", ");
+        let forbidden = assertions.forbidden_regex.join(", ");
+        let max_chars = assertions
+            .max_chars
+            .map(|n| n.to_string())
+            .unwrap_or_default();
+        let max_latency = assertions
+            .max_latency_ms
+            .map(|n| n.to_string())
+            .unwrap_or_default();
+        self.inp
+            .ab_assert_contains
+            .update(cx, |i, cx| i.set_value(contains, window, cx));
+        self.inp
+            .ab_assert_forbidden
+            .update(cx, |i, cx| i.set_value(forbidden, window, cx));
+        self.inp
+            .ab_assert_max_chars
+            .update(cx, |i, cx| i.set_value(max_chars, window, cx));
+        self.inp
+            .ab_assert_max_latency
+            .update(cx, |i, cx| i.set_value(max_latency, window, cx));
+    }
+
+    /// Lê os campos rápidos de asserções do A/B e sincroniza com `AppState::ab_assertions`.
+    pub fn sync_ab_assertions_from_inputs(&mut self, cx: &mut Context<Self>) {
+        let contains_raw = self.inp.ab_assert_contains.read(cx).value().to_string();
+        let forbidden_raw = self.inp.ab_assert_forbidden.read(cx).value().to_string();
+        let max_chars_raw = self
+            .inp
+            .ab_assert_max_chars
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let max_latency_raw = self
+            .inp
+            .ab_assert_max_latency
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+
+        let contains: Vec<String> = contains_raw
+            .split([',', '\n'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let forbidden_regex: Vec<String> = forbidden_raw
+            .split([',', '\n'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let max_chars = max_chars_raw.parse::<usize>().ok().filter(|&n| n > 0);
+        let max_latency_ms = max_latency_raw.parse::<u64>().ok().filter(|&n| n > 0);
+
+        self.st.update(cx, |s, cx| {
+            let mut next = s.ab_assertions.clone();
+            next.contains = contains;
+            next.forbidden_regex = forbidden_regex;
+            next.max_chars = max_chars;
+            next.max_latency_ms = max_latency_ms;
+            s.ab_assertions = next.sanitize();
+            cx.notify();
+        });
+    }
+
     /// Inicia uma comparação A/B paralela a partir do texto atual do composer.
     pub fn start_ab_compare(&mut self, cx: &mut Context<Self>) {
         self.commit_draft(cx);
+        self.sync_ab_assertions_from_inputs(cx);
         let text = self.composer_text(cx);
         self.editing_draft = false;
         self.pop = None;
