@@ -110,7 +110,7 @@ class A8OverlayAttachmentTest {
         rule.onNode(hasText("balao.txt", substring = true)).assertIsDisplayed()
         assertEquals(before, simulatedRequests())
 
-        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).clickWhenSettled()
         // A prévia é preparada fora da thread da tela.
         rule.waitUntil(timeoutMillis = 5_000) { rule.onAllNodes(hasText(str(R.string.conversa_preview_title))).fetchSemanticsNodes().isNotEmpty() }
         rule.onNode(hasText(str(R.string.conversa_preview_title))).assertIsDisplayed()
@@ -123,7 +123,7 @@ class A8OverlayAttachmentTest {
         assertEquals(before, simulatedRequests())
 
         // Confirmar envio envia exatamente o conteúdo ao provedor simulado.
-        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).clickWhenSettled()
         rule.onNode(hasText(str(R.string.conversa_preview_confirm)) and hasClickAction()).performClick()
         rule.waitUntil(timeoutMillis = 10_000) {
             graph.sessions.sessions.value.first { it.id == sessionId }.messages.lastOrNull()?.state == MessageState.Completed

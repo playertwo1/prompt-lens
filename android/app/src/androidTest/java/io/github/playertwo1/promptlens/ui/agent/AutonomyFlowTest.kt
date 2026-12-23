@@ -23,6 +23,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.playertwo1.promptlens.clickWhenSettled
 import io.github.playertwo1.promptlens.MainActivity
 import io.github.playertwo1.promptlens.PromptLensApp
 import io.github.playertwo1.promptlens.R
@@ -148,7 +149,7 @@ class AutonomyConversationTest {
         rule.waitUntil(timeoutMillis = 5_000) {
             rule.onAllNodes(hasText(str(R.string.conversa_send)) and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).clickWhenSettled()
         rule.waitUntil(timeoutMillis = 5_000) {
             session(id).messages.lastOrNull { it.role == AgentRole.Assistant }?.state == MessageState.Streaming
         }

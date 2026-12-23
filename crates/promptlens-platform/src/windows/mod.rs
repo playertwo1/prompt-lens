@@ -26,7 +26,7 @@ use global_hotkey::{
 };
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -89,10 +89,10 @@ use windows::{
                 CreateWindowExW, DestroyWindow, GetClientRect, GetCursorPos, GetForegroundWindow,
                 GetWindowRect, GetWindowThreadProcessId, HWND_MESSAGE, HWND_NOTOPMOST,
                 HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, IsZoomed, MINMAXINFO,
-                SPI_GETWORKAREA, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSENDCHANGING,
-                SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync,
+                SIZE_MINIMIZED, SPI_GETWORKAREA, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE,
+                SWP_NOSENDCHANGING, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync,
                 SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_EXITSIZEMOVE,
-                WM_GETMINMAXINFO, WM_NCDESTROY,
+                WM_GETMINMAXINFO, WM_NCDESTROY, WM_SIZE,
             },
         },
     },
@@ -1530,6 +1530,20 @@ pub fn set_window_min_size(hwnd: isize, width: u16, height: u16) -> Result<(), W
     }
 }
 
+/// Janela que recebeu `SIZE_MINIMIZED` por último e ainda não foi restaurada.
+static MINIMIZED_WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+/// Diz se este `WM_SIZE` é o primeiro depois de a janela sair do estado minimizado.
+fn is_restore_from_minimized(hwnd: isize, wparam: usize) -> bool {
+    if wparam == SIZE_MINIMIZED as usize {
+        MINIMIZED_WINDOW.store(hwnd, Ordering::Relaxed);
+        return false;
+    }
+    MINIMIZED_WINDOW
+        .compare_exchange(hwnd, 0, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+}
+
 unsafe extern "system" fn min_size_proc(
     hwnd: HWND,
     msg: u32,
@@ -1542,6 +1556,11 @@ unsafe extern "system" fn min_size_proc(
         let _ = unsafe { RemoveWindowSubclass(hwnd, Some(min_size_proc), id) };
     }
     let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    if msg == WM_SIZE && is_restore_from_minimized(hwnd.0 as isize, wparam.0) {
+        // No primeiro WM_SIZE após restaurar, o GPUI atualiza o layout mas não a área desenhada. Se o
+        // tamanho mudou com a janela minimizada, parte dela ficaria preta; a repetição ajusta as duas.
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    }
     let (width, height) = ((data >> 16) as i32, (data & 0xFFFF) as i32);
     if msg == WM_GETMINMAXINFO && width > 0 && !unsafe { IsIconic(hwnd) }.as_bool() {
         let dpi = unsafe { GetDpiForWindow(hwnd) } as i32;
@@ -2251,6 +2270,17 @@ mod tests {
         set_window_min_size(hwnd, 0, 0).unwrap();
         assert_eq!(shrunk_width(), 200);
         unsafe { DestroyWindow(window) }.unwrap();
+    }
+
+    #[test]
+    fn only_the_first_size_after_minimizing_counts_as_a_restore() {
+        use windows::Win32::UI::WindowsAndMessaging::SIZE_RESTORED;
+        let (min, normal) = (SIZE_MINIMIZED as usize, SIZE_RESTORED as usize);
+        assert!(!is_restore_from_minimized(7, normal));
+        assert!(!is_restore_from_minimized(7, min));
+        assert!(!is_restore_from_minimized(8, normal), "outra janela");
+        assert!(is_restore_from_minimized(7, normal));
+        assert!(!is_restore_from_minimized(7, normal));
     }
 
     #[test]

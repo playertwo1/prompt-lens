@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -64,6 +65,7 @@ import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.clipFor
 import io.github.playertwo1.promptlens.ui.screens.failureMessage
+import io.github.playertwo1.promptlens.ui.keyboardFillsWindow
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 /**
@@ -482,6 +484,8 @@ fun AgentComposer(
     onSkills: (() -> Unit)? = null,
 ) {
     val colors = LensTheme.colors
+    val canSend = !busy && !preparing && !loading && (value.isNotBlank() || attachments.isNotEmpty())
+    val cramped = keyboardFillsWindow()
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (attachments.isNotEmpty()) {
             FlowRow(
@@ -513,12 +517,13 @@ fun AgentComposer(
             onValueChange = onValueChange,
             modifier = Modifier.fillMaxWidth(),
             enabled = !busy && !preparing,
-            minLines = 2,
-            maxLines = 6,
+            minLines = if (cramped) 1 else 2,
+            maxLines = if (cramped) 1 else 6,
             shape = RoundedCornerShape(16.dp),
             placeholder = { Text(text = stringResource(R.string.conversa_composer_hint), style = LensTheme.type.body) },
             textStyle = LensTheme.type.body.copy(color = colors.text),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = colors.accent,
                 unfocusedBorderColor = colors.divider,
@@ -558,7 +563,7 @@ fun AgentComposer(
                 LensPrimaryButton(
                     text = stringResource(R.string.conversa_send),
                     onClick = onSend,
-                    enabled = !preparing && !loading && (value.isNotBlank() || attachments.isNotEmpty()),
+                    enabled = canSend,
                     icon = R.drawable.ic_send,
                     modifier = Modifier.weight(1f),
                 )

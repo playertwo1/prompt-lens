@@ -90,6 +90,7 @@ import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
+import io.github.playertwo1.promptlens.ui.keyboardFillsWindow
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -250,8 +251,9 @@ fun ConversaContent(
         session.messages.lastOrNull()?.state == MessageState.Completed -> stringResource(R.string.conversa_state_completed)
         else -> null
     }
+    val cramped = keyboardFillsWindow()
     Column(modifier = Modifier.fillMaxSize().announces(progress)) {
-        ConversationHeader(
+        if (!cramped) ConversationHeader(
             session = session,
             onSwarm = swarmHost?.takeIf { session.loaded }?.let { host -> { host.openFromConversation(session) } },
             onFavorite = { store.setFavorite(sessionId, !session.favorite) },
@@ -261,7 +263,7 @@ fun ConversaContent(
             },
         )
         // Na entrevista a pergunta e a ação principal têm prioridade; conta e autonomia ficam na conversa.
-        if (!interviewOpen || showAutonomy || showSwitch) Row(
+        if ((!interviewOpen && !cramped) || showAutonomy || showSwitch) Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),

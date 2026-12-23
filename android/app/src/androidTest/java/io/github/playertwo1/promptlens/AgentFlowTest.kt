@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.playertwo1.promptlens.agent.AgentRole
@@ -64,7 +65,7 @@ class AgentFlowTest {
         rule.waitUntil(timeoutMillis = 5_000) {
             rule.onAllNodes(hasText(str(R.string.conversa_send)) and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).clickWhenSettled()
     }
 
     @Test
@@ -137,6 +138,16 @@ class AgentFlowTest {
         val messages = currentSession()!!.messages
         assertEquals(listOf(AgentRole.User, AgentRole.Assistant), messages.map { it.role })
         assertEquals("transmitir", messages.first().text)
+    }
+
+    @Test
+    fun theKeyboardSendKeySendsTheMessage() {
+        simulatedAgent().enqueue(FakeAgent.Script.success("[Simulado] Pelo teclado.", chunks = 1, delayMs = 5))
+        openNewConversation()
+        rule.onNode(hasSetTextAction()).performTextInput("enviada pelo teclado")
+        rule.onNode(hasSetTextAction()).performImeAction()
+        rule.waitUntil(timeoutMillis = 10_000) { lastAssistantState() == MessageState.Completed }
+        assertEquals(2, currentSession()!!.messages.size)
     }
 
     @Test

@@ -15,7 +15,7 @@ Entregar continuidade de conversas, skills, fontes vinculadas e colaboração. A
 | E6 | Orquestração Android | CPE6 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E6.md) | [E6 — Executar quatro modos com passagem explícita de resultados](evolucao-v1/E6-ENXAME.md) |
 | E7 | Aceite integrado Android | CPE7 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E7.md) | [E7 — Liberar a etapa Windows somente após validar Android](evolucao-v1/E7-ACEITE-ANDROID.md) |
 | E8 | Paridade Windows em Rust e GPUI | CPE8 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E8.md) | [E8 — Reproduzir as jornadas aprovadas no desktop](evolucao-v1/E8-WINDOWS.md) |
-| E9 | Regressão e aceite final | CPE9 | Condicional a CPE8 | [E9 — Documentar equivalência funcional e limites conhecidos](evolucao-v1/E9-PARIDADE.md) |
+| E9 | Regressão e aceite final | CPE9 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E9.md) | [E9 — Documentar equivalência funcional e limites conhecidos](evolucao-v1/E9-PARIDADE.md) |
 
 - Ler a fase atual e a base. Exigir evidência de cada checkpoint antes de avançar.
 - Android primeiro. Em 22/12/2026 o dono liberou o Windows com o CPE7 aberto.

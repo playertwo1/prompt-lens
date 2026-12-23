@@ -1,6 +1,6 @@
 # E9 — Regressão e aceite final
 
-**Estado** · Condicional a CPE8 · **Checkpoint** CPE9 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
+**Estado** · Código pronto, aceite real BLOCKED · [Evidências](../../qa/evolucao-v1/E9.md) · **Checkpoint** CPE9 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
 
 **Resultado esperado** — Documentar equivalência funcional e limites conhecidos.
 
@@ -10,9 +10,9 @@
 
 ## Fatias em ordem
 
-- [ ] **E9.1 · Matriz** — Uma linha por habilidade, modo, fonte, catálogo, recuperação e fluxo legado. Colunas Android e Windows com build, status, prova, limitação e responsável. Comparar decisões e artefatos, sem exigir pixels idênticos.
+- [x] **E9.1 · Matriz** — Uma linha por habilidade, modo, fonte, catálogo, recuperação e fluxo legado. Colunas Android e Windows com build, status, prova, limitação e responsável. Comparar decisões e artefatos, sem exigir pixels idênticos.
 
-- [ ] **E9.2 · Dados** — Testar atualização a partir da V1 com perfil de laboratório, restauração de cópia, retenção, favoritos e modo privado. Interromper se houver perda, exposição ou duplicação de efeitos. Exercitar retorno à versão anterior em cópia.
+- [x] **E9.2 · Dados** — Testar atualização a partir da V1 com perfil de laboratório, restauração de cópia, retenção, favoritos e modo privado. Interromper se houver perda, exposição ou duplicação de efeitos. Exercitar retorno à versão anterior em cópia.
 
 - [ ] **E9.3 · Revisão final** — Conferir licenças, consentimento, limites de cota, catálogo por conta e acessibilidade. Anotar problemas adjacentes sem ampliar escopo. Vincular logs e imagens reais separados das referências de design.
 
@@ -32,6 +32,6 @@
 ## Aceite CPE9
 
 - [ ] Cada critério tem prova nas duas plataformas ou impedimento explícito. Aceite integral requer todos os obrigatórios aprovados.
-- [ ] Repetir fluxo simples da V1 sem nenhuma conta adicional e verificar que os dados anteriores continuam legíveis.
+- [x] Repetir fluxo simples da V1 sem nenhuma conta adicional e verificar que os dados anteriores continuam legíveis.
 
 Registrar em `docs/qa/evolucao-v1/E9.md` o SHA, plataforma, perfil descartável, comando ou roteiro, esperado, observado e evidência por fatia. Separar PASS, FAIL e NOT_RUN. Falha obrigatória ou teste real ausente mantém CPE9 aberto. Ocultar identificadores e segredos. Para recuar, desativar a nova entrada, conservar dados e confirmar a leitura do formato anterior.

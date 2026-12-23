@@ -113,6 +113,7 @@ import io.github.playertwo1.promptlens.ui.skills.SkillHost
 import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import io.github.playertwo1.promptlens.ui.swarm.rememberSwarmHost
 import io.github.playertwo1.promptlens.ui.swarm.swarmRoutes
+import io.github.playertwo1.promptlens.ui.keyboardFillsWindow
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 /** Fonte ampliada a partir da qual a barra vira menu de áreas (tela 61). */
@@ -533,7 +534,8 @@ internal fun ConversaFrame(
     content: @Composable () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
-        LensSubHeader(title = title, onBack = onBack, onOpenSettings = onOpenSettings)
+        // Celular deitado com o teclado aberto: a altura que sobra fica para o campo e o envio.
+        if (!keyboardFillsWindow()) LensSubHeader(title = title, onBack = onBack, onOpenSettings = onOpenSettings)
         Column(
             modifier = Modifier
                 .weight(1f)

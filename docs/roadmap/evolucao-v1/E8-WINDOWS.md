@@ -14,9 +14,9 @@
 
 - [x] **E8.2 · Skills** — Levar os cinco roteiros de E2 ao editor, comandos rápidos e conversa, com as mesmas versões de decisão, revisão, desfazer e exportação. Oferecer seleção por teclado, Escape para cancelar e foco de retorno.
 
-- [x] **E8.3 · Drive** — Usar OAuth de aplicativo instalado com navegador do sistema, PKCE, state e retorno loopback local efêmero. Proteger credenciais pelo Windows Credential Manager. Revalidar escopos e exportação de Docs. Nunca sincronizar tokens do Android.
+- [ ] **E8.3 · Drive** — Usar OAuth de aplicativo instalado com navegador do sistema, PKCE, state e retorno loopback local efêmero. Proteger credenciais pelo Windows Credential Manager. Revalidar escopos e exportação de Docs. Nunca sincronizar tokens do Android.
 
-- [x] **E8.4 · GitHub** — Usar autorização oficial de dispositivo ou fluxo nativo registrado. Integrar github_ops e seletor de conta, repo, SHA e caminho ao projeto. Repetir as provas de isolamento de E4. Vínculo remoto independe da pasta local.
+- [ ] **E8.4 · GitHub** — Usar autorização oficial de dispositivo ou fluxo nativo registrado. Integrar github_ops e seletor de conta, repo, SHA e caminho ao projeto. Repetir as provas de isolamento de E4. Vínculo remoto independe da pasta local.
 
 - [x] **E8.5 · Modelos** — Em views/models.rs distinguir chips de sugestões e catálogo real. Substituir IDs presumidos pelo mecanismo suportado por perfil. Na API respeitar paginação e escopo da chave. Na CLI validar aliases e conta ativa sem prometer equivalência entre Claude Code e Antigravity.
 

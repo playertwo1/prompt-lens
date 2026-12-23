@@ -150,7 +150,7 @@ class A8AttachmentsTest {
         rule.onNode(hasText(str(R.string.conversa_attach_history_note))).assertIsDisplayed()
 
         rule.onNode(hasSetTextAction()).performTextInput("analise")
-        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).clickWhenSettled()
 
         rule.waitUntil(timeoutMillis = 5_000) {
             rule.onAllNodes(hasText(str(R.string.conversa_preview_title))).fetchSemanticsNodes().isNotEmpty() &&
@@ -166,7 +166,7 @@ class A8AttachmentsTest {
         assertEquals(before, simulatedRequests())
 
         // Abrir prévia de novo e confirmar envio.
-        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).clickWhenSettled()
         rule.onNode(hasText(str(R.string.conversa_preview_confirm)) and hasClickAction()).performClick()
         rule.waitUntil(timeoutMillis = 10_000) { lastAssistantState() == MessageState.Completed }
 
@@ -181,7 +181,7 @@ class A8AttachmentsTest {
 
         // Turno 2 não reenvia o conteúdo do anexo.
         rule.onNode(hasSetTextAction()).performTextInput("e agora?")
-        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).clickWhenSettled()
         rule.waitUntil(timeoutMillis = 10_000) {
             currentSession()?.messages?.size == 4 && lastAssistantState() == MessageState.Completed
         }
@@ -201,7 +201,7 @@ class A8AttachmentsTest {
         assertTrue(currentSession()!!.draftAttachments.isEmpty())
 
         rule.onNode(hasSetTextAction()).performTextInput("apenas texto")
-        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).clickWhenSettled()
         rule.waitUntil(timeoutMillis = 10_000) { lastAssistantState() == MessageState.Completed }
 
         assertEquals(before + 1, simulatedRequests())
@@ -227,7 +227,7 @@ class A8AttachmentsTest {
         val sessionId = openNewConversation()
         readAndAttachToSession(sessionId, "doc3", "rede.txt", "DADOS_REDE_EMULADOR")
         rule.onNode(hasSetTextAction()).performTextInput("verifique")
-        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).clickWhenSettled()
         rule.onNode(hasText(str(R.string.conversa_preview_confirm)) and hasClickAction()).performClick()
 
         rule.waitUntil(timeoutMillis = 10_000) { lastAssistantState() == MessageState.Uncertain }
@@ -365,7 +365,7 @@ class A8AttachmentsTest {
         }
         readAndAttachToSession(sessionId, "conflito", "conflito.txt", lines)
         rule.onNode(hasSetTextAction()).performTextInput("confira")
-        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).clickWhenSettled()
 
         rule.waitUntil(timeoutMillis = 5_000) {
             rule.onAllNodes(hasText(str(R.string.conversa_preview_title))).fetchSemanticsNodes().isNotEmpty()
@@ -392,7 +392,7 @@ class A8AttachmentsTest {
         val sessionId = openNewConversation()
         readAndAttachToSession(sessionId, "doc-fail", "falha.txt", "DADOS_FALHA_OFFLINE")
         rule.onNode(hasSetTextAction()).performTextInput("tente")
-        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).clickWhenSettled()
         rule.waitUntil(timeoutMillis = 5_000) {
             rule.onAllNodes(hasText(str(R.string.conversa_preview_confirm))).fetchSemanticsNodes().isNotEmpty()
         }
@@ -422,7 +422,7 @@ class A8AttachmentsTest {
         readAndAttachToSession(sessionId, "paragrafo", "paragrafo.txt", paragraph)
 
         rule.onNode(hasSetTextAction()).performTextInput("confira")
-        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).clickWhenSettled()
 
         rule.waitUntil(timeoutMillis = 5_000) {
             rule.onAllNodes(hasText(str(R.string.conversa_preview_title))).fetchSemanticsNodes().isNotEmpty()
