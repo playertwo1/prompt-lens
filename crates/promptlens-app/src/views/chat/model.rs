@@ -8,6 +8,9 @@ use promptlens_core::skills::interview::{
     AssessmentVerdict, Decision, DecisionOption, FindingKind, FindingStatus, Interview,
     InterviewCycle, InterviewStatus,
 };
+use promptlens_core::skills::sections::{
+    SectionConflictReason, SectionRejection, SectionSaveOutcome, SkillSectionStoreStatus,
+};
 use promptlens_core::skills::session::{SkillError, SkillState};
 
 /// Total de texto anexado a um envio, em caracteres.
@@ -323,6 +326,63 @@ pub fn tokens_of(text: &str) -> usize {
     text.chars().count().div_ceil(4)
 }
 
+/// Rótulo localizado para uma recusa de validação da seção personalizada (S16).
+pub fn section_rejection_key(rejection: SectionRejection) -> &'static str {
+    match rejection {
+        SectionRejection::UnauthorizedTarget => "ui.section_reject_unauthorized",
+        SectionRejection::MissingProject => "ui.section_reject_missing_project",
+        SectionRejection::EmptyReplacement => "ui.section_reject_empty",
+        SectionRejection::HeadingNotAllowed => "ui.section_reject_heading",
+        SectionRejection::PermissionsOrToolsNotAllowed => "ui.section_reject_permissions_tools",
+    }
+}
+
+/// Rótulo localizado para conflito da seção personalizada (S16) e se requer `{anchor}`.
+pub fn section_conflict_key(reason: &SectionConflictReason) -> (&'static str, bool) {
+    match reason {
+        SectionConflictReason::AnchorMissing => ("ui.section_conflict_missing", true),
+        SectionConflictReason::AnchorDuplicated => ("ui.section_conflict_duplicated", true),
+        SectionConflictReason::SectionModified => ("ui.section_conflict_modified", true),
+        SectionConflictReason::InvalidDeclaration(_) => ("ui.section_conflict_invalid", false),
+    }
+}
+
+/// Mensagem de erro de uma tentativa de salvar/restaurar seção personalizada, ou `None` em sucesso.
+pub fn section_save_error(outcome: &SectionSaveOutcome) -> Option<(&'static str, bool)> {
+    match outcome {
+        SectionSaveOutcome::Saved(_) | SectionSaveOutcome::Removed => None,
+        SectionSaveOutcome::Rejected(rejection) => Some((section_rejection_key(*rejection), false)),
+        SectionSaveOutcome::BaseConflict(reason) => Some(section_conflict_key(reason)),
+        SectionSaveOutcome::NewerVersion => Some(("ui.section_storage_newer", false)),
+        SectionSaveOutcome::ReadFailed => Some(("ui.section_storage_read_failed", false)),
+        SectionSaveOutcome::SaveFailed => Some(("ui.section_storage_save_failed", false)),
+    }
+}
+
+/// Verdadeiro quando o armazenamento em disco bloqueia gravações (arquivo ilegível ou mais novo).
+pub fn section_storage_blocked(is_private: bool, status: SkillSectionStoreStatus) -> bool {
+    !is_private
+        && matches!(
+            status,
+            SkillSectionStoreStatus::NewerVersion | SkillSectionStoreStatus::ReadFailed
+        )
+}
+
+/// Aviso de leitura/versão do arquivo `skill-sections.json` para conversas não privadas.
+pub fn section_store_banner_key(
+    is_private: bool,
+    status: SkillSectionStoreStatus,
+) -> Option<&'static str> {
+    if is_private {
+        return None;
+    }
+    match status {
+        SkillSectionStoreStatus::NewerVersion => Some("ui.section_storage_newer"),
+        SkillSectionStoreStatus::ReadFailed => Some("ui.section_storage_read_failed"),
+        SkillSectionStoreStatus::Ready | SkillSectionStoreStatus::SaveFailed => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -563,5 +623,152 @@ mod tests {
             finding_status_key(FindingStatus::Inaplicavel),
             "ui.chat_quality_status_inaplicavel"
         );
+    }
+
+    #[test]
+    fn s16_section_model_keys_and_i18n_cover_all_outcomes_in_pt_and_en() {
+        use crate::i18n::{L, Lang};
+        use crate::views::shared::origin_reason_label;
+        use promptlens_core::skills::origins::reason;
+        use promptlens_core::skills::sections::ALLOWED_ANCHOR;
+
+        assert!(section_storage_blocked(
+            false,
+            SkillSectionStoreStatus::NewerVersion
+        ));
+        assert!(section_storage_blocked(
+            false,
+            SkillSectionStoreStatus::ReadFailed
+        ));
+        assert!(!section_storage_blocked(
+            false,
+            SkillSectionStoreStatus::Ready
+        ));
+        assert!(!section_storage_blocked(
+            false,
+            SkillSectionStoreStatus::SaveFailed
+        ));
+        assert!(!section_storage_blocked(
+            true,
+            SkillSectionStoreStatus::NewerVersion
+        ));
+        assert!(!section_storage_blocked(
+            true,
+            SkillSectionStoreStatus::ReadFailed
+        ));
+
+        assert_eq!(
+            section_store_banner_key(false, SkillSectionStoreStatus::NewerVersion),
+            Some("ui.section_storage_newer")
+        );
+        assert_eq!(
+            section_store_banner_key(false, SkillSectionStoreStatus::ReadFailed),
+            Some("ui.section_storage_read_failed")
+        );
+        assert_eq!(
+            section_store_banner_key(true, SkillSectionStoreStatus::ReadFailed),
+            None
+        );
+        assert_eq!(
+            section_store_banner_key(false, SkillSectionStoreStatus::Ready),
+            None
+        );
+
+        assert_eq!(section_save_error(&SectionSaveOutcome::Removed), None);
+        assert_eq!(
+            section_save_error(&SectionSaveOutcome::SaveFailed),
+            Some(("ui.section_storage_save_failed", false))
+        );
+        assert_eq!(
+            section_save_error(&SectionSaveOutcome::NewerVersion),
+            Some(("ui.section_storage_newer", false))
+        );
+        assert_eq!(
+            section_save_error(&SectionSaveOutcome::ReadFailed),
+            Some(("ui.section_storage_read_failed", false))
+        );
+        assert_eq!(
+            section_save_error(&SectionSaveOutcome::BaseConflict(
+                SectionConflictReason::AnchorMissing
+            )),
+            Some(("ui.section_conflict_missing", true))
+        );
+
+        for lang in [Lang::PtBr, Lang::En] {
+            let l = L(lang);
+            for rejection in [
+                SectionRejection::UnauthorizedTarget,
+                SectionRejection::MissingProject,
+                SectionRejection::EmptyReplacement,
+                SectionRejection::HeadingNotAllowed,
+                SectionRejection::PermissionsOrToolsNotAllowed,
+            ] {
+                let key = section_rejection_key(rejection);
+                let text = l.t(key);
+                assert_ne!(text, key, "chave sem tradução {key} em {lang:?}");
+                assert!(!text.contains('{'));
+            }
+            for reason_kind in [
+                SectionConflictReason::AnchorMissing,
+                SectionConflictReason::AnchorDuplicated,
+                SectionConflictReason::SectionModified,
+                SectionConflictReason::InvalidDeclaration(SectionRejection::EmptyReplacement),
+            ] {
+                let (key, with_anchor) = section_conflict_key(&reason_kind);
+                let text = if with_anchor {
+                    l.f(key, &[("anchor", ALLOWED_ANCHOR)])
+                } else {
+                    l.t(key).to_string()
+                };
+                assert_ne!(text, key, "chave sem tradução {key} em {lang:?}");
+                assert!(!text.contains('{') && !text.contains('}'));
+            }
+            for key in [
+                "ui.section_customize_action",
+                "ui.section_editor_title",
+                "ui.section_editor_private_note",
+                "ui.section_editor_base_title",
+                "ui.section_editor_local_title",
+                "ui.section_editor_result_title",
+                "ui.section_editor_save",
+                "ui.section_editor_restore",
+                "ui.section_editor_saved",
+                "ui.section_editor_saved_private",
+                "ui.section_editor_restored",
+                "ui.section_conflict_banner",
+                "ui.section_conflict_redo",
+                "ui.section_conflict_discard",
+                "ui.section_conflict_redo_hint",
+                "ui.section_storage_newer",
+                "ui.section_storage_read_failed",
+                "ui.section_storage_save_failed",
+                "ui.section_origin_reason_conflict",
+            ] {
+                let text = l.t(key);
+                assert_ne!(text, key, "chave sem tradução {key} em {lang:?}");
+                assert!(!text.contains('{'));
+            }
+            for (key, arg_name, arg_val) in [
+                ("ui.section_editor_subtitle", "anchor", ALLOWED_ANCHOR),
+                ("ui.section_editor_project", "project", "alpha"),
+                ("ui.section_editor_local_label", "anchor", ALLOWED_ANCHOR),
+                (
+                    "ui.section_conflict_redo_unavailable",
+                    "anchor",
+                    ALLOWED_ANCHOR,
+                ),
+            ] {
+                let text = l.f(key, &[(arg_name, arg_val)]);
+                assert!(text.contains(arg_val), "{key} em {lang:?}: {text}");
+                assert!(!text.contains('{') && !text.contains('}'));
+            }
+            let conflict_origin = origin_reason_label(l, reason::SECAO_CONFLITO);
+            let fallback = l.f(
+                "ui.origins_reason_outro",
+                &[("code", reason::SECAO_CONFLITO)],
+            );
+            assert_ne!(conflict_origin, fallback);
+            assert!(!conflict_origin.is_empty());
+        }
     }
 }

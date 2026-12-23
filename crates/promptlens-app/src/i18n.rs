@@ -8,6 +8,7 @@ mod chat;
 mod editor;
 mod origins;
 mod projects;
+mod sections;
 mod skills;
 mod swarm;
 
@@ -30,7 +31,7 @@ use promptlens_platform::traits::{
 type Entry = (&'static str, &'static str, &'static str);
 
 /// Uma tabela por área; uma chave existe em uma só.
-const TABLES: [&[Entry]; 8] = [
+const TABLES: [&[Entry]; 9] = [
     TABLE,
     area::TABLE,
     chat::TABLE,
@@ -39,6 +40,7 @@ const TABLES: [&[Entry]; 8] = [
     projects::TABLE,
     editor::TABLE,
     origins::TABLE,
+    sections::TABLE,
 ];
 
 const TABLE: &[Entry] = &[

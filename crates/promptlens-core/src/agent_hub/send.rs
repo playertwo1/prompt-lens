@@ -9,6 +9,7 @@ use crate::presets::ProviderKind;
 use crate::providers::ChatRole;
 use crate::remote::SourceCheck;
 use crate::skills::origins::{InstructionOrigin, ResolvedPrompt, resolve_conversation};
+use crate::skills::sections;
 use crate::skills::session::{SkillError, SkillState, Step};
 use crate::storage::new_id;
 use crate::swarm::{SwarmCallError, call_profile};
@@ -101,14 +102,28 @@ fn failure_of(error: SwarmCallError) -> Option<TurnFailure> {
 }
 
 impl AgentHub {
-    /// Resolve o prompt de sistema e o registro `origins` da conversa na mesma função (S15).
+    /// Resolve o prompt de sistema e o registro `origins` da conversa na mesma função (S15/S16).
     pub fn resolve_prompt(&self, id: &str, mark: &str) -> Result<ResolvedPrompt, SkillLocked> {
         let conversation = self.chat.get(id);
         let state = self.skill(id)?;
         let rules = self.rules();
         let catalog = lock(&self.catalog);
-        let (project_key, project_name) = conversation.as_ref().map_or((None, None), |c| {
-            (c.project_key.as_deref(), c.project_name.as_deref())
+        let (project_key, project_name, is_private) =
+            conversation.as_ref().map_or((None, None, false), |c| {
+                (
+                    c.project_key.as_deref(),
+                    c.project_name.as_deref(),
+                    c.is_private(),
+                )
+            });
+        let section_override = state.skill.as_ref().and_then(|skill_ref| {
+            lock(&self.sections).find_for_session(
+                id,
+                is_private,
+                &skill_ref.id,
+                sections::ALLOWED_ANCHOR,
+                project_key,
+            )
         });
         Ok(resolve_conversation(
             &state,
@@ -118,6 +133,7 @@ impl AgentHub {
             project_name,
             &[],
             mark,
+            section_override.as_ref(),
         ))
     }
 

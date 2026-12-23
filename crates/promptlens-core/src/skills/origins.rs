@@ -15,6 +15,7 @@ use crate::rules::{Rule, Structure, rule_applies};
 
 use super::catalog::{SkillCatalog, SkillFile, SkillOrigin, SkillResolution, skill_digest};
 use super::protocol::system_prompt;
+use super::sections::{self, SectionApplyResult, SkillSectionOverride};
 use super::session::SkillState;
 
 /// Tipo da instrução resolvida (contrato S15, compartilhado com Android).
@@ -79,6 +80,7 @@ pub mod reason {
     pub const DESATIVADA: &str = "desativada";
     pub const OUTRO_PROJETO: &str = "outro_projeto";
     pub const INCOMPATIVEL: &str = "incompativel";
+    pub const SECAO_CONFLITO: &str = "secao_conflito";
 }
 
 /// Alternativa descartada durante a resolução de uma instrução.
@@ -438,7 +440,11 @@ fn attach_discarded(
 }
 
 /// Resolve o prompt de sistema da conversa e o registro `origins` na mesma função.
-/// Vinculado diretamente a [`SkillCatalog::resolve`] (S8) e [`resolve_rules`].
+/// Vinculado diretamente a [`SkillCatalog::resolve`] (S8), [`sections::apply`] (S16) e [`resolve_rules`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "conversation prompt, section override, and origins share a single resolution path"
+)]
 pub fn resolve_conversation<F: SkillFile>(
     skill_state: &SkillState,
     catalog: &SkillCatalog<F>,
@@ -447,6 +453,7 @@ pub fn resolve_conversation<F: SkillFile>(
     project_name: Option<&str>,
     unavailable_files: &[String],
     mark: &str,
+    section_override: Option<&SkillSectionOverride>,
 ) -> ResolvedPrompt {
     let mask = |text: &str| catalog.mask(text);
     let safe_project =
@@ -464,6 +471,18 @@ pub fn resolve_conversation<F: SkillFile>(
                 if script.origin == SkillOrigin::Imported {
                     script.instructions = catalog.mask(&script.instructions);
                 }
+                let section_result = sections::apply(
+                    &script.id,
+                    &script.instructions,
+                    project_key,
+                    section_override,
+                );
+                let effective_instructions = match &section_result {
+                    SectionApplyResult::Applied { text, .. } => text.clone(),
+                    SectionApplyResult::Conflict { base_text, .. } => base_text.clone(),
+                    SectionApplyResult::Unchanged { text } => text.clone(),
+                };
+                script.instructions = effective_instructions;
                 skill_prompt = Some(system_prompt(&script, skill_state.interview.as_ref(), mark));
                 let source = match skill.origin {
                     SkillOrigin::BuiltIn => OriginSource::Embutida,
@@ -491,6 +510,13 @@ pub fn resolve_conversation<F: SkillFile>(
                         reason: reason::VERSAO_ANTERIOR.to_string(),
                     });
                 }
+                if matches!(section_result, SectionApplyResult::Conflict { .. }) {
+                    discarded.push(DiscardedOrigin {
+                        id: sanitize_origin_id(sections::ORIGIN_ID, mask),
+                        source: OriginSource::Usuario,
+                        reason: reason::SECAO_CONFLITO.to_string(),
+                    });
+                }
                 origins.push(InstructionOrigin {
                     id: sanitize_origin_id(&skill.id, mask),
                     kind: OriginKind::Skill,
@@ -505,6 +531,20 @@ pub fn resolve_conversation<F: SkillFile>(
                     .to_string(),
                     discarded,
                 });
+                if let SectionApplyResult::Applied {
+                    replacement_digest, ..
+                } = section_result
+                {
+                    origins.push(InstructionOrigin {
+                        id: sanitize_origin_id(sections::ORIGIN_ID, mask),
+                        kind: OriginKind::AlteracaoUsuario,
+                        source: OriginSource::Usuario,
+                        revision: replacement_digest,
+                        project: safe_project.clone(),
+                        reason: reason::ALTERACAO_USUARIO.to_string(),
+                        discarded: Vec::new(),
+                    });
+                }
             }
             SkillResolution::Unavailable => {
                 let incompatible = catalog.find(&skill_ref.id).is_some_and(|s| !s.compatible());
@@ -738,6 +778,7 @@ mod tests {
             Some("Alpha"),
             &[],
             "m1",
+            None,
         );
         let beta = resolve_conversation(
             &state,
@@ -747,6 +788,7 @@ mod tests {
             Some("Beta"),
             &[],
             "m1",
+            None,
         );
 
         assert_ne!(alpha.origins, beta.origins);
@@ -830,6 +872,7 @@ mod tests {
             Some("Projeto X"),
             &["regras.md".into()],
             "m1",
+            None,
         );
 
         assert!(resolved.origins.iter().all(|o| !o.is_active()));
@@ -1036,7 +1079,7 @@ mod tests {
 
         let mut state_v2 = SkillState::default();
         state_v2.skill = Some(v2.skill.skill_ref());
-        let res_v2 = resolve_conversation(&state_v2, &cat, &[], None, None, &[], "m");
+        let res_v2 = resolve_conversation(&state_v2, &cat, &[], None, None, &[], "m", None);
         assert_eq!(res_v2.system.as_deref(), Some("Texto V2."));
         assert_eq!(res_v2.origins[0].reason, reason::SKILL_ATIVA);
         assert_eq!(res_v2.origins[0].discarded.len(), 1);
@@ -1048,7 +1091,7 @@ mod tests {
         let mut state_pinned = SkillState::default();
         state_pinned.skill = Some(v1.skill.skill_ref());
         state_pinned.skill_pinned = true;
-        let res_pinned = resolve_conversation(&state_pinned, &cat, &[], None, None, &[], "m");
+        let res_pinned = resolve_conversation(&state_pinned, &cat, &[], None, None, &[], "m", None);
         assert_eq!(res_pinned.system.as_deref(), Some("Texto V1."));
         assert_eq!(res_pinned.origins[0].reason, reason::VERSAO_FIXADA);
         assert_eq!(res_pinned.origins[0].discarded.len(), 1);
@@ -1064,10 +1107,127 @@ mod tests {
         let plan = built_in().iter().find(|s| s.id == PLAN).expect("plan");
         let mut state = SkillState::default();
         state.skill = Some(plan.skill_ref());
-        let res = resolve_conversation(&state, &cat, &[], None, None, &[], "m");
+        let res = resolve_conversation(&state, &cat, &[], None, None, &[], "m", None);
         assert_eq!(res.origins.len(), 1);
         assert_eq!(res.origins[0].kind, OriginKind::Skill);
         assert_eq!(res.origins[0].source, OriginSource::Embutida);
         assert_eq!(res.origins[0].revision, plan.digest());
+    }
+
+    #[test]
+    fn s16_section_override_applies_adds_origin_and_conflict_records_discarded() {
+        use crate::skills::sections::{
+            ALLOWED_ANCHOR, ORIGIN_ID, SectionExtraction, extract_section,
+        };
+
+        let cat = catalog();
+        let plan = built_in().iter().find(|s| s.id == PLAN).expect("plan");
+        let mut state = SkillState::default();
+        state.skill = Some(plan.skill_ref());
+
+        let SectionExtraction::Found { body, .. } =
+            extract_section(&plan.instructions, ALLOWED_ANCHOR)
+        else {
+            panic!("esperava seção ## Saída em planejar v2");
+        };
+        let win_alpha = r"C:\Users\pessoa\projetos\alpha";
+        let custom_text = "Seções: Resumo curto, Entregas numeradas e Pendências.";
+        let valid_override = SkillSectionOverride {
+            base: PLAN.into(),
+            digest: plan.digest(),
+            anchor: ALLOWED_ANCHOR.into(),
+            original: body,
+            replacement: custom_text.into(),
+            project: win_alpha.into(),
+        };
+
+        let applied = resolve_conversation(
+            &state,
+            &cat,
+            &[],
+            Some(win_alpha),
+            Some(win_alpha),
+            &[],
+            "m1",
+            Some(&valid_override),
+        );
+        let system = applied.system.as_deref().expect("system");
+        assert!(system.contains(custom_text));
+        assert!(!system.contains("Fora do escopo"));
+        assert_eq!(applied.origins.len(), 2);
+        let custom_origin = applied
+            .origins
+            .iter()
+            .find(|o| o.kind == OriginKind::AlteracaoUsuario)
+            .expect("origem alteracao_usuario");
+        assert_eq!(custom_origin.id, ORIGIN_ID);
+        assert_eq!(custom_origin.source, OriginSource::Usuario);
+        assert_eq!(custom_origin.revision, skill_digest(custom_text));
+        assert_eq!(custom_origin.project.as_deref(), Some("alpha"));
+        assert_eq!(custom_origin.reason, reason::ALTERACAO_USUARIO);
+
+        let json = serde_json::to_string(&applied.origins).expect("json");
+        assert!(!json.to_ascii_lowercase().contains(r"c:\users"));
+        assert!(!json.contains("Resumo curto"));
+
+        // Sem project_key, nunca cai para project_name.
+        let no_key = resolve_conversation(
+            &state,
+            &cat,
+            &[],
+            None,
+            Some("alpha"),
+            &[],
+            "m1",
+            Some(&valid_override),
+        );
+        assert!(
+            no_key
+                .system
+                .as_deref()
+                .expect("system")
+                .contains("Fora do escopo")
+        );
+        assert!(
+            no_key
+                .origins
+                .iter()
+                .all(|o| o.kind != OriginKind::AlteracaoUsuario)
+        );
+
+        // Conflito usa base pura e registra descarte secao_conflito.
+        let stale = SkillSectionOverride {
+            original: "Corpo antigo diferente.".into(),
+            ..valid_override
+        };
+        let conflicted = resolve_conversation(
+            &state,
+            &cat,
+            &[],
+            Some(win_alpha),
+            Some("Alpha"),
+            &[],
+            "m1",
+            Some(&stale),
+        );
+        let conflict_sys = conflicted.system.as_deref().expect("system");
+        assert!(conflict_sys.contains("Fora do escopo"));
+        assert!(!conflict_sys.contains(custom_text));
+        assert!(
+            conflicted
+                .origins
+                .iter()
+                .all(|o| o.kind != OriginKind::AlteracaoUsuario)
+        );
+        let skill_origin = conflicted
+            .origins
+            .iter()
+            .find(|o| o.kind == OriginKind::Skill)
+            .expect("skill origin");
+        assert!(skill_origin.discarded.iter().any(|d| {
+            d.id == ORIGIN_ID
+                && d.source == OriginSource::Usuario
+                && d.reason == reason::SECAO_CONFLITO
+        }));
     }
 }

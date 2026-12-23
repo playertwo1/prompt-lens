@@ -14,13 +14,18 @@ use gpui::{Context, Div, ParentElement, Styled, Window, div, prelude::*, px};
 use gpui_component::input::Textarea;
 use promptlens_core::agent_chat::Conversation;
 use promptlens_core::agent_hub::{AgentHub, ChatDraft, DraftAttachment, account_of, payload_of};
+use promptlens_core::context::secrets::redact_secrets;
 use promptlens_core::providers::ChatRole;
 use promptlens_core::remote::{
     SourceAttachmentId, SourceKind, SourceReadResult, SourceRef, SourceState, excerpts_of,
     join_excerpts,
 };
 use promptlens_core::skills::catalog::SkillCapability;
-use promptlens_core::skills::origins::InstructionOrigin;
+use promptlens_core::skills::origins::{InstructionOrigin, sanitize_project_label};
+use promptlens_core::skills::sections::{
+    self, ALLOWED_ANCHOR, ALLOWED_BASE, SectionApplyResult, SectionExtraction,
+    SectionPreviewResult, SectionSaveOutcome,
+};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -55,6 +60,18 @@ pub(super) enum Panel {
     Start {
         skill: String,
     },
+    CustomizeSection {
+        conversation_id: String,
+        saving: bool,
+        feedback: Option<SectionFeedback>,
+    },
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct SectionFeedback {
+    key: &'static str,
+    with_anchor: bool,
+    is_error: bool,
 }
 
 #[derive(PartialEq)]
@@ -221,6 +238,207 @@ pub(super) fn open_start(
     }
 }
 
+pub(super) fn open_section_editor(
+    this: &mut PromptLens,
+    conversation_id: &str,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let Some(hub) = this.agents(cx) else { return };
+    if !hub.can_customize_section(conversation_id) {
+        return;
+    }
+    let base_body = base_section_body(&hub).unwrap_or_default();
+    let initial = hub
+        .section_override_for(conversation_id)
+        .map(|item| item.replacement)
+        .unwrap_or(base_body);
+    let field = this.areas.chat.section_local.clone();
+    field.update(cx, |i, cx| i.set_value(initial, window, cx));
+    let panel = Panel::CustomizeSection {
+        conversation_id: conversation_id.to_string(),
+        saving: false,
+        feedback: None,
+    };
+    open(this, panel, "chat-section-save", window, cx);
+    field.update(cx, |i, cx| i.focus(window, cx));
+}
+
+pub(super) fn clear_section_feedback(this: &mut PromptLens) {
+    if let Panel::CustomizeSection { feedback, .. } = &mut this.areas.chat.panel {
+        *feedback = None;
+    }
+}
+
+fn base_section_body(hub: &Arc<AgentHub>) -> Option<String> {
+    hub.catalog(|catalog| {
+        let skill = catalog.find(ALLOWED_BASE)?;
+        match sections::extract_section(&skill.instructions, ALLOWED_ANCHOR) {
+            SectionExtraction::Found { body, .. } => Some(body),
+            SectionExtraction::Missing | SectionExtraction::Duplicated => None,
+        }
+    })
+}
+
+fn section_message(ui: &Ui, key: &'static str, with_anchor: bool) -> String {
+    if with_anchor {
+        ui.l.f(key, &[("anchor", ALLOWED_ANCHOR)])
+    } else {
+        ui.l.t(key).to_string()
+    }
+}
+
+fn save_section(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
+    let Some(hub) = this.agents(cx) else { return };
+    let Panel::CustomizeSection {
+        conversation_id,
+        saving,
+        feedback,
+    } = &mut this.areas.chat.panel
+    else {
+        return;
+    };
+    if *saving {
+        return;
+    }
+    let id = conversation_id.clone();
+    let Some(conversation) = hub.chat().get(&id) else {
+        return;
+    };
+    let is_private = conversation.is_private();
+    if model::section_storage_blocked(is_private, hub.sections_status()) {
+        return;
+    }
+    *saving = true;
+    *feedback = None;
+    let draft = this.areas.chat.section_local.read(cx).value().to_string();
+    let id_run = id.clone();
+    cx.notify();
+    this.run_agent(
+        window,
+        cx,
+        move |hub| async move {
+            promptlens_core::runtime::shared()
+                .spawn_blocking(move || hub.save_section_override(&id_run, &draft))
+                .await
+                .unwrap_or(SectionSaveOutcome::SaveFailed)
+        },
+        move |this, outcome, _, cx| {
+            let Panel::CustomizeSection {
+                conversation_id,
+                saving,
+                feedback,
+            } = &mut this.areas.chat.panel
+            else {
+                return;
+            };
+            if *conversation_id != id {
+                return;
+            }
+            *saving = false;
+            *feedback = match model::section_save_error(&outcome) {
+                Some((key, with_anchor)) => Some(SectionFeedback {
+                    key,
+                    with_anchor,
+                    is_error: true,
+                }),
+                None => Some(SectionFeedback {
+                    key: if is_private {
+                        "ui.section_editor_saved_private"
+                    } else {
+                        "ui.section_editor_saved"
+                    },
+                    with_anchor: false,
+                    is_error: false,
+                }),
+            };
+            cx.notify();
+        },
+    );
+}
+
+fn restore_section(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
+    let Some(hub) = this.agents(cx) else { return };
+    let Panel::CustomizeSection {
+        conversation_id,
+        saving,
+        feedback,
+    } = &mut this.areas.chat.panel
+    else {
+        return;
+    };
+    if *saving {
+        return;
+    }
+    let id = conversation_id.clone();
+    let Some(conversation) = hub.chat().get(&id) else {
+        return;
+    };
+    let is_private = conversation.is_private();
+    let base_body = base_section_body(&hub).unwrap_or_default();
+    if hub.section_override_for(&id).is_none() {
+        *feedback = Some(SectionFeedback {
+            key: "ui.section_editor_restored",
+            with_anchor: false,
+            is_error: false,
+        });
+        let field = this.areas.chat.section_local.clone();
+        field.update(cx, |i, cx| i.set_value(base_body, window, cx));
+        cx.notify();
+        return;
+    }
+    if model::section_storage_blocked(is_private, hub.sections_status()) {
+        return;
+    }
+    *saving = true;
+    *feedback = None;
+    let id_run = id.clone();
+    cx.notify();
+    this.run_agent(
+        window,
+        cx,
+        move |hub| async move {
+            promptlens_core::runtime::shared()
+                .spawn_blocking(move || hub.restore_section_original(&id_run))
+                .await
+                .unwrap_or(SectionSaveOutcome::SaveFailed)
+        },
+        move |this, outcome, window, cx| {
+            let Panel::CustomizeSection {
+                conversation_id,
+                saving,
+                feedback,
+            } = &mut this.areas.chat.panel
+            else {
+                return;
+            };
+            if *conversation_id != id {
+                return;
+            }
+            *saving = false;
+            match model::section_save_error(&outcome) {
+                Some((key, with_anchor)) => {
+                    *feedback = Some(SectionFeedback {
+                        key,
+                        with_anchor,
+                        is_error: true,
+                    });
+                }
+                None => {
+                    *feedback = Some(SectionFeedback {
+                        key: "ui.section_editor_restored",
+                        with_anchor: false,
+                        is_error: false,
+                    });
+                    let field = this.areas.chat.section_local.clone();
+                    field.update(cx, |i, cx| i.set_value(base_body.clone(), window, cx));
+                }
+            }
+            cx.notify();
+        },
+    );
+}
+
 /// Um passo atrás: dos trechos para a lista de fontes, do resto para a conversa.
 pub(super) fn back(this: &mut PromptLens) {
     let v = &mut this.areas.chat;
@@ -248,6 +466,7 @@ pub(super) fn confirm(this: &mut PromptLens, window: &mut Window, cx: &mut Conte
         Panel::Switch { .. } => apply_switch(this, window, cx),
         Panel::Sources(_) => use_excerpts(this, window, cx),
         Panel::Start { .. } => start(this, None, window, cx),
+        Panel::CustomizeSection { .. } => save_section(this, window, cx),
     }
 }
 
@@ -577,6 +796,12 @@ pub(super) fn render(
         (Panel::Switch { profile, model }, Some(c)) => switch(this, ui, s, c, profile, model, cx),
         (Panel::Sources(sources), Some(c)) => sources_view(this, ui, hub, c, sources, cx),
         (Panel::Start { skill }, Some(c)) => start_view(this, ui, hub, c, skill, cx),
+        (
+            Panel::CustomizeSection {
+                saving, feedback, ..
+            },
+            Some(c),
+        ) => customize_section_view(this, ui, hub, c, *saving, feedback.as_ref(), cx),
         _ => div().child(area::notice(ui, ui.l.t("ui.chat_missing"))),
     };
     body.flex().flex_col().gap(px(14.)).child(
@@ -1238,5 +1463,216 @@ fn start_view(
         .when(ready, |b| {
             b.on_activate(cx, |this, window, cx| start(this, None, window, cx))
         }),
+    )
+}
+
+fn customize_section_view(
+    this: &PromptLens,
+    ui: &Ui,
+    hub: &Arc<AgentHub>,
+    c: &Conversation,
+    saving: bool,
+    feedback: Option<&SectionFeedback>,
+    cx: &Context<PromptLens>,
+) -> Div {
+    if !hub.can_customize_section(&c.id) {
+        return div().child(area::notice(
+            ui,
+            ui.l.t("ui.section_reject_missing_project"),
+        ));
+    }
+    let Some((base_instructions, base_extraction)) = hub.catalog(|catalog| {
+        let skill = catalog.find(ALLOWED_BASE)?;
+        let extracted = sections::extract_section(&skill.instructions, ALLOWED_ANCHOR);
+        Some((skill.instructions.clone(), extracted))
+    }) else {
+        return div().child(area::notice(ui, ui.l.t("ui.chat_skill_unavailable")));
+    };
+    let base_body = match &base_extraction {
+        SectionExtraction::Found { body, .. } => body.clone(),
+        SectionExtraction::Missing | SectionExtraction::Duplicated => String::new(),
+    };
+    let store_status = hub.sections_status();
+    let storage_blocked = model::section_storage_blocked(c.is_private(), store_status);
+    let saved_override = hub.section_override_for(&c.id);
+    let saved_status = hub.section_status_for(&c.id);
+    let draft = this.areas.chat.section_local.read(cx).value().to_string();
+    let preview = hub.preview_section(&c.id, &draft);
+    let project_label = sanitize_project_label(
+        c.project_name.as_deref().or(c.project_key.as_deref()),
+        redact_secrets,
+    )
+    .unwrap_or_else(|| ui.l.t("ui.chat_no_project").to_string());
+
+    let mut out = div()
+        .child(area::main_title(ui, ui.l.t("ui.section_editor_title")))
+        .child(ui.body_sm(ui.l.f("ui.section_editor_subtitle", &[("anchor", ALLOWED_ANCHOR)])))
+        .child(ui.micro(ui.l.f("ui.section_editor_project", &[("project", &project_label)])));
+
+    if c.is_private() {
+        out = out.child(area::notice(ui, ui.l.t("ui.section_editor_private_note")));
+    }
+    if let Some(key) = model::section_store_banner_key(c.is_private(), store_status) {
+        out = out.child(area::notice(ui, ui.l.t(key)));
+    }
+    if let Some(SectionApplyResult::Conflict { reason, .. }) = saved_status {
+        let (key, with_anchor) = model::section_conflict_key(&reason);
+        let redo_body = match &base_extraction {
+            SectionExtraction::Found { body, .. } => Some(body.clone()),
+            SectionExtraction::Missing | SectionExtraction::Duplicated => None,
+        };
+        let can_discard = !saving && !storage_blocked;
+        out = out.child(
+            area::panel(ui)
+                .child(area::notice(ui, section_message(ui, key, with_anchor)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(
+                            ui.btn_secondary(
+                                "chat-section-redo",
+                                ui.l.t("ui.section_conflict_redo"),
+                                this.focus.get("chat-section-redo", cx),
+                            )
+                            .when(!saving, |b| {
+                                b.on_activate(cx, move |this, window, cx| {
+                                    if let Some(body) = redo_body.clone() {
+                                        let field = this.areas.chat.section_local.clone();
+                                        field.update(cx, |i, cx| i.set_value(body, window, cx));
+                                        if let Panel::CustomizeSection { feedback, .. } =
+                                            &mut this.areas.chat.panel
+                                        {
+                                            *feedback = Some(SectionFeedback {
+                                                key: "ui.section_conflict_redo_hint",
+                                                with_anchor: false,
+                                                is_error: false,
+                                            });
+                                        }
+                                    } else if let Panel::CustomizeSection { feedback, .. } =
+                                        &mut this.areas.chat.panel
+                                    {
+                                        *feedback = Some(SectionFeedback {
+                                            key: "ui.section_conflict_redo_unavailable",
+                                            with_anchor: true,
+                                            is_error: true,
+                                        });
+                                    }
+                                    cx.notify();
+                                })
+                            }),
+                        )
+                        .child(
+                            ui.btn_secondary(
+                                "chat-section-discard",
+                                ui.l.t("ui.section_conflict_discard"),
+                                this.focus.get("chat-section-discard", cx),
+                            )
+                            .when(can_discard, |b| b.on_activate(cx, restore_section)),
+                        ),
+                ),
+        );
+    }
+    if let Some(fb) = feedback {
+        let mut msg = area::notice(ui, section_message(ui, fb.key, fb.with_anchor));
+        if fb.is_error {
+            msg = msg.border_color(ui.p.danger());
+        }
+        out = out.child(msg);
+    }
+
+    let base_display = if base_body.is_empty() {
+        base_instructions
+    } else {
+        base_body.clone()
+    };
+    let columns = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(260.))
+                .gap(px(6.))
+                .child(ui.field_label(ui.l.t("ui.section_editor_base_title")))
+                .child(
+                    area::panel(ui)
+                        .child(ui.micro(ALLOWED_ANCHOR).text_color(ui.p.muted()))
+                        .child(ui.mono(base_display, TEXT_SMALL)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(260.))
+                .gap(px(6.))
+                .child(ui.field_label(ui.l.t("ui.section_editor_local_title")))
+                .child(
+                    ui.micro(ui.l.f(
+                        "ui.section_editor_local_label",
+                        &[("anchor", ALLOWED_ANCHOR)],
+                    ))
+                    .text_color(ui.p.muted()),
+                )
+                .child(
+                    ui.field_frame().child(
+                        Textarea::new(&this.areas.chat.section_local)
+                            .appearance(false)
+                            .bordered(false),
+                    ),
+                ),
+        );
+    out = out.child(columns);
+
+    out = out.child(ui.field_label(ui.l.t("ui.section_editor_result_title")));
+    match preview {
+        Some(SectionPreviewResult::Ready { result_text, .. }) => {
+            out = out.child(area::panel(ui).child(ui.mono(result_text, TEXT_SMALL)));
+        }
+        Some(SectionPreviewResult::Invalid(rejection)) => {
+            let key = model::section_rejection_key(rejection);
+            out = out.child(area::notice(ui, ui.l.t(key)));
+        }
+        Some(SectionPreviewResult::BaseUnavailable(reason)) => {
+            let (key, with_anchor) = model::section_conflict_key(&reason);
+            out = out.child(area::notice(ui, section_message(ui, key, with_anchor)));
+        }
+        None => {}
+    }
+
+    let can_save = !saving && !storage_blocked;
+    let can_restore = !saving
+        && (saved_override.is_some() || draft != base_body)
+        && (saved_override.is_none() || !storage_blocked);
+
+    out.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(
+                area::cta(
+                    ui,
+                    "chat-section-save",
+                    ui.l.t("ui.section_editor_save"),
+                    can_save,
+                    this.focus.get("chat-section-save", cx),
+                )
+                .when(can_save, |b| b.on_activate(cx, save_section)),
+            )
+            .child(
+                ui.btn_secondary(
+                    "chat-section-restore",
+                    ui.l.t("ui.section_editor_restore"),
+                    this.focus.get("chat-section-restore", cx),
+                )
+                .when(can_restore, |b| b.on_activate(cx, restore_section)),
+            ),
     )
 }

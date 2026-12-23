@@ -475,7 +475,7 @@ impl SkillState {
 
     /// Prompt de sistema do envio; `None` na conversa comum. `mark` é um valor aleatório novo.
     pub fn system<F: SkillFile>(&self, catalog: &SkillCatalog<F>, mark: &str) -> Option<String> {
-        resolve_conversation(self, catalog, &[], None, None, &[], mark).system
+        resolve_conversation(self, catalog, &[], None, None, &[], mark, None).system
     }
 
     /// Aplica a resposta completa do modelo. Fora do formato, nenhuma decisão muda.

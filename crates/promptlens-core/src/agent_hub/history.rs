@@ -161,6 +161,7 @@ impl AgentHub {
         }
         lock(&self.skills).remove(id);
         lock(&self.drafts).remove(id);
+        lock(&self.sections).drop_private_session(id);
         let deleted = {
             let mut history = lock(&self.history);
             if history.store.is_none() && !history.path.exists() {
@@ -185,6 +186,7 @@ impl AgentHub {
             }
             lock(&self.skills).remove(id);
             lock(&self.drafts).remove(id);
+            lock(&self.sections).drop_private_session(id);
         }
         self.ring();
     }

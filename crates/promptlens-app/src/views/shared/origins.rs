@@ -51,6 +51,7 @@ pub fn origin_reason_label(l: L, code: &str) -> String {
         reason::DESATIVADA => l.t("ui.origins_reason_desativada").to_string(),
         reason::OUTRO_PROJETO => l.t("ui.origins_reason_outro_projeto").to_string(),
         reason::INCOMPATIVEL => l.t("ui.origins_reason_incompativel").to_string(),
+        reason::SECAO_CONFLITO => l.t("ui.section_origin_reason_conflict").to_string(),
         other => l.f("ui.origins_reason_outro", &[("code", other)]),
     }
 }

@@ -22,6 +22,11 @@ use crate::remote::{
 };
 use crate::rules::Rule;
 use crate::skills::catalog::{DiskSkillFile, FILE_NAME as SKILLS_FILE, SkillCatalog};
+use crate::skills::sections::{
+    self, DiskSectionFile, FILE_NAME as SECTIONS_FILE, SectionApplyResult, SectionPreviewResult,
+    SectionRejection, SectionSaveOutcome, SkillSectionOverride, SkillSectionStore,
+    SkillSectionStoreStatus,
+};
 use crate::skills::session::SkillState;
 use crate::swarm::{
     CompleterAgent, SwarmAccess, SwarmFileStore, SwarmHub, SwarmServices, SwarmStart,
@@ -34,6 +39,9 @@ use tokio::sync::{Notify, watch};
 
 /// Catálogo de skills em disco.
 pub type Catalog = SkillCatalog<DiskSkillFile>;
+
+/// Armazenamento de personalizações de seção em disco (S16).
+pub type SectionStore = SkillSectionStore<DiskSectionFile>;
 
 /// Chave de um perfil. Pode bloquear (cofre do sistema): roda fora do executor.
 pub type KeyLookup = Arc<dyn Fn(&Profile) -> Option<String> + Send + Sync>;
@@ -156,6 +164,7 @@ pub struct AgentHub {
     completer: Arc<dyn Completer>,
     chat: ChatStore,
     catalog: Mutex<Catalog>,
+    sections: Mutex<SectionStore>,
     rules_provider: RwLock<RulesProvider>,
     /// Estado vivo das skills: guarda também o "desfazer", que não vai para o disco.
     skills: Mutex<HashMap<String, SkillState>>,
@@ -210,6 +219,10 @@ impl AgentHub {
                 chat: ChatStore::new(),
                 catalog: Mutex::new(SkillCatalog::load(
                     DiskSkillFile(deps.dir.join(SKILLS_FILE)),
+                    redact_secrets,
+                )),
+                sections: Mutex::new(SkillSectionStore::load(
+                    DiskSectionFile(deps.dir.join(SECTIONS_FILE)),
                     redact_secrets,
                 )),
                 rules_provider: RwLock::new(Arc::new(Vec::new)),
@@ -398,6 +411,138 @@ impl AgentHub {
         }
         self.touch();
         Ok(result)
+    }
+
+    // --- Seções personalizadas por projeto (S16) ---
+
+    /// Situação do arquivo `skill-sections.json`.
+    pub fn sections_status(&self) -> SkillSectionStoreStatus {
+        lock(&self.sections).status()
+    }
+
+    /// Verdadeiro somente quando a conversa usa `planejar` e tem chave de projeto (nunca nome).
+    pub fn can_customize_section(&self, conversation_id: &str) -> bool {
+        let Some(conversation) = self.chat.get(conversation_id) else {
+            return false;
+        };
+        if conversation
+            .project_key
+            .as_deref()
+            .is_none_or(|key| key.trim().is_empty())
+        {
+            return false;
+        }
+        self.skill(conversation_id).is_ok_and(|state| {
+            state
+                .skill
+                .as_ref()
+                .is_some_and(|r| r.id == sections::ALLOWED_BASE)
+        })
+    }
+
+    /// Personalização guardada para a conversa (ou só em memória se privada), se houver.
+    pub fn section_override_for(&self, conversation_id: &str) -> Option<SkillSectionOverride> {
+        if !self.can_customize_section(conversation_id) {
+            return None;
+        }
+        let conversation = self.chat.get(conversation_id)?;
+        lock(&self.sections).find_for_session(
+            conversation_id,
+            conversation.is_private(),
+            sections::ALLOWED_BASE,
+            sections::ALLOWED_ANCHOR,
+            conversation.project_key.as_deref(),
+        )
+    }
+
+    /// Estado resolvido da personalização da conversa frente ao roteiro base atual (S16).
+    pub fn section_status_for(&self, conversation_id: &str) -> Option<SectionApplyResult> {
+        if !self.can_customize_section(conversation_id) {
+            return None;
+        }
+        let conversation = self.chat.get(conversation_id)?;
+        let base = lock(&self.catalog).find(sections::ALLOWED_BASE)?.clone();
+        let existing = lock(&self.sections).find_for_session(
+            conversation_id,
+            conversation.is_private(),
+            sections::ALLOWED_BASE,
+            sections::ALLOWED_ANCHOR,
+            conversation.project_key.as_deref(),
+        );
+        Some(sections::apply(
+            &base.id,
+            &base.instructions,
+            conversation.project_key.as_deref(),
+            existing.as_ref(),
+        ))
+    }
+
+    /// Prévia ao vivo da seção personalizada usando exatamente a mesma regra pura do envio.
+    pub fn preview_section(
+        &self,
+        conversation_id: &str,
+        replacement: &str,
+    ) -> Option<SectionPreviewResult> {
+        if !self.can_customize_section(conversation_id) {
+            return None;
+        }
+        let conversation = self.chat.get(conversation_id)?;
+        let base = lock(&self.catalog).find(sections::ALLOWED_BASE)?.clone();
+        Some(sections::preview(
+            &base,
+            conversation.project_key.as_deref(),
+            replacement,
+            sections::ALLOWED_ANCHOR,
+        ))
+    }
+
+    /// Salva a personalização da seção de saída para o projeto da conversa (ou só na sessão privada).
+    /// Bloqueia em disco quando não é privada: chame fora da thread da interface.
+    pub fn save_section_override(
+        &self,
+        conversation_id: &str,
+        replacement: &str,
+    ) -> SectionSaveOutcome {
+        let Some(conversation) = self.chat.get(conversation_id) else {
+            return SectionSaveOutcome::Rejected(SectionRejection::MissingProject);
+        };
+        let Ok(state) = self.skill(conversation_id) else {
+            return SectionSaveOutcome::Rejected(SectionRejection::UnauthorizedTarget);
+        };
+        let Some(skill_id) = state.skill.as_ref().map(|r| r.id.as_str()) else {
+            return SectionSaveOutcome::Rejected(SectionRejection::UnauthorizedTarget);
+        };
+        let base = lock(&self.catalog).find(skill_id).cloned();
+        let Some(base) = base else {
+            return SectionSaveOutcome::Rejected(SectionRejection::UnauthorizedTarget);
+        };
+        let outcome = lock(&self.sections).save_for_session(
+            conversation_id,
+            conversation.is_private(),
+            &base,
+            sections::ALLOWED_ANCHOR,
+            conversation.project_key.as_deref(),
+            replacement,
+        );
+        self.ring();
+        outcome
+    }
+
+    /// Descarta a personalização e restaura a seção original (ou limpa só na sessão privada).
+    /// Bloqueia em disco quando não é privada: chame fora da thread da interface.
+    pub fn restore_section_original(&self, conversation_id: &str) -> SectionSaveOutcome {
+        let Some(conversation) = self.chat.get(conversation_id) else {
+            return SectionSaveOutcome::Rejected(SectionRejection::MissingProject);
+        };
+        let outcome = lock(&self.sections).remove_for_session(
+            conversation_id,
+            conversation.is_private(),
+            sections::ALLOWED_BASE,
+            sections::ALLOWED_ANCHOR,
+            conversation.project_key.as_deref(),
+        );
+        self.ring();
+        outcome
     }
 
     // --- Enxame ---

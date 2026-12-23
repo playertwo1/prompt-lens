@@ -658,3 +658,381 @@ fn s15_private_conversation_keeps_origins_in_memory_without_disk_writes() {
         assert!(!bytes.windows(6).any(|w| w == b"r-priv"));
     }
 }
+
+#[test]
+fn s16_section_customization_applies_per_project_rejects_stale_preview_with_zero_calls_and_persists()
+ {
+    use crate::skills::catalog::{PLAN, built_in, skill_digest};
+    use crate::skills::origins::{OriginKind, OriginSource, reason};
+    use crate::skills::sections::{
+        FILE_NAME as SECTIONS_FILE, ORIGIN_ID, SectionRejection, SectionSaveOutcome,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let seen = Arc::new(model(&["ok alpha", "ok beta", "ok sem projeto"]));
+    let hub = open(dir.path(), &seen, config(true));
+
+    let win_alpha = r"C:\Users\pessoa\projetos\alpha";
+    let win_beta = r"C:\Users\pessoa\projetos\beta";
+    let original_plan_text = built_in()
+        .iter()
+        .find(|s| s.id == PLAN)
+        .expect("planejar")
+        .instructions
+        .clone();
+
+    let mut conv_alpha = new_chat(&hub);
+    conv_alpha.project_key = Some(win_alpha.into());
+    conv_alpha.project_name = Some(win_alpha.into());
+    let id_alpha = hub.edit(|chat| chat.create(conv_alpha));
+    hub.edit_skill(&id_alpha, |s, c| s.guide(c, PLAN, false))
+        .unwrap()
+        .unwrap();
+
+    let mut conv_beta = new_chat(&hub);
+    conv_beta.project_key = Some(win_beta.into());
+    conv_beta.project_name = Some("Beta".into());
+    let id_beta = hub.edit(|chat| chat.create(conv_beta));
+    hub.edit_skill(&id_beta, |s, c| s.guide(c, PLAN, false))
+        .unwrap()
+        .unwrap();
+
+    // Conversa sem project_key (mesmo com project_name igual a "alpha") nunca cai para o nome.
+    let mut conv_no_key = new_chat(&hub);
+    conv_no_key.project_key = None;
+    conv_no_key.project_name = Some("alpha".into());
+    let id_no_key = hub.edit(|chat| chat.create(conv_no_key));
+    hub.edit_skill(&id_no_key, |s, c| s.guide(c, PLAN, false))
+        .unwrap()
+        .unwrap();
+
+    assert!(hub.can_customize_section(&id_alpha));
+    assert!(!hub.can_customize_section(&id_no_key));
+    assert!(hub.section_override_for(&id_no_key).is_none());
+    assert_eq!(
+        hub.save_section_override(&id_no_key, "Saída sem chave."),
+        SectionSaveOutcome::Rejected(SectionRejection::MissingProject)
+    );
+
+    let first_custom = "Seções: Resumo executivo, Etapas numeradas e Critérios.";
+    assert!(matches!(
+        hub.save_section_override(&id_alpha, first_custom),
+        SectionSaveOutcome::Saved(_)
+    ));
+    // Skill original permanece imutável.
+    assert_eq!(
+        built_in()
+            .iter()
+            .find(|s| s.id == PLAN)
+            .expect("planejar")
+            .instructions,
+        original_plan_text
+    );
+
+    let preview_before_edit = hub.preview_origins(&id_alpha).unwrap();
+    let custom_origin = preview_before_edit
+        .iter()
+        .find(|o| o.kind == OriginKind::AlteracaoUsuario)
+        .expect("origem alteracao_usuario");
+    assert_eq!(custom_origin.id, ORIGIN_ID);
+    assert_eq!(custom_origin.source, OriginSource::Usuario);
+    assert_eq!(custom_origin.revision, skill_digest(first_custom));
+    assert_eq!(custom_origin.project.as_deref(), Some("alpha"));
+    assert_eq!(custom_origin.reason, reason::ALTERACAO_USUARIO);
+    let preview_json = serde_json::to_string(&preview_before_edit).unwrap();
+    assert!(!preview_json.to_ascii_lowercase().contains(r"c:\users"));
+
+    // Editar personalização depois da prévia -> SendError::OriginsChanged com ZERO chamadas!
+    let updated_custom = "Seções: Objetivo curto, Entregas em tabela e Pendências.";
+    assert!(matches!(
+        hub.save_section_override(&id_alpha, updated_custom),
+        SectionSaveOutcome::Saved(_)
+    ));
+    assert_eq!(
+        shared().block_on(hub.send_with_origins(&id_alpha, "Gerar plano", &preview_before_edit)),
+        Err(SendError::OriginsChanged)
+    );
+    assert_eq!(lock(&seen.seen).len(), 0);
+
+    // Nova prévia + envio funciona e envia o texto personalizado atualizado.
+    let refreshed = hub.preview_origins(&id_alpha).unwrap();
+    shared()
+        .block_on(hub.send_with_origins(&id_alpha, "Gerar plano", &refreshed))
+        .unwrap();
+    assert_eq!(settle(&hub, &id_alpha), TurnState::Completed);
+    assert_eq!(lock(&seen.seen).len(), 1);
+    let sent_alpha = lock(&seen.seen)[0].1.system.clone();
+    assert!(sent_alpha.contains(updated_custom));
+    assert!(!sent_alpha.contains("Fora do escopo"));
+    assert_eq!(hub.chat().get(&id_alpha).unwrap().origins, refreshed);
+
+    // Descartar personalização depois da prévia -> SendError::OriginsChanged com ZERO novas chamadas!
+    let preview_before_discard = hub.preview_origins(&id_alpha).unwrap();
+    assert_eq!(
+        hub.restore_section_original(&id_alpha),
+        SectionSaveOutcome::Removed
+    );
+    assert_eq!(
+        shared().block_on(hub.send_with_origins(&id_alpha, "Outro plano", &preview_before_discard)),
+        Err(SendError::OriginsChanged)
+    );
+    assert_eq!(lock(&seen.seen).len(), 1);
+
+    // Regrava no Alpha; Beta e conversa sem chave mantêm a saída original.
+    assert!(matches!(
+        hub.save_section_override(&id_alpha, updated_custom),
+        SectionSaveOutcome::Saved(_)
+    ));
+    shared()
+        .block_on(hub.send(&id_beta, "Gerar plano beta"))
+        .unwrap();
+    assert_eq!(settle(&hub, &id_beta), TurnState::Completed);
+    let sent_beta = lock(&seen.seen)[1].1.system.clone();
+    assert!(sent_beta.contains("Fora do escopo e Pontos em aberto."));
+    assert!(!sent_beta.contains(updated_custom));
+    assert!(
+        hub.chat()
+            .get(&id_beta)
+            .unwrap()
+            .origins
+            .iter()
+            .all(|o| o.kind != OriginKind::AlteracaoUsuario)
+    );
+
+    shared()
+        .block_on(hub.send(&id_no_key, "Gerar plano sem projeto"))
+        .unwrap();
+    assert_eq!(settle(&hub, &id_no_key), TurnState::Completed);
+    assert!(
+        lock(&seen.seen)[2]
+            .1
+            .system
+            .contains("Fora do escopo e Pontos em aberto.")
+    );
+
+    // Arquivo separado skill-sections.json existe sem tocar em skills.json e sobrevive à reabertura.
+    assert!(dir.path().join(SECTIONS_FILE).exists());
+    assert!(!dir.path().join(SKILLS_FILE).exists());
+    assert!(hub.save_now());
+    drop(hub);
+
+    let reopened = open(dir.path(), &Arc::new(model(&[])), config(true));
+    assert_eq!(
+        reopened
+            .section_override_for(&id_alpha)
+            .map(|s| s.replacement),
+        Some(updated_custom.to_string())
+    );
+}
+
+#[test]
+fn s16_conflict_uses_pure_base_keeps_stored_override_and_allows_redo_or_discard() {
+    use crate::skills::catalog::PLAN;
+    use crate::skills::origins::{OriginKind, OriginSource, reason};
+    use crate::skills::sections::{
+        ALLOWED_ANCHOR, FILE_NAME as SECTIONS_FILE, ORIGIN_ID, SectionApplyResult,
+        SectionConflictReason, SectionSaveOutcome,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let win_alpha = r"C:\Users\pessoa\projetos\alpha";
+    let stale_json = serde_json::json!({
+        "schema": 1,
+        "sections": [{
+            "base": PLAN,
+            "digest": "0000000000000000",
+            "anchor": ALLOWED_ANCHOR,
+            "original": "Texto antigo que não bate mais com a v2.",
+            "replacement": "Saída antiga em conflito.",
+            "project": win_alpha,
+        }]
+    });
+    std::fs::write(
+        dir.path().join(SECTIONS_FILE),
+        serde_json::to_string(&stale_json).unwrap(),
+    )
+    .unwrap();
+
+    let seen = Arc::new(model(&["ok base pura"]));
+    let hub = open(dir.path(), &seen, config(true));
+    let mut conv = new_chat(&hub);
+    conv.project_key = Some(win_alpha.into());
+    conv.project_name = Some("Alpha".into());
+    let id = hub.edit(|chat| chat.create(conv));
+    hub.edit_skill(&id, |s, c| s.guide(c, PLAN, false))
+        .unwrap()
+        .unwrap();
+
+    assert!(matches!(
+        hub.section_status_for(&id),
+        Some(SectionApplyResult::Conflict {
+            reason: SectionConflictReason::SectionModified,
+            ..
+        })
+    ));
+    assert!(hub.section_override_for(&id).is_some());
+
+    shared().block_on(hub.send(&id, "Planejar")).unwrap();
+    assert_eq!(settle(&hub, &id), TurnState::Completed);
+    assert_eq!(lock(&seen.seen).len(), 1);
+    let sent = lock(&seen.seen)[0].1.system.clone();
+    assert!(sent.contains("Fora do escopo e Pontos em aberto."));
+    assert!(!sent.contains("Saída antiga em conflito."));
+
+    let saved = hub.chat().get(&id).unwrap();
+    assert!(
+        saved
+            .origins
+            .iter()
+            .all(|o| o.kind != OriginKind::AlteracaoUsuario)
+    );
+    let skill_origin = saved
+        .origins
+        .iter()
+        .find(|o| o.kind == OriginKind::Skill)
+        .unwrap();
+    assert!(skill_origin.discarded.iter().any(|d| {
+        d.id == ORIGIN_ID && d.source == OriginSource::Usuario && d.reason == reason::SECAO_CONFLITO
+    }));
+    // Personalização em conflito segue guardada, porém inativa.
+    assert!(hub.section_override_for(&id).is_some());
+
+    // Refazer grava contra a v2 atual e reativa.
+    assert!(matches!(
+        hub.save_section_override(&id, "Saída refeita para a v2."),
+        SectionSaveOutcome::Saved(_)
+    ));
+    assert!(matches!(
+        hub.section_status_for(&id),
+        Some(SectionApplyResult::Applied { .. })
+    ));
+
+    // Descartar remove e volta a Unchanged.
+    assert_eq!(
+        hub.restore_section_original(&id),
+        SectionSaveOutcome::Removed
+    );
+    assert!(hub.section_override_for(&id).is_none());
+    assert!(matches!(
+        hub.section_status_for(&id),
+        Some(SectionApplyResult::Unchanged { .. })
+    ));
+}
+
+#[test]
+fn s16_private_mode_never_writes_to_disk_and_corrupt_or_newer_file_stays_intact() {
+    use crate::skills::catalog::PLAN;
+    use crate::skills::origins::OriginKind;
+    use crate::skills::sections::{
+        FILE_NAME as SECTIONS_FILE, SectionSaveOutcome, SkillSectionStoreStatus,
+    };
+
+    // Modo privado: nada em disco, coerente na sessão A, não vaza para sessão B.
+    let dir = tempfile::tempdir().unwrap();
+    let hub = open(dir.path(), &Arc::new(model(&[])), config(true));
+    let win_priv = r"C:\Users\pessoa\projetos\privado";
+    let mut conv = new_chat(&hub);
+    conv.project_key = Some(win_priv.into());
+    conv.project_name = Some("Privado".into());
+
+    let priv_a = hub.edit(|chat| chat.create_private(conv.clone()));
+    let priv_b = hub.edit(|chat| chat.create_private(conv));
+    hub.edit_skill(&priv_a, |s, c| s.guide(c, PLAN, false))
+        .unwrap()
+        .unwrap();
+    hub.edit_skill(&priv_b, |s, c| s.guide(c, PLAN, false))
+        .unwrap()
+        .unwrap();
+
+    let saved = hub.save_section_override(
+        &priv_a,
+        "Saída privada com sk-proj-1234567890abcdef1234567890abcdef",
+    );
+    let SectionSaveOutcome::Saved(entry) = saved else {
+        panic!("esperava Saved na sessão privada");
+    };
+    assert!(!entry.replacement.contains("sk-proj-"));
+    assert!(!dir.path().join(SECTIONS_FILE).exists());
+
+    let resolved_a = hub.resolve_prompt(&priv_a, "m").unwrap();
+    assert!(
+        resolved_a
+            .system
+            .as_deref()
+            .unwrap()
+            .contains("Saída privada")
+    );
+    assert!(
+        resolved_a
+            .origins
+            .iter()
+            .any(|o| o.kind == OriginKind::AlteracaoUsuario)
+    );
+
+    let resolved_b = hub.resolve_prompt(&priv_b, "m").unwrap();
+    assert!(
+        !resolved_b
+            .system
+            .as_deref()
+            .unwrap()
+            .contains("Saída privada")
+    );
+    assert!(
+        resolved_b
+            .origins
+            .iter()
+            .all(|o| o.kind != OriginKind::AlteracaoUsuario)
+    );
+
+    assert_eq!(
+        hub.restore_section_original(&priv_a),
+        SectionSaveOutcome::Removed
+    );
+    assert!(!dir.path().join(SECTIONS_FILE).exists());
+
+    // Arquivo corrompido permanece intacto e recusa escrita.
+    let corrupt_dir = tempfile::tempdir().unwrap();
+    let corrupt_path = corrupt_dir.path().join(SECTIONS_FILE);
+    let corrupt_bytes = b"{invalido";
+    std::fs::write(&corrupt_path, corrupt_bytes).unwrap();
+    let corrupt_hub = open(corrupt_dir.path(), &Arc::new(model(&[])), config(true));
+    assert_eq!(
+        corrupt_hub.sections_status(),
+        SkillSectionStoreStatus::ReadFailed
+    );
+    let mut conv_c = new_chat(&corrupt_hub);
+    conv_c.project_key = Some(win_priv.into());
+    let id_c = corrupt_hub.edit(|chat| chat.create(conv_c));
+    corrupt_hub
+        .edit_skill(&id_c, |s, c| s.guide(c, PLAN, false))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        corrupt_hub.save_section_override(&id_c, "Tentativa sobre corrompido"),
+        SectionSaveOutcome::ReadFailed
+    );
+    assert_eq!(std::fs::read(&corrupt_path).unwrap(), corrupt_bytes);
+
+    // Arquivo de versão mais nova permanece intacto e recusa escrita.
+    let newer_dir = tempfile::tempdir().unwrap();
+    let newer_path = newer_dir.path().join(SECTIONS_FILE);
+    let newer_bytes = br#"{"schema":9,"sections":[]}"#;
+    std::fs::write(&newer_path, newer_bytes).unwrap();
+    let newer_hub = open(newer_dir.path(), &Arc::new(model(&[])), config(true));
+    assert_eq!(
+        newer_hub.sections_status(),
+        SkillSectionStoreStatus::NewerVersion
+    );
+    let mut conv_n = new_chat(&newer_hub);
+    conv_n.project_key = Some(win_priv.into());
+    let id_n = newer_hub.edit(|chat| chat.create(conv_n));
+    newer_hub
+        .edit_skill(&id_n, |s, c| s.guide(c, PLAN, false))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        newer_hub.save_section_override(&id_n, "Tentativa sobre futuro"),
+        SectionSaveOutcome::NewerVersion
+    );
+    assert_eq!(std::fs::read(&newer_path).unwrap(), newer_bytes);
+}

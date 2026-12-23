@@ -22,6 +22,7 @@ use panels::Panel;
 use promptlens_core::agent_hub::{Catalog, SendError};
 use promptlens_core::skills::interview::AssessmentVerdict;
 use promptlens_core::skills::origins::InstructionOrigin;
+use promptlens_core::skills::sections::ALLOWED_ANCHOR;
 use promptlens_core::skills::session::{SkillError, SkillState, Step};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -60,6 +61,8 @@ pub struct View {
     bug_observed: Entity<TextareaState>,
     bug_frequency: Entity<InputState>,
     bug_proof_config: Entity<InputState>,
+    /// Campo de edição da seção personalizada de saída (S16).
+    section_local: Entity<TextareaState>,
     /// Conversa que a tela está mostrando; o campo de mensagem é o rascunho dela.
     shown: Option<String>,
     panel: Panel,
@@ -125,6 +128,15 @@ impl View {
             bug_observed: textarea(window, cx, &l.t("ui.chat_bug_observed"), (2, 6)),
             bug_frequency: input(window, cx, &l.t("ui.chat_bug_frequency")),
             bug_proof_config: input(window, cx, &l.t("ui.chat_bug_proof_config")),
+            section_local: textarea(
+                window,
+                cx,
+                &l.f(
+                    "ui.section_editor_local_label",
+                    &[("anchor", ALLOWED_ANCHOR)],
+                ),
+                (4, 12),
+            ),
             shown: None,
             panel: Panel::None,
             interview_view: InterviewView::Messages,
@@ -234,6 +246,16 @@ impl View {
                     }
                 },
             ),
+            cx.subscribe_in(
+                &self.section_local,
+                window,
+                |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        panels::clear_section_feedback(this);
+                        cx.notify();
+                    }
+                },
+            ),
         ]
     }
 
@@ -263,6 +285,12 @@ impl View {
         ] {
             field.update(cx, |i, cx| i.set_placeholder(l.t(key), window, cx));
         }
+        let section_hint = l.f(
+            "ui.section_editor_local_label",
+            &[("anchor", ALLOWED_ANCHOR)],
+        );
+        self.section_local
+            .update(cx, |i, cx| i.set_placeholder(section_hint, window, cx));
     }
 }
 
@@ -312,14 +340,16 @@ fn sync(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>
         v.bug_editing = false;
         v.bug_key.clear();
         let proof_config = v.bug_proof_config.clone();
+        let section_local = v.section_local.clone();
         v.load_seq += 1;
         v.markdown.borrow_mut().clear();
         v.interview_view = match &state {
             Some(Ok(state)) => default_view(state),
             _ => InterviewView::Messages,
         };
-        // A configuração da prova é da conversa anterior; `load_fields` põe a desta.
+        // A configuração da prova e o trecho local são da conversa anterior; limpa ao trocar.
         proof_config.update(cx, |i, cx| i.set_value("", window, cx));
+        section_local.update(cx, |i, cx| i.set_value("", window, cx));
     }
     let draft = current
         .as_deref()

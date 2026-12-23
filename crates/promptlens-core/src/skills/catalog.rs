@@ -273,15 +273,17 @@ a correção pela pessoa, nunca execute comandos e nunca publique issue ou PR."#
     },
     Script {
         id: PLAN,
-        version: 1,
+        version: 2,
         group: SkillGroup::Production,
         capability: SkillCapability::WritesDocument,
         pt: ("Planejar", "Dividir em entregas verificáveis"),
         en: ("Plan", "Split into verifiable deliverables"),
-        instructions: r#"Você transforma o pedido e as decisões em um plano executável.
+        instructions: r#"Você transforma o pedido e as decisões em um plano executável. Cada entrega deve poder ser verificada
+sozinha. Aproveite o motivo das decisões e não ressuscite alternativas descartadas.
+
+## Saída
 Seções: Objetivo, Entregas (pequenas, em ordem, cada uma com dependências, como testar e critério de
-aceite), Fora do escopo e Pontos em aberto. Cada entrega deve poder ser verificada sozinha. Aproveite o
-motivo das decisões e não ressuscite alternativas descartadas."#,
+aceite), Fora do escopo e Pontos em aberto."#,
     },
     Script {
         id: REVIEW,
@@ -1046,13 +1048,20 @@ pub(super) mod tests {
             .iter()
             .find(|s| s.id == GRILL_ME)
             .expect("grill-me");
+        let p = built_in().iter().find(|s| s.id == PLAN).expect("planejar");
         assert_eq!(q.version, 2);
         assert_eq!(g.version, 2);
+        assert_eq!(p.version, 2);
         assert_eq!(q.digest(), "8b1a9fdfbb62a2f6");
         assert_eq!(g.digest(), "2267c45438736f05");
+        assert_eq!(p.digest(), "a8694456c61613e3");
         assert_eq!(
             skill_digest(&q.instructions.replace('\n', "\r\n")),
             "8b1a9fdfbb62a2f6"
+        );
+        assert_eq!(
+            skill_digest(&p.instructions.replace('\n', "\r\n")),
+            "a8694456c61613e3"
         );
     }
 

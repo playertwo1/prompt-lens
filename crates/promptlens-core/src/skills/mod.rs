@@ -6,12 +6,14 @@
 //! - [`session`]: ações da pessoa em uma conversa; diz quando chamar o modelo.
 //! - [`export`]: Markdown e diferença por linha.
 //! - [`origins`]: registro único de origem das instruções (S15).
+//! - [`sections`]: personalização de seção por projeto (S16).
 
 pub mod catalog;
 pub mod export;
 pub mod interview;
 pub mod origins;
 pub mod protocol;
+pub mod sections;
 pub mod session;
 
 use serde_json::Value;

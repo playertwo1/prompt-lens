@@ -1,6 +1,8 @@
 //! Coluna principal: cabeçalho, avisos, turnos e o campo de mensagem.
 
-use super::model::{InterviewView, chat_error_key, needs_time_header, turn_state_key};
+use super::model::{
+    InterviewView, chat_error_key, needs_time_header, section_store_banner_key, turn_state_key,
+};
 use super::panels::{self, Panel};
 use super::{area, eid, focus_composer, interview, send};
 use crate::app::PromptLens;
@@ -16,6 +18,7 @@ use promptlens_core::agent_chat::{Conversation, Turn, TurnState};
 use promptlens_core::agent_hub::{AgentHub, HistoryHealth};
 use promptlens_core::providers::ChatRole;
 use promptlens_core::skills::protocol::{parse_reply, readable};
+use promptlens_core::skills::sections::SectionApplyResult;
 use promptlens_core::skills::session::{SkillError, SkillState};
 use std::sync::Arc;
 
@@ -355,6 +358,19 @@ fn chips(
                     .text_color(ui.p.muted()),
                 );
             }
+            if hub.can_customize_section(&c.id) && c.active_request().is_none() {
+                let customize_id = c.id.clone();
+                row = row.child(
+                    ui.btn_ghost(
+                        "chat-section-customize",
+                        ui.l.t("ui.section_customize_action"),
+                        this.focus.get("chat-section-customize", cx),
+                    )
+                    .on_activate(cx, move |this, window, cx| {
+                        panels::open_section_editor(this, &customize_id, window, cx);
+                    }),
+                );
+            }
         }
         None => {
             row = row.child(
@@ -494,6 +510,32 @@ fn notices(
     }
     if locked {
         out.push(area::notice(ui, ui.l.t("ui.chat_skill_locked")));
+    }
+    if hub.can_customize_section(&c.id) {
+        if let Some(key) = section_store_banner_key(c.is_private(), hub.sections_status()) {
+            out.push(area::notice(ui, ui.l.t(key)));
+        } else if matches!(
+            hub.section_status_for(&c.id),
+            Some(SectionApplyResult::Conflict { .. })
+        ) {
+            let mut banner = area::notice(ui, ui.l.t("ui.section_conflict_banner"));
+            if c.active_request().is_none() {
+                let customize_id = c.id.clone();
+                banner = banner.child(
+                    div().flex().pt(px(6.)).child(
+                        ui.btn_secondary(
+                            "chat-section-conflict-open",
+                            ui.l.t("ui.section_customize_action"),
+                            this.focus.get("chat-section-conflict-open", cx),
+                        )
+                        .on_activate(cx, move |this, window, cx| {
+                            panels::open_section_editor(this, &customize_id, window, cx);
+                        }),
+                    ),
+                );
+            }
+            out.push(banner);
+        }
     }
     let omitted = c.omitted_from_context();
     if omitted > 0 {
