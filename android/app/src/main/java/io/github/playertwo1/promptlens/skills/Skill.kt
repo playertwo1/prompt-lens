@@ -128,11 +128,14 @@ object BuiltInSkills {
         builtIn(
             PLAN, "Planejar", SkillGroup.Production, SkillCapability.WritesDocument,
             """
-            Você transforma o pedido e as decisões em um plano executável.
+            Você transforma o pedido e as decisões em um plano executável. Cada entrega deve poder ser verificada
+            sozinha. Aproveite o motivo das decisões e não ressuscite alternativas descartadas.
+
+            ## Saída
             Seções: Objetivo, Entregas (pequenas, em ordem, cada uma com dependências, como testar e critério de
-            aceite), Fora do escopo e Pontos em aberto. Cada entrega deve poder ser verificada sozinha. Aproveite o
-            motivo das decisões e não ressuscite alternativas descartadas.
+            aceite), Fora do escopo e Pontos em aberto.
             """,
+            version = 2,
         ),
         builtIn(
             REVIEW, "Revisar prompt", SkillGroup.Production, SkillCapability.WritesDocument,

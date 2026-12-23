@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="section_customize_action">Personalizar saída</string>
+    <string name="section_editor_title">Personalizar saída</string>
+    <string name="section_editor_subtitle">Altera apenas a seção %1$s de Planejar neste projeto. O roteiro original permanece intacto.</string>
+    <string name="section_editor_project">Projeto: %1$s</string>
+    <string name="section_editor_private_note">Conversa privada: esta personalização vale só nesta sessão e não será gravada em disco.</string>
+    <string name="section_editor_base_title">Base original</string>
+    <string name="section_editor_local_title">Trecho local</string>
+    <string name="section_editor_local_label">Substituição de %1$s</string>
+    <string name="section_editor_result_title">Resultado</string>
+    <string name="section_editor_save">Salvar</string>
+    <string name="section_editor_restore">Restaurar original</string>
+    <string name="section_editor_saved">Personalização salva para este projeto.</string>
+    <string name="section_editor_saved_private">Personalização aplicada apenas nesta sessão privada.</string>
+    <string name="section_editor_restored">Seção original restaurada.</string>
+    <string name="section_conflict_banner">A personalização de saída entrou em conflito e não está ativa. O roteiro original está em uso.</string>
+    <string name="section_conflict_missing">Conflito: a seção %1$s foi removida da base. A base pura está ativa e sua personalização segue guardada sem efeito.</string>
+    <string name="section_conflict_duplicated">Conflito: o título %1$s aparece mais de uma vez na base. A base pura está ativa e sua personalização segue guardada sem efeito.</string>
+    <string name="section_conflict_modified">Conflito: a seção %1$s da base foi alterada. A base pura está ativa e sua personalização segue guardada sem efeito.</string>
+    <string name="section_conflict_invalid">Conflito: a personalização guardada não é válida e foi ignorada. A base pura está ativa.</string>
+    <string name="section_conflict_redo">Refazer</string>
+    <string name="section_conflict_discard">Descartar</string>
+    <string name="section_conflict_redo_hint">Trecho reiniciado com a base atual. Edite e salve para reativar.</string>
+    <string name="section_conflict_redo_unavailable">Não é possível refazer enquanto a base não tiver uma única seção %1$s.</string>
+    <string name="section_reject_unauthorized">Somente a seção de saída da skill Planejar aceita personalização.</string>
+    <string name="section_reject_missing_project">Selecione um projeto com identificador válido para personalizar esta seção.</string>
+    <string name="section_reject_empty">A substituição não pode ficar vazia.</string>
+    <string name="section_reject_heading">Não use títulos do mesmo nível (##) ou acima (#) nem cercas de código sem fechar na substituição.</string>
+    <string name="section_reject_permissions_tools">A personalização não pode alterar permissões, ferramentas, scripts, comandos ou aprovações.</string>
+    <string name="section_storage_newer">O arquivo de personalizações pertence a uma versão mais nova do aplicativo. Ele foi preservado e novas gravações estão bloqueadas.</string>
+    <string name="section_storage_read_failed">Não foi possível ler o arquivo de personalizações. Ele foi preservado intacto e novas gravações estão bloqueadas.</string>
+    <string name="section_storage_save_failed">Não foi possível salvar a personalização. Nenhuma alteração foi gravada.</string>
+    <string name="section_origin_reason_conflict">Personalização em conflito com a base (inativa)</string>
+</resources>

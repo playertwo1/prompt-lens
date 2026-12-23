@@ -7,6 +7,8 @@ import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import io.github.playertwo1.promptlens.ui.skills.InterviewPanel
 import io.github.playertwo1.promptlens.ui.skills.ActiveSkillBar
 import io.github.playertwo1.promptlens.ui.skills.InstructionOriginsSection
+import io.github.playertwo1.promptlens.ui.skills.SectionConflictBanner
+import io.github.playertwo1.promptlens.ui.skills.SkillSectionCustomizationPanel
 import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -239,8 +241,15 @@ fun ConversaContent(
     var showAutonomy by rememberSaveable(sessionId) { mutableStateOf(false) }
     var showSwitch by rememberSaveable(sessionId) { mutableStateOf(false) }
     var showSkills by rememberSaveable(sessionId) { mutableStateOf(false) }
+    var showSectionEditor by if (session.isPrivate) {
+        remember(sessionId) { mutableStateOf(false) }
+    } else {
+        rememberSaveable(sessionId) { mutableStateOf(false) }
+    }
     var skillView by rememberSaveable(sessionId) { mutableStateOf(SkillView.Interview) }
     val skillHost = LocalSkillHost.current
+    val canCustomizeSection = skillHost != null && skillHost.skills.canCustomizeSection(session) && !retired
+    val sectionEditorOpen = showSectionEditor && canCustomizeSection
     val interviewOpen = skillHost != null && session.loaded && session.interview != null &&
         skillView != SkillView.Messages && !retired
 
@@ -339,6 +348,13 @@ fun ConversaContent(
                 },
                 modifier = Modifier.weight(1f),
             )
+        } else if (sectionEditorOpen && skillHost != null) {
+            SkillSectionCustomizationPanel(
+                session = session,
+                host = skillHost,
+                onClose = { showSectionEditor = false },
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 8.dp),
+            )
         } else if (showSkills && skillHost != null && !retired) {
             SkillPicker(
                 session = session,
@@ -362,13 +378,19 @@ fun ConversaContent(
                 host = skillHost,
                 view = skillView,
                 onView = { skillView = it },
+                onCustomizeSection = if (canCustomizeSection) ({ showSectionEditor = true }) else null,
                 modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 8.dp),
             )
         } else {
             if (skillHost != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ActiveSkillBar(session, skillHost) { skillView = SkillView.Interview }
+                    ActiveSkillBar(
+                        session = session,
+                        host = skillHost,
+                        onCustomizeSection = if (canCustomizeSection) ({ showSectionEditor = true }) else null,
+                    ) { skillView = SkillView.Interview }
                 }
+                if (canCustomizeSection) SectionConflictBanner(session, skillHost)
             }
             val omittedHistory = remember(session.messages, session.revision) {
                 store.omittedHistoryCount(session)
@@ -455,7 +477,7 @@ fun ConversaContent(
             Spacer(Modifier.height(8.dp))
         }
         // Com a escolha de autonomia ou prévia abertas o campo some da tela, mas o rascunho fica guardado.
-        if (!showAutonomy && !showSwitch && (!showSkills || retired) && !interviewOpen && activePreview == null) {
+        if (!showAutonomy && !showSwitch && !sectionEditorOpen && (!showSkills || retired) && !interviewOpen && activePreview == null) {
             val attachSupported = account == null || Capability.AttachText in account.capabilities
             AgentComposer(
                 value = draft,

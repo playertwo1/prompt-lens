@@ -5,6 +5,8 @@ import io.github.playertwo1.promptlens.ui.skills.SkillPicker
 import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import io.github.playertwo1.promptlens.ui.skills.InterviewPanel
 import io.github.playertwo1.promptlens.ui.skills.ActiveSkillBar
+import io.github.playertwo1.promptlens.ui.skills.SectionConflictBanner
+import io.github.playertwo1.promptlens.ui.skills.SkillSectionCustomizationPanel
 import android.content.ActivityNotFoundException
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -80,6 +82,13 @@ fun OverlayAgentTab(
     val showSkills = session != null && skillsFor == session.id && !retired
     var skillView by rememberSaveable(currentId) { mutableStateOf(SkillView.Interview) }
     val skillHost = LocalSkillHost.current
+    val canCustomizeSection = session != null && skillHost != null && skillHost.skills.canCustomizeSection(session) && !retired
+    var showSectionEditor by if (session?.isPrivate == true) {
+        remember(currentId) { mutableStateOf(false) }
+    } else {
+        rememberSaveable(currentId) { mutableStateOf(false) }
+    }
+    val sectionEditorOpen = showSectionEditor && canCustomizeSection
     val interviewOpen = skillHost != null && session?.loaded == true && session.interview != null &&
         skillView != SkillView.Messages && !retired
     var loadFailed by remember(currentId) { mutableStateOf(false) }
@@ -173,6 +182,12 @@ fun OverlayAgentTab(
                 compact = true,
                 scrollMaxHeight = scrollMax,
             )
+        } else if (sectionEditorOpen && skillHost != null) {
+            SkillSectionCustomizationPanel(
+                session = session,
+                host = skillHost,
+                onClose = { showSectionEditor = false },
+            )
         } else if (showSkills && skillHost != null) {
             SkillPicker(
                 session = session,
@@ -185,12 +200,24 @@ fun OverlayAgentTab(
                 },
             )
         } else if (interviewOpen && skillHost != null) {
-            InterviewPanel(session = session, store = store, host = skillHost, view = skillView, onView = { skillView = it })
+            InterviewPanel(
+                session = session,
+                store = store,
+                host = skillHost,
+                view = skillView,
+                onView = { skillView = it },
+                onCustomizeSection = if (canCustomizeSection) ({ showSectionEditor = true }) else null,
+            )
         } else {
             if (skillHost != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ActiveSkillBar(session, skillHost) { skillView = SkillView.Interview }
+                    ActiveSkillBar(
+                        session = session,
+                        host = skillHost,
+                        onCustomizeSection = if (canCustomizeSection) ({ showSectionEditor = true }) else null,
+                    ) { skillView = SkillView.Interview }
                 }
+                if (canCustomizeSection) SectionConflictBanner(session, skillHost)
             }
             val omittedHistory = remember(session.messages, session.revision) {
                 store.omittedHistoryCount(session)
@@ -356,7 +383,7 @@ fun OverlayAgentTab(
         }
     }
 
-    if (!showAutonomy && !showSkills && !interviewOpen && activePreview == null) {
+    if (!showAutonomy && !sectionEditorOpen && !showSkills && !interviewOpen && activePreview == null) {
         val attachSupported = session?.let { store.canAttachText(it.account) } ?: true
         AgentComposer(
             value = draft,

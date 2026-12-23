@@ -109,6 +109,7 @@ fun InterviewPanel(
     view: SkillView,
     onView: (SkillView) -> Unit,
     modifier: Modifier = Modifier,
+    onCustomizeSection: (() -> Unit)? = null,
 ) {
     val interview = session.interview ?: return
     val catalogState by host.skills.catalog.state.collectAsStateWithLifecycle()
@@ -144,6 +145,10 @@ fun InterviewPanel(
             } else {
                 QuietButton(R.string.skill_version_choose) { showVersionChoice = true }
             }
+        }
+        if (onCustomizeSection != null && host.skills.canCustomizeSection(session) && view != SkillView.Decisions && session.activeRequestId == null) {
+            SectionConflictBanner(session, host)
+            QuietButton(R.string.section_customize_action, onCustomizeSection)
         }
         val current = interview.current
         when {

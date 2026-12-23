@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="section_customize_action">Customize output</string>
+    <string name="section_editor_title">Customize output</string>
+    <string name="section_editor_subtitle">Changes only the %1$s section of Plan in this project. The original skill stays unchanged.</string>
+    <string name="section_editor_project">Project: %1$s</string>
+    <string name="section_editor_private_note">Private conversation: this customization applies only to this session and will not be saved to disk.</string>
+    <string name="section_editor_base_title">Original base</string>
+    <string name="section_editor_local_title">Local section</string>
+    <string name="section_editor_local_label">Replacement for %1$s</string>
+    <string name="section_editor_result_title">Result</string>
+    <string name="section_editor_save">Save</string>
+    <string name="section_editor_restore">Restore original</string>
+    <string name="section_editor_saved">Customization saved for this project.</string>
+    <string name="section_editor_saved_private">Customization applied only to this private session.</string>
+    <string name="section_editor_restored">Original section restored.</string>
+    <string name="section_conflict_banner">The output customization is in conflict and is not active. The original skill is in use.</string>
+    <string name="section_conflict_missing">Conflict: section %1$s was removed from the base. The pure base is active and your customization remains stored inactive.</string>
+    <string name="section_conflict_duplicated">Conflict: heading %1$s appears more than once in the base. The pure base is active and your customization remains stored inactive.</string>
+    <string name="section_conflict_modified">Conflict: section %1$s in the base was modified. The pure base is active and your customization remains stored inactive.</string>
+    <string name="section_conflict_invalid">Conflict: the stored customization is invalid and was ignored. The pure base is active.</string>
+    <string name="section_conflict_redo">Redo</string>
+    <string name="section_conflict_discard">Discard</string>
+    <string name="section_conflict_redo_hint">Draft reset to the current base. Edit and save to reactivate.</string>
+    <string name="section_conflict_redo_unavailable">Cannot redo while the base does not have a single %1$s section.</string>
+    <string name="section_reject_unauthorized">Only the output section of the Plan skill can be customized.</string>
+    <string name="section_reject_missing_project">Select a project with a valid identifier to customize this section.</string>
+    <string name="section_reject_empty">Replacement cannot be empty.</string>
+    <string name="section_reject_heading">Do not use headings of the same level (##) or higher (#) or unclosed code fences in the replacement.</string>
+    <string name="section_reject_permissions_tools">Customization cannot change permissions, tools, scripts, commands, or approvals.</string>
+    <string name="section_storage_newer">The customizations file belongs to a newer app version. It was preserved and saving is blocked.</string>
+    <string name="section_storage_read_failed">Could not read the customizations file. It was preserved intact and saving is blocked.</string>
+    <string name="section_storage_save_failed">Could not save the customization. No changes were written.</string>
+    <string name="section_origin_reason_conflict">Customization conflicts with base (inactive)</string>
+</resources>

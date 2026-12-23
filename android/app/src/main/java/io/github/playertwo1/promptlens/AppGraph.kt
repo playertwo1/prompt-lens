@@ -36,6 +36,7 @@ import io.github.playertwo1.promptlens.settings.SettingsStore
 import io.github.playertwo1.promptlens.skills.OriginProject
 import io.github.playertwo1.promptlens.skills.SkillCatalog
 import io.github.playertwo1.promptlens.skills.SkillRuntime
+import io.github.playertwo1.promptlens.skills.SkillSectionStore
 import io.github.playertwo1.promptlens.skills.SkillSessions
 import io.github.playertwo1.promptlens.sources.DriveAuthorizer
 import io.github.playertwo1.promptlens.sources.DriveClient
@@ -94,10 +95,15 @@ class AppGraph(
         AndroidLibraryFile(File(context.filesDir, SkillCatalog.FILE_NAME)),
         mask = { redactSecretsDetailed(it).text },
     )
+    val skillSections: SkillSectionStore = SkillSectionStore(
+        AndroidLibraryFile(File(context.filesDir, SkillSectionStore.FILE_NAME)),
+        mask = { redactSecretsDetailed(it).text },
+    )
     private val skillRuntime = SkillRuntime(
         catalog = skillCatalog,
         mask = { redactSecretsDetailed(it).text },
         rules = { library.state.value.rules },
+        sections = skillSections,
     )
     private val githubAccess by lazy { GitHubAccess({ github }, KeystoreGitHubSourceAccounts(context.noBackupFilesDir)) }
     val githubLinker: GitHubLinker by lazy { GitHubLinker(appScope, githubAccess, sources) }
@@ -134,7 +140,7 @@ class AppGraph(
         skills = skillRuntime,
         sourceGate = sourceGate,
     )
-    val skills: SkillSessions = SkillSessions(sessions, skillCatalog)
+    val skills: SkillSessions = SkillSessions(sessions, skillCatalog, skillSections)
     /** Execuções do enxame. Enviam pelo mesmo caminho da conversa: adaptador, portão de fontes e redação. */
     val swarm: SwarmHub = SwarmHub(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
@@ -185,6 +191,7 @@ class AppGraph(
     init {
         appScope.launch { library.load() }
         appScope.launch { skillCatalog.load() }
+        appScope.launch { skillSections.load() }
         appScope.launch { agents.restoration.run() }
         appScope.launch { sessions.restoreHistory(settings.historyRetentionDays.value) }
         appScope.launch { swarm.restore(settings.historyRetentionDays.value) }

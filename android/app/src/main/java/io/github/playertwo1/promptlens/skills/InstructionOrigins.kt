@@ -54,6 +54,7 @@ object OriginReason {
     const val DESATIVADA = "desativada"
     const val OUTRO_PROJETO = "outro_projeto"
     const val INCOMPATIVEL = "incompativel"
+    const val SECAO_CONFLITO = "secao_conflito"
 }
 
 /** Alternativa descartada durante a resolução de uma instrução. Nunca guarda caminho absoluto nem corpo. */
@@ -337,6 +338,7 @@ object InstructionResolver {
         unavailableFiles: List<String> = emptyList(),
         mask: (String) -> String = { it },
         newMark: () -> String = { "00000000" },
+        sectionOverride: SkillSectionOverride? = null,
     ): ResolvedPrompt {
         val safeProject = sanitizeProjectLabel(projectName ?: projectId, mask)
         val origins = mutableListOf<InstructionOrigin>()
@@ -351,7 +353,18 @@ object InstructionResolver {
                     } else {
                         skill.instructions
                     }
-                    val script = skill.copy(instructions = maskedInstructions)
+                    val sectionResult = SkillSections.apply(
+                        baseId = skill.id,
+                        baseInstructions = maskedInstructions,
+                        projectId = projectId,
+                        override = sectionOverride,
+                    )
+                    val effectiveInstructions = when (sectionResult) {
+                        is SectionApplyResult.Applied -> sectionResult.text
+                        is SectionApplyResult.Conflict -> sectionResult.baseText
+                        is SectionApplyResult.Unchanged -> sectionResult.text
+                    }
+                    val script = skill.copy(instructions = effectiveInstructions)
                     skillPrompt = SkillProtocol.systemPrompt(script, interview, newMark())
                     val source = if (skill.origin == SkillOrigin.BuiltIn) OriginSource.Embutida else OriginSource.Importada
                     val discarded = buildList {
@@ -376,6 +389,15 @@ object InstructionResolver {
                                 )
                             }
                         }
+                        if (sectionResult is SectionApplyResult.Conflict) {
+                            add(
+                                DiscardedOrigin(
+                                    id = sanitizeOriginId(SkillSections.ORIGIN_ID, mask),
+                                    source = OriginSource.Usuario,
+                                    reason = OriginReason.SECAO_CONFLITO,
+                                ),
+                            )
+                        }
                     }
                     origins += InstructionOrigin(
                         id = sanitizeOriginId(skill.id, mask),
@@ -386,6 +408,16 @@ object InstructionResolver {
                         reason = if (resolution.usingPrevious) OriginReason.VERSAO_FIXADA else OriginReason.SKILL_ATIVA,
                         discarded = discarded,
                     )
+                    if (sectionResult is SectionApplyResult.Applied) {
+                        origins += InstructionOrigin(
+                            id = sanitizeOriginId(SkillSections.ORIGIN_ID, mask),
+                            kind = OriginKind.AlteracaoUsuario,
+                            source = OriginSource.Usuario,
+                            revision = sectionResult.replacementDigest,
+                            project = safeProject,
+                            reason = OriginReason.ALTERACAO_USUARIO,
+                        )
+                    }
                 }
                 SkillResolution.Unavailable -> {
                     val incompatible = catalog.find(skillRef.id)?.let { !it.compatible } == true

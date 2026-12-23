@@ -163,5 +163,6 @@ fun originReasonLabel(code: String): String = when (code) {
     OriginReason.DESATIVADA -> stringResource(R.string.origins_reason_desativada)
     OriginReason.OUTRO_PROJETO -> stringResource(R.string.origins_reason_outro_projeto)
     OriginReason.INCOMPATIVEL -> stringResource(R.string.origins_reason_incompativel)
+    OriginReason.SECAO_CONFLITO -> stringResource(R.string.section_origin_reason_conflict)
     else -> stringResource(R.string.origins_reason_outro, code)
 }

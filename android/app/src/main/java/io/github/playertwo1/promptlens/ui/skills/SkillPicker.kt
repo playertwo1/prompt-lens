@@ -83,7 +83,12 @@ fun SkillPicker(
 
 /** Skill em uso, com a opção de seguir sem ela, ou o atalho para retomar a entrevista pausada. */
 @Composable
-fun ActiveSkillBar(session: ChatSession, host: SkillHost, onOpenInterview: () -> Unit) {
+fun ActiveSkillBar(
+    session: ChatSession,
+    host: SkillHost,
+    onCustomizeSection: (() -> Unit)? = null,
+    onOpenInterview: () -> Unit,
+) {
     val catalogState by host.skills.catalog.state.collectAsStateWithLifecycle()
     var removed by remember(session.id) { mutableStateOf<Pair<String, Boolean>?>(null) }
     val ref = session.skill
@@ -109,6 +114,9 @@ fun ActiveSkillBar(session: ChatSession, host: SkillHost, onOpenInterview: () ->
         )
         if (session.skillPinned) {
             LensCaption(stringResource(R.string.skill_version_pinned_badge, ref.version))
+        }
+        if (onCustomizeSection != null && host.skills.canCustomizeSection(session)) {
+            QuietButton(R.string.section_customize_action, onCustomizeSection)
         }
         if (interview != null) QuietButton(R.string.interview_back, onOpenInterview)
         if (interview == null && (resolution is SkillResolution.Changed || resolution is SkillResolution.UnknownVersion)) {

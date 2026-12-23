@@ -13,6 +13,7 @@ class SkillRuntime(
     private val catalog: SkillCatalog,
     private val mask: (String) -> String,
     private val rules: () -> List<Rule> = { emptyList() },
+    private val sections: SkillSectionStore? = null,
     private val newMark: () -> String = { UUID.randomUUID().toString().take(8) },
 ) : SessionSkills {
     override fun refusal(session: ChatSession): SendOutcome? {
@@ -28,8 +29,17 @@ class SkillRuntime(
         }
     }
 
-    override fun resolvePrompt(session: ChatSession): ResolvedPrompt =
-        InstructionResolver.resolveConversation(
+    override fun resolvePrompt(session: ChatSession): ResolvedPrompt {
+        val sectionOverride = session.skill?.id?.let { skillId ->
+            sections?.findForSession(
+                sessionId = session.id,
+                isPrivate = session.isPrivate,
+                base = skillId,
+                anchor = SkillSections.ALLOWED_ANCHOR,
+                projectId = session.projectId,
+            )
+        }
+        return InstructionResolver.resolveConversation(
             skillRef = session.skill,
             skillPinned = session.skillPinned,
             interview = session.interview,
@@ -39,7 +49,9 @@ class SkillRuntime(
             projectName = session.projectName,
             mask = mask,
             newMark = newMark,
+            sectionOverride = sectionOverride,
         )
+    }
 
     override fun system(session: ChatSession): String? = resolvePrompt(session).system
 
@@ -68,8 +80,71 @@ class SkillRuntime(
  * Ações da pessoa em uma conversa com skill. Toda resposta é gravada antes do pedido seguinte: sem conta, sem
  * rede ou com o app fechado no meio, a decisão continua lá e [askNext] retoma. Nada é enviado sozinho.
  */
-class SkillSessions(private val store: SessionStore, val catalog: SkillCatalog) {
+class SkillSessions(
+    private val store: SessionStore,
+    val catalog: SkillCatalog,
+    val sections: SkillSectionStore = SkillSectionStore.inMemory(),
+) {
     private fun session(id: String): ChatSession? = store.sessions.value.firstOrNull { it.id == id }
+
+    /** Só a skill Planejar em uma conversa com identificador de projeto (nunca nome) aceita personalização (S16). */
+    fun canCustomizeSection(session: ChatSession): Boolean =
+        session.skill?.id == SkillSections.ALLOWED_BASE && !session.projectId.isNullOrBlank()
+
+    /** Personalização guardada para a sessão atual, se existir. */
+    fun sectionOverrideFor(session: ChatSession): SkillSectionOverride? {
+        if (!canCustomizeSection(session)) return null
+        return sections.findForSession(
+            sessionId = session.id,
+            isPrivate = session.isPrivate,
+            base = SkillSections.ALLOWED_BASE,
+            anchor = SkillSections.ALLOWED_ANCHOR,
+            projectId = session.projectId,
+        )
+    }
+
+    /** Estado resolvido da personalização da sessão frente ao roteiro base atual (S16). */
+    fun sectionStatusFor(session: ChatSession): SectionApplyResult? {
+        if (!canCustomizeSection(session)) return null
+        val base = catalog.find(SkillSections.ALLOWED_BASE) ?: return null
+        return SkillSections.apply(
+            baseId = base.id,
+            baseInstructions = base.instructions,
+            projectId = session.projectId,
+            override = sectionOverrideFor(session),
+        )
+    }
+
+    /** Prévia ao vivo da seção personalizada pela mesma regra pura usada no envio. */
+    fun previewSection(session: ChatSession, replacement: String): SectionPreviewResult? {
+        if (!canCustomizeSection(session)) return null
+        val base = catalog.find(SkillSections.ALLOWED_BASE) ?: return null
+        return SkillSections.preview(base, session.projectId, replacement, SkillSections.ALLOWED_ANCHOR)
+    }
+
+    /** Salva a personalização da seção de saída para o projeto da conversa (ou só em memória se privada). */
+    suspend fun saveSectionOverride(session: ChatSession, replacement: String): SectionSaveOutcome {
+        val base = catalog.find(SkillSections.ALLOWED_BASE)
+            ?: return SectionSaveOutcome.Rejected(SectionRejection.UnauthorizedTarget)
+        return sections.saveForSession(
+            sessionId = session.id,
+            isPrivate = session.isPrivate,
+            baseSkill = base,
+            anchor = SkillSections.ALLOWED_ANCHOR,
+            projectId = session.projectId,
+            replacement = replacement,
+        )
+    }
+
+    /** Descarta a personalização e restaura a seção original do roteiro (ou só na sessão se privada). */
+    suspend fun restoreSectionOriginal(session: ChatSession): SectionSaveOutcome =
+        sections.removeForSession(
+            sessionId = session.id,
+            isPrivate = session.isPrivate,
+            base = SkillSections.ALLOWED_BASE,
+            anchor = SkillSections.ALLOWED_ANCHOR,
+            projectId = session.projectId,
+        )
 
     /**
      * Começa ou troca a skill de entrevista ou de documento. Em uma conversa que já tem decisões, elas seguem

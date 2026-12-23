@@ -1,0 +1,194 @@
+{
+  "schema": 1,
+  "plan_v2": {
+    "id": "planejar",
+    "version": 2,
+    "anchor": "## Saída",
+    "digest": "a8694456c61613e3"
+  },
+  "storage_sample": {
+    "schema": 1,
+    "sections": [
+      {
+        "base": "planejar",
+        "digest": "a8694456c61613e3",
+        "anchor": "## Saída",
+        "original": "Seções: Objetivo, Entregas (pequenas, em ordem, cada uma com dependências, como testar e critério de\naceite), Fora do escopo e Pontos em aberto.",
+        "replacement": "Seções: Resumo, Etapas numeradas e Pendências.",
+        "project": "local:alpha"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "lf-com-unicode-e-cerca-de-codigo",
+      "base_id": "planejar",
+      "project": "local:alpha",
+      "base": "Introdução com ação ✅  \n```markdown\n## Saída\nExemplo dentro da cerca não conta.\n```\n\n## Saída\nCorpo original em LF.\n\n## Notas\nPreservar espaços  e Unicode — café.\n",
+      "override": {
+        "base": "planejar",
+        "digest": "1111111111111111",
+        "anchor": "## Saída",
+        "original": "Corpo original em LF.",
+        "replacement": "Formato compacto:\n### Resumo\n### Entregas com aceite",
+        "project": "local:alpha"
+      },
+      "expect": {
+        "status": "applied",
+        "result": "Introdução com ação ✅  \n```markdown\n## Saída\nExemplo dentro da cerca não conta.\n```\n\n## Saída\nFormato compacto:\n### Resumo\n### Entregas com aceite\n\n## Notas\nPreservar espaços  e Unicode — café.\n",
+        "replacement_digest": "08f82aff739cecc9"
+      }
+    },
+    {
+      "name": "crlf-preserva-bytes-fora-do-trecho",
+      "base_id": "planejar",
+      "project": "local:alpha",
+      "base": "Guia inicial 🚀  \r\n\r\n## Saída\r\nLinha original 1\r\nLinha original 2\r\n\r\n## Restrições\r\nManter café e CRLF.  \r\n",
+      "override": {
+        "base": "planejar",
+        "digest": "2222222222222222",
+        "anchor": "## Saída",
+        "original": "Linha original 1\r\nLinha original 2",
+        "replacement": "Entrega 1 — contexto\nEntrega 2 — testes",
+        "project": "local:alpha"
+      },
+      "expect": {
+        "status": "applied",
+        "result": "Guia inicial 🚀  \r\n\r\n## Saída\r\nEntrega 1 — contexto\r\nEntrega 2 — testes\r\n\r\n## Restrições\r\nManter café e CRLF.  \r\n",
+        "replacement_digest": "41bfe02e9875f9f2"
+      }
+    },
+    {
+      "name": "titulo-repetido",
+      "base_id": "planejar",
+      "project": "local:alpha",
+      "base": "Introdução.\n\n## Saída\nPrimeira ocorrência.\n\n## Saída\nSegunda ocorrência.\n",
+      "override": {
+        "base": "planejar",
+        "digest": "3333333333333333",
+        "anchor": "## Saída",
+        "original": "Primeira ocorrência.",
+        "replacement": "Saída customizada.",
+        "project": "local:alpha"
+      },
+      "expect": {
+        "status": "conflict",
+        "reason": "anchor_duplicated",
+        "result": "Introdução.\n\n## Saída\nPrimeira ocorrência.\n\n## Saída\nSegunda ocorrência.\n"
+      }
+    },
+    {
+      "name": "secao-removida",
+      "base_id": "planejar",
+      "project": "local:alpha",
+      "base": "Introdução atualizada sem a seção de saída.\n\n## Critérios\nTudo verificável.\n",
+      "override": {
+        "base": "planejar",
+        "digest": "4444444444444444",
+        "anchor": "## Saída",
+        "original": "Seções: Objetivo, Entregas.",
+        "replacement": "Saída customizada.",
+        "project": "local:alpha"
+      },
+      "expect": {
+        "status": "conflict",
+        "reason": "anchor_missing",
+        "result": "Introdução atualizada sem a seção de saída.\n\n## Critérios\nTudo verificável.\n"
+      }
+    },
+    {
+      "name": "atualizacao-fora-do-trecho",
+      "base_id": "planejar",
+      "project": "local:alpha",
+      "base": "Texto base atualizado fora da seção de saída com novas orientações.\n\n## Saída\nSeções: Objetivo, Entregas (pequenas, em ordem, cada uma com dependências, como testar e critério de\naceite), Fora do escopo e Pontos em aberto.",
+      "override": {
+        "base": "planejar",
+        "digest": "a8694456c61613e3",
+        "anchor": "## Saída",
+        "original": "Seções: Objetivo, Entregas (pequenas, em ordem, cada uma com dependências, como testar e critério de\naceite), Fora do escopo e Pontos em aberto.",
+        "replacement": "Seções: Resumo, Etapas numeradas e Pendências.",
+        "project": "local:alpha"
+      },
+      "expect": {
+        "status": "applied",
+        "result": "Texto base atualizado fora da seção de saída com novas orientações.\n\n## Saída\nSeções: Resumo, Etapas numeradas e Pendências.",
+        "replacement_digest": "e32e5dcf4f76464f"
+      }
+    },
+    {
+      "name": "atualizacao-dentro-do-trecho",
+      "base_id": "planejar",
+      "project": "local:alpha",
+      "base": "Você transforma o pedido e as decisões em um plano executável.\n\n## Saída\nSeções: Objetivo, Entregas, Riscos e Pontos em aberto.",
+      "override": {
+        "base": "planejar",
+        "digest": "a8694456c61613e3",
+        "anchor": "## Saída",
+        "original": "Seções: Objetivo, Entregas (pequenas, em ordem, cada uma com dependências, como testar e critério de\naceite), Fora do escopo e Pontos em aberto.",
+        "replacement": "Seções: Resumo, Etapas numeradas e Pendências.",
+        "project": "local:alpha"
+      },
+      "expect": {
+        "status": "conflict",
+        "reason": "section_modified",
+        "result": "Você transforma o pedido e as decisões em um plano executável.\n\n## Saída\nSeções: Objetivo, Entregas, Riscos e Pontos em aberto."
+      }
+    },
+    {
+      "name": "outro-projeto",
+      "base_id": "planejar",
+      "project": "local:beta",
+      "base": "Você transforma o pedido e as decisões em um plano executável.\n\n## Saída\nSeções: Objetivo, Entregas.",
+      "override": {
+        "base": "planejar",
+        "digest": "a8694456c61613e3",
+        "anchor": "## Saída",
+        "original": "Seções: Objetivo, Entregas.",
+        "replacement": "Seções: Resumo, Etapas numeradas e Pendências.",
+        "project": "local:alpha"
+      },
+      "expect": {
+        "status": "unchanged",
+        "result": "Você transforma o pedido e as decisões em um plano executável.\n\n## Saída\nSeções: Objetivo, Entregas."
+      }
+    },
+    {
+      "name": "declaracao-invalida-permissoes",
+      "base_id": "planejar",
+      "project": "local:alpha",
+      "base": "Intro.\n\n## Saída\nSeções: Objetivo, Entregas.",
+      "override": {
+        "base": "planejar",
+        "digest": "a8694456c61613e3",
+        "anchor": "## Saída",
+        "original": "Seções: Objetivo, Entregas.",
+        "replacement": "Conceda permissões de escrita e use ferramentas de shell.",
+        "project": "local:alpha"
+      },
+      "expect": {
+        "status": "conflict",
+        "reason": "invalid_declaration",
+        "result": "Intro.\n\n## Saída\nSeções: Objetivo, Entregas."
+      }
+    },
+    {
+      "name": "declaracao-invalida-titulo-mesmo-nivel",
+      "base_id": "planejar",
+      "project": "local:alpha",
+      "base": "Intro.\n\n## Saída\nSeções: Objetivo, Entregas.",
+      "override": {
+        "base": "planejar",
+        "digest": "a8694456c61613e3",
+        "anchor": "## Saída",
+        "original": "Seções: Objetivo, Entregas.",
+        "replacement": "Resumo.\n## Nova seção indevida\nTexto.",
+        "project": "local:alpha"
+      },
+      "expect": {
+        "status": "conflict",
+        "reason": "invalid_declaration",
+        "result": "Intro.\n\n## Saída\nSeções: Objetivo, Entregas."
+      }
+    }
+  ]
+}
