@@ -1,5 +1,8 @@
 package io.github.playertwo1.promptlens.ui.editor
 
+import io.github.playertwo1.promptlens.editor.FailureReason
+import io.github.playertwo1.promptlens.editor.ImproveResult
+import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.editor.ResultSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -79,5 +82,35 @@ class EditorPresentationTest {
         assertEquals(EditorAccountLabel.None, noAccountInOverlay.label)
         assertFalse(noAccountInOverlay.hasConnectedAccount)
         assertEquals(EditorPrimaryAction.Improve, noAccountInOverlay.primaryAction)
+    }
+
+    @Test
+    fun canImproveDraftDisablesWhileRunningOrInvalid() {
+        assertTrue(canImproveDraft("corrigir busca", hasMissingVariables = false, operation = ImproveState.Idle))
+        assertTrue(
+            canImproveDraft(
+                "corrigir busca",
+                hasMissingVariables = false,
+                operation = ImproveState.Failed(FailureReason.Offline),
+            ),
+        )
+        assertTrue(
+            canImproveDraft(
+                "corrigir busca",
+                hasMissingVariables = false,
+                operation = ImproveState.Done(
+                    ImproveResult("id", 1L, "resultado", ResultSource.Synthetic, sensitive = false),
+                ),
+            ),
+        )
+        assertFalse(
+            canImproveDraft(
+                "corrigir busca",
+                hasMissingVariables = false,
+                operation = ImproveState.Running("op-1"),
+            ),
+        )
+        assertFalse(canImproveDraft("   ", hasMissingVariables = false, operation = ImproveState.Idle))
+        assertFalse(canImproveDraft("corrigir {{var}}", hasMissingVariables = true, operation = ImproveState.Idle))
     }
 }

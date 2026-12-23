@@ -10,6 +10,7 @@
     <string name="action_copy_and_back">Copiar e voltar</string>
     <string name="action_use_result">Usar</string>
     <string name="action_copy">Copiar</string>
+    <string name="action_copied">Copiado</string>
     <string name="action_back_to_original">Voltar ao original</string>
     <string name="action_improve">Melhorar prompt</string>
     <string name="action_modes">Modos de melhoria</string>
