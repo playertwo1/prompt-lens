@@ -882,6 +882,17 @@ pub const TABLE: &[super::Entry] = &[
         "A rotina base mudou e a variante deste projeto está em conflito. Desfaça para continuar.",
         "The base routine changed and this project variant is in conflict. Undo it to continue.",
     ),
+    ("ui.swarm_routine_field_scope", "Escopo", "Scope"),
+    ("ui.swarm_routine_field_criteria", "Critérios", "Criteria"),
+    ("ui.swarm_routine_field_plan", "Plano", "Plan"),
+    ("ui.swarm_routine_field_steps", "Etapas", "Steps"),
+    ("ui.swarm_routine_field_verdict", "Parecer", "Verdict"),
+    (
+        "ui.swarm_routine_field_pending",
+        "Pendências",
+        "Open points",
+    ),
+    ("ui.swarm_routine_field_none", "Nenhum item.", "None."),
     // --- variante de rotina (S18) ---
     (
         "ui.swarm_variant_section",

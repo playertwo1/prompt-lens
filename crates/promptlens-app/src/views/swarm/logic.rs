@@ -539,9 +539,76 @@ pub fn final_text(run: &SwarmRun) -> Option<&str> {
         .filter(|t| !t.trim().is_empty() && run.status != SwarmTaskStatus::Running)
 }
 
+/// Ordem de leitura dos campos conhecidos de uma rotina; os demais vêm depois, em ordem alfabética.
+const ROUTINE_FIELDS: [(&str, &str); 6] = [
+    ("escopo", "ui.swarm_routine_field_scope"),
+    ("criterios", "ui.swarm_routine_field_criteria"),
+    ("plano", "ui.swarm_routine_field_plan"),
+    ("etapas", "ui.swarm_routine_field_steps"),
+    ("parecer", "ui.swarm_routine_field_verdict"),
+    ("pendencias", "ui.swarm_routine_field_pending"),
+];
+
+/// A entrega como a pessoa lê: a etapa de rotina devolve campos em JSON; o resto já é texto.
+pub fn readable_output(l: L, run: &SwarmRun, content: &str) -> String {
+    run.plan
+        .routine
+        .as_ref()
+        .and_then(|_| routine_markdown(l, content))
+        .unwrap_or_else(|| content.to_owned())
+}
+
+/// Campos tipados em Markdown. `None` fora do contrato, para o texto aparecer como veio.
+fn routine_markdown(l: L, content: &str) -> Option<String> {
+    let parsed: Value = serde_json::from_str(content).ok()?;
+    let fields = parsed.as_object().filter(|f| !f.is_empty())?;
+    let known = |key: &str| ROUTINE_FIELDS.iter().find(|(name, _)| *name == key);
+    let mut order: Vec<&str> = fields
+        .keys()
+        .map(String::as_str)
+        .filter(|key| known(key).is_none())
+        .collect();
+    order.sort_unstable();
+    let first = ROUTINE_FIELDS.iter().map(|(name, _)| *name);
+    let parts: Option<Vec<String>> = first
+        .filter(|name| fields.contains_key(*name))
+        .chain(order)
+        .map(|key| {
+            let body = match &fields[key] {
+                Value::Array(items) if items.is_empty() => {
+                    l.t("ui.swarm_routine_field_none").to_string()
+                }
+                Value::Array(items) => items
+                    .iter()
+                    .map(|item| item.as_str().map(|text| format!("- {text}")))
+                    .collect::<Option<Vec<_>>>()?
+                    .join("\n"),
+                value => match value.as_str()? {
+                    "approve" => l.t(verdict_label(Verdict::Approve)).to_string(),
+                    "reject" => l.t(verdict_label(Verdict::Reject)).to_string(),
+                    "tie" => l.t(verdict_label(Verdict::Tie)).to_string(),
+                    "needs_input" => l.t(verdict_label(Verdict::NeedsInput)).to_string(),
+                    text => text.to_owned(),
+                },
+            };
+            let label =
+                known(key).map_or_else(|| key.to_owned(), |(_, label)| l.t(label).to_string());
+            Some(format!("**{label}**\n\n{body}"))
+        })
+        .collect();
+    Some(parts?.join("\n\n"))
+}
+
+/// O artefato é um parecer do enxame. A revisão de uma rotina responde com os campos da etapa.
+pub fn is_verdict(run: &SwarmRun, artifact: &SwarmArtifact) -> bool {
+    run.plan.routine.is_none() && answers_with_verdict(artifact.author_role)
+}
+
 /// O texto que segue para o editor ou a Biblioteca: a entrega e, no Debate, a minoria.
 pub fn usable_text(l: L, run: &SwarmRun) -> Option<String> {
-    let mut text = final_text(run)?.trim_end().to_owned();
+    let mut text = readable_output(l, run, final_text(run)?)
+        .trim_end()
+        .to_owned();
     if !run.minority_arguments.is_empty() {
         text.push_str(&format!("\n\n{}:", l.t("ui.swarm_minority")));
         for line in &run.minority_arguments {
@@ -951,7 +1018,8 @@ mod tests {
     use super::*;
     use crate::i18n::Lang;
     use promptlens_core::swarm::{
-        SwarmAttempt, SwarmBudget, SwarmOutcome, SwarmTaskState, crew_plan,
+        SwarmAttempt, SwarmBudget, SwarmOutcome, SwarmRoutine, SwarmTaskState, crew_plan,
+        pilot_routine,
     };
 
     const L_PT: L = L(Lang::PtBr);
@@ -1135,6 +1203,33 @@ mod tests {
         let report = markdown(L_PT, &r).unwrap();
         assert!(report.starts_with("# Planejar a busca\n"));
         assert!(report.contains("Debate") && report.contains("Outro caminho"));
+    }
+
+    #[test]
+    fn routine_output_is_read_as_text() {
+        let mut r = run(SwarmMode::Parallel);
+        let json = r#"{"pendencias":[],"parecer":"approve","extra":"x"}"#;
+        assert_eq!(readable_output(L_PT, &r, json), json, "só em rotina");
+        r.plan.routine = Some(SwarmRoutine {
+            spec: pilot_routine(),
+            subroutines: Default::default(),
+            input_values: Default::default(),
+            isolated_step_id: None,
+            variant_conflict: false,
+        });
+        r.final_summary = Some(json.into());
+        assert_eq!(
+            usable_text(L_PT, &r).unwrap(),
+            "**Parecer**\n\nAprovado\n\n**Pendências**\n\nNenhum item.\n\n**extra**\n\nx"
+        );
+        let plan = r#"{"etapas":["a","b"],"plano":"Fazer"}"#;
+        assert_eq!(
+            readable_output(L_PT, &r, plan),
+            "**Plano**\n\nFazer\n\n**Etapas**\n\n- a\n- b"
+        );
+        for odd in ["texto livre", "{}", r#"{"n":1}"#, r#"{"lista":[1]}"#] {
+            assert_eq!(readable_output(L_PT, &r, odd), odd);
+        }
     }
 
     #[test]

@@ -239,6 +239,10 @@ internal fun finalAuthors(run: SwarmRun): List<SwarmTaskSpec> {
     return ids.mapNotNull { run.spec(it) }
 }
 
+/** Tarefas do contador no Paralelo: só as entregas, ou todas as etapas quando é uma rotina. */
+internal fun countedTasks(run: SwarmRun): List<SwarmTaskSpec> =
+    if (run.plan.routine != null) run.plan.tasks else run.plan.tasks.filter { it.role.produces }
+
 internal fun milestones(run: SwarmRun): List<SwarmTaskSpec> =
     run.plan.tasks.filter { it.role == SwarmRole.Executor || it.role == SwarmRole.Worker }
 
@@ -480,7 +484,7 @@ private fun TaskRow(run: SwarmRun, spec: SwarmTaskSpec, onOpen: (ArtifactRef) ->
 
 @Composable
 internal fun ParallelBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
-    val deliveries = run.plan.tasks.filter { it.role.produces }
+    val deliveries = countedTasks(run)
     val done = deliveries.count { taskStatus(run, it.id) == SwarmTaskStatus.Completed }
     val working = run.tasks.values.count { it.status == SwarmTaskStatus.Running }
     Progress(
@@ -494,7 +498,7 @@ internal fun ParallelBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
     )
     Column {
         // Integrador e verificador entram na lista quando começam.
-        run.plan.tasks.filter { it.role.produces || taskStatus(run, it.id) != SwarmTaskStatus.Pending }
+        run.plan.tasks.filter { it in deliveries || taskStatus(run, it.id) != SwarmTaskStatus.Pending }
             .forEach { TaskRow(run, it, onOpen) }
     }
     val remaining = deliveries.size - done

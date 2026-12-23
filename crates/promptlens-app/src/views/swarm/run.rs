@@ -106,9 +106,9 @@ pub(super) fn confirm_output(
         return;
     };
     if let Some(artifact) = logic::find_artifact(&run, at)
-        && !logic::answers_with_verdict(artifact.author_role)
+        && !logic::is_verdict(&run, artifact)
     {
-        let text = artifact.content.clone();
+        let text = logic::readable_output(this.st.read(cx).l(), &run, &artifact.content);
         continue_editor(this, &text, window, cx);
     }
 }
@@ -705,7 +705,7 @@ fn delivery(this: &PromptLens, ui: &Ui, run: &SwarmRun, main: Div) -> Div {
     } else {
         "ui.swarm_final"
     };
-    let mut panel = titled(ui, title).child(rich(this, ui, text));
+    let mut panel = titled(ui, title).child(rich(this, ui, &logic::readable_output(l, run, text)));
     if !run.minority_arguments.is_empty() {
         panel = panel
             .child(ui.title_md(l.t("ui.swarm_minority")))
@@ -1007,7 +1007,8 @@ fn version_view(
             .child(fact(ui, "ui.swarm_art_account", account)),
     );
 
-    let verdict = logic::answers_with_verdict(artifact.author_role);
+    let verdict = logic::is_verdict(run, artifact);
+    let readable = logic::readable_output(l, run, &artifact.content);
     main = if verdict {
         // O parecer chega em JSON: a tela mostra o que ele diz.
         let parsed = parse_verdict(&artifact.content);
@@ -1028,7 +1029,7 @@ fn version_view(
         }
         main.child(panel.child(bullets(ui, objections)))
     } else {
-        main.child(area::panel(ui).child(rich(this, ui, &artifact.content)))
+        main.child(area::panel(ui).child(rich(this, ui, &readable)))
     };
 
     if !artifact.input_refs.is_empty() {
@@ -1094,8 +1095,7 @@ fn version_view(
     }
 
     if !verdict {
-        let text = artifact.content.clone();
-        main = main.child(reuse(this, ui, text, true, actions(), cx));
+        main = main.child(reuse(this, ui, readable, true, actions(), cx));
     }
     main.children(
         this.areas

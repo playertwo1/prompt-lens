@@ -44,4 +44,11 @@
     <string name="swarm_variant_undo_failed">Não foi possível desfazer a variante no disco. A variante continua ativa.</string>
     <string name="swarm_variant_outdated_note">Existe uma variante salva para este projeto que ainda não entrou neste plano. Atualize o plano para iniciar.</string>
     <string name="swarm_variant_rebuild">Atualizar plano com variante</string>
+    <string name="swarm_routine_field_scope">Escopo</string>
+    <string name="swarm_routine_field_criteria">Critérios</string>
+    <string name="swarm_routine_field_plan">Plano</string>
+    <string name="swarm_routine_field_steps">Etapas</string>
+    <string name="swarm_routine_field_verdict">Parecer</string>
+    <string name="swarm_routine_field_pending">Pendências</string>
+    <string name="swarm_routine_field_none">Nenhum item.</string>
 </resources>

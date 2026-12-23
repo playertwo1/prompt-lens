@@ -601,7 +601,7 @@ fun resolvedRoutinePlan(
     subroutines: Map<String, RoutineSpec> = emptyMap(),
     inputValues: Map<String, JsonElement> = emptyMap(),
     isolatedStepId: String? = null,
-    title: (CompiledRoutineStep) -> String = { it.qualifiedId },
+    title: (CompiledRoutineStep) -> String = { it.qualifiedId.removePrefix("${baseRoutine.id}/") },
 ): SwarmPlan {
     val resolved = resolveProjectRoutine(
         base = baseRoutine,

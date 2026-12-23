@@ -10,11 +10,13 @@ import io.github.playertwo1.promptlens.swarm.SwarmOutcome
 import io.github.playertwo1.promptlens.swarm.SwarmPlan
 import io.github.playertwo1.promptlens.swarm.SwarmReview
 import io.github.playertwo1.promptlens.swarm.SwarmRole
+import io.github.playertwo1.promptlens.swarm.SwarmRoutine
 import io.github.playertwo1.promptlens.swarm.SwarmRun
 import io.github.playertwo1.promptlens.swarm.SwarmTaskSpec
 import io.github.playertwo1.promptlens.swarm.SwarmTaskState
 import io.github.playertwo1.promptlens.swarm.SwarmTaskStatus
 import io.github.playertwo1.promptlens.swarm.Verdict
+import io.github.playertwo1.promptlens.swarm.pilotRoutine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -55,6 +57,14 @@ class SwarmRunViewTest {
         createdAt = 0,
         updatedAt = 0,
     )
+
+    @Test
+    fun everyRoutineStepIsCounted() {
+        val base = run(SwarmMode.Parallel, listOf(task("planejar", SwarmRole.Worker), task("revisar", SwarmRole.Verifier)))
+        assertEquals(listOf("planejar"), countedTasks(base).map { it.id })
+        val routine = base.copy(plan = base.plan.copy(routine = SwarmRoutine(pilotRoutine())))
+        assertEquals(listOf("planejar", "revisar"), countedTasks(routine).map { it.id })
+    }
 
     private fun artifact(id: String, version: Int, step: String, content: String = "texto $id $version") =
         SwarmArtifact(id, version, id, SwarmRole.Worker, account, "m", content, createdAt = 0, step = step)

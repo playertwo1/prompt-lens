@@ -185,8 +185,11 @@ fun SwarmArtifactContent(
                 Field(R.string.swarm_art_account, spec?.accountName?.ifEmpty { null } ?: artifact.account.accountId)
                 LensCaption(stringResource(R.string.swarm_art_version, artifact.version))
             }
-            val verdict = if (artifact.authorRole.answersWithVerdict) VerdictParser.parse(artifact.content) else null
-            val text = if (verdict == null) artifact.content else verdict.summary
+            // A revisão de uma rotina responde com os campos da etapa, não com o parecer do enxame.
+            val isVerdict = artifact.authorRole.answersWithVerdict && run.plan.routine == null
+            val verdict = if (isVerdict) VerdictParser.parse(artifact.content) else null
+            val readable = readableOutput(run, artifact.content)
+            val text = if (verdict == null) readable else verdict.summary
             if (verdict != null) {
                 LensCard {
                     Text(text = stringResource(verdict.verdict.label), style = LensTheme.type.action, color = colors.text)
@@ -243,7 +246,7 @@ fun SwarmArtifactContent(
                     }
                 }
             }
-            if (verdict == null && artifact.content.isNotBlank()) UseButtons(artifact.content, R.string.swarm_run_insert, onInsert, onContinue, save)
+            if (verdict == null && artifact.content.isNotBlank()) UseButtons(readable, R.string.swarm_run_insert, onInsert, onContinue, save)
         }
     }
 }
@@ -354,7 +357,8 @@ private fun Problems(run: SwarmRun, actions: SwarmRunActions) {
 
 @Composable
 private fun FinalResult(run: SwarmRun, onInsert: (String) -> Unit, onContinue: ((String) -> Unit)?, save: SwarmSave) {
-    val text = run.finalSummary?.takeIf { it.isNotBlank() && run.status != SwarmTaskStatus.Running } ?: return
+    val summary = run.finalSummary?.takeIf { it.isNotBlank() && run.status != SwarmTaskStatus.Running } ?: return
+    val text = readableOutput(run, summary)
     val authors = finalAuthors(run).map { roleName(it.role, it.model()) }
     val debate = run.plan.mode == SwarmMode.Debate
     val revised = isRevised(run)

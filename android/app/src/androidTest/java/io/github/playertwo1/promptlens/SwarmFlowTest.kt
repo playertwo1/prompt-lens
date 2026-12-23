@@ -9,9 +9,12 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -24,6 +27,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.playertwo1.promptlens.agent.AccountRef
@@ -270,6 +274,119 @@ class SwarmFlowTest {
         rule.waitUntil(WAIT) { app.editor.state.value.draft.text == "Plano v2\n\nCasos" }
     }
 
+    @Test
+    fun routineRunsInOrderAndReadsAsText() {
+        val app = open(agent)
+        agent.enqueue(reply(CLARIFIED), reply(PLANNED), reply(REVIEWED))
+        chooseRoutine("Busca salva")
+        audit()
+        tap("swarm_start")
+        waitTag("swarm_run")
+        waitDone(app)
+        waitTag("swarm_insert")
+        assertEquals(listOf("esclarecer", "planejar", "revisar"), app.run().artifacts.map { it.taskId.substringAfterLast('/') })
+        assertEquals(3, agent.requestCount.get())
+        val expected = "**${str(R.string.swarm_routine_field_verdict)}**\n\n${str(R.string.swarm_verdict_approve)}\n\n" +
+            "**${str(R.string.swarm_routine_field_pending)}**\n\n- Medir a abertura"
+        waitText("Medir a abertura")
+        assertNoText("\"parecer\"")
+        waitText(base.resources.getQuantityString(R.plurals.swarm_tasks_done, 3, 3, 3))
+        audit()
+        shot("S17-rotina")
+
+        // O detalhe do plano e o da revisão mostram os campos, não JSON nem "parecer ilegível".
+        click("planejar")
+        waitText("Guardar os filtros por produto")
+        assertNoText("\"plano\"")
+        rule.onNode(hasContentDescription(str(R.string.action_back))).performClick()
+        waitTag("swarm_run")
+        click("revisar")
+        waitText(str(R.string.swarm_art_author))
+        waitText("Medir a abertura")
+        assertNoText(str(R.string.swarm_verdict_invalid))
+        audit()
+        shot("S17-revisao")
+        tap("swarm_insert")
+        rule.waitUntil(WAIT) { app.editor.state.value.draft.text == expected }
+    }
+
+    @Test
+    fun routineVariantStaysInItsProject() {
+        val app = open(agent)
+        project(app, "alpha")
+        val alpha = checkNotNull(app.projects.state.value.activeProject).id
+        chooseRoutine("Busca salva")
+        fun steps() = app.swarm.draft.value?.plan?.tasks?.size
+        assertEquals(3, steps())
+        tap("swarm_variant_offer")
+        waitText(str(R.string.swarm_variant_cost_compare, 3, 4))
+        audit()
+        shot("S18-previa")
+        assertEquals(3, steps())
+        tap("swarm_variant_apply")
+        rule.waitUntil(WAIT) { steps() == 4 }
+        waitText(str(R.string.swarm_variant_active_note, "alpha"))
+        shot("S18-ativa")
+
+        project(app, "beta")
+        rule.waitUntil(WAIT) { steps() == 3 }
+        waitTag("swarm_variant_offer")
+        rule.runOnIdle { app.projects.selectRecentProject(alpha) }
+        rule.waitUntil(WAIT) { steps() == 4 }
+        tap("swarm_variant_undo")
+        rule.waitUntil(WAIT) { steps() == 3 && app.swarm.variants.value.isEmpty() }
+
+        tap("swarm_variant_offer")
+        tap("swarm_variant_apply")
+        rule.waitUntil(WAIT) { steps() == 4 }
+        assertEquals(0, agent.requestCount.get())
+        agent.enqueue(reply(CLARIFIED), reply(PLANNED), reply(REVIEWED), reply(REVIEWED))
+        tap("swarm_start")
+        waitTag("swarm_run")
+        waitDone(app)
+        assertEquals(4, agent.requestCount.get())
+        assertEquals(SwarmTaskStatus.Completed, app.run().status)
+    }
+
+    /** Do editor ao plano da rotina pronta, só com toques. */
+    private fun chooseRoutine(goal: String) {
+        rule.onNode(hasSetTextAction()).performTextInput(goal)
+        click(str(R.string.shortcut_swarm))
+        tap("swarm_routine_pilot")
+        audit()
+        tap("swarm_define")
+        waitTag("swarm_start")
+        rule.waitUntil(WAIT) { rule.onAllNodes(hasText("revisar")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun project(app: AppGraph, name: String) {
+        rule.runOnIdle { app.projects.createProject(name) }
+        rule.waitUntil(WAIT) { app.projects.state.value.activeProject?.name == name }
+    }
+
+    private fun assertNoText(text: String) =
+        assertTrue(text, rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isEmpty())
+
+    /** O que o leitor de tela anuncia: todo controle tem nome e, se não estiver cortado pela rolagem, 48 dp de toque. */
+    private fun audit() {
+        rule.waitForIdle()
+        val min = with(rule.density) { 48.dp.toPx() } - 1f
+        val problems = rule.onAllNodes(hasClickAction()).fetchSemanticsNodes().mapNotNull { node ->
+            val config = node.config
+            val names = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+                config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
+                listOfNotNull(config.getOrNull(SemanticsProperties.EditableText)?.text)
+            val whole = node.boundsInRoot.height >= node.size.height - 1f && node.boundsInRoot.width >= node.size.width - 1f
+            val touch = node.touchBoundsInRoot
+            when {
+                names.all { it.isBlank() } -> "sem nome: $config"
+                whole && (touch.height < min || touch.width < min) -> "alvo pequeno ${touch.width}x${touch.height}: $names"
+                else -> null
+            }
+        }
+        assertTrue(problems.joinToString("\n"), problems.isEmpty())
+    }
+
     /** Capturas das telas A14 a A18 nos dois temas, com dados que imitam a referência. */
     @Test
     fun screenshots() {
@@ -424,5 +541,8 @@ class SwarmFlowTest {
 
     private companion object {
         const val WAIT = 15_000L
+        const val CLARIFIED = """{"escopo":"Guardar a busca","criterios":["Restaura ao voltar"]}"""
+        const val PLANNED = """{"plano":"Guardar os filtros por produto","etapas":["Salvar","Restaurar"]}"""
+        const val REVIEWED = """{"parecer":"approve","pendencias":["Medir a abertura"]}"""
     }
 }

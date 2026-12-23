@@ -44,4 +44,11 @@
     <string name="swarm_variant_undo_failed">Could not undo the variant on disk. The variant remains active.</string>
     <string name="swarm_variant_outdated_note">A saved variant exists for this project and is not in this plan yet. Update the plan to start.</string>
     <string name="swarm_variant_rebuild">Update plan with variant</string>
+    <string name="swarm_routine_field_scope">Scope</string>
+    <string name="swarm_routine_field_criteria">Criteria</string>
+    <string name="swarm_routine_field_plan">Plan</string>
+    <string name="swarm_routine_field_steps">Steps</string>
+    <string name="swarm_routine_field_verdict">Verdict</string>
+    <string name="swarm_routine_field_pending">Open points</string>
+    <string name="swarm_routine_field_none">None.</string>
 </resources>
