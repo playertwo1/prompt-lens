@@ -1,0 +1,168 @@
+{
+  "frase_cps10": "validar o fluxo de login com duas etapas",
+  "cps10_comandos": [
+    {
+      "texto": "/speckit.specify validar o fluxo de login com duas etapas",
+      "comando_literal": "/speckit.specify",
+      "intencao": "specify",
+      "capacidade": "write",
+      "resto": "validar o fluxo de login com duas etapas",
+      "insumos_ausentes_vazio": []
+    },
+    {
+      "texto": "/speckit.tasks validar o fluxo de login com duas etapas",
+      "comando_literal": "/speckit.tasks",
+      "intencao": "tasks",
+      "capacidade": "write",
+      "resto": "validar o fluxo de login com duas etapas",
+      "insumos_ausentes_vazio": ["spec", "plan"]
+    },
+    {
+      "texto": "/speckit.implement validar o fluxo de login com duas etapas",
+      "comando_literal": "/speckit.implement",
+      "intencao": "implement",
+      "capacidade": "write",
+      "resto": "validar o fluxo de login com duas etapas",
+      "insumos_ausentes_vazio": ["spec", "plan", "tasks"]
+    },
+    {
+      "texto": "/speckit.analyze validar o fluxo de login com duas etapas",
+      "comando_literal": "/speckit.analyze",
+      "intencao": "analyze",
+      "capacidade": "read_only",
+      "resto": "validar o fluxo de login com duas etapas",
+      "insumos_ausentes_vazio": ["spec", "plan", "tasks"]
+    },
+    {
+      "texto": "/speckit.checklist validar o fluxo de login com duas etapas",
+      "comando_literal": "/speckit.checklist",
+      "intencao": "checklist",
+      "capacidade": "write",
+      "resto": "validar o fluxo de login com duas etapas",
+      "insumos_ausentes_vazio": ["spec"]
+    },
+    {
+      "texto": "/speckit.converge validar o fluxo de login com duas etapas",
+      "comando_literal": "/speckit.converge",
+      "intencao": "converge",
+      "capacidade": "read_only",
+      "resto": "validar o fluxo de login com duas etapas",
+      "insumos_ausentes_vazio": ["spec", "plan", "tasks"]
+    }
+  ],
+  "variantes": [
+    {
+      "texto": "/speckit.clarify resolver ambiguidades do timeout",
+      "comando_literal": "/speckit.clarify",
+      "intencao": "clarify",
+      "capacidade": "write",
+      "resto": "resolver ambiguidades do timeout"
+    },
+    {
+      "texto": "/speckit-plan estruturar modulos de sessao",
+      "comando_literal": "/speckit-plan",
+      "intencao": "plan",
+      "capacidade": "write",
+      "resto": "estruturar modulos de sessao"
+    },
+    {
+      "texto": "$speckit:analyze revisar consistencia entre spec e plano",
+      "comando_literal": "$speckit:analyze",
+      "intencao": "analyze",
+      "capacidade": "read_only",
+      "resto": "revisar consistencia entre spec e plano"
+    },
+    {
+      "texto": "@speckit_converge comparar entrega com a intencao",
+      "comando_literal": "@speckit_converge",
+      "intencao": "converge",
+      "capacidade": "read_only",
+      "resto": "comparar entrega com a intencao"
+    },
+    {
+      "texto": "/checklist validar criterios de aceite",
+      "comando_literal": "/checklist",
+      "intencao": "checklist",
+      "capacidade": "write",
+      "resto": "validar criterios de aceite"
+    },
+    {
+      "texto": "$tasks quebrar entrega em etapas",
+      "comando_literal": "$tasks",
+      "intencao": "tasks",
+      "capacidade": "write",
+      "resto": "quebrar entrega em etapas"
+    },
+    {
+      "texto": "@implement aplicar mudanca minima",
+      "comando_literal": "@implement",
+      "intencao": "implement",
+      "capacidade": "write",
+      "resto": "aplicar mudanca minima"
+    },
+    {
+      "texto": "/openspec:proposal propor nova integracao",
+      "comando_literal": "/openspec:proposal",
+      "intencao": "openspec_proposal",
+      "capacidade": "write",
+      "resto": "propor nova integracao"
+    },
+    {
+      "texto": "$openspec.apply aplicar proposta aprovada",
+      "comando_literal": "$openspec.apply",
+      "intencao": "openspec_apply",
+      "capacidade": "write",
+      "resto": "aplicar proposta aprovada"
+    },
+    {
+      "texto": "/constitution definir regras do repositorio",
+      "comando_literal": "/constitution",
+      "intencao": "constitution",
+      "capacidade": "write",
+      "resto": "definir regras do repositorio"
+    }
+  ],
+  "fluxo_comum": [
+    "\"/speckit.analyze\" revisar o texto citado",
+    "`/speckit.specify` explicar como funciona",
+    "'/speckit.converge' nao deve ativar comando",
+    "specify validar o fluxo de login sem prefixo",
+    "speckit.analyze sem prefixo",
+    "converge sem prefixo",
+    "/desconhecido validar o fluxo",
+    "/speckit.desconhecido validar o fluxo",
+    "/tdd corrigir login"
+  ],
+  "contextos_insumos": [
+    {
+      "intencao": "plan",
+      "contexto": ["spec.md"],
+      "ausentes": []
+    },
+    {
+      "intencao": "tasks",
+      "contexto": ["specs/S10/spec.md"],
+      "ausentes": ["plan"]
+    },
+    {
+      "intencao": "analyze",
+      "contexto": ["spec.md", "plan.md"],
+      "ausentes": ["tasks"]
+    },
+    {
+      "intencao": "converge",
+      "contexto": ["spec.md", "plan.md", "tasks.md"],
+      "ausentes": []
+    },
+    {
+      "intencao": "converge",
+      "contexto": ["Especificação.md", "docs/plano.md", "tarefas.md"],
+      "ausentes": []
+    },
+    {
+      "intencao": "tasks",
+      "contexto": ["inspecao.md", "planilha.md"],
+      "ausentes": ["spec", "plan"]
+    }
+  ]
+}

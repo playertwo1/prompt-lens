@@ -33,6 +33,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.agent.SddArtifact
+import io.github.playertwo1.promptlens.agent.SddIntent
+import io.github.playertwo1.promptlens.agent.recognizeSddCommand
+import io.github.playertwo1.promptlens.agent.sddMissingInputs
 import io.github.playertwo1.promptlens.editor.AttachOutcome
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.editor.AttachmentKind
@@ -243,6 +247,13 @@ fun EditorPanel(
                 )
             },
         )
+        sddPreviewLine(
+            text = draft.text,
+            contextLabels = draft.attachments.map { it.name },
+            structureId = draft.structureId,
+        )?.let { line ->
+            LensCaption(line)
+        }
         attachmentError?.let { LensNote(stringResource(it)) }
         if (state.undo != null && state.undo?.acceptedText == draft.text) {
             Row(
@@ -291,4 +302,37 @@ internal fun RejectReason.messageRes(): Int = when (this) {
     RejectReason.PermissionDenied -> R.string.attach_error_permission
     RejectReason.NotFound -> R.string.attach_error_not_found
     RejectReason.ReadFailed -> R.string.attach_error_read
+}
+
+@Composable
+private fun sddPreviewLine(
+    text: String,
+    contextLabels: List<String>,
+    structureId: String?,
+): String? {
+    val info = recognizeSddCommand(text) ?: return null
+    val goalRes = when (info.intent) {
+        SddIntent.Specify -> R.string.sdd_goal_specify
+        SddIntent.Clarify -> R.string.sdd_goal_clarify
+        SddIntent.Plan -> R.string.sdd_goal_plan
+        SddIntent.Tasks -> R.string.sdd_goal_tasks
+        SddIntent.Implement -> R.string.sdd_goal_implement
+        SddIntent.Analyze -> R.string.sdd_goal_analyze
+        SddIntent.Checklist -> R.string.sdd_goal_checklist
+        SddIntent.Converge -> R.string.sdd_goal_converge
+        SddIntent.OpenSpecProposal -> R.string.sdd_goal_openspec_proposal
+        SddIntent.OpenSpecApply -> R.string.sdd_goal_openspec_apply
+        SddIntent.Constitution -> R.string.sdd_goal_constitution
+    }
+    val goal = stringResource(goalRes)
+    val missing = sddMissingInputs(info.intent, contextLabels, structureId)
+    if (missing.isEmpty()) return goal
+    val missingLabels = missing.map { artifact ->
+        when (artifact) {
+            SddArtifact.Spec -> stringResource(R.string.sdd_artifact_spec)
+            SddArtifact.Plan -> stringResource(R.string.sdd_artifact_plan)
+            SddArtifact.Tasks -> stringResource(R.string.sdd_artifact_tasks)
+        }
+    }
+    return stringResource(R.string.sdd_missing_inputs, goal, missingLabels.joinToString(", "))
 }

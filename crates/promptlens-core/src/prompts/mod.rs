@@ -148,18 +148,108 @@ pub fn agent_hint(agent: &str) -> Option<&'static str> {
         .map(|(_, hint)| *hint)
 }
 
-static SDD: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SddIntent {
+    Specify,
+    Clarify,
+    Plan,
+    Tasks,
+    Implement,
+    Analyze,
+    Checklist,
+    Converge,
+    OpenSpecProposal,
+    OpenSpecApply,
+    Constitution,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SddCapability {
+    ReadOnly,
+    Write,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SddArtifact {
+    Spec,
+    Plan,
+    Tasks,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SddCommandInfo {
+    /// Comando literal digitado pela pessoa (nunca alterado).
+    pub literal: String,
+    pub intent: SddIntent,
+    pub capability: SddCapability,
+    /// Resto do texto após o comando literal.
+    pub rest: String,
+}
+
+static SDD_LEAD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^([/$@][A-Za-z][A-Za-z0-9._:-]{0,63})(?:\s+([\s\S]*))?$").unwrap()
+});
+
+static SDD_INTENTS: LazyLock<Vec<(Regex, SddIntent, SddCapability)>> = LazyLock::new(|| {
     [
-        r"^(?:speckit\.)?specify$",
-        r"^openspec\.(?:proposal|new)$",
-        r"^(?:speckit\.)?clarify$",
-        r"^(?:speckit\.)?plan$",
-        r"^(?:speckit\.)?(?:tasks|implement|converge)$",
-        r"^openspec\.apply$",
-        r"^(?:speckit\.)?constitution$",
+        (
+            r"^(?:speckit\.)?specify$",
+            SddIntent::Specify,
+            SddCapability::Write,
+        ),
+        (
+            r"^openspec\.(?:proposal|new)$",
+            SddIntent::OpenSpecProposal,
+            SddCapability::Write,
+        ),
+        (
+            r"^(?:speckit\.)?clarify$",
+            SddIntent::Clarify,
+            SddCapability::Write,
+        ),
+        (
+            r"^(?:speckit\.)?plan$",
+            SddIntent::Plan,
+            SddCapability::Write,
+        ),
+        (
+            r"^(?:speckit\.)?tasks$",
+            SddIntent::Tasks,
+            SddCapability::Write,
+        ),
+        (
+            r"^(?:speckit\.)?implement$",
+            SddIntent::Implement,
+            SddCapability::Write,
+        ),
+        (
+            r"^(?:speckit\.)?analyze$",
+            SddIntent::Analyze,
+            SddCapability::ReadOnly,
+        ),
+        (
+            r"^(?:speckit\.)?checklist$",
+            SddIntent::Checklist,
+            SddCapability::Write,
+        ),
+        (
+            r"^(?:speckit\.)?converge$",
+            SddIntent::Converge,
+            SddCapability::ReadOnly,
+        ),
+        (
+            r"^openspec\.apply$",
+            SddIntent::OpenSpecApply,
+            SddCapability::Write,
+        ),
+        (
+            r"^(?:speckit\.)?constitution$",
+            SddIntent::Constitution,
+            SddCapability::Write,
+        ),
     ]
     .into_iter()
-    .map(|r| Regex::new(r).unwrap())
+    .map(|(r, intent, cap)| (Regex::new(r).unwrap(), intent, cap))
     .collect()
 });
 
@@ -167,12 +257,20 @@ const SPEC_HINT: &str = "This prompt is for a specification phase (what and why)
 const CLARIFY_HINT: &str = "This prompt is for a clarification phase: focus on surfacing ambiguities, missing decisions and edge cases in the active specification before planning or coding.";
 const PLAN_HINT: &str = "This prompt is for a technical planning phase: ground the design in the project constitution, active specification, stack and architecture; cover affected areas, data or interface contracts, risks and verification.";
 const TASKS_HINT: &str = "This prompt drives task breakdown or implementation from an existing specification and plan: anchor it to the active spec, plan or tasks files in the project context, keep scope tied to the requested work, and state the exact verification command.";
+const IMPLEMENT_HINT: &str = "This prompt drives implementation from an existing specification, plan and task list: anchor changes to the active spec, plan and tasks in the project context, keep edits minimal and scoped to the requested work, and state the exact verification command.";
+const ANALYZE_HINT: &str = "This prompt is for cross-artifact read-only analysis: compare the active specification, plan and tasks for consistency, gaps, ambiguities and contradictions without modifying any files.";
+const CHECKLIST_HINT: &str = "This prompt is for requirements quality review: audit whether the active specification and plan have clear, complete, testable and unambiguous requirements, and list gaps or checklist items without inventing scope.";
+const CONVERGE_HINT: &str = "This prompt is for delivery-to-intent convergence: compare the delivered implementation and evidence against the active specification, plan and tasks, and only propose targeted fixes for gaps or divergences without applying edits automatically.";
 const CONSTITUTION_HINT: &str = "This prompt defines or updates project-wide engineering principles: write concrete, verifiable constraints tailored to the project stack and conventions rather than vague slogans.";
 
-/// `sddPhaseHint(command, structureId)`.
-pub fn sdd_phase_hint(command: Option<&str>, structure_id: Option<&str>) -> Option<&'static str> {
-    let cmd: String = command
-        .unwrap_or("")
+/// Reconhece um comando SDD inicial (`/`, `$` ou `@`), preservando o comando literal.
+/// Texto citado, comandos desconhecidos e texto sem prefixo retornam `None` (fluxo comum).
+pub fn recognize_sdd_command(input: &str) -> Option<SddCommandInfo> {
+    let trimmed = input.trim();
+    let caps = SDD_LEAD.captures(trimmed)?;
+    let literal = caps.get(1)?.as_str();
+    let rest = caps.get(2).map_or("", |m| m.as_str()).to_string();
+    let normalized: String = literal
         .trim_start_matches(['/', '$', '@'])
         .chars()
         .map(|c| {
@@ -183,19 +281,82 @@ pub fn sdd_phase_hint(command: Option<&str>, structure_id: Option<&str>) -> Opti
             }
         })
         .collect();
-    let m = |i: usize| SDD[i].is_match(&cmd);
-    if structure_id == Some("spec") || m(0) || m(1) {
-        Some(SPEC_HINT)
-    } else if m(2) {
-        Some(CLARIFY_HINT)
-    } else if structure_id == Some("plan") || m(3) {
-        Some(PLAN_HINT)
-    } else if m(4) || m(5) {
-        Some(TASKS_HINT)
-    } else if m(6) {
-        Some(CONSTITUTION_HINT)
-    } else {
-        None
+    let (_, intent, capability) = SDD_INTENTS
+        .iter()
+        .find(|(re, _, _)| re.is_match(&normalized))?;
+    Some(SddCommandInfo {
+        literal: literal.to_string(),
+        intent: *intent,
+        capability: *capability,
+        rest,
+    })
+}
+
+/// Instrução de fase SDD para uma intenção reconhecida.
+pub fn sdd_intent_hint(intent: SddIntent) -> &'static str {
+    match intent {
+        SddIntent::Specify | SddIntent::OpenSpecProposal => SPEC_HINT,
+        SddIntent::Clarify => CLARIFY_HINT,
+        SddIntent::Plan => PLAN_HINT,
+        SddIntent::Tasks | SddIntent::OpenSpecApply => TASKS_HINT,
+        SddIntent::Implement => IMPLEMENT_HINT,
+        SddIntent::Analyze => ANALYZE_HINT,
+        SddIntent::Checklist => CHECKLIST_HINT,
+        SddIntent::Converge => CONVERGE_HINT,
+        SddIntent::Constitution => CONSTITUTION_HINT,
+    }
+}
+
+/// Insumos esperados que estão ausentes no contexto atual para a intenção SDD.
+pub fn sdd_missing_inputs(
+    intent: SddIntent,
+    context_labels: &[&str],
+    structure_id: Option<&str>,
+) -> Vec<SddArtifact> {
+    let has_token = |tokens: &[&str]| {
+        context_labels.iter().any(|label| {
+            label
+                .to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|part| tokens.contains(&part.strip_suffix('s').unwrap_or(part)))
+        })
+    };
+    let has_spec =
+        structure_id == Some("spec") || has_token(&["spec", "especificacao", "especificação"]);
+    let has_plan = structure_id == Some("plan") || has_token(&["plan", "plano"]);
+    let has_tasks = has_token(&["task", "tarefa"]);
+
+    let required: &[SddArtifact] = match intent {
+        SddIntent::Specify | SddIntent::OpenSpecProposal | SddIntent::Constitution => &[],
+        SddIntent::Clarify | SddIntent::Plan | SddIntent::Checklist | SddIntent::OpenSpecApply => {
+            &[SddArtifact::Spec]
+        }
+        SddIntent::Tasks => &[SddArtifact::Spec, SddArtifact::Plan],
+        SddIntent::Implement | SddIntent::Analyze | SddIntent::Converge => {
+            &[SddArtifact::Spec, SddArtifact::Plan, SddArtifact::Tasks]
+        }
+    };
+
+    required
+        .iter()
+        .copied()
+        .filter(|artifact| match artifact {
+            SddArtifact::Spec => !has_spec,
+            SddArtifact::Plan => !has_plan,
+            SddArtifact::Tasks => !has_tasks,
+        })
+        .collect()
+}
+
+/// `sddPhaseHint(command, structureId)`.
+pub fn sdd_phase_hint(command: Option<&str>, structure_id: Option<&str>) -> Option<&'static str> {
+    if let Some(info) = command.and_then(recognize_sdd_command) {
+        return Some(sdd_intent_hint(info.intent));
+    }
+    match structure_id {
+        Some("spec") => Some(SPEC_HINT),
+        Some("plan") => Some(PLAN_HINT),
+        _ => None,
     }
 }
 
@@ -407,7 +568,23 @@ mod tests {
         assert_eq!(sdd_phase_hint(None, Some("plan")), Some(PLAN_HINT));
         assert_eq!(
             sdd_phase_hint(Some("/speckit.implement"), None),
+            Some(IMPLEMENT_HINT)
+        );
+        assert_eq!(
+            sdd_phase_hint(Some("/speckit.tasks"), None),
             Some(TASKS_HINT)
+        );
+        assert_eq!(
+            sdd_phase_hint(Some("/speckit.analyze"), None),
+            Some(ANALYZE_HINT)
+        );
+        assert_eq!(
+            sdd_phase_hint(Some("/speckit.checklist"), None),
+            Some(CHECKLIST_HINT)
+        );
+        assert_eq!(
+            sdd_phase_hint(Some("/speckit.converge"), None),
+            Some(CONVERGE_HINT)
         );
         assert_eq!(
             sdd_phase_hint(Some("$openspec.apply"), None),
@@ -419,6 +596,113 @@ mod tests {
         );
         assert_eq!(sdd_phase_hint(Some("/tdd"), None), None);
         assert_eq!(sdd_phase_hint(None, None), None);
+    }
+
+    #[test]
+    fn cps10_comandos_fixture_and_invariants() {
+        let raw = include_str!("../../../../docs/qa/spec-kit/fixtures/comandos.json");
+        let root: serde_json::Value = serde_json::from_str(raw).expect("comandos.json válido");
+
+        let parse_intent = |s: &str| match s {
+            "specify" => SddIntent::Specify,
+            "clarify" => SddIntent::Clarify,
+            "plan" => SddIntent::Plan,
+            "tasks" => SddIntent::Tasks,
+            "implement" => SddIntent::Implement,
+            "analyze" => SddIntent::Analyze,
+            "checklist" => SddIntent::Checklist,
+            "converge" => SddIntent::Converge,
+            "openspec_proposal" => SddIntent::OpenSpecProposal,
+            "openspec_apply" => SddIntent::OpenSpecApply,
+            "constitution" => SddIntent::Constitution,
+            other => panic!("intenção desconhecida na fixture: {other}"),
+        };
+        let parse_cap = |s: &str| match s {
+            "read_only" => SddCapability::ReadOnly,
+            "write" => SddCapability::Write,
+            other => panic!("capacidade desconhecida na fixture: {other}"),
+        };
+        let parse_artifact = |s: &str| match s {
+            "spec" => SddArtifact::Spec,
+            "plan" => SddArtifact::Plan,
+            "tasks" => SddArtifact::Tasks,
+            other => panic!("artefato desconhecido na fixture: {other}"),
+        };
+
+        let mut cps10_hints = std::collections::HashSet::new();
+        for case in root["cps10_comandos"].as_array().unwrap() {
+            let texto = case["texto"].as_str().unwrap();
+            let info = recognize_sdd_command(texto).expect("comando CPS10 reconhecido");
+            assert_eq!(info.literal, case["comando_literal"].as_str().unwrap());
+            assert_eq!(
+                info.intent,
+                parse_intent(case["intencao"].as_str().unwrap())
+            );
+            assert_eq!(
+                info.capability,
+                parse_cap(case["capacidade"].as_str().unwrap())
+            );
+            assert_eq!(info.rest, case["resto"].as_str().unwrap());
+
+            let expected_missing: Vec<SddArtifact> = case["insumos_ausentes_vazio"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| parse_artifact(v.as_str().unwrap()))
+                .collect();
+            assert_eq!(sdd_missing_inputs(info.intent, &[], None), expected_missing);
+
+            // Comando literal intacto após restore_lead_command e cada prefixo tem hint próprio
+            let hint = sdd_intent_hint(info.intent);
+            assert!(
+                cps10_hints.insert(hint),
+                "hint duplicado para {:?}",
+                info.intent
+            );
+            assert_eq!(restore_lead_command(&info.literal, &info.rest), texto);
+        }
+        assert_eq!(cps10_hints.len(), 6);
+
+        for case in root["variantes"].as_array().unwrap() {
+            let texto = case["texto"].as_str().unwrap();
+            let info = recognize_sdd_command(texto).expect("variante reconhecida");
+            assert_eq!(info.literal, case["comando_literal"].as_str().unwrap());
+            assert_eq!(
+                info.intent,
+                parse_intent(case["intencao"].as_str().unwrap())
+            );
+            assert_eq!(
+                info.capability,
+                parse_cap(case["capacidade"].as_str().unwrap())
+            );
+            assert_eq!(info.rest, case["resto"].as_str().unwrap());
+        }
+
+        for texto in root["fluxo_comum"].as_array().unwrap() {
+            let s = texto.as_str().unwrap();
+            assert_eq!(
+                recognize_sdd_command(s),
+                None,
+                "não deve reconhecer fluxo comum: {s}"
+            );
+        }
+
+        for case in root["contextos_insumos"].as_array().unwrap() {
+            let intent = parse_intent(case["intencao"].as_str().unwrap());
+            let labels: Vec<&str> = case["contexto"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            let expected: Vec<SddArtifact> = case["ausentes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| parse_artifact(v.as_str().unwrap()))
+                .collect();
+            assert_eq!(sdd_missing_inputs(intent, &labels, None), expected);
+        }
     }
 
     #[test]

@@ -46,4 +46,47 @@ pub const TABLE: &[super::Entry] = &[
         "Mais {n} modelos. Para buscar, edite a conta.",
         "{n} more models. To search, edit the account.",
     ),
+    ("ui.sdd_goal_specify", "Especificação", "Specification"),
+    ("ui.sdd_goal_clarify", "Clarificação", "Clarification"),
+    ("ui.sdd_goal_plan", "Plano técnico", "Technical plan"),
+    ("ui.sdd_goal_tasks", "Lista de tarefas", "Task breakdown"),
+    ("ui.sdd_goal_implement", "Implementação", "Implementation"),
+    (
+        "ui.sdd_goal_analyze",
+        "Análise cruzada (só leitura)",
+        "Cross-check analysis (read-only)",
+    ),
+    (
+        "ui.sdd_goal_checklist",
+        "Revisão de requisitos",
+        "Requirements checklist",
+    ),
+    (
+        "ui.sdd_goal_converge",
+        "Convergência (só propõe correções)",
+        "Delivery convergence (propose fixes only)",
+    ),
+    (
+        "ui.sdd_goal_openspec_proposal",
+        "Proposta de especificação",
+        "Specification proposal",
+    ),
+    (
+        "ui.sdd_goal_openspec_apply",
+        "Aplicar proposta",
+        "Apply proposal",
+    ),
+    (
+        "ui.sdd_goal_constitution",
+        "Constituição do projeto",
+        "Project constitution",
+    ),
+    ("ui.sdd_artifact_spec", "spec", "spec"),
+    ("ui.sdd_artifact_plan", "plano", "plan"),
+    ("ui.sdd_artifact_tasks", "tarefas", "tasks"),
+    (
+        "ui.sdd_missing_inputs",
+        "{goal} · Sem: {missing}",
+        "{goal} · Missing: {missing}",
+    ),
 ];

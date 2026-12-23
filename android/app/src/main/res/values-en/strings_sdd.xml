@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sdd_goal_specify">Specification</string>
+    <string name="sdd_goal_clarify">Clarification</string>
+    <string name="sdd_goal_plan">Technical plan</string>
+    <string name="sdd_goal_tasks">Task breakdown</string>
+    <string name="sdd_goal_implement">Implementation</string>
+    <string name="sdd_goal_analyze">Cross-check analysis (read-only)</string>
+    <string name="sdd_goal_checklist">Requirements checklist</string>
+    <string name="sdd_goal_converge">Delivery convergence (propose fixes only)</string>
+    <string name="sdd_goal_openspec_proposal">Specification proposal</string>
+    <string name="sdd_goal_openspec_apply">Apply proposal</string>
+    <string name="sdd_goal_constitution">Project constitution</string>
+    <string name="sdd_artifact_spec">spec</string>
+    <string name="sdd_artifact_plan">plan</string>
+    <string name="sdd_artifact_tasks">tasks</string>
+    <string name="sdd_missing_inputs">%1$s · Missing: %2$s</string>
+</resources>

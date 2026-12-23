@@ -939,3 +939,41 @@ fn mini_anchor_popover_focus_order_covers_all_eight_anchors_and_fits_mini_viewpo
         VerticalEdge::Bottom(_) => panic!("Pop::MiniAnchor should stay top-anchored below header"),
     }
 }
+
+#[test]
+fn sdd_preview_text_informs_goal_and_missing_inputs_without_side_effects() {
+    use crate::state::CtxEntry;
+    let ui = test_ui();
+    let mut s = AppState::new();
+
+    assert_eq!(sdd_preview_text(ui.l, "melhorar texto comum", &s), None);
+    assert_eq!(
+        sdd_preview_text(ui.l, "\"/speckit.analyze\" texto citado", &s),
+        None
+    );
+
+    let analyze = sdd_preview_text(ui.l, "/speckit.analyze revisar fluxo", &s)
+        .expect("comando SDD deve gerar prévia");
+    assert!(analyze.contains("Análise cruzada (só leitura)"));
+    assert!(analyze.contains("spec"));
+    assert!(analyze.contains("plano"));
+    assert!(analyze.contains("tarefas"));
+    assert!(s.context.is_empty());
+    assert!(s.attachments.is_empty());
+
+    s.context.push(CtxEntry {
+        id: "file:spec.md".into(),
+        kind: "file".into(),
+        label: "specs/S10/spec.md".into(),
+        note: None,
+        content: String::new(),
+        chars: 0,
+        pinned: false,
+        masked: false,
+        secrets_masked: 0,
+        masked_secrets: Vec::new(),
+    });
+    let plan = sdd_preview_text(ui.l, "/speckit.plan estruturar", &s)
+        .expect("comando plan com spec presente");
+    assert_eq!(plan, "Plano técnico");
+}

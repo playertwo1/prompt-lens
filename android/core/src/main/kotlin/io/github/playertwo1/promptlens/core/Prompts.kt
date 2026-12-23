@@ -81,7 +81,11 @@ private val SDD_PATTERNS: List<Pattern> = listOf(
     "^openspec\\.(?:proposal|new)\\z",
     "^(?:speckit\\.)?clarify\\z",
     "^(?:speckit\\.)?plan\\z",
-    "^(?:speckit\\.)?(?:tasks|implement|converge)\\z",
+    "^(?:speckit\\.)?tasks\\z",
+    "^(?:speckit\\.)?implement\\z",
+    "^(?:speckit\\.)?analyze\\z",
+    "^(?:speckit\\.)?checklist\\z",
+    "^(?:speckit\\.)?converge\\z",
     "^openspec\\.apply\\z",
     "^(?:speckit\\.)?constitution\\z",
 ).map { Rx.compile(it) }
@@ -94,29 +98,48 @@ private const val PLAN_HINT =
     "This prompt is for a technical planning phase: ground the design in the project constitution, active specification, stack and architecture; cover affected areas, data or interface contracts, risks and verification."
 private const val TASKS_HINT =
     "This prompt drives task breakdown or implementation from an existing specification and plan: anchor it to the active spec, plan or tasks files in the project context, keep scope tied to the requested work, and state the exact verification command."
+private const val IMPLEMENT_HINT =
+    "This prompt drives implementation from an existing specification, plan and task list: anchor changes to the active spec, plan and tasks in the project context, keep edits minimal and scoped to the requested work, and state the exact verification command."
+private const val ANALYZE_HINT =
+    "This prompt is for cross-artifact read-only analysis: compare the active specification, plan and tasks for consistency, gaps, ambiguities and contradictions without modifying any files."
+private const val CHECKLIST_HINT =
+    "This prompt is for requirements quality review: audit whether the active specification and plan have clear, complete, testable and unambiguous requirements, and list gaps or checklist items without inventing scope."
+private const val CONVERGE_HINT =
+    "This prompt is for delivery-to-intent convergence: compare the delivered implementation and evidence against the active specification, plan and tasks, and only propose targeted fixes for gaps or divergences without applying edits automatically."
 private const val CONSTITUTION_HINT =
     "This prompt defines or updates project-wide engineering principles: write concrete, verifiable constraints tailored to the project stack and conventions rather than vague slogans."
 
 /** `sddPhaseHint(command, structureId)`. */
 fun sddPhaseHint(command: String?, structureId: String?): String? {
-    val sb = StringBuilder()
-    val raw = (command ?: "").trimStart('/', '$', '@')
-    raw.codePoints().forEach { cp ->
-        sb.appendCodePoint(
-            when (cp) {
-                '-'.code, '_'.code, ':'.code -> '.'.code
-                else -> asciiLower(cp)
-            },
-        )
+    val trimmed = (command ?: "").trim()
+    val hasPrefix = trimmed.startsWith('/') || trimmed.startsWith('$') || trimmed.startsWith('@')
+    if (hasPrefix) {
+        val sb = StringBuilder()
+        trimmed.substring(1).codePoints().forEach { cp ->
+            sb.appendCodePoint(
+                when (cp) {
+                    '-'.code, '_'.code, ':'.code -> '.'.code
+                    else -> asciiLower(cp)
+                },
+            )
+        }
+        val cmd = sb.toString()
+        fun m(i: Int): Boolean = SDD_PATTERNS[i].matcher(cmd).find()
+        when {
+            m(0) || m(1) -> return SPEC_HINT
+            m(2) -> return CLARIFY_HINT
+            m(3) -> return PLAN_HINT
+            m(4) || m(9) -> return TASKS_HINT
+            m(5) -> return IMPLEMENT_HINT
+            m(6) -> return ANALYZE_HINT
+            m(7) -> return CHECKLIST_HINT
+            m(8) -> return CONVERGE_HINT
+            m(10) -> return CONSTITUTION_HINT
+        }
     }
-    val cmd = sb.toString()
-    fun m(i: Int): Boolean = SDD_PATTERNS[i].matcher(cmd).find()
-    return when {
-        structureId == "spec" || m(0) || m(1) -> SPEC_HINT
-        m(2) -> CLARIFY_HINT
-        structureId == "plan" || m(3) -> PLAN_HINT
-        m(4) || m(5) -> TASKS_HINT
-        m(6) -> CONSTITUTION_HINT
+    return when (structureId) {
+        "spec" -> SPEC_HINT
+        "plan" -> PLAN_HINT
         else -> null
     }
 }

@@ -138,12 +138,80 @@ pub fn composer_card(
                         }),
                 ),
         );
+    let sdd_preview = sdd_preview_text(ui.l, &this.composer_text(cx), s);
     div()
         .flex()
         .flex_col()
         .gap(px(6.))
         .child(card)
+        .when_some(sdd_preview, |d, line| {
+            d.child(
+                div()
+                    .id("sdd-command-preview")
+                    .px(px(4.))
+                    .child(ui.micro(line).text_color(p.text2())),
+            )
+        })
         .children(inline_trigger_popover(this, ui, s, false, cx))
+}
+
+/// Linha discreta de prévia para comandos SDD no editor: só informa objetivo e insumos ausentes.
+pub fn sdd_preview_text(l: crate::i18n::L, draft: &str, s: &AppState) -> Option<String> {
+    use promptlens_core::prompts::{
+        SddArtifact, SddIntent, recognize_sdd_command, sdd_missing_inputs,
+    };
+
+    let info = recognize_sdd_command(draft)?;
+    let goal_key = match info.intent {
+        SddIntent::Specify => "ui.sdd_goal_specify",
+        SddIntent::Clarify => "ui.sdd_goal_clarify",
+        SddIntent::Plan => "ui.sdd_goal_plan",
+        SddIntent::Tasks => "ui.sdd_goal_tasks",
+        SddIntent::Implement => "ui.sdd_goal_implement",
+        SddIntent::Analyze => "ui.sdd_goal_analyze",
+        SddIntent::Checklist => "ui.sdd_goal_checklist",
+        SddIntent::Converge => "ui.sdd_goal_converge",
+        SddIntent::OpenSpecProposal => "ui.sdd_goal_openspec_proposal",
+        SddIntent::OpenSpecApply => "ui.sdd_goal_openspec_apply",
+        SddIntent::Constitution => "ui.sdd_goal_constitution",
+    };
+    let goal = l.t(goal_key);
+    let mut labels: Vec<&str> = s
+        .context
+        .iter()
+        .filter(|c| !s.excluded.contains(&c.id))
+        .flat_map(|c| [c.label.as_str(), c.id.as_str()])
+        .collect();
+    for att in &s.attachments {
+        labels.push(att.name.as_str());
+    }
+    let structure_id = match &s.quick {
+        crate::state::QuickSel::Structure(id) => Some(id.as_str()),
+        _ => None,
+    };
+    let missing = sdd_missing_inputs(info.intent, &labels, structure_id);
+    if missing.is_empty() {
+        Some(goal.to_string())
+    } else {
+        let missing_text: Vec<String> = missing
+            .into_iter()
+            .map(|a| {
+                match a {
+                    SddArtifact::Spec => l.t("ui.sdd_artifact_spec"),
+                    SddArtifact::Plan => l.t("ui.sdd_artifact_plan"),
+                    SddArtifact::Tasks => l.t("ui.sdd_artifact_tasks"),
+                }
+                .to_string()
+            })
+            .collect();
+        Some(l.f(
+            "ui.sdd_missing_inputs",
+            &[
+                ("goal", goal.as_ref()),
+                ("missing", &missing_text.join(", ")),
+            ],
+        ))
+    }
 }
 
 pub fn inline_trigger_popover(
