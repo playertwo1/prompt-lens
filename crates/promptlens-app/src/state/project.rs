@@ -233,8 +233,8 @@ impl AppState {
         }
     }
 
-    /// Conecta a um servidor MCP remoto (`HttpsRemote`) e descobre suas ferramentas (`tools/list`)
-    /// em segundo plano no runtime Tokio compartilhado, sem bloquear a thread de UI.
+    /// Conecta a um servidor MCP (`HttpsRemote` ou `LocalRestricted`) e descobre suas ferramentas
+    /// (`tools/list`) em segundo plano no runtime Tokio compartilhado, sem bloquear a thread de UI.
     pub fn connect_mcp_server(&mut self, server_id: &str, cx: &mut Context<Self>) {
         const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -244,9 +244,7 @@ impl AppState {
         let Some(server) = self.agent.mcp_catalog().get(server_id).cloned() else {
             return;
         };
-        if server.transport != McpTransport::HttpsRemote
-            || self.agent.is_mcp_server_disabled(&server)
-        {
+        if self.agent.is_mcp_server_disabled(&server) {
             return;
         }
 

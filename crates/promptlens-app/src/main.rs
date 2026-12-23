@@ -526,6 +526,49 @@ async fn desktop(
         }
     }
     pending_capture.cancel();
+    let active_mcp_clients: Vec<std::sync::Arc<promptlens_core::tools_mcp::McpClient>> = {
+        let mut clients = Vec::new();
+        if let Some(open) = handle
+            && let Ok(Some(client)) = open.update(cx, |root, _window, cx| {
+                root.view()
+                    .clone()
+                    .downcast::<PromptLens>()
+                    .ok()
+                    .and_then(|view| {
+                        view.read(cx)
+                            .st
+                            .read(cx)
+                            .backend
+                            .as_ref()
+                            .and_then(|b| b.mcp_client_if_initialized())
+                    })
+            })
+        {
+            clients.push(client);
+        }
+        if let Some(warm_client) = cx.update(|cx| cache::warm_mcp_client(cx))
+            && !clients
+                .iter()
+                .any(|c| std::sync::Arc::ptr_eq(c, &warm_client))
+        {
+            clients.push(warm_client);
+        }
+        clients
+    };
+    if !active_mcp_clients.is_empty() {
+        cx.background_executor()
+            .spawn(async move {
+                let handle = promptlens_core::runtime::shared().spawn(async move {
+                    for client in active_mcp_clients {
+                        client
+                            .disconnect_all_with_timeout(Duration::from_secs(2))
+                            .await;
+                    }
+                });
+                let _ = handle.await;
+            })
+            .await;
+    }
     cache::await_history_clear_flushes(cx).await;
     cx.update(|cx| {
         cache::clear_process_cache(cx);
