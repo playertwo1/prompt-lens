@@ -8,6 +8,7 @@ mod call;
 mod debate;
 mod parallel;
 mod review;
+mod routine;
 mod teamwork;
 
 use super::agent::SwarmAgent;
@@ -147,6 +148,10 @@ impl Inner {
         };
         let plan = Arc::new(core.run.plan.clone());
         self.services.runtime.spawn(async move {
+            if plan.routine.is_some() {
+                session.routine(plan).await;
+                return;
+            }
             match plan.mode {
                 SwarmMode::Parallel => session.parallel(plan).await,
                 SwarmMode::Boost => session.boost(&plan).await,

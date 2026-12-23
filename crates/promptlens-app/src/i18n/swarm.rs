@@ -761,4 +761,75 @@ pub const TABLE: &[super::Entry] = &[
         "Esta versão não foi encontrada.",
         "This version was not found.",
     ),
+    // --- rotinas (S17) ---
+    (
+        "ui.swarm_routine_section",
+        "Rotina pronta",
+        "Built-in routine",
+    ),
+    (
+        "ui.swarm_routine_pilot_title",
+        "Esclarecer → Planejar → Revisar",
+        "Clarify → Plan → Review",
+    ),
+    (
+        "ui.swarm_routine_pilot_desc",
+        "Cada etapa recebe só os campos declarados, sem levar a conversa.",
+        "Each step receives only its declared fields, never the conversation.",
+    ),
+    (
+        "ui.swarm_routine_pilot_explain",
+        "As etapas rodam em sequência com entradas e saídas conferidas por tipo. Você pode rodar a rotina inteira ou apenas uma etapa isolada.",
+        "Steps run in order with type-checked inputs and outputs. You can run the full routine or a single isolated step.",
+    ),
+    (
+        "ui.swarm_routine_run_isolated",
+        "Rodar só esta etapa",
+        "Run only this step",
+    ),
+    (
+        "ui.swarm_routine_run_full",
+        "Voltar à rotina inteira",
+        "Back to full routine",
+    ),
+    (
+        "ui.swarm_routine_isolated_note",
+        "Etapa isolada: {step}. Apenas esta chamada será enviada.",
+        "Isolated step: {step}. Only this call will be sent.",
+    ),
+    (
+        "ui.swarm_fail_invalid_output",
+        "A resposta desta etapa não seguiu o formato esperado.",
+        "This step's answer did not match the expected format.",
+    ),
+    (
+        "ui.swarm_routine_err_cycle",
+        "A rotina chama a si mesma em círculo. Nada foi enviado.",
+        "The routine calls itself in a loop. Nothing was sent.",
+    ),
+    (
+        "ui.swarm_routine_err_type",
+        "Uma etapa recebeu um campo de tipo diferente do declarado.",
+        "A step received a field whose type does not match what it declared.",
+    ),
+    (
+        "ui.swarm_routine_err_ref",
+        "Uma etapa referencia uma entrada ou etapa que não existe.",
+        "A step references a missing input or step.",
+    ),
+    (
+        "ui.swarm_routine_err_depth",
+        "A rotina passa do limite de 3 níveis de profundidade.",
+        "The routine exceeds the maximum depth of 3 levels.",
+    ),
+    (
+        "ui.swarm_routine_err_budget",
+        "O orçamento de chamadas não cobre todas as etapas, incluindo rotinas filhas.",
+        "The call budget is too small for all steps, including child routines.",
+    ),
+    (
+        "ui.swarm_routine_err_invalid",
+        "A rotina tem campos inválidos ou incompletos.",
+        "The routine has invalid or incomplete fields.",
+    ),
 ];

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="swarm_routine_section">Rotina pronta</string>
+    <string name="swarm_routine_pilot_title">Esclarecer → Planejar → Revisar</string>
+    <string name="swarm_routine_pilot_desc">Cada etapa recebe só os campos declarados, sem levar a conversa.</string>
+    <string name="swarm_routine_pilot_explain">As etapas rodam em sequência com entradas e saídas conferidas por tipo. Você pode rodar a rotina inteira ou apenas uma etapa isolada.</string>
+    <string name="swarm_routine_run_isolated">Rodar só esta etapa</string>
+    <string name="swarm_routine_run_full">Voltar à rotina inteira</string>
+    <string name="swarm_routine_isolated_note">Etapa isolada: %1$s. Apenas esta chamada será enviada.</string>
+    <string name="swarm_routine_fail_output">A resposta desta etapa não seguiu o formato esperado.</string>
+    <string name="swarm_routine_err_cycle">A rotina chama a si mesma em círculo. Nada foi enviado.</string>
+    <string name="swarm_routine_err_type">Uma etapa recebeu um campo de tipo diferente do declarado.</string>
+    <string name="swarm_routine_err_ref">Uma etapa referencia uma entrada ou etapa que não existe.</string>
+    <string name="swarm_routine_err_depth">A rotina passa do limite de 3 níveis de profundidade.</string>
+    <string name="swarm_routine_err_budget">O orçamento de chamadas não cobre todas as etapas, incluindo rotinas filhas.</string>
+    <string name="swarm_routine_err_invalid">A rotina tem campos inválidos ou incompletos.</string>
+</resources>

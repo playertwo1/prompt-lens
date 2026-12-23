@@ -1,6 +1,7 @@
 //! Plano do enxame: modos, papéis, contas, limites e tarefas.
 
 use super::private_debug;
+use super::routine::SwarmRoutine;
 pub use crate::agent_chat::AccountRef;
 use serde::{Deserialize, Serialize};
 
@@ -135,6 +136,9 @@ pub struct SwarmPlan {
     /// Identidade do projeto de origem; execução guardada antes dele só tem o nome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    /// Rotina compilada neste plano (S17); omitida no JSON quando ausente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<SwarmRoutine>,
 }
 
 /// Projeto aberto agora.

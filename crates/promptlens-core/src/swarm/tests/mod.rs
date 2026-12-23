@@ -5,6 +5,7 @@ mod crew;
 mod engine;
 mod hub;
 mod resume;
+mod routine;
 
 use super::engine::{Persist, SourceCheck};
 use super::*;
@@ -249,6 +250,7 @@ pub(super) fn plan(
         context: Vec::new(),
         project_name: None,
         project_id: None,
+        routine: None,
     }
 }
 

@@ -1,6 +1,7 @@
 //! Validação, estimativa, equipe padrão e edição de planos.
 
 use super::models::*;
+use super::routine::{RoutineValidationError, compile_routine};
 use super::run::{SwarmOutcome, SwarmRun, SwarmTaskStatus};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
@@ -40,6 +41,7 @@ pub enum PlanValidationError {
     TeamworkMissingReviewer {
         milestone_id: String,
     },
+    RoutineInvalid(RoutineValidationError),
 }
 
 /// Valida integridade, limites, dependências, ciclos e papéis do plano.
@@ -55,7 +57,24 @@ pub fn validate_plan(plan: &SwarmPlan) -> Vec<PlanValidationError> {
     if plan.goal.trim().is_empty() {
         errors.push(E::EmptyGoal);
     }
-    if plan.tasks.is_empty() {
+    let routine_errors = plan
+        .routine
+        .as_ref()
+        .map(|routine| {
+            compile_routine(
+                &routine.spec,
+                &routine.subroutines,
+                Some(plan.budget.max_calls),
+                routine.isolated_step_id.as_deref(),
+            )
+            .errors
+        })
+        .unwrap_or_default();
+    let has_routine_errors = !routine_errors.is_empty();
+    for err in routine_errors {
+        errors.push(E::RoutineInvalid(err));
+    }
+    if plan.tasks.is_empty() && !has_routine_errors {
         errors.push(E::EmptyTasks);
     }
     for (field, value) in [
@@ -230,6 +249,13 @@ pub fn calls_per_round(plan: &SwarmPlan) -> i32 {
 
 /// Máximo de chamadas que o roteiro do modo faz sem repetição pedida pela pessoa.
 pub fn estimate_calls(plan: &SwarmPlan) -> i32 {
+    if let Some(routine) = &plan.routine {
+        if routine.isolated_step_id.is_some() {
+            return 1;
+        }
+        let compiled = compile_routine(&routine.spec, &routine.subroutines, None, None);
+        return compiled.total_calls.max(count(plan.tasks.len()));
+    }
     let tasks = count(plan.tasks.len());
     let producers = count(plan.producers().count());
     match plan.mode {
@@ -283,6 +309,9 @@ impl SwarmPlan {
     /// Refaz as dependências fixas do modo depois de uma edição. No Paralelo, as dependências entre
     /// entregas são escolha da pessoa.
     pub fn relinked(mut self) -> Self {
+        if self.routine.is_some() {
+            return self;
+        }
         let producers: Vec<String> = self.producers().map(|t| t.id.clone()).collect();
         let integrators: Vec<String> = self
             .tasks

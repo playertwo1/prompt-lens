@@ -14,6 +14,7 @@ pub mod hub;
 pub mod models;
 pub mod plan;
 mod prompts;
+pub mod routine;
 pub mod run;
 pub mod store;
 
@@ -26,6 +27,7 @@ pub use engine::{SwarmAccess, SwarmEngine, SwarmServices, SwarmSnapshot};
 pub use hub::{SwarmDraft, SwarmHub, SwarmStart};
 pub use models::*;
 pub use plan::*;
+pub use routine::*;
 pub use run::*;
 pub use store::{SwarmFileStore, SwarmLoad, SwarmStore};
 

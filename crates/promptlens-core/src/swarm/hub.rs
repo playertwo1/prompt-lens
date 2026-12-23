@@ -397,5 +397,12 @@ fn masked(mut plan: SwarmPlan, redact: &dyn Fn(&str) -> Option<String>) -> Optio
         item.name = redact(&item.name)?;
         item.text = redact(&item.text)?;
     }
+    if let Some(routine) = &mut plan.routine {
+        let mut masked_inputs = std::collections::BTreeMap::new();
+        for (k, v) in std::mem::take(&mut routine.input_values) {
+            masked_inputs.insert(k, super::routine::mask_value(v, redact)?);
+        }
+        routine.input_values = masked_inputs;
+    }
     Some(plan)
 }

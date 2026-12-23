@@ -23,6 +23,11 @@ fun callsPerRound(plan: SwarmPlan): Int = when (plan.mode) {
 
 /** Máximo de chamadas que o roteiro do modo pode fazer sem repetição pedida pela pessoa. */
 fun estimateCalls(plan: SwarmPlan): Int {
+    plan.routine?.let { routine ->
+        if (routine.isolatedStepId != null) return 1
+        val compiled = compileRoutine(routine.spec, routine.subroutines)
+        return maxOf(compiled.totalCalls, plan.tasks.size)
+    }
     val producers = plan.tasks.count { it.role.produces }
     return when (plan.mode) {
         SwarmMode.Parallel -> plan.tasks.size
@@ -49,6 +54,7 @@ fun SwarmPlan.accounts(): Set<AccountRef> = tasks.mapTo(LinkedHashSet()) { it.ac
  * entregas e o verificador espera o integrador; as dependências entre entregas são escolha da pessoa.
  */
 fun SwarmPlan.relinked(): SwarmPlan {
+    if (routine != null) return this
     val producers = tasks.filter { it.role.produces }.map { it.id }
     val integrators = tasks.filter { it.role == SwarmRole.Integrator }.map { it.id }
     val known = producers.toSet()

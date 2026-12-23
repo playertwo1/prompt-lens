@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="swarm_routine_section">Built-in routine</string>
+    <string name="swarm_routine_pilot_title">Clarify → Plan → Review</string>
+    <string name="swarm_routine_pilot_desc">Each step receives only its declared fields, never the conversation.</string>
+    <string name="swarm_routine_pilot_explain">Steps run in order with type-checked inputs and outputs. You can run the full routine or a single isolated step.</string>
+    <string name="swarm_routine_run_isolated">Run only this step</string>
+    <string name="swarm_routine_run_full">Back to full routine</string>
+    <string name="swarm_routine_isolated_note">Isolated step: %1$s. Only this call will be sent.</string>
+    <string name="swarm_routine_fail_output">This step\'s answer did not match the expected format.</string>
+    <string name="swarm_routine_err_cycle">The routine calls itself in a loop. Nothing was sent.</string>
+    <string name="swarm_routine_err_type">A step received a field whose type does not match what it declared.</string>
+    <string name="swarm_routine_err_ref">A step references a missing input or step.</string>
+    <string name="swarm_routine_err_depth">The routine exceeds the maximum depth of 3 levels.</string>
+    <string name="swarm_routine_err_budget">The call budget is too small for all steps, including child routines.</string>
+    <string name="swarm_routine_err_invalid">The routine has invalid or incomplete fields.</string>
+</resources>

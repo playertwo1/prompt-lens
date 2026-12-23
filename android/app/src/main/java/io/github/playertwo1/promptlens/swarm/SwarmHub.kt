@@ -202,7 +202,20 @@ class SwarmHub(
         criteria = plan.criteria.map { redact(it.trim()) }.filter { it.isNotEmpty() },
         tasks = plan.tasks.map { it.copy(title = redact(it.title.trim()), instructions = redact(it.instructions.trim())) },
         context = plan.context.map { it.copy(name = redact(it.name), text = redact(it.text)) },
+        routine = plan.routine?.let { r ->
+            r.copy(inputValues = r.inputValues.mapValues { (_, v) -> maskRoutineValue(v) })
+        },
     )
+
+    private fun maskRoutineValue(element: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement =
+        when (element) {
+            is kotlinx.serialization.json.JsonPrimitive ->
+                if (element.isString) kotlinx.serialization.json.JsonPrimitive(redact(element.content)) else element
+            is kotlinx.serialization.json.JsonArray ->
+                kotlinx.serialization.json.JsonArray(element.map(::maskRoutineValue))
+            is kotlinx.serialization.json.JsonObject ->
+                kotlinx.serialization.json.JsonObject(element.mapValues { (_, v) -> maskRoutineValue(v) })
+        }
 
     private fun open(id: String): SwarmEngine = engine(id, isPrivate = false).also { register(id, it) }
 

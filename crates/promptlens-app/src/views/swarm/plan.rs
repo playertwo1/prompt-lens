@@ -16,8 +16,9 @@ use promptlens_core::providers::ChatRole;
 use promptlens_core::storage::new_id;
 use promptlens_core::swarm::{
     AccountRef, SwarmBudget, SwarmContext, SwarmDraft, SwarmMode, SwarmPlan, SwarmRole, SwarmSeat,
-    SwarmTaskSpec, crew_plan, estimate_calls,
+    SwarmTaskSpec, crew_plan, estimate_calls, pilot_routine, routine_plan,
 };
+use std::collections::BTreeMap;
 
 /// Modelos mostrados de uma vez; o filtro alcança os demais.
 const SHOWN_MODELS: usize = 30;
@@ -98,6 +99,7 @@ pub(super) fn open(this: &mut PromptLens, window: &mut Window, cx: &mut Context<
             context: Vec::new(),
             project_name: s.project.as_ref().map(|p| p.name.clone()),
             project_id: s.project.as_ref().map(|p| p.key.clone()),
+            routine: None,
         };
         let plan = match default_seat(this, cx) {
             Some(seat) => crew(l, &base, base.mode, &seat),
@@ -118,7 +120,17 @@ pub(super) fn prepare_roles(this: &mut PromptLens, cx: &mut Context<PromptLens>)
         && let Some(seat) = default_seat(this, cx)
     {
         let l = this.st.read(cx).l();
-        edit_plan(this, cx, |p| crew(l, &p, p.mode, &seat));
+        edit_plan(this, cx, |p| match p.routine.clone() {
+            Some(r) => routine_plan(
+                &p,
+                r.spec,
+                &seat,
+                r.subroutines,
+                r.input_values,
+                r.isolated_step_id,
+            ),
+            None => crew(l, &p, p.mode, &seat),
+        });
     }
     let Some(current) = draft(this, cx) else {
         return;
@@ -376,16 +388,51 @@ fn set_mode(
     cx: &mut Context<PromptLens>,
 ) {
     let l = this.st.read(cx).l();
-    let changed = draft(this, cx).is_some_and(|d| d.plan.mode != mode);
+    let changed = draft(this, cx).is_some_and(|d| d.plan.mode != mode || d.plan.routine.is_some());
     if !changed {
         return;
     }
-    edit_plan(this, cx, |p| match p.tasks.first().map(logic::seat_of) {
-        Some(seat) => crew(l, &p, mode, &seat),
-        None => SwarmPlan { mode, ..p },
+    edit_plan(this, cx, |mut p| {
+        p.routine = None;
+        match p.tasks.first().map(logic::seat_of) {
+            Some(seat) => crew(l, &p, mode, &seat),
+            None => SwarmPlan { mode, ..p },
+        }
     });
     this.areas.swarm.task = None;
     focus(this, mode_key(mode), window, cx);
+}
+
+fn select_pilot_routine(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
+    let fallback_seat = default_seat(this, cx);
+    edit_plan(this, cx, |p| {
+        let seat = p
+            .tasks
+            .first()
+            .map(logic::seat_of)
+            .or(fallback_seat)
+            .unwrap_or_else(|| SwarmSeat {
+                account: AccountRef::new("", ""),
+                model_id: String::new(),
+                account_name: String::new(),
+                model_name: String::new(),
+            });
+        let had_seat = !seat.account.account.is_empty();
+        let mut next = routine_plan(
+            &p,
+            pilot_routine(),
+            &seat,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            None,
+        );
+        if !had_seat {
+            next.tasks.clear();
+        }
+        next
+    });
+    this.areas.swarm.task = None;
+    focus(this, "swarm-routine-pilot".to_string(), window, cx);
 }
 
 fn select_task(
@@ -621,9 +668,11 @@ fn header_tags(ui: &Ui, draft: &SwarmDraft) -> Div {
 fn mode_step(this: &PromptLens, ui: &Ui, draft: &SwarmDraft, cx: &Context<PromptLens>) -> Div {
     let l = ui.l;
     let current = draft.plan.mode;
+    let is_routine = draft.plan.routine.is_some();
     let rows = SwarmMode::ALL.into_iter().map(|mode| {
         let name = l.t(logic::mode_label(mode));
-        let title = if mode == current {
+        let selected = !is_routine && mode == current;
+        let title = if selected {
             format!("{name} ✓")
         } else {
             name.to_string()
@@ -637,21 +686,50 @@ fn mode_step(this: &PromptLens, ui: &Ui, draft: &SwarmDraft, cx: &Context<Prompt
             l.t(logic::mode_description(mode)),
             this.focus.get(key, cx),
         )
-        .when(mode == current, |d| d.bg(ui.p.primary_tint()))
+        .when(selected, |d| d.bg(ui.p.primary_tint()))
         .on_activate(cx, move |this, window, cx| set_mode(this, mode, window, cx))
     });
+    let pilot_title = if is_routine {
+        format!("{} ✓", l.t("ui.swarm_routine_pilot_title"))
+    } else {
+        l.t("ui.swarm_routine_pilot_title").to_string()
+    };
+    let pilot_row = area::row(
+        ui,
+        "swarm-routine-pilot",
+        "↻",
+        pilot_title,
+        l.t("ui.swarm_routine_pilot_desc"),
+        this.focus.get("swarm-routine-pilot", cx),
+    )
+    .when(is_routine, |d| d.bg(ui.p.primary_tint()))
+    .on_activate(cx, select_pilot_routine);
+
+    let panel_title = if is_routine {
+        l.t("ui.swarm_routine_pilot_title").to_string()
+    } else {
+        l.f(
+            "ui.swarm_selected",
+            &[("mode", &l.t(logic::mode_label(current)))],
+        )
+    };
+    let panel_body = if is_routine {
+        l.t("ui.swarm_routine_pilot_explain")
+    } else {
+        l.t(logic::mode_explanation(current))
+    };
+
     div()
         .child(area::main_title(ui, l.t("ui.swarm_new_title")))
         .child(ui.headline_lg(l.t("ui.swarm_mode_title")))
         .child(header_tags(ui, draft))
         .child(div().flex().flex_col().gap(px(4.)).children(rows))
+        .child(section(ui, "ui.swarm_routine_section"))
+        .child(pilot_row)
         .child(
             area::panel(ui)
-                .child(ui.title_md(l.f(
-                    "ui.swarm_selected",
-                    &[("mode", &l.t(logic::mode_label(current)))],
-                )))
-                .child(ui.text(l.t(logic::mode_explanation(current)))),
+                .child(ui.title_md(panel_title))
+                .child(ui.text(panel_body)),
         )
         .child(
             area::cta(
@@ -728,9 +806,31 @@ fn roles_step(
                 ),
             );
     }
-    main = main
-        .child(section(ui, "ui.swarm_team"))
-        .child(div().flex().flex_col().gap(px(4.)).children(team));
+    main = main.child(section(ui, "ui.swarm_team"));
+    if let Some(isolated) = plan
+        .routine
+        .as_ref()
+        .and_then(|r| r.isolated_step_id.as_deref())
+    {
+        main = main
+            .child(area::notice(
+                ui,
+                l.f("ui.swarm_routine_isolated_note", &[("step", isolated)]),
+            ))
+            .child(
+                actions().child(
+                    ui.btn_secondary(
+                        "swarm-routine-full",
+                        l.t("ui.swarm_routine_run_full"),
+                        this.focus.get("swarm-routine-full", cx),
+                    )
+                    .on_activate(cx, |this, _, cx| {
+                        edit_plan(this, cx, |p| p.with_isolated_routine_step(None));
+                    }),
+                ),
+            );
+    }
+    main = main.child(div().flex().flex_col().gap(px(4.)).children(team));
     if logic::can_add_delivery(plan) {
         main = main.child(
             actions().child(
@@ -799,6 +899,23 @@ fn task_editor(
             }),
         );
     }
+    if plan
+        .routine
+        .as_ref()
+        .is_some_and(|r| r.isolated_step_id.is_none())
+    {
+        let id = task.id.clone();
+        buttons = buttons.child(
+            ui.btn_secondary(
+                "swarm-isolate",
+                l.t("ui.swarm_routine_run_isolated"),
+                this.focus.get("swarm-isolate", cx),
+            )
+            .on_activate(cx, move |this, _, cx| {
+                edit_plan(this, cx, |p| p.with_isolated_routine_step(Some(id.clone())));
+            }),
+        );
+    }
     if logic::removable(plan, task) {
         let id = task.id.clone();
         buttons = buttons.child(
@@ -830,7 +947,8 @@ fn task_editor(
     if view.picking {
         editor = editor.child(picker(this, ui, task, seats, cx));
     }
-    if plan.mode == SwarmMode::Parallel && task.role == SwarmRole::Worker {
+    if plan.routine.is_none() && plan.mode == SwarmMode::Parallel && task.role == SwarmRole::Worker
+    {
         let others = plan.producers().filter(|t| t.id != task.id).map(|other| {
             let checked = task.depends_on.contains(&other.id);
             let (id, dependency) = (task.id.clone(), other.id.clone());

@@ -5,9 +5,10 @@ use promptlens_core::agent_hub::account_of;
 use promptlens_core::presets::{Profile, ProviderKind, effective_model};
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::swarm::{
-    AccountRef, ArtifactRef, PlanValidationError, SwarmArtifact, SwarmDraft, SwarmMode, SwarmPlan,
-    SwarmReview, SwarmRole, SwarmRun, SwarmSeat, SwarmStart, SwarmTaskSpec, SwarmTaskStatus,
-    Verdict, can_add_round, estimate_calls, validate_plan,
+    AccountRef, ArtifactRef, PlanValidationError, ROUTINE_INVALID_OUTPUT, RoutineValidationError,
+    SwarmArtifact, SwarmDraft, SwarmMode, SwarmPlan, SwarmReview, SwarmRole, SwarmRun, SwarmSeat,
+    SwarmStart, SwarmTaskSpec, SwarmTaskStatus, Verdict, can_add_round, estimate_calls,
+    validate_plan,
 };
 use std::collections::HashSet;
 
@@ -271,6 +272,7 @@ pub fn failure_key(code: &str) -> &'static str {
         "output_limit" => "ui.swarm_fail_output_limit",
         "request_too_large" => "ui.swarm_fail_too_large",
         "mask_failed" => "ui.swarm_fail_mask",
+        ROUTINE_INVALID_OUTPUT => "ui.swarm_fail_invalid_output",
         BLOCK_ACCOUNT => "ui.swarm_fail_account",
         BLOCK_SOURCE => "ui.swarm_fail_source",
         BLOCK_UNCONFIRMED => "ui.swarm_fail_source_unconfirmed",
@@ -682,6 +684,18 @@ fn plan_error_key(error: &PlanValidationError) -> &'static str {
         | E::EmptyTaskId { .. }
         | E::DuplicateTaskId { .. }
         | E::MissingDependency { .. } => "ui.swarm_err_plan",
+        E::RoutineInvalid(err) => match err {
+            RoutineValidationError::RoutineCycle { .. }
+            | RoutineValidationError::StepCycle { .. } => "ui.swarm_routine_err_cycle",
+            RoutineValidationError::TypeMismatch { .. } => "ui.swarm_routine_err_type",
+            RoutineValidationError::MissingRoutine { .. }
+            | RoutineValidationError::MissingStepDependency { .. }
+            | RoutineValidationError::MissingInputReference { .. }
+            | RoutineValidationError::MissingIsolatedStep { .. } => "ui.swarm_routine_err_ref",
+            RoutineValidationError::MaxDepthExceeded { .. } => "ui.swarm_routine_err_depth",
+            RoutineValidationError::BudgetExceeded { .. } => "ui.swarm_routine_err_budget",
+            _ => "ui.swarm_routine_err_invalid",
+        },
     }
 }
 
@@ -776,12 +790,14 @@ pub fn remove_delivery(plan: SwarmPlan, id: &str) -> SwarmPlan {
 }
 
 pub fn removable(plan: &SwarmPlan, task: &SwarmTaskSpec) -> bool {
-    task.role.produces() && plan.producers().count() > *plan.mode.deliveries().start()
+    plan.routine.is_none()
+        && task.role.produces()
+        && plan.producers().count() > *plan.mode.deliveries().start()
 }
 
 pub fn can_add_delivery(plan: &SwarmPlan) -> bool {
     let n = plan.producers().count();
-    n > 0 && n < *plan.mode.deliveries().end()
+    plan.routine.is_none() && n > 0 && n < *plan.mode.deliveries().end()
 }
 
 fn seat_task(task: &mut SwarmTaskSpec, seat: &SwarmSeat) {
@@ -886,6 +902,7 @@ mod tests {
             context: Vec::new(),
             project_name: None,
             project_id: None,
+            routine: None,
         };
         let mut n = 0;
         crew_plan(
@@ -1141,9 +1158,74 @@ mod tests {
             "source_unconfirmed",
             "storage_unavailable",
             "mask_failed",
+            ROUTINE_INVALID_OUTPUT,
         ] {
             assert_ne!(failure_key(code), "ui.swarm_fail_unexpected", "{code}");
         }
         assert_eq!(failure_key("unexpected"), "ui.swarm_fail_unexpected");
+    }
+
+    #[test]
+    fn routine_plan_errors_and_isolated_estimate_are_clear() {
+        use promptlens_core::swarm::{
+            RoutineBudget, RoutineSpec, RoutineStep, RoutineValueType, pilot_routine, routine_plan,
+        };
+        use std::collections::BTreeMap;
+
+        let base = plan(SwarmMode::Parallel);
+        let full = routine_plan(
+            &base,
+            pilot_routine(),
+            &seat("a"),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            None,
+        );
+        assert_eq!(estimate_calls(&full), 3);
+        assert!(!can_add_delivery(&full));
+        let isolated =
+            full.with_isolated_routine_step(Some("esclarecer-planejar-revisar/planejar".into()));
+        assert_eq!(estimate_calls(&isolated), 1);
+
+        let over_budget = RoutineSpec {
+            id: "curto".into(),
+            version: 1,
+            inputs: BTreeMap::from([("pedido".into(), RoutineValueType::Texto)]),
+            budget: RoutineBudget {
+                max_calls: 1,
+                max_depth: 3,
+            },
+            steps: vec![
+                RoutineStep {
+                    id: "a".into(),
+                    skill: Some("esclarecer".into()),
+                    routine: None,
+                    inputs: BTreeMap::from([("pedido".into(), "input.pedido".into())]),
+                    outputs: BTreeMap::from([("escopo".into(), RoutineValueType::Texto)]),
+                    depends_on: Vec::new(),
+                },
+                RoutineStep {
+                    id: "b".into(),
+                    skill: Some("revisar".into()),
+                    routine: None,
+                    inputs: BTreeMap::from([("escopo".into(), "a.escopo".into())]),
+                    outputs: BTreeMap::from([("parecer".into(), RoutineValueType::Veredito)]),
+                    depends_on: vec!["a".into()],
+                },
+            ],
+        };
+        let invalid_plan = routine_plan(
+            &base,
+            over_budget,
+            &seat("a"),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            None,
+        );
+        let problems = plan_problems(L_PT, &invalid_plan, &[seat("a")]);
+        assert!(
+            problems.iter().any(|p| p.contains("orçamento")),
+            "deveria explicar orçamento insuficiente: {problems:?}"
+        );
     }
 }

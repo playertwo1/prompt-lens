@@ -98,6 +98,8 @@ data class SwarmPlan(
     val projectName: String? = null,
     /** Identidade do projeto de origem; execução guardada antes dele só tem o nome. */
     val projectId: String? = null,
+    /** Rotina compilada neste plano (S17); omitida no JSON quando ausente. */
+    val routine: SwarmRoutine? = null,
 )
 
 /** Projeto aberto agora. */
@@ -124,6 +126,7 @@ sealed interface PlanValidationError {
     data class DependencyCycle(val cycle: List<String>) : PlanValidationError
     data class TeamworkSameRole(val milestoneId: String, val reviewerId: String, val role: SwarmRole) : PlanValidationError
     data class TeamworkMissingReviewer(val milestoneId: String) : PlanValidationError
+    data class RoutineInvalid(val error: RoutineValidationError) : PlanValidationError
 }
 
 /** Valida integridade estrutural, limites, dependências, ciclos e papéis do plano. */
@@ -132,7 +135,18 @@ fun validatePlan(plan: SwarmPlan): List<PlanValidationError> {
     if (plan.id.isBlank()) errors += PlanValidationError.EmptyId
     if (plan.version < 1) errors += PlanValidationError.InvalidVersion
     if (plan.goal.isBlank()) errors += PlanValidationError.EmptyGoal
-    if (plan.tasks.isEmpty()) errors += PlanValidationError.EmptyTasks
+
+    val routineErrors = plan.routine?.let { routine ->
+        compileRoutine(
+            spec = routine.spec,
+            subroutines = routine.subroutines,
+            maxCallsLimit = plan.budget.maxCalls,
+            isolatedStepId = routine.isolatedStepId,
+        ).errors
+    }.orEmpty()
+    routineErrors.forEach { errors += PlanValidationError.RoutineInvalid(it) }
+
+    if (plan.tasks.isEmpty() && routineErrors.isEmpty()) errors += PlanValidationError.EmptyTasks
 
     if (plan.budget.maxCalls < 1) errors += PlanValidationError.InvalidBudgetLimit("maxCalls", plan.budget.maxCalls)
     if (plan.budget.maxConcurrency < 1) errors += PlanValidationError.InvalidBudgetLimit("maxConcurrency", plan.budget.maxConcurrency)
@@ -275,6 +289,7 @@ object SwarmCodec {
         }
         plan.projectName?.let { put("projectName", it) }
         plan.projectId?.let { put("projectId", it) }
+        plan.routine?.let { put("routine", RoutineCodec.encodeSwarmRoutine(it)) }
     }
 
     fun decodePlan(text: String): Decoded<SwarmPlan> {
@@ -335,6 +350,7 @@ object SwarmCodec {
             },
             projectName = obj.strOrNull("projectName"),
             projectId = obj.strOrNull("projectId"),
+            routine = (obj["routine"] as? JsonObject)?.let { RoutineCodec.decodeSwarmRoutine(it) },
         )
     }
 

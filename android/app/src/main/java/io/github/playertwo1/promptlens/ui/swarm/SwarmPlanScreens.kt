@@ -50,6 +50,7 @@ import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentModel
 import io.github.playertwo1.promptlens.agent.FunctionChoice
 import io.github.playertwo1.promptlens.swarm.PlanValidationError
+import io.github.playertwo1.promptlens.swarm.RoutineValidationError
 import io.github.playertwo1.promptlens.swarm.SwarmDraft
 import io.github.playertwo1.promptlens.swarm.SwarmMode
 import io.github.playertwo1.promptlens.swarm.SwarmPlan
@@ -61,9 +62,12 @@ import io.github.playertwo1.promptlens.swarm.crewPlan
 import io.github.playertwo1.promptlens.swarm.deliveries
 import io.github.playertwo1.promptlens.swarm.edit
 import io.github.playertwo1.promptlens.swarm.estimateCalls
+import io.github.playertwo1.promptlens.swarm.pilotRoutine
 import io.github.playertwo1.promptlens.swarm.produces
+import io.github.playertwo1.promptlens.swarm.routinePlan
 import io.github.playertwo1.promptlens.swarm.validatePlan
 import io.github.playertwo1.promptlens.swarm.withDelivery
+import io.github.playertwo1.promptlens.swarm.withIsolatedRoutineStep
 import io.github.playertwo1.promptlens.swarm.withoutDelivery
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
@@ -145,20 +149,37 @@ fun SwarmModeContent(
                 trailing = { RowArrow() },
                 modifier = Modifier
                     .testTag("swarm_mode_${mode.wireName}")
-                    .selectable(selected = plan.mode == mode, role = Role.RadioButton) {
+                    .selectable(selected = plan.routine == null && plan.mode == mode, role = Role.RadioButton) {
                         onEdit { it.withMode(mode, newId, titles) }
                     },
                 horizontalPadding = 0.dp,
             )
         }
+        LensSectionTitle(stringResource(R.string.swarm_routine_section))
+        LensListRow(
+            headline = stringResource(R.string.swarm_routine_pilot_title),
+            supporting = stringResource(R.string.swarm_routine_pilot_desc),
+            leading = { LensTile(R.drawable.ic_check) },
+            trailing = { RowArrow() },
+            modifier = Modifier
+                .testTag("swarm_routine_pilot")
+                .selectable(selected = plan.routine != null, role = Role.RadioButton) {
+                    onEdit { it.withPilotRoutine() }
+                },
+            horizontalPadding = 0.dp,
+        )
         LensCard(modifier = Modifier.padding(vertical = 16.dp)) {
             Text(
-                stringResource(R.string.swarm_plan_selected, stringResource(plan.mode.label)),
+                if (plan.routine != null) {
+                    stringResource(R.string.swarm_routine_pilot_title)
+                } else {
+                    stringResource(R.string.swarm_plan_selected, stringResource(plan.mode.label))
+                },
                 style = LensTheme.type.action,
                 color = LensTheme.colors.text,
             )
             Text(
-                stringResource(plan.mode.explanation),
+                stringResource(if (plan.routine != null) R.string.swarm_routine_pilot_explain else plan.mode.explanation),
                 style = LensTheme.type.body,
                 color = LensTheme.colors.text,
                 modifier = Modifier.padding(top = 8.dp),
@@ -245,13 +266,25 @@ fun SwarmPlanContent(
         }
 
         LensSectionTitle(stringResource(R.string.swarm_plan_tasks))
+        plan.routine?.isolatedStepId?.let { isolated ->
+            LensNote(
+                stringResource(R.string.swarm_routine_isolated_note, isolated),
+                Modifier.padding(bottom = 8.dp),
+                LensTheme.colors.accent,
+            )
+            LensSecondaryButton(
+                text = stringResource(R.string.swarm_routine_run_full),
+                onClick = { editPlan { it.withIsolatedRoutineStep(null) } },
+                modifier = Modifier.padding(bottom = 8.dp).testTag("swarm_routine_full"),
+            )
+        }
         val producers = plan.tasks.filter { it.role.produces }
         plan.tasks.forEach { task ->
             key(task.id) {
                 TaskCard(plan, task, accounts, ::editPlan)
             }
         }
-        if (producers.isNotEmpty() && producers.size < plan.mode.deliveries().last) {
+        if (plan.routine == null && producers.isNotEmpty() && producers.size < plan.mode.deliveries().last) {
             LensSecondaryButton(
                 text = stringResource(R.string.swarm_plan_add),
                 onClick = {
@@ -362,7 +395,7 @@ private fun TaskCard(
                 color = LensTheme.colors.text,
                 modifier = Modifier.weight(1f),
             )
-            if (task.role.produces && producers.size > plan.mode.deliveries().first) {
+            if (plan.routine == null && task.role.produces && producers.size > plan.mode.deliveries().first) {
                 LensIconButton(
                     painter = painterResource(R.drawable.ic_trash),
                     contentDescription = stringResource(R.string.swarm_plan_remove, task.title),
@@ -419,7 +452,15 @@ private fun TaskCard(
             )
         }
 
-        if (plan.mode == SwarmMode.Parallel && task.role.produces) {
+        if (plan.routine != null && plan.routine.isolatedStepId == null) {
+            LensSecondaryButton(
+                text = stringResource(R.string.swarm_routine_run_isolated),
+                onClick = { editPlan { it.withIsolatedRoutineStep(task.id) } },
+                modifier = Modifier.padding(top = 8.dp).testTag("swarm_isolate_${task.id}"),
+            )
+        }
+
+        if (plan.routine == null && plan.mode == SwarmMode.Parallel && task.role.produces) {
             Text(
                 stringResource(R.string.swarm_plan_after),
                 style = LensTheme.type.caption,
@@ -578,6 +619,18 @@ private val PlanValidationError.message: Int
         PlanValidationError.EmptyId, PlanValidationError.InvalidVersion, is PlanValidationError.EmptyTaskId,
         is PlanValidationError.DuplicateTaskId, is PlanValidationError.MissingDependency,
         -> R.string.swarm_plan_error_plan
+        is PlanValidationError.RoutineInvalid -> when (error) {
+            is RoutineValidationError.RoutineCycle, is RoutineValidationError.StepCycle -> R.string.swarm_routine_err_cycle
+            is RoutineValidationError.TypeMismatch -> R.string.swarm_routine_err_type
+            is RoutineValidationError.MissingRoutine,
+            is RoutineValidationError.MissingStepDependency,
+            is RoutineValidationError.MissingInputReference,
+            is RoutineValidationError.MissingIsolatedStep,
+            -> R.string.swarm_routine_err_ref
+            is RoutineValidationError.MaxDepthExceeded -> R.string.swarm_routine_err_depth
+            is RoutineValidationError.BudgetExceeded -> R.string.swarm_routine_err_budget
+            else -> R.string.swarm_routine_err_invalid
+        }
     }
 
 @get:StringRes
@@ -594,10 +647,23 @@ private val SwarmStart.message: Int
 
 /** Troca de modo com a conta e o modelo atuais. Objetivo, critérios e contexto ficam. */
 internal fun SwarmDraft.withMode(mode: SwarmMode, newId: () -> String, titles: (SwarmRole, Int) -> String): SwarmDraft {
-    if (mode == plan.mode) return this
-    val current = plan.tasks.firstOrNull() ?: return copy(plan = plan.copy(mode = mode))
+    if (mode == plan.mode && plan.routine == null) return this
+    val base = plan.copy(routine = null)
+    val current = plan.tasks.firstOrNull() ?: return copy(plan = base.copy(mode = mode))
     val seat = SwarmSeat(current.account, current.modelId, current.accountName, current.modelName)
-    return copy(plan = crewPlan(plan, mode, seat, newId, titles))
+    return copy(plan = crewPlan(base, mode, seat, newId, titles))
+}
+
+/** Seleciona a rotina piloto esclarecer -> planejar -> revisar mantendo conta, modelo e objetivo. */
+internal fun SwarmDraft.withPilotRoutine(): SwarmDraft {
+    val current = plan.tasks.firstOrNull()
+    val seat = if (current != null) {
+        SwarmSeat(current.account, current.modelId, current.accountName, current.modelName)
+    } else {
+        SwarmSeat(AccountRef("", ""), "")
+    }
+    val next = routinePlan(plan, pilotRoutine(), seat)
+    return copy(plan = if (current == null) next.copy(tasks = emptyList()) else next)
 }
 
 /**
@@ -620,7 +686,10 @@ internal fun SwarmDraft.withFirstCrew(
     if (plan.tasks.isNotEmpty()) return this
     val model = account.models.first()
     val seat = SwarmSeat(account.ref, model.id, account.name, model.name)
-    return copy(plan = crewPlan(plan, plan.mode, seat, newId, titles))
+    val next = plan.routine?.let { routine ->
+        routinePlan(plan, routine.spec, seat, routine.subroutines, routine.inputValues, routine.isolatedStepId)
+    } ?: crewPlan(plan, plan.mode, seat, newId, titles)
+    return copy(plan = next)
 }
 
 internal fun SwarmPlan.reestimated(): SwarmPlan = copy(budget = budget.copy(maxCalls = estimateCalls(this)))

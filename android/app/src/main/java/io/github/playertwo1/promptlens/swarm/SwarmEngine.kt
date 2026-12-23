@@ -283,6 +283,10 @@ class SwarmEngine(
     private fun launchOrchestrator() {
         orchestratorJob = scope.launch {
             val run = _state.value ?: return@launch
+            if (run.plan.routine != null) {
+                runRoutine(run.plan)
+                return@launch
+            }
             when (run.plan.mode) {
                 SwarmMode.Parallel -> runParallel(run.plan)
                 SwarmMode.Boost -> runBoost(run.plan)
@@ -290,6 +294,114 @@ class SwarmEngine(
                 SwarmMode.Debate -> runDebate(run.plan)
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Rotinas (S17): etapas tipadas com entradas declaradas e falha paralela contida
+    // -------------------------------------------------------------------------
+
+    private suspend fun runRoutine(plan: SwarmPlan) {
+        val routine = plan.routine ?: return
+        val compiled = compileRoutine(
+            spec = routine.spec,
+            subroutines = routine.subroutines,
+            maxCallsLimit = plan.budget.maxCalls,
+            isolatedStepId = routine.isolatedStepId,
+        )
+        if (!compiled.isValid) {
+            finalizeRoutineRun()
+            return
+        }
+        val stepById = compiled.steps.associateBy { it.qualifiedId }
+
+        coroutineScope {
+            val runningJobs = mutableMapOf<String, Job>()
+            var stopDispatch = false
+            while (true) {
+                val snapshot = _state.value ?: break
+                if (snapshot.status != SwarmTaskStatus.Running || snapshot.paused) break
+
+                val slots = plan.budget.maxConcurrency.coerceAtLeast(1)
+                val ready = if (stopDispatch) {
+                    emptyList()
+                } else {
+                    plan.tasks.filter { spec ->
+                        val ts = snapshot.tasks[spec.id] ?: return@filter false
+                        if (ts.status != SwarmTaskStatus.Pending) return@filter false
+                        if (spec.id in runningJobs) return@filter false
+                        spec.dependsOn.all { dep -> isTaskCompletedValid(snapshot, dep) }
+                    }.take((slots - runningJobs.size).coerceAtLeast(0))
+                }
+
+                if (ready.isEmpty() && runningJobs.isEmpty()) break
+
+                for (spec in ready) {
+                    val compiledStep = stepById[spec.id] ?: continue
+                    val job = launch {
+                        val current = _state.value ?: return@launch
+                        val inputs = resolveRoutineStepInputs(plan, current, compiledStep)
+                        val inputRefs = compiledStep.inputs.values
+                            .filterIsInstance<RoutineInputSource.StepOutput>()
+                            .mapNotNull { src -> current.latestValidArtifact(src.taskId)?.let { ArtifactRef(it.id, it.version) } }
+                            .distinct()
+                        val result = executeTaskCall(
+                            spec = spec,
+                            systemPrompt = buildRoutineSystemPrompt(compiledStep),
+                            userPrompt = buildRoutineUserPrompt(spec, compiledStep, inputs),
+                            inputRefs = inputRefs,
+                            step = spec.id,
+                            includePlanContext = false,
+                            validateOutput = { raw ->
+                                when (val parsed = parseRoutineOutput(raw, compiledStep.outputs)) {
+                                    is ParsedRoutineOutput.Valid -> Result.success(parsed.canonicalJson)
+                                    is ParsedRoutineOutput.Invalid -> Result.failure(IllegalArgumentException(ROUTINE_INVALID_OUTPUT))
+                                }
+                            },
+                        )
+                        if (result !is CallResult.Success) {
+                            // Falha em paralelo suspende novos despachos e preserva o que já concluiu.
+                            stopDispatch = true
+                        }
+                    }
+                    runningJobs[spec.id] = job
+                }
+
+                val finishedId = awaitAny(runningJobs)
+                if (finishedId != null) {
+                    runningJobs.remove(finishedId)
+                } else {
+                    break
+                }
+            }
+        }
+
+        finalizeRoutineRun()
+    }
+
+    private suspend fun finalizeRoutineRun() {
+        val finalRun = mutex.withLock {
+            val current = _state.value ?: return@withLock null
+            if (current.status != SwarmTaskStatus.Running) return@withLock null
+            val statuses = current.tasks.values.map { it.status }
+            val anyIncomplete = statuses.any { it != SwarmTaskStatus.Completed }
+            val outcome = if (anyIncomplete) SwarmOutcome.Partial else SwarmOutcome.Complete
+            val status = when {
+                statuses.any { it == SwarmTaskStatus.Uncertain } -> SwarmTaskStatus.Uncertain
+                anyIncomplete -> SwarmTaskStatus.Failed
+                else -> SwarmTaskStatus.Completed
+            }
+            val summary = current.plan.tasks.reversed()
+                .firstNotNullOfOrNull { current.latestValidArtifact(it.id)?.content }
+            val updated = current.copy(
+                status = status,
+                outcome = outcome,
+                finalSummary = summary,
+                updatedAt = clock(),
+            )
+            _state.value = updated
+            updated
+        }
+        if (finalRun != null) save()
     }
 
     // -------------------------------------------------------------------------
@@ -843,12 +955,14 @@ class SwarmEngine(
         inputRefs: List<ArtifactRef>,
         step: String = "",
         artifactIdOverride: String? = null,
+        includePlanContext: Boolean = true,
+        validateOutput: ((String) -> Result<String>)? = null,
     ): CallResult {
         if (step.isNotEmpty()) {
             _state.value?.artifacts?.lastOrNull { it.step == step }?.let { return CallResult.Success(it) }
         }
         return (concurrencyGate ?: Semaphore(1)).withPermit {
-            callOnce(spec, systemPrompt, userPrompt, inputRefs, step, artifactIdOverride)
+            callOnce(spec, systemPrompt, userPrompt, inputRefs, step, artifactIdOverride, includePlanContext, validateOutput)
         }
     }
 
@@ -859,6 +973,8 @@ class SwarmEngine(
         inputRefs: List<ArtifactRef>,
         step: String,
         artifactIdOverride: String?,
+        includePlanContext: Boolean,
+        validateOutput: ((String) -> Result<String>)?,
     ): CallResult {
         // A cota é gasta aqui, antes da rede: pausar, falhar ou ficar incerto nunca abre chamada extra.
         val prep = mutex.withLock {
@@ -901,14 +1017,14 @@ class SwarmEngine(
             if (!save()) {
                 return finishFailed(spec.id, prep.attemptId, "storage_unavailable", refund = true)
             }
-            val material = _state.value?.plan?.context.orEmpty()
+            val material = if (includePlanContext) _state.value?.plan?.context.orEmpty() else emptyList()
             blocked(spec, material)?.let { reason ->
                 return finishFailed(spec.id, prep.attemptId, reason, refund = true)
             }
             // Pausa ou cancelamento durante a conferência: nada sai.
             currentCoroutineContext().ensureActive()
             val system = maskedOrNull(systemPrompt)
-            val prompt = maskedOrNull(contextBlock(material) + userPrompt)
+            val prompt = maskedOrNull(if (includePlanContext) contextBlock(material) + userPrompt else userPrompt)
             if (system == null || prompt == null) {
                 return finishFailed(spec.id, prep.attemptId, "mask_failed", refund = true)
             }
@@ -937,9 +1053,21 @@ class SwarmEngine(
                             }
                         }
                         is AgentEvent.ApprovalRequired -> result = finishFailed(spec.id, prep.attemptId, "approval_required")
-                        is AgentEvent.Completed -> result = finishCompleted(
-                            spec, prep.attemptId, redact(event.text), inputRefs, step, artifactIdOverride,
-                        )?.let { CallResult.Success(it) } ?: CallResult.Cancelled
+                        is AgentEvent.Completed -> {
+                            val redacted = redact(event.text)
+                            val checked = validateOutput?.invoke(redacted)
+                            result = if (checked != null && checked.isFailure) {
+                                finishFailed(
+                                    spec.id,
+                                    prep.attemptId,
+                                    checked.exceptionOrNull()?.message ?: ROUTINE_INVALID_OUTPUT,
+                                )
+                            } else {
+                                finishCompleted(
+                                    spec, prep.attemptId, checked?.getOrNull() ?: redacted, inputRefs, step, artifactIdOverride,
+                                )?.let { CallResult.Success(it) } ?: CallResult.Cancelled
+                            }
+                        }
                         is AgentEvent.Failed -> result = if (event.failure == AgentFailure.OutcomeUnknown) {
                             finishUncertain(spec.id, prep.attemptId)
                         } else {

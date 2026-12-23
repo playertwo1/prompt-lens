@@ -1,0 +1,389 @@
+{
+  "pilot": {
+    "id": "esclarecer-planejar-revisar",
+    "version": 1,
+    "inputs": {
+      "pedido": "texto"
+    },
+    "budget": {
+      "maxCalls": 3,
+      "maxDepth": 3
+    },
+    "steps": [
+      {
+        "id": "esclarecer",
+        "skill": "esclarecer",
+        "inputs": {
+          "pedido": "input.pedido"
+        },
+        "outputs": {
+          "escopo": "texto",
+          "criterios": "lista"
+        },
+        "dependsOn": []
+      },
+      {
+        "id": "planejar",
+        "skill": "planejar",
+        "inputs": {
+          "escopo": "esclarecer.escopo",
+          "criterios": "esclarecer.criterios"
+        },
+        "outputs": {
+          "plano": "texto",
+          "etapas": "lista"
+        },
+        "dependsOn": ["esclarecer"]
+      },
+      {
+        "id": "revisar",
+        "skill": "revisar",
+        "inputs": {
+          "escopo": "esclarecer.escopo",
+          "plano": "planejar.plano"
+        },
+        "outputs": {
+          "parecer": "veredito",
+          "pendencias": "lista"
+        },
+        "dependsOn": ["planejar"]
+      }
+    ]
+  },
+  "cycle_ab": {
+    "root": {
+      "id": "rotina-a",
+      "version": 1,
+      "inputs": {
+        "pedido": "texto"
+      },
+      "budget": {
+        "maxCalls": 4,
+        "maxDepth": 3
+      },
+      "steps": [
+        {
+          "id": "chama-b",
+          "routine": "rotina-b",
+          "inputs": {
+            "pedido": "input.pedido"
+          },
+          "outputs": {
+            "resultado": "texto"
+          },
+          "dependsOn": []
+        }
+      ]
+    },
+    "subroutines": {
+      "rotina-b": {
+        "id": "rotina-b",
+        "version": 1,
+        "inputs": {
+          "pedido": "texto"
+        },
+        "budget": {
+          "maxCalls": 4,
+          "maxDepth": 3
+        },
+        "steps": [
+          {
+            "id": "chama-a",
+            "routine": "rotina-a",
+            "inputs": {
+              "pedido": "input.pedido"
+            },
+            "outputs": {
+              "resultado": "texto"
+            },
+            "dependsOn": []
+          }
+        ]
+      }
+    }
+  },
+  "wrong_type": {
+    "root": {
+      "id": "tipo-errado",
+      "version": 1,
+      "inputs": {
+        "pedido": "texto"
+      },
+      "budget": {
+        "maxCalls": 3,
+        "maxDepth": 3
+      },
+      "steps": [
+        {
+          "id": "esclarecer",
+          "skill": "esclarecer",
+          "inputs": {
+            "pedido": "input.pedido"
+          },
+          "outputs": {
+            "escopo": "texto",
+            "criterios": "lista"
+          },
+          "dependsOn": []
+        },
+        {
+          "id": "revisar",
+          "routine": "sub-texto",
+          "inputs": {
+            "texto": "esclarecer.criterios"
+          },
+          "outputs": {
+            "parecer": "veredito"
+          },
+          "dependsOn": ["esclarecer"]
+        }
+      ]
+    },
+    "subroutines": {
+      "sub-texto": {
+        "id": "sub-texto",
+        "version": 1,
+        "inputs": {
+          "texto": "texto"
+        },
+        "budget": {
+          "maxCalls": 2,
+          "maxDepth": 2
+        },
+        "steps": [
+          {
+            "id": "checar",
+            "skill": "revisar",
+            "inputs": {
+              "texto": "input.texto"
+            },
+            "outputs": {
+              "parecer": "veredito"
+            },
+            "dependsOn": []
+          }
+        ]
+      }
+    }
+  },
+  "missing_ref": {
+    "id": "ref-ausente",
+    "version": 1,
+    "inputs": {
+      "pedido": "texto"
+    },
+    "budget": {
+      "maxCalls": 2,
+      "maxDepth": 3
+    },
+    "steps": [
+      {
+        "id": "planejar",
+        "skill": "planejar",
+        "inputs": {
+          "escopo": "etapa_fantasma.escopo"
+        },
+        "outputs": {
+          "plano": "texto"
+        },
+        "dependsOn": []
+      }
+    ]
+  },
+  "depth_exceeded": {
+    "root": {
+      "id": "nivel-1",
+      "version": 1,
+      "inputs": { "pedido": "texto" },
+      "budget": { "maxCalls": 4, "maxDepth": 3 },
+      "steps": [
+        {
+          "id": "p2",
+          "routine": "nivel-2",
+          "inputs": { "pedido": "input.pedido" },
+          "outputs": { "saida": "texto" },
+          "dependsOn": []
+        }
+      ]
+    },
+    "subroutines": {
+      "nivel-2": {
+        "id": "nivel-2",
+        "version": 1,
+        "inputs": { "pedido": "texto" },
+        "budget": { "maxCalls": 4, "maxDepth": 3 },
+        "steps": [
+          {
+            "id": "p3",
+            "routine": "nivel-3",
+            "inputs": { "pedido": "input.pedido" },
+            "outputs": { "saida": "texto" },
+            "dependsOn": []
+          }
+        ]
+      },
+      "nivel-3": {
+        "id": "nivel-3",
+        "version": 1,
+        "inputs": { "pedido": "texto" },
+        "budget": { "maxCalls": 4, "maxDepth": 3 },
+        "steps": [
+          {
+            "id": "p4",
+            "routine": "nivel-4",
+            "inputs": { "pedido": "input.pedido" },
+            "outputs": { "saida": "texto" },
+            "dependsOn": []
+          }
+        ]
+      },
+      "nivel-4": {
+        "id": "nivel-4",
+        "version": 1,
+        "inputs": { "pedido": "texto" },
+        "budget": { "maxCalls": 2, "maxDepth": 3 },
+        "steps": [
+          {
+            "id": "folha",
+            "skill": "esclarecer",
+            "inputs": { "pedido": "input.pedido" },
+            "outputs": { "saida": "texto" },
+            "dependsOn": []
+          }
+        ]
+      }
+    }
+  },
+  "budget_insufficient": {
+    "root": {
+      "id": "orcamento-curto",
+      "version": 1,
+      "inputs": { "pedido": "texto" },
+      "budget": { "maxCalls": 2, "maxDepth": 3 },
+      "steps": [
+        {
+          "id": "esclarecer",
+          "skill": "esclarecer",
+          "inputs": { "pedido": "input.pedido" },
+          "outputs": { "escopo": "texto" },
+          "dependsOn": []
+        },
+        {
+          "id": "dupla",
+          "routine": "revisao-dupla",
+          "inputs": { "escopo": "esclarecer.escopo" },
+          "outputs": { "parecer": "veredito" },
+          "dependsOn": ["esclarecer"]
+        }
+      ]
+    },
+    "subroutines": {
+      "revisao-dupla": {
+        "id": "revisao-dupla",
+        "version": 1,
+        "inputs": { "escopo": "texto" },
+        "budget": { "maxCalls": 2, "maxDepth": 2 },
+        "steps": [
+          {
+            "id": "checar-1",
+            "skill": "revisar",
+            "inputs": { "escopo": "input.escopo" },
+            "outputs": { "parecer": "veredito" },
+            "dependsOn": []
+          },
+          {
+            "id": "checar-2",
+            "skill": "revisar",
+            "inputs": { "escopo": "input.escopo" },
+            "outputs": { "parecer": "veredito" },
+            "dependsOn": ["checar-1"]
+          }
+        ]
+      }
+    }
+  },
+  "double_review": {
+    "root": {
+      "id": "duas-revisoes",
+      "version": 1,
+      "inputs": { "pedido": "texto" },
+      "budget": { "maxCalls": 5, "maxDepth": 3 },
+      "steps": [
+        {
+          "id": "esclarecer",
+          "skill": "esclarecer",
+          "inputs": { "pedido": "input.pedido" },
+          "outputs": { "escopo": "texto" },
+          "dependsOn": []
+        },
+        {
+          "id": "revisao-1",
+          "routine": "sub-revisar",
+          "inputs": { "escopo": "esclarecer.escopo" },
+          "outputs": { "parecer": "veredito" },
+          "dependsOn": ["esclarecer"]
+        },
+        {
+          "id": "planejar",
+          "skill": "planejar",
+          "inputs": { "escopo": "esclarecer.escopo" },
+          "outputs": { "plano": "texto" },
+          "dependsOn": ["revisao-1"]
+        },
+        {
+          "id": "revisao-2",
+          "routine": "sub-revisar",
+          "inputs": { "escopo": "planejar.plano" },
+          "outputs": { "parecer": "veredito" },
+          "dependsOn": ["planejar"]
+        }
+      ]
+    },
+    "subroutines": {
+      "sub-revisar": {
+        "id": "sub-revisar",
+        "version": 1,
+        "inputs": { "escopo": "texto" },
+        "budget": { "maxCalls": 1, "maxDepth": 2 },
+        "steps": [
+          {
+            "id": "revisar",
+            "skill": "revisar",
+            "inputs": { "escopo": "input.escopo" },
+            "outputs": { "parecer": "veredito" },
+            "dependsOn": []
+          }
+        ]
+      }
+    }
+  },
+  "parallel_branches": {
+    "id": "paralelo-falha",
+    "version": 1,
+    "inputs": { "pedido": "texto" },
+    "budget": { "maxCalls": 3, "maxDepth": 3 },
+    "steps": [
+      {
+        "id": "ramo-a",
+        "skill": "esclarecer",
+        "inputs": { "pedido": "input.pedido" },
+        "outputs": { "escopo": "texto" },
+        "dependsOn": []
+      },
+      {
+        "id": "ramo-b",
+        "skill": "esclarecer",
+        "inputs": { "pedido": "input.pedido" },
+        "outputs": { "escopo": "texto" },
+        "dependsOn": []
+      },
+      {
+        "id": "ramo-c",
+        "skill": "esclarecer",
+        "inputs": { "pedido": "input.pedido" },
+        "outputs": { "escopo": "texto" },
+        "dependsOn": []
+      }
+    ]
+  }
+}

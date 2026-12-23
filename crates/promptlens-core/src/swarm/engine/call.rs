@@ -47,8 +47,30 @@ pub(super) fn refs(artifacts: &[SwarmArtifact]) -> Vec<ArtifactRef> {
     artifacts.iter().map(SwarmArtifact::reference).collect()
 }
 
+pub(super) type OutputValidator = Box<dyn FnOnce(&str) -> Result<String, &'static str> + Send>;
+
+pub(super) struct CallOptions {
+    pub system_override: Option<String>,
+    pub include_plan_context: bool,
+    pub validate_output: Option<OutputValidator>,
+}
+
+impl Default for CallOptions {
+    fn default() -> Self {
+        Self {
+            system_override: None,
+            include_plan_context: true,
+            validate_output: None,
+        }
+    }
+}
+
 impl Session {
     pub(super) async fn call(&self, order: Order) -> CallResult {
+        self.call_with(order, CallOptions::default()).await
+    }
+
+    pub(super) async fn call_with(&self, order: Order, options: CallOptions) -> CallResult {
         if !order.step.is_empty()
             && let Some(done) = self.run().and_then(|run| {
                 let done = run.artifacts.iter().rfind(|a| a.step == order.step);
@@ -58,7 +80,7 @@ impl Session {
             return CallResult::Success(Box::new(done));
         }
         match race_cancel(&self.cancel, Arc::clone(&self.gate).acquire_owned()).await {
-            Some(Ok(_permit)) => self.call_once(order).await,
+            Some(Ok(_permit)) => self.call_once(order, options).await,
             _ => CallResult::Stopped,
         }
     }
@@ -124,13 +146,21 @@ impl Session {
         .unwrap_or(Reservation::Stopped)
     }
 
-    async fn call_once(&self, order: Order) -> CallResult {
+    async fn call_once(&self, order: Order, options: CallOptions) -> CallResult {
         let reserved = match self.reserve(&order.spec.id) {
             Reservation::Ready(reserved) => reserved,
             Reservation::QuotaExhausted => return CallResult::QuotaExhausted,
             Reservation::Stopped => return CallResult::Stopped,
         };
-        let call = match self.prepare(&order, &reserved).await {
+        let call = match self
+            .prepare(
+                &order,
+                &reserved,
+                options.system_override.as_deref(),
+                options.include_plan_context,
+            )
+            .await
+        {
             Ok(call) => call,
             Err(reason) => {
                 return self
@@ -151,7 +181,21 @@ impl Session {
             (self.inner.services.redact)(&text).ok_or(SwarmCallError::OutcomeUnknown)
         });
         match text {
-            Ok(text) => self.complete(order, &reserved.attempt_id, text).await,
+            Ok(text) => {
+                if let Some(validator) = options.validate_output {
+                    match validator(&text) {
+                        Ok(canonical) => {
+                            self.complete(order, &reserved.attempt_id, canonical).await
+                        }
+                        Err(reason) => {
+                            self.fail(&order.spec.id, &reserved.attempt_id, reason, false)
+                                .await
+                        }
+                    }
+                } else {
+                    self.complete(order, &reserved.attempt_id, text).await
+                }
+            }
             Err(error) => {
                 self.fail(&order.spec.id, &reserved.attempt_id, error.key(), false)
                     .await
@@ -160,13 +204,23 @@ impl Session {
     }
 
     /// Grava, confere conta e fontes e mascara. O erro é o motivo de nada ter sido enviado.
-    async fn prepare(&self, order: &Order, reserved: &Reserved) -> Result<SwarmCall, &'static str> {
+    async fn prepare(
+        &self,
+        order: &Order,
+        reserved: &Reserved,
+        system_override: Option<&str>,
+        include_plan_context: bool,
+    ) -> Result<SwarmCall, &'static str> {
         const STOPPED: &str = "interrupted";
         if !self.inner.save().await {
             return Err("storage_unavailable");
         }
         let services = &self.inner.services;
-        let material = self.run().ok_or(STOPPED)?.plan.context.clone();
+        let material = if include_plan_context {
+            self.run().ok_or(STOPPED)?.plan.context.clone()
+        } else {
+            Vec::new()
+        };
         if !services.access.is_usable(&order.spec.account) {
             return Err(BLOCK_ACCOUNT);
         }
@@ -186,9 +240,16 @@ impl Session {
                 SourceCheck::Unconfirmed => return Err(BLOCK_UNCONFIRMED),
             }
         }
-        let system = (services.redact)(&prompts::system(&order.spec));
-        let message =
-            (services.redact)(&(prompts::context_block(&material) + order.prompt.as_str()));
+        let raw_system = system_override
+            .map(str::to_string)
+            .unwrap_or_else(|| prompts::system(&order.spec));
+        let raw_message = if include_plan_context {
+            prompts::context_block(&material) + order.prompt.as_str()
+        } else {
+            order.prompt.clone()
+        };
+        let system = (services.redact)(&raw_system);
+        let message = (services.redact)(&raw_message);
         let (Some(system), Some(message)) = (system, message) else {
             return Err("mask_failed");
         };
