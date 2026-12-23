@@ -60,11 +60,15 @@ class SwarmHub(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val ids: () -> String = { UUID.randomUUID().toString() },
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val isRetired: (AccountRef, String) -> Boolean = { _, _ -> false },
 ) {
     private class Entry(val engine: SwarmEngine, val watcher: Job)
 
     private val entries = HashMap<String, Entry>()
     private val privateIds = HashSet<String>()
+    /** Projeto aberto agora. Vale para retomar, repetir, responder e pedir outra rodada. */
+    var project: SwarmProject? = null
+
     /** Lido também na thread de gravação. */
     private val deleted: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
@@ -223,10 +227,12 @@ class SwarmHub(
         },
         redact = redact,
         blocked = { spec, material -> blockReason(spec, material) },
+        canContinue = { it.belongsTo(project) },
     )
 
     private suspend fun blockReason(spec: SwarmTaskSpec, material: List<SwarmContext>): String? = when {
         !isUsable(spec.account) -> BLOCK_ACCOUNT
+        isRetired(spec.account, spec.modelId) -> BLOCK_MODEL
         material.any { it.text.isEmpty() } -> BLOCK_SOURCE
         else -> when (sourceGate.check(material.map { it.id })) {
             SourceCheck.Ok -> null
@@ -237,6 +243,7 @@ class SwarmHub(
 
     companion object {
         const val BLOCK_ACCOUNT = "account_unavailable"
+        const val BLOCK_MODEL = "model_unavailable"
         const val BLOCK_SOURCE = "source_blocked"
         const val BLOCK_UNCONFIRMED = "source_unconfirmed"
         private const val DAY_MS = 24L * 60 * 60 * 1000

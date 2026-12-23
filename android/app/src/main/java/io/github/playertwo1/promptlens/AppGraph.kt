@@ -139,6 +139,7 @@ class AppGraph(
                 ?: flowOf(AgentEvent.Failed(AgentFailure.Unexpected))
         },
         isUsable = sessions::isUsable,
+        isRetired = sessions::isModelRetired,
         sourceGate = sourceGate,
         redact = { redactSecretsDetailed(it).text },
     )

@@ -755,7 +755,7 @@ internal fun DebateBody(run: SwarmRun, isPrivate: Boolean, actions: SwarmRunActi
                 actions.onAnswer(answer)
                 answer = ""
             },
-            enabled = answer.isNotBlank(),
+            enabled = answer.isNotBlank() && !actions.otherProject,
             icon = R.drawable.ic_send,
             modifier = Modifier.testTag("swarm_answer"),
         )

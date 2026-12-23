@@ -96,7 +96,19 @@ data class SwarmPlan(
     val tasks: List<SwarmTaskSpec>,
     val context: List<SwarmContext> = emptyList(),
     val projectName: String? = null,
+    /** Identidade do projeto de origem; execução guardada antes dele só tem o nome. */
+    val projectId: String? = null,
 )
+
+/** Projeto aberto agora. */
+data class SwarmProject(val id: String, val name: String)
+
+/** A execução só continua no projeto em que nasceu. Plano sem projeto continua em qualquer um. */
+fun SwarmPlan.belongsTo(open: SwarmProject?): Boolean = when {
+    projectId != null -> open?.id == projectId
+    projectName != null -> open?.name == projectName
+    else -> true
+}
 
 /** Erros estruturais detectados antes de reservar cota ou iniciar a execução. */
 sealed interface PlanValidationError {
@@ -262,6 +274,7 @@ object SwarmCodec {
             })
         }
         plan.projectName?.let { put("projectName", it) }
+        plan.projectId?.let { put("projectId", it) }
     }
 
     fun decodePlan(text: String): Decoded<SwarmPlan> {
@@ -321,6 +334,7 @@ object SwarmCodec {
                 SwarmContext(entry.str("id"), entry.str("name"), entry.str("text"))
             },
             projectName = obj.strOrNull("projectName"),
+            projectId = obj.strOrNull("projectId"),
         )
     }
 

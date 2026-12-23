@@ -15,13 +15,21 @@ use gpui_component::input::Textarea;
 use promptlens_core::agent_hub::AgentHub;
 use promptlens_core::quick::MAX_QUICK_TEXT_CHARS;
 use promptlens_core::swarm::{
-    ArtifactRef, SwarmArtifact, SwarmEngine, SwarmMode, SwarmRun, SwarmTaskSpec, SwarmTaskStatus,
-    Verdict, parse_verdict,
+    ArtifactRef, SwarmArtifact, SwarmEngine, SwarmMode, SwarmProject, SwarmRun, SwarmTaskSpec,
+    SwarmTaskStatus, Verdict, parse_verdict,
 };
 use std::sync::Arc;
 
 fn run_of(this: &PromptLens, id: &str, cx: &gpui::App) -> Option<Arc<SwarmRun>> {
     this.agents(cx)?.swarm().run(id)
+}
+
+/// Projeto aberto, para o motor recusar execução de outro.
+fn open_project(s: &AppState) -> Option<SwarmProject> {
+    s.project.as_ref().map(|p| SwarmProject {
+        id: p.key.clone(),
+        name: p.name.clone(),
+    })
 }
 
 /// Ação no motor: não bloqueia e a tela acompanha pelo serviço.
@@ -31,6 +39,9 @@ fn engine(
     cx: &mut Context<PromptLens>,
     action: impl FnOnce(&SwarmEngine) -> bool,
 ) -> bool {
+    if let Some(hub) = this.agents(cx) {
+        hub.swarm().set_project(open_project(this.st.read(cx)));
+    }
     let done = this
         .agents(cx)
         .and_then(|hub| hub.swarm().engine(id))
@@ -340,6 +351,15 @@ fn follow(
     if let Some(note) = state.note().filter(|_| !revised) {
         main = main.child(area::notice(ui, l.t(note)));
     }
+    // De outro projeto a execução só pode ser lida.
+    let here = plan.belongs_to(open_project(s).as_ref());
+    if !here {
+        let name = plan.project_name.clone().unwrap_or_default();
+        main = main.child(area::notice(
+            ui,
+            l.f("ui.swarm_other_project", &[("name", &name)]),
+        ));
+    }
     let done = l.f(
         "ui.swarm_tasks_done",
         &[
@@ -374,7 +394,7 @@ fn follow(
         let tasks = progress(this, ui, run, main, cx);
         panels(this, ui, run, tasks, cx)
     };
-    main = problems(this, ui, run, main, cx);
+    main = problems(this, ui, run, here, main, cx);
     main = delivery(this, ui, run, main);
     controls(this, ui, s, run, main, cx)
 }
@@ -619,6 +639,7 @@ fn problems(
     this: &PromptLens,
     ui: &Ui,
     run: &SwarmRun,
+    here: bool,
     mut main: Div,
     cx: &Context<PromptLens>,
 ) -> Div {
@@ -639,7 +660,7 @@ fn problems(
                 l.t(logic::status_label(status))
             )))
             .child(ui.text(l.t(key)));
-        if logic::can_retry(run, &task.id) {
+        if here && logic::can_retry(run, &task.id) {
             let button = format!("swarm-retry:{}", task.id);
             let (id, task_id) = (run.id.clone(), task.id.clone());
             panel = panel.child(
@@ -748,7 +769,8 @@ fn controls(
     cx: &Context<PromptLens>,
 ) -> Div {
     let l = ui.l;
-    let primary = logic::primary(run);
+    let here = run.plan.belongs_to(open_project(s).as_ref());
+    let primary = logic::primary(run).filter(|p| here || *p == Primary::Continue);
     let usable = logic::usable_text(s.l(), run);
     if let Some(primary) = primary {
         let (label, enabled) = match primary {
@@ -812,7 +834,7 @@ fn controls(
             }),
         );
     }
-    if (run.paused || logic::can_resume(run)) && primary != Some(Primary::Resume) {
+    if here && (run.paused || logic::can_resume(run)) && primary != Some(Primary::Resume) {
         let id = run.id.clone();
         buttons = buttons.child(
             ui.btn_secondary(

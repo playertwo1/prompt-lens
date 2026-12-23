@@ -99,6 +99,7 @@
     <string name="swarm_fail_usage_limit">O limite de uso da conta acabou.</string>
     <string name="swarm_fail_offline">Sem conexão com a internet.</string>
     <string name="swarm_fail_service">O serviço está fora do ar. Tente mais tarde.</string>
+    <string name="swarm_run_other_project">Esta execução é do projeto %1$s. Abra esse projeto para continuar.</string>
     <string name="swarm_fail_storage">Não foi possível gravar no aparelho. Nada foi enviado.</string>
     <string name="swarm_fail_browser">Não há navegador disponível para entrar na conta.</string>
     <string name="swarm_fail_login_timeout">O tempo para entrar na conta acabou.</string>

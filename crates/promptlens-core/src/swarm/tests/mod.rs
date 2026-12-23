@@ -4,6 +4,7 @@ mod codec;
 mod crew;
 mod engine;
 mod hub;
+mod resume;
 
 use super::engine::{Persist, SourceCheck};
 use super::*;
@@ -247,6 +248,7 @@ pub(super) fn plan(
         tasks,
         context: Vec::new(),
         project_name: None,
+        project_id: None,
     }
 }
 

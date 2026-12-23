@@ -97,6 +97,7 @@ pub(super) fn open(this: &mut PromptLens, window: &mut Window, cx: &mut Context<
             tasks: Vec::new(),
             context: Vec::new(),
             project_name: s.project.as_ref().map(|p| p.name.clone()),
+            project_id: s.project.as_ref().map(|p| p.key.clone()),
         };
         let plan = match default_seat(this, cx) {
             Some(seat) => crew(l, &base, base.mode, &seat),

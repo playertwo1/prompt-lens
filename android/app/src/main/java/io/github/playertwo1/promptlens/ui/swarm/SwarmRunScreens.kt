@@ -68,6 +68,8 @@ class SwarmRunActions(
     val onAnswer: (String) -> Unit,
     val onAddRound: () -> Unit,
     val onDelete: () -> Unit,
+    /** A execução é de outro projeto: dá para ler, não para continuar. */
+    val otherProject: Boolean = false,
 )
 
 /** Salvar o texto na Biblioteca. [diskFailed] avisa que a gravação no aparelho não deu certo. */
@@ -120,15 +122,21 @@ fun SwarmRunContent(
                 },
             )
         }
+        if (actions.otherProject) {
+            LensNote(
+                text = stringResource(R.string.swarm_run_other_project, run.plan.projectName.orEmpty()),
+                borderColor = LensTheme.colors.approval,
+            )
+        }
         when (run.plan.mode) {
             SwarmMode.Parallel -> ParallelBody(run, onOpenArtifact)
             SwarmMode.Boost -> BoostBody(run, onOpenArtifact)
             SwarmMode.Teamwork -> if (revised) RevisedBody(run, onOpenArtifact) else TeamworkBody(run, onOpenArtifact)
             SwarmMode.Debate -> DebateBody(run, isPrivate, actions, onOpenArtifact)
         }
-        Problems(run, actions.onRetry)
+        Problems(run, actions)
         FinalResult(run, onInsert, onContinue, save)
-        if (canAddRound(run)) {
+        if (canAddRound(run) && !actions.otherProject) {
             val teamwork = run.plan.mode == SwarmMode.Teamwork
             LensPrimaryButton(
                 text = stringResource(if (teamwork) R.string.swarm_run_return_executor else R.string.swarm_run_add_round),
@@ -298,7 +306,7 @@ private fun ModeChip(mode: SwarmMode) {
 
 /** Falhas, bloqueios e resultados incertos, com o motivo e a repetição só daquele ramo. */
 @Composable
-private fun Problems(run: SwarmRun, onRetry: (String) -> Unit) {
+private fun Problems(run: SwarmRun, actions: SwarmRunActions) {
     val problems = setOf(SwarmTaskStatus.Failed, SwarmTaskStatus.Blocked, SwarmTaskStatus.Uncertain)
     run.plan.tasks.filter { taskStatus(run, it.id) in problems || stoppedByLimit(run, it.id) }
         // No Teamwork, marco que só espera o anterior já tem o aviso próprio no corpo.
@@ -322,11 +330,11 @@ private fun Problems(run: SwarmRun, onRetry: (String) -> Unit) {
                 color = LensTheme.colors.text,
             )
             Text(text = stringResource(reason), style = LensTheme.type.body, color = LensTheme.colors.text)
-            if (canRetry(run, spec.id)) {
+            if (canRetry(run, spec.id) && !actions.otherProject) {
                 Spacer(Modifier.height(Gap))
                 LensSecondaryButton(
                     text = stringResource(R.string.swarm_run_retry, spec.title),
-                    onClick = { onRetry(spec.id) },
+                    onClick = { actions.onRetry(spec.id) },
                     icon = R.drawable.ic_send,
                     modifier = Modifier.testTag("swarm_retry_${spec.id}"),
                 )
@@ -425,7 +433,7 @@ private fun Controls(run: SwarmRun, actions: SwarmRunActions) {
             modifier = Modifier.testTag("swarm_pause"),
         )
     }
-    if (canResume(run)) {
+    if (canResume(run) && !actions.otherProject) {
         LensSecondaryButton(
             text = stringResource(R.string.swarm_run_resume),
             onClick = actions.onResume,

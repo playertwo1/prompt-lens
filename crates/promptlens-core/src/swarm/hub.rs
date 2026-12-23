@@ -120,6 +120,11 @@ impl SwarmHub {
         self.0.services.bell.send_modify(|n| *n += 1);
     }
 
+    /// Projeto aberto agora. Vale para retomar, repetir, responder e pedir outra rodada.
+    pub fn set_project(&self, project: Option<SwarmProject>) {
+        *lock(&self.0.services.project) = project;
+    }
+
     /// Revisão que aumenta a cada mudança em qualquer execução, na lista ou no rascunho.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.0.services.bell.subscribe()

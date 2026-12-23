@@ -40,6 +40,8 @@ class SwarmEngine(
     /** Conferido depois de reservar e antes da rede. Devolve o motivo do bloqueio ou nulo para seguir. */
     private val blocked: suspend (SwarmTaskSpec, List<SwarmContext>) -> String? = { _, _ -> null },
     initialRun: SwarmRun? = null,
+    /** Falso quando o projeto aberto não é o da execução: nada recomeça. */
+    private val canContinue: (SwarmPlan) -> Boolean = { true },
 ) {
     private val _state = MutableStateFlow(initialRun)
     val state: StateFlow<SwarmRun?> = _state.asStateFlow()
@@ -110,6 +112,7 @@ class SwarmEngine(
         val current = _state.value ?: return false
         // Falha e resultado incerto pedem escolha do ramo (retry); aqui só volta o que foi parado.
         if (current.status != SwarmTaskStatus.Interrupted && current.status != SwarmTaskStatus.Cancelled) return false
+        if (!canContinue(current.plan)) return false
 
         val resumedTasks = current.tasks.mapValues { (_, ts) ->
             if (ts.status in STOPPED) {
@@ -152,7 +155,7 @@ class SwarmEngine(
      */
     fun retry(taskId: String): Boolean {
         val current = _state.value ?: return false
-        if (current.status == SwarmTaskStatus.Running) return false
+        if (current.status == SwarmTaskStatus.Running || !canContinue(current.plan)) return false
         val plan = current.plan
         if (plan.tasks.none { it.id == taskId }) return false
         val targetState = current.tasks[taskId] ?: return false
@@ -211,7 +214,7 @@ class SwarmEngine(
     /** Entrega a resposta do dono à pergunta do árbitro e pede só um novo parecer. */
     fun answer(text: String): Boolean {
         val current = _state.value ?: return false
-        if (current.outcome != SwarmOutcome.NeedsInput || text.isBlank()) return false
+        if (current.outcome != SwarmOutcome.NeedsInput || text.isBlank() || !canContinue(current.plan)) return false
         val masked = maskedOrNull(text.trim()) ?: return false
         val budget = current.plan.budget
         _state.value = current.copy(
@@ -234,7 +237,7 @@ class SwarmEngine(
      */
     fun addRound(): Boolean {
         val current = _state.value ?: return false
-        if (!canAddRound(current)) return false
+        if (!canAddRound(current) || !canContinue(current.plan)) return false
         val plan = current.plan
         val rounds = maxOf(plan.budget.maxIterations, current.iterationsUsed) + 1
         val calls = maxOf(plan.budget.maxCalls, current.callsSpent + callsPerRound(plan))

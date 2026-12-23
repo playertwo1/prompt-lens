@@ -132,6 +132,27 @@ pub struct SwarmPlan {
     pub context: Vec<SwarmContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_name: Option<String>,
+    /// Identidade do projeto de origem; execução guardada antes dele só tem o nome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
+/// Projeto aberto agora.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwarmProject {
+    pub id: String,
+    pub name: String,
+}
+
+impl SwarmPlan {
+    /// A execução só continua no projeto em que nasceu. Plano sem projeto continua em qualquer um.
+    pub fn belongs_to(&self, open: Option<&SwarmProject>) -> bool {
+        match (&self.project_id, &self.project_name) {
+            (Some(id), _) => open.is_some_and(|p| p.id == *id),
+            (None, Some(name)) => open.is_some_and(|p| p.name == *name),
+            (None, None) => true,
+        }
+    }
 }
 private_debug!(SwarmPlan {
     id,

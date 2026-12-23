@@ -99,6 +99,7 @@
     <string name="swarm_fail_usage_limit">The account usage limit was reached.</string>
     <string name="swarm_fail_offline">No internet connection.</string>
     <string name="swarm_fail_service">The service is unavailable. Try again later.</string>
+    <string name="swarm_run_other_project">This run belongs to the %1$s project. Open that project to continue.</string>
     <string name="swarm_fail_storage">Could not save on this device. Nothing was sent.</string>
     <string name="swarm_fail_browser">There is no browser available to sign in.</string>
     <string name="swarm_fail_login_timeout">Signing in took too long.</string>

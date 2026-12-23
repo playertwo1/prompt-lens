@@ -3,6 +3,7 @@ package io.github.playertwo1.promptlens.ui.swarm
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,6 +24,8 @@ import io.github.playertwo1.promptlens.navigation.LensDestination
 import io.github.playertwo1.promptlens.navigation.LensRoutes
 import io.github.playertwo1.promptlens.swarm.ArtifactRef
 import io.github.playertwo1.promptlens.swarm.SwarmHub
+import io.github.playertwo1.promptlens.swarm.SwarmProject
+import io.github.playertwo1.promptlens.swarm.belongsTo
 import io.github.playertwo1.promptlens.swarm.SwarmRun
 import io.github.playertwo1.promptlens.swarm.SwarmStart
 import io.github.playertwo1.promptlens.swarm.crewPlan
@@ -109,6 +112,7 @@ internal fun NavGraphBuilder.swarmRoutes(
     composable(LensRoutes.ENXAME) { entry ->
         val id = entry.arguments?.getString("id").orEmpty()
         RunScreen(navController, graph, id, onOpenSettings, onOpenEditor) { run, onInsert, onContinue, save ->
+            val projects by graph.projects.state.collectAsStateWithLifecycle()
             SwarmRunContent(
                 run = run,
                 isPrivate = hub.isPrivate(id),
@@ -120,6 +124,7 @@ internal fun NavGraphBuilder.swarmRoutes(
                     onAnswer = { hub.answer(id, it) },
                     onAddRound = { hub.addRound(id) },
                     onDelete = { hub.delete(id) },
+                    otherProject = !run.plan.belongsTo(projects.activeProject?.let { SwarmProject(it.id, it.name) }),
                 ),
                 onOpenArtifact = { navController.openArtifact(id, it) },
                 onInsert = onInsert,
@@ -173,6 +178,8 @@ private fun RunScreen(
     val runs by graph.swarm.runs.collectAsStateWithLifecycle()
     val loaded by graph.swarm.loaded.collectAsStateWithLifecycle()
     val run = runs[runId]
+    val projects by graph.projects.state.collectAsStateWithLifecycle()
+    SideEffect { graph.swarm.project = projects.activeProject?.let { SwarmProject(it.id, it.name) } }
     var continuing by remember { mutableStateOf<String?>(null) }
     val library by graph.library.state.collectAsStateWithLifecycle()
     // Apagada ou desconhecida: volta para Agentes.

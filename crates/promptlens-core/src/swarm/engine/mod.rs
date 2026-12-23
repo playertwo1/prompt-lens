@@ -56,6 +56,8 @@ pub struct SwarmServices {
     pub runtime: Handle,
     /// Aumenta a cada mudança em qualquer execução destes serviços.
     pub bell: watch::Sender<u64>,
+    /// Projeto aberto agora; execução de outro projeto não recomeça.
+    pub project: Arc<Mutex<Option<SwarmProject>>>,
 }
 
 impl SwarmServices {
@@ -69,6 +71,7 @@ impl SwarmServices {
             clock: Arc::new(crate::storage::now_ms),
             runtime: crate::runtime::shared().handle().clone(),
             bell: watch::Sender::new(0),
+            project: Arc::default(),
         }
     }
 }
@@ -104,6 +107,11 @@ impl Inner {
 
     fn now(&self) -> i64 {
         (self.services.clock)()
+    }
+
+    fn in_project(&self, plan: &SwarmPlan) -> bool {
+        let open = self.services.project.lock();
+        plan.belongs_to(open.unwrap_or_else(|e| e.into_inner()).as_ref())
     }
 
     fn commit(&self, core: &mut Core, mut run: SwarmRun) {
@@ -306,7 +314,7 @@ impl SwarmEngine {
     /// Retoma o que foi parado. Falha e resultado desconhecido pedem [`Self::retry`].
     pub fn resume(&self) -> bool {
         let mut core = self.0.core();
-        if !is_stopped(core.run.status) {
+        if !is_stopped(core.run.status) || !self.0.in_project(&core.run.plan) {
             return false;
         }
         let mut run = (*core.run).clone();
@@ -323,7 +331,10 @@ impl SwarmEngine {
         use SwarmTaskStatus as S;
         let mut core = self.0.core();
         let mut run = (*core.run).clone();
-        if run.status == S::Running || !run.plan.tasks.iter().any(|t| t.id == task_id) {
+        if run.status == S::Running
+            || !self.0.in_project(&run.plan)
+            || !run.plan.tasks.iter().any(|t| t.id == task_id)
+        {
             return false;
         }
         let Some(target) = run.task(task_id) else {
@@ -374,7 +385,8 @@ impl SwarmEngine {
             return false;
         };
         let mut core = self.0.core();
-        if core.run.outcome != Some(SwarmOutcome::NeedsInput) {
+        if core.run.outcome != Some(SwarmOutcome::NeedsInput) || !self.0.in_project(&core.run.plan)
+        {
             return false;
         }
         let mut run = (*core.run).clone();
@@ -389,7 +401,7 @@ impl SwarmEngine {
     /// Mais uma rodada de correção em Boost ou Teamwork, quando o limite acabou sem aprovação.
     pub fn add_round(&self) -> bool {
         let mut core = self.0.core();
-        if !can_add_round(&core.run) {
+        if !can_add_round(&core.run) || !self.0.in_project(&core.run.plan) {
             return false;
         }
         let mut run = (*core.run).clone();

@@ -885,6 +885,7 @@ mod tests {
             tasks: Vec::new(),
             context: Vec::new(),
             project_name: None,
+            project_id: None,
         };
         let mut n = 0;
         crew_plan(

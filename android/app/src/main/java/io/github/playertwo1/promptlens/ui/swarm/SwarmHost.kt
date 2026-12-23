@@ -50,6 +50,7 @@ internal fun rememberSwarmHost(graph: AppGraph, navController: NavHostController
                         context = emptyList(),
                         attachments = draft.attachments,
                         projectName = graph.agents.activeProjectName(),
+                        projectId = graph.agents.activeProjectId(),
                     )
                 }
                 navigateToArea(navController, LensDestination.Agentes)
@@ -76,6 +77,7 @@ internal fun rememberSwarmHost(graph: AppGraph, navController: NavHostController
                         context = listOfNotNull(talk),
                         attachments = session.draftAttachments,
                         projectName = session.projectName,
+                        projectId = session.projectId,
                         originAccount = session.account,
                         isPrivate = session.isPrivate,
                     )
@@ -101,6 +103,7 @@ private fun newDraft(
     context: List<SwarmContext>,
     attachments: List<Attachment>,
     projectName: String?,
+    projectId: String?,
     originAccount: AccountRef? = null,
     isPrivate: Boolean = false,
     contextOf: (Attachment) -> SwarmContext? = ::contextOf,
@@ -114,6 +117,7 @@ private fun newDraft(
         tasks = emptyList(),
         context = context + attachments.mapNotNull(contextOf),
         projectName = projectName,
+        projectId = projectId,
     ),
     originAccount = originAccount,
     isPrivate = isPrivate,

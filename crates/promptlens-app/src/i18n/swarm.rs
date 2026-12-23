@@ -525,6 +525,11 @@ pub const TABLE: &[super::Entry] = &[
         "The service is unavailable. Try again later.",
     ),
     (
+        "ui.swarm_other_project",
+        "Esta execução é do projeto {name}. Abra esse projeto para continuar.",
+        "This run belongs to the {name} project. Open that project to continue.",
+    ),
+    (
         "ui.swarm_fail_storage",
         "Não foi possível gravar no computador. Nada foi enviado.",
         "Could not save on this computer. Nothing was sent.",
