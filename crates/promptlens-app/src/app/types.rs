@@ -455,9 +455,10 @@ pub(super) fn session_draft_from_snapshot(snap: &SessionSnapshot) -> SessionDraf
 
 pub(super) fn disk_draft_for_snapshot(
     draft_delivered: bool,
+    private_mode: bool,
     snap: &SessionSnapshot,
 ) -> Option<SessionDraft> {
-    (!draft_delivered && !snap.composer.trim().is_empty())
+    (!draft_delivered && !private_mode && !snap.composer.trim().is_empty())
         .then(|| session_draft_from_snapshot(snap))
 }
 

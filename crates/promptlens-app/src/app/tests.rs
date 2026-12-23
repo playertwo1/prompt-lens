@@ -2246,15 +2246,18 @@ fn refine_and_continue_truncated_reset_draft_delivered_for_disk_persistence() {
         paste_recovery: None,
         manual_retry_only: false,
     };
-    assert!(disk_draft_for_snapshot(true, &snap).is_none());
-    let saved = disk_draft_for_snapshot(false, &snap).expect("unsaved draft persisted");
+    assert!(disk_draft_for_snapshot(true, false, &snap).is_none());
+    assert!(disk_draft_for_snapshot(false, true, &snap).is_none());
+    assert!(disk_draft_for_snapshot(true, true, &snap).is_none());
+    let saved = disk_draft_for_snapshot(false, false, &snap).expect("unsaved draft persisted");
     assert_eq!(saved.composer, "improve parser error handling");
 
     let empty_snap = SessionSnapshot {
         composer: "   ".into(),
         ..snap
     };
-    assert!(disk_draft_for_snapshot(false, &empty_snap).is_none());
+    assert!(disk_draft_for_snapshot(false, false, &empty_snap).is_none());
+    assert!(disk_draft_for_snapshot(false, true, &empty_snap).is_none());
 
     let src = include_str!("composer.rs");
     for (sig, end_marker) in [

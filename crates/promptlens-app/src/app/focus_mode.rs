@@ -87,13 +87,15 @@ impl PromptLens {
         cx: &App,
     ) -> (std::path::PathBuf, Option<SessionDraft>) {
         let snapshot = self.capture_session_snapshot(cx);
-        let draft = disk_draft_for_snapshot(self.draft_delivered, &snapshot);
+        let private_mode = self.st.read(cx).agent.private_mode;
+        let draft = disk_draft_for_snapshot(self.draft_delivered, private_mode, &snapshot);
         (self.storage_dir(cx), draft)
     }
 
     pub fn save_session(&self, cx: &App) {
         let snapshot = self.capture_session_snapshot(cx);
-        let disk_draft = disk_draft_for_snapshot(self.draft_delivered, &snapshot);
+        let private_mode = self.st.read(cx).agent.private_mode;
+        let disk_draft = disk_draft_for_snapshot(self.draft_delivered, private_mode, &snapshot);
         save_session_snapshot(snapshot);
         persist_session_draft_in_background(self.storage_dir(cx), disk_draft, cx);
     }
