@@ -6,8 +6,8 @@ Propostas independentes de E0–E9. Começar por S10 e S12 para melhorar o promp
 
 | Fatia | Resultado | Dependência | Aceite | Estado |
 |---|---|---|---|---|
-| [S6](spec-kit/S6.md) | Conferir restrições por campo | S4 | CPS6 | Proposta |
-| [S7](spec-kit/S7.md) | Comparar entrega e intenção | S6 | CPS7 | Proposta |
+| [S6](spec-kit/S6.md) | Conferir restrições por campo | S4 | CPS6 | Concluída · [Evidência](../qa/spec-kit/S6.md) |
+| [S7](spec-kit/S7.md) | Comparar entrega e intenção | S6 | CPS7 | Concluída · [Evidência](../qa/spec-kit/S7.md) |
 | [S8](spec-kit/S8.md) | Fixar o roteiro da entrevista | E2 | CPS8 | Proposta |
 | [S9](spec-kit/S9.md) | Recuperar envios interrompidos | Plano persistente | CPS9 | Proposta |
 | [S10](spec-kit/S10.md) | Distinguir o que cada comando pode fazer | S5 | CPS10 | Proposta |
