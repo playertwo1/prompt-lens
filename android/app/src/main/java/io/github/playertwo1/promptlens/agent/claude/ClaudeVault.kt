@@ -53,7 +53,7 @@ interface ClaudeVault {
 
     /** Contas conhecidas e presença de tokens, lidas em uma única operação quando suportado. */
     suspend fun accountSnapshots(): List<ClaudeAccountSnapshot> =
-        accounts().map { ClaudeAccountSnapshot(account = it, hasTokens = load(it.id) != null) }
+        loadAll().map { (account, tokens) -> ClaudeAccountSnapshot(account = account, hasTokens = tokens != null) }
 
     /** Conta e tokens juntos em uma única leitura quando suportado. */
     suspend fun loadEntry(accountId: String): ClaudeAccountEntry? {
