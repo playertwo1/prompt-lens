@@ -57,4 +57,37 @@ class InterviewExportTest {
         assertEquals("Falta um dono.\n\nQuem decide?\n\n• Plantão: rápido\n• Rodízio", SkillProtocol.readable(json))
         assertNull(SkillProtocol.readable("Olá"))
     }
+
+    @Test
+    fun `exporta avaliacao S11, pendencias S13 e investigacao S14 no markdown`() {
+        val withAll = Interview(
+            skill = SkillRef(BuiltInSkills.QUALITY_REVIEW, 1),
+            goal = "Sincronizar rapidamente mesmo offline",
+            assessment = IdeaAssessment(
+                facts = listOf(AssessmentFact("Uso offline diário", "Entrevistas")),
+                assumptions = listOf("Sincronização automática desejada"),
+                gaps = listOf("Sem evidência de demanda"),
+                experiment = AssessmentExperiment("Contar exportações", "Menos de 3"),
+                recommendation = AssessmentVerdict.Experimentar,
+                verdict = AssessmentVerdict.Adiar,
+                reason = "Aguardar piloto",
+            ),
+            findings = listOf(
+                QualityFinding("prazo", FindingKind.Ausencia, "criterios", null, "Falta prazo", "Qual o prazo?", FindingStatus.Pendente),
+                QualityFinding("ok", FindingKind.Ambiguidade, "escopo", "offline", "Já tratado", "?", FindingStatus.Corrigido),
+            ),
+            bug = BugInvestigation(
+                steps = "1. Enviar\n2. Reiniciar",
+                observed = "Sumiu",
+                approved = true,
+                after = RegressionProof("Android 15", "pass"),
+            ),
+        )
+        val md = withAll.toMarkdown(labels)
+        assertTrue(md, md.contains("Uso offline diário (Entrevistas)"))
+        assertTrue(md, md.contains("Veredito: adiar — Aguardar piloto"))
+        assertTrue(md, md.contains("Qual o prazo?"))
+        assertFalse(md, md.contains("Já tratado"))
+        assertTrue(md, md.contains("Sem prova de regressão"))
+    }
 }

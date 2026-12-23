@@ -114,6 +114,9 @@ class SkillCatalogTest {
 
     @Test
     fun digestIs16HexOfNormalizedLfAndPreviousKeepsOnlyLastReplacedVersion() = runTest {
+        // Os mesmos valores estão no teste do Rust: as duas plataformas gravam o mesmo digest.
+        assertEquals("8b1a9fdfbb62a2f6", BuiltInSkills.all.first { it.id == BuiltInSkills.QUESTIONNAIRE }.digest)
+        assertEquals("2267c45438736f05", BuiltInSkills.all.first { it.id == BuiltInSkills.GRILL_ME }.digest)
         assertEquals(16, skillDigest("linha 1\nlinha 2").length)
         assertEquals(skillDigest("linha 1\nlinha 2"), skillDigest("linha 1\r\nlinha 2"))
         assertTrue(skillDigest("abc").all { it in '0'..'9' || it in 'a'..'f' })

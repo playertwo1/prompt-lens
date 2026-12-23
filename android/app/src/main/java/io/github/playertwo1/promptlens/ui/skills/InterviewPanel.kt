@@ -56,15 +56,26 @@ import io.github.playertwo1.promptlens.agent.MessageState
 import io.github.playertwo1.promptlens.agent.SendOutcome
 import io.github.playertwo1.promptlens.agent.SessionStore
 import io.github.playertwo1.promptlens.agent.canResend
+import io.github.playertwo1.promptlens.skills.AssessmentVerdict
+import io.github.playertwo1.promptlens.skills.BugInvestigation
 import io.github.playertwo1.promptlens.skills.BuiltInSkills
 import io.github.playertwo1.promptlens.skills.Decision
 import io.github.playertwo1.promptlens.skills.DecisionOption
 import io.github.playertwo1.promptlens.skills.DecisionStatus
+import io.github.playertwo1.promptlens.skills.DiffKind
+import io.github.playertwo1.promptlens.skills.FindingKind
+import io.github.playertwo1.promptlens.skills.FindingStatus
+import io.github.playertwo1.promptlens.skills.IdeaAssessment
 import io.github.playertwo1.promptlens.skills.Interview
 import io.github.playertwo1.promptlens.skills.InterviewExportLabels
 import io.github.playertwo1.promptlens.skills.InterviewStatus
+import io.github.playertwo1.promptlens.skills.QualityFinding
+import io.github.playertwo1.promptlens.skills.RegressionProof
 import io.github.playertwo1.promptlens.skills.SkillProtocol
 import io.github.playertwo1.promptlens.skills.SkillResolution
+import io.github.playertwo1.promptlens.skills.bugFixPrompt
+import io.github.playertwo1.promptlens.skills.exportPromptWithPendingFindings
+import io.github.playertwo1.promptlens.skills.lineDiff
 import io.github.playertwo1.promptlens.skills.toMarkdown
 import io.github.playertwo1.promptlens.ui.agent.MessageBubble
 import io.github.playertwo1.promptlens.ui.agent.sendFailureNotice
@@ -571,8 +582,404 @@ private fun NextStep(
             LensPrimaryButton(text = turn, onClick = { report(host.skills.askNext(session.id, turn)) })
         }
     }
+    interview.assessment?.let { assessment ->
+        AssessmentCard(session, assessment, host, report)
+    }
+    if (interview.findings.isNotEmpty()) {
+        QualityReviewCard(session, interview, host, report)
+    }
+    interview.bug?.let { bug ->
+        BugInvestigationCard(session, interview, bug, host, report)
+    }
     HandoffRows(session, host, report, except = if (interview.exhausted || skill == null) null else skill.id)
     QuietButton(R.string.interview_show_messages) { onView(SkillView.Messages) }
+}
+
+@Composable
+private fun findingKindLabel(kind: FindingKind): String = stringResource(
+    when (kind) {
+        FindingKind.Ausencia -> R.string.quality_kind_ausencia
+        FindingKind.Ambiguidade -> R.string.quality_kind_ambiguidade
+        FindingKind.Contradicao -> R.string.quality_kind_contradicao
+    },
+)
+
+@Composable
+private fun findingStatusLabel(status: FindingStatus): String = stringResource(
+    when (status) {
+        FindingStatus.Pendente -> R.string.quality_status_pendente
+        FindingStatus.Corrigido -> R.string.quality_status_corrigido
+        FindingStatus.Inaplicavel -> R.string.quality_status_inaplicavel
+    },
+)
+
+/** Achados de revisão de qualidade (S13): corrigir com diff antes de aceitar, inaplicável com motivo ou manter pendente. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QualityReviewCard(
+    session: ChatSession,
+    interview: Interview,
+    host: SkillHost,
+    report: (SendOutcome) -> Unit,
+) {
+    val openHeading = stringResource(R.string.proposal_open_heading)
+    val reevaluateTurn = stringResource(R.string.quality_reevaluate_turn)
+    var fixingId by remember(session.id, interview.revision) { mutableStateOf<String?>(null) }
+    var editedGoal by rememberDraft(session.isPrivate, session.id, fixingId) { interview.goal }
+    var inapplicableId by remember(session.id, interview.revision) { mutableStateOf<String?>(null) }
+    var inapplicableNote by rememberDraft(session.isPrivate, session.id, inapplicableId) { "" }
+
+    LensCard {
+        Text(
+            text = stringResource(R.string.quality_title),
+            style = LensTheme.type.appName,
+            color = LensTheme.colors.text,
+            modifier = Modifier.semantics { heading() },
+        )
+        interview.findings.forEach { finding: QualityFinding ->
+            val header = buildString {
+                append(findingKindLabel(finding.kind))
+                if (finding.domain.isNotEmpty()) append(" · ").append(finding.domain)
+                append(" · ").append(findingStatusLabel(finding.status))
+            }
+            LensCaption(header)
+            finding.quote?.let { q ->
+                Text(
+                    text = stringResource(R.string.quality_quote, q),
+                    style = LensTheme.type.caption,
+                    color = LensTheme.colors.textSecondary,
+                )
+            }
+            if (finding.why.isNotEmpty()) {
+                Text(text = finding.why, style = LensTheme.type.body, color = LensTheme.colors.text)
+            }
+            if (finding.question.isNotEmpty()) {
+                Text(text = finding.question, style = LensTheme.type.body, color = LensTheme.colors.textSecondary)
+            }
+            finding.note?.let { n ->
+                LensCaption(n)
+            }
+            if (fixingId == finding.id) {
+                SkillTextField(
+                    value = editedGoal,
+                    onValueChange = { editedGoal = it },
+                    label = stringResource(R.string.quality_fix_label),
+                    minLines = 3,
+                )
+                val diff = remember(interview.goal, editedGoal) { lineDiff(interview.goal, editedGoal) }
+                LensCaption(stringResource(R.string.quality_fix_diff))
+                DiffLines(diff.filter { it.kind == DiffKind.Same || it.text.isNotBlank() })
+                LensPrimaryButton(
+                    text = stringResource(R.string.quality_fix_accept),
+                    onClick = {
+                        report(host.skills.fixFinding(session.id, finding.id, editedGoal))
+                        fixingId = null
+                    },
+                    enabled = editedGoal.isNotBlank() && editedGoal.trim() != interview.goal.trim(),
+                )
+                LensSecondaryButton(text = stringResource(R.string.action_cancel), onClick = { fixingId = null })
+            } else if (inapplicableId == finding.id) {
+                SkillTextField(
+                    value = inapplicableNote,
+                    onValueChange = { inapplicableNote = it },
+                    label = stringResource(R.string.quality_inapplicable_reason),
+                    minLines = 2,
+                )
+                LensPrimaryButton(
+                    text = stringResource(R.string.quality_inapplicable_confirm),
+                    onClick = {
+                        report(host.skills.markFindingInapplicable(session.id, finding.id, inapplicableNote))
+                        inapplicableId = null
+                        inapplicableNote = ""
+                    },
+                    enabled = inapplicableNote.isNotBlank(),
+                )
+                LensSecondaryButton(text = stringResource(R.string.action_cancel), onClick = { inapplicableId = null })
+            } else {
+                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QuietButton(R.string.quality_fix) {
+                        inapplicableId = null
+                        editedGoal = interview.goal
+                        fixingId = finding.id
+                    }
+                    QuietButton(R.string.quality_inapplicable) {
+                        fixingId = null
+                        inapplicableNote = finding.note.orEmpty()
+                        inapplicableId = finding.id
+                    }
+                    if (finding.status != FindingStatus.Pendente) {
+                        QuietButton(R.string.quality_keep_pending) {
+                            report(host.skills.keepFindingPending(session.id, finding.id))
+                        }
+                    }
+                }
+            }
+        }
+        val pendingIds = interview.pendingFindings.map { it.id }
+        if (pendingIds.isNotEmpty()) {
+            LensPrimaryButton(
+                text = stringResource(R.string.quality_reevaluate),
+                onClick = { report(host.skills.reevaluateFindings(session.id, pendingIds, reevaluateTurn)) },
+            )
+        }
+        LensSecondaryButton(
+            text = stringResource(R.string.quality_export_editor),
+            onClick = { host.useInEditor(interview.exportPromptWithPendingFindings(openHeading)) },
+        )
+    }
+}
+
+/** Investigação de bug (S14): sem passos e observado só coleta; correção exige aprovação; nada é executado pelo app. */
+@Composable
+private fun BugInvestigationCard(
+    session: ChatSession,
+    interview: Interview,
+    bug: BugInvestigation,
+    host: SkillHost,
+    report: (SendOutcome) -> Unit,
+) {
+    val normalized = bug.normalized()
+    val diagnosis = normalized.diagnosis
+    var proofConfig by rememberDraft(session.isPrivate, session.id, "bug_config") {
+        normalized.before?.config ?: normalized.after?.config ?: normalized.environment.orEmpty()
+    }
+    LensCard {
+        Text(
+            text = stringResource(R.string.bug_title),
+            style = LensTheme.type.appName,
+            color = LensTheme.colors.text,
+            modifier = Modifier.semantics { heading() },
+        )
+        BugReport(session, normalized, host, report)
+        if (!normalized.hasReproduction) {
+            LensNote(text = stringResource(R.string.bug_collect_only), borderColor = LensTheme.colors.approval)
+        }
+        if (diagnosis == null || !diagnosis.certain) {
+            LensNote(text = stringResource(R.string.bug_uncertain), borderColor = LensTheme.colors.approval)
+        }
+        if (diagnosis != null) {
+            if (diagnosis.evidence.isNotEmpty()) {
+                LensSectionTitle(text = stringResource(R.string.bug_evidence))
+                diagnosis.evidence.forEach { item ->
+                    Text(text = "• $item", style = LensTheme.type.body, color = LensTheme.colors.text)
+                }
+            }
+            if (normalized.hasReproduction) {
+                diagnosis.hypothesis?.let { h ->
+                    LensSectionTitle(text = stringResource(R.string.bug_hypothesis))
+                    Text(text = h, style = LensTheme.type.body, color = LensTheme.colors.text)
+                }
+                diagnosis.rival?.let { r ->
+                    LensSectionTitle(text = stringResource(R.string.bug_rival))
+                    Text(text = r, style = LensTheme.type.body, color = LensTheme.colors.textSecondary)
+                }
+            }
+            if (diagnosis.collect.isNotEmpty()) {
+                LensSectionTitle(text = stringResource(R.string.bug_collect_title))
+                diagnosis.collect.forEach { item ->
+                    Text(text = "• $item", style = LensTheme.type.body, color = LensTheme.colors.textSecondary)
+                }
+            }
+        }
+        if (normalized.canApprove && !normalized.approved) {
+            LensPrimaryButton(
+                text = stringResource(R.string.bug_approve),
+                onClick = { report(host.skills.approveBugDiagnosis(session.id, approved = true)) },
+            )
+            LensSecondaryButton(
+                text = stringResource(R.string.bug_reject),
+                onClick = { report(host.skills.approveBugDiagnosis(session.id, approved = false)) },
+            )
+        }
+        if (normalized.approved) {
+            LensNote(text = stringResource(R.string.bug_approved_note), borderColor = LensTheme.colors.success)
+            LensNote(
+                text = stringResource(
+                    if (normalized.regressionProven) R.string.bug_regression_proven else R.string.bug_regression_missing,
+                ),
+                borderColor = if (normalized.regressionProven) LensTheme.colors.success else LensTheme.colors.approval,
+            )
+            SkillTextField(
+                value = proofConfig,
+                onValueChange = { proofConfig = it },
+                label = stringResource(R.string.bug_proof_config),
+            )
+            LensSecondaryButton(
+                text = stringResource(R.string.bug_proof_before_fail),
+                onClick = {
+                    report(host.skills.recordBugProof(session.id, before = RegressionProof(proofConfig, "fail")))
+                },
+                enabled = proofConfig.isNotBlank(),
+            )
+            LensSecondaryButton(
+                text = stringResource(R.string.bug_proof_after_pass),
+                onClick = {
+                    report(host.skills.recordBugProof(session.id, after = RegressionProof(proofConfig, "pass")))
+                },
+                enabled = proofConfig.isNotBlank(),
+            )
+            interview.bugFixPrompt()?.let { prompt ->
+                LensPrimaryButton(
+                    text = stringResource(R.string.bug_use_fix_prompt),
+                    onClick = { host.useInEditor(prompt) },
+                )
+            }
+        }
+    }
+}
+
+/** O relato que a IA capturou, sempre visível e corrigível pela pessoa antes de aprovar. */
+@Composable
+private fun BugReport(
+    session: ChatSession,
+    bug: BugInvestigation,
+    host: SkillHost,
+    report: (SendOutcome) -> Unit,
+) {
+    val labels = listOf(
+        R.string.bug_version, R.string.bug_environment, R.string.bug_steps,
+        R.string.bug_expected, R.string.bug_observed, R.string.bug_frequency,
+    )
+    val saved = listOf(bug.version, bug.environment, bug.steps, bug.expected, bug.observed, bug.frequency)
+    var editing by remember(session.id, saved) { mutableStateOf(false) }
+    if (!editing) {
+        labels.forEachIndexed { i, label ->
+            LensCaption(stringResource(label))
+            Text(
+                text = saved[i] ?: stringResource(R.string.bug_field_missing),
+                style = LensTheme.type.body,
+                color = if (saved[i] == null) LensTheme.colors.textSecondary else LensTheme.colors.text,
+            )
+        }
+        QuietButton(R.string.bug_report_edit) { editing = true }
+        return
+    }
+    val drafts = labels.mapIndexed { i, label ->
+        rememberDraft(session.isPrivate, session.id, "bug_field_$label") { saved[i].orEmpty() }
+    }
+    labels.forEachIndexed { i, label ->
+        SkillTextField(
+            value = drafts[i].value,
+            onValueChange = { drafts[i].value = it },
+            label = stringResource(label),
+        )
+    }
+    LensPrimaryButton(
+        text = stringResource(R.string.bug_report_save),
+        onClick = {
+            val (version, environment, steps, expected, observed) = drafts.map { it.value }
+            report(
+                host.skills.updateBugReport(
+                    session.id, version, environment, steps, expected, observed, drafts.last().value,
+                ),
+            )
+            editing = false
+        },
+    )
+    LensSecondaryButton(text = stringResource(R.string.action_cancel), onClick = { editing = false })
+}
+
+@Composable
+private fun verdictLabel(verdict: AssessmentVerdict): String = stringResource(
+    when (verdict) {
+        AssessmentVerdict.Avancar -> R.string.assess_verdict_avancar
+        AssessmentVerdict.Experimentar -> R.string.assess_verdict_experimentar
+        AssessmentVerdict.Adiar -> R.string.assess_verdict_adiar
+        AssessmentVerdict.Encerrar -> R.string.assess_verdict_encerrar
+    },
+)
+
+/** Parecer da avaliação de ideia (S11). A recomendação da IA nunca vira veredito; avançar abre Planejar só por toque. */
+@Composable
+private fun AssessmentCard(
+    session: ChatSession,
+    assessment: IdeaAssessment,
+    host: SkillHost,
+    report: (SendOutcome) -> Unit,
+) {
+    val key = "${session.id}/assess/${assessment.basedOn}/${assessment.verdict?.wire.orEmpty()}"
+    var chosenName by rememberDraft(session.isPrivate, key, "verdict") { assessment.verdict?.wire.orEmpty() }
+    var reason by rememberDraft(session.isPrivate, key, "reason") { assessment.reason.orEmpty() }
+    val chosen = AssessmentVerdict.fromWire(chosenName)
+
+    LensCard {
+        Text(
+            text = stringResource(R.string.assess_title),
+            style = LensTheme.type.appName,
+            color = LensTheme.colors.text,
+            modifier = Modifier.semantics { heading() },
+        )
+        assessment.recommendation?.let { rec ->
+            LensCaption(stringResource(R.string.assess_recommendation, verdictLabel(rec)))
+        }
+        if (assessment.facts.isNotEmpty()) {
+            LensSectionTitle(text = stringResource(R.string.assess_facts))
+            assessment.facts.forEach { fact ->
+                Text(
+                    text = "• ${fact.text} (${fact.source})",
+                    style = LensTheme.type.body,
+                    color = LensTheme.colors.text,
+                )
+            }
+        }
+        if (assessment.assumptions.isNotEmpty()) {
+            LensSectionTitle(text = stringResource(R.string.assess_assumptions))
+            assessment.assumptions.forEach { item ->
+                Text(text = "• $item", style = LensTheme.type.body, color = LensTheme.colors.textSecondary)
+            }
+        }
+        if (assessment.gaps.isNotEmpty()) {
+            LensSectionTitle(text = stringResource(R.string.assess_gaps))
+            assessment.gaps.forEach { item ->
+                Text(text = "• $item", style = LensTheme.type.body, color = LensTheme.colors.textSecondary)
+            }
+        }
+        assessment.experiment?.let { exp ->
+            LensSectionTitle(text = stringResource(R.string.assess_experiment))
+            if (exp.action.isNotEmpty()) {
+                Text(text = exp.action, style = LensTheme.type.body, color = LensTheme.colors.text)
+            }
+            if (exp.abandon.isNotEmpty()) {
+                LensCaption(stringResource(R.string.assess_abandon, exp.abandon))
+            }
+        }
+        LensSectionTitle(text = stringResource(R.string.assess_verdict_label))
+        Column(modifier = Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AssessmentVerdict.entries.forEach { option ->
+                OptionCard(
+                    title = verdictLabel(option),
+                    detail = "",
+                    selected = chosen == option,
+                    onSelect = { chosenName = option.wire },
+                )
+            }
+        }
+        SkillTextField(
+            value = reason,
+            onValueChange = { reason = it },
+            label = stringResource(R.string.assess_reason_label),
+            minLines = 2,
+        )
+        LensPrimaryButton(
+            text = stringResource(R.string.assess_save_verdict),
+            onClick = { report(host.skills.recordAssessmentVerdict(session.id, chosen, reason)) },
+            enabled = chosen != null,
+        )
+        assessment.verdict?.let { saved ->
+            LensNote(
+                text = stringResource(R.string.assess_verdict_saved, assessment.basedOn, verdictLabel(saved)),
+                borderColor = LensTheme.colors.success,
+            )
+            if (saved == AssessmentVerdict.Avancar) {
+                LensSecondaryButton(
+                    text = stringResource(
+                        if (assessment.specSessionId != null) R.string.assess_reopen_plan else R.string.assess_open_plan,
+                    ),
+                    onClick = { host.skills.openSpecificationFromAssessment(session.id) },
+                )
+            }
+        }
+    }
 }
 
 /** Leva o mesmo registro de decisões para outra skill. */
@@ -600,6 +1007,29 @@ private fun DecisionsList(session: ChatSession, interview: Interview, host: Skil
         reason = stringResource(R.string.export_reason),
         discarded = stringResource(R.string.export_discarded),
         review = stringResource(R.string.export_review),
+        assessment = stringResource(R.string.assess_title),
+        facts = stringResource(R.string.assess_facts),
+        assumptions = stringResource(R.string.assess_assumptions),
+        gaps = stringResource(R.string.assess_gaps),
+        experiment = stringResource(R.string.assess_experiment),
+        abandon = stringResource(R.string.assess_abandon_label),
+        verdict = stringResource(R.string.assess_verdict_label),
+        pendingFindings = stringResource(R.string.quality_pending_title),
+        bugInvestigation = stringResource(R.string.bug_title),
+        regressionProven = stringResource(R.string.bug_regression_proven),
+        regressionMissing = stringResource(R.string.bug_regression_missing),
+        bugVersion = stringResource(R.string.bug_version),
+        bugEnvironment = stringResource(R.string.bug_environment),
+        bugSteps = stringResource(R.string.bug_steps),
+        bugExpected = stringResource(R.string.bug_expected),
+        bugObserved = stringResource(R.string.bug_observed),
+        bugFrequency = stringResource(R.string.bug_frequency),
+        bugEvidence = stringResource(R.string.bug_evidence),
+        bugHypothesis = stringResource(R.string.bug_hypothesis),
+        bugRival = stringResource(R.string.bug_rival),
+        bugCollect = stringResource(R.string.bug_collect_title),
+        verdictNames = AssessmentVerdict.entries.associateWith { verdictLabel(it) },
+        findingKinds = FindingKind.entries.associateWith { findingKindLabel(it) },
     )
     val chooser = stringResource(R.string.decisions_export)
     var exportFailed by remember { mutableStateOf(false) }

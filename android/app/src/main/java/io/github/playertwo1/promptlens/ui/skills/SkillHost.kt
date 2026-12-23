@@ -39,8 +39,11 @@ internal fun skillName(skill: Skill): String = when (skill.id) {
     BuiltInSkills.QUESTIONNAIRE -> stringResource(R.string.skill_questionnaire)
     BuiltInSkills.GRILL_ME -> stringResource(R.string.skill_grill_me)
     BuiltInSkills.BRAINSTORM -> stringResource(R.string.skill_brainstorm)
+    BuiltInSkills.ASSESS -> stringResource(R.string.skill_assess)
+    BuiltInSkills.INVESTIGATE_BUG -> stringResource(R.string.skill_investigate_bug)
     BuiltInSkills.PLAN -> stringResource(R.string.skill_plan)
     BuiltInSkills.REVIEW -> stringResource(R.string.skill_review)
+    BuiltInSkills.QUALITY_REVIEW -> stringResource(R.string.skill_quality_review)
     else -> skill.name
 }
 
@@ -49,8 +52,11 @@ internal fun skillDescription(skill: Skill): String = when (skill.id) {
     BuiltInSkills.QUESTIONNAIRE -> stringResource(R.string.skill_questionnaire_detail)
     BuiltInSkills.GRILL_ME -> stringResource(R.string.skill_grill_me_detail)
     BuiltInSkills.BRAINSTORM -> stringResource(R.string.skill_brainstorm_detail)
+    BuiltInSkills.ASSESS -> stringResource(R.string.skill_assess_detail)
+    BuiltInSkills.INVESTIGATE_BUG -> stringResource(R.string.skill_investigate_bug_detail)
     BuiltInSkills.PLAN -> stringResource(R.string.skill_plan_detail)
     BuiltInSkills.REVIEW -> stringResource(R.string.skill_review_detail)
+    BuiltInSkills.QUALITY_REVIEW -> stringResource(R.string.skill_quality_review_detail)
     else -> skill.description
 }
 
@@ -59,8 +65,11 @@ internal fun skillIcon(skill: Skill): Int = when (skill.id) {
     BuiltInSkills.QUESTIONNAIRE -> R.drawable.ic_nav_chat
     BuiltInSkills.GRILL_ME -> R.drawable.ic_search
     BuiltInSkills.BRAINSTORM -> R.drawable.ic_spark
+    BuiltInSkills.ASSESS -> R.drawable.ic_spark
+    BuiltInSkills.INVESTIGATE_BUG -> R.drawable.ic_search
     BuiltInSkills.PLAN -> R.drawable.ic_grid
     BuiltInSkills.REVIEW -> R.drawable.ic_eye
+    BuiltInSkills.QUALITY_REVIEW -> R.drawable.ic_check
     else -> R.drawable.ic_file
 }
 

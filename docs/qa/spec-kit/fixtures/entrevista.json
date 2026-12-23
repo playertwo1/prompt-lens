@@ -139,6 +139,135 @@
     ],
     "decisions": []
    }
+  },
+  {
+   "contract": "interview",
+   "name": "s11-avaliar-ideia-experimento",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "skill": {
+     "id": "avaliar-ideia",
+     "version": 1,
+     "digest": "0123456789abcdef"
+    },
+    "status": "active",
+    "goal": "Sincronizar entrevistas entre dispositivos",
+    "currentId": null,
+    "exhausted": true,
+    "revision": 1,
+    "assessment": {
+     "facts": [
+      {
+       "text": "Entrevistas ficam salvas localmente",
+       "source": "Histórico do app"
+      }
+     ],
+     "assumptions": [
+      "Usuários trocam de aparelho durante a mesma semana"
+     ],
+     "gaps": [
+      "Sem evidência de demanda"
+     ],
+     "experiment": {
+      "action": "Medir exportações manuais por 14 dias",
+      "abandon": "Menos de 20% exportando mais de uma vez"
+     },
+     "recommendation": "experimentar",
+     "verdict": "experimentar",
+     "reason": "Validar demanda antes de investir",
+     "basedOn": 0
+    },
+    "decisions": []
+   }
+  },
+  {
+   "contract": "interview",
+   "name": "s13-revisar-qualidade-achados",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "skill": {
+     "id": "revisar-qualidade",
+     "version": 1,
+     "digest": "0123456789abcdef"
+    },
+    "status": "active",
+    "goal": "Sincronizar rapidamente mesmo offline",
+    "currentId": null,
+    "exhausted": true,
+    "revision": 2,
+    "findings": [
+     {
+      "id": "prazo",
+      "kind": "ausencia",
+      "domain": "criterios",
+      "why": "Não define o prazo máximo para sincronizar.",
+      "question": "Qual o prazo máximo após reconectar?",
+      "status": "corrigido"
+     },
+     {
+      "id": "reconexao",
+      "kind": "ambiguidade",
+      "domain": "excecoes",
+      "quote": "mesmo offline",
+      "why": "Não especifica a condição de reconexão.",
+      "question": "Qual a condição para retomar a sincronização?",
+      "status": "pendente"
+     },
+     {
+      "id": "idioma",
+      "kind": "ausencia",
+      "domain": "escopo",
+      "why": "Idioma não especificado.",
+      "question": "Qual idioma usar?",
+      "status": "inaplicavel",
+      "note": "Herdado da configuração do aparelho"
+     }
+    ],
+    "decisions": []
+   }
+  },
+  {
+   "contract": "interview",
+   "name": "s14-investigar-bug-sem-regressao",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "skill": {
+     "id": "investigar-bug",
+     "version": 1,
+     "digest": "0123456789abcdef"
+    },
+    "status": "active",
+    "goal": "Perda da última resposta após reiniciar",
+    "currentId": null,
+    "exhausted": true,
+    "revision": 2,
+    "bug": {
+     "version": "1.4.0",
+     "environment": "Android 15",
+     "steps": "1. Enviar mensagem\n2. Reiniciar o app",
+     "expected": "Última resposta preservada",
+     "observed": "Última resposta sumiu após reiniciar",
+     "frequency": "sempre",
+     "diagnosis": {
+      "evidence": [],
+      "hypothesis": "Gravação pendente perdida no fechamento",
+      "rival": "Sessão aberta em modo privado",
+      "certain": false,
+      "collect": [
+       "Capturar log do encerramento do processo"
+      ]
+     },
+     "approved": true,
+     "after": {
+      "config": "Android 15 · build 1.4.0",
+      "result": "pass"
+     }
+    },
+    "decisions": []
+   }
   }
  ]
 }

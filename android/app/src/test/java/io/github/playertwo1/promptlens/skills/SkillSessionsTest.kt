@@ -441,4 +441,246 @@ class SkillSessionsTest {
         assertTrue(p.interview(id).exhausted)
         p.kill()
     }
+
+    /** CPS11: sincronizar entrevistas, experimento sem evidência, fechar/reabrir com decisão vazia, adiar, avançar 2x sem duplicar. */
+    @Test
+    fun cps11AssessIdeaPreservesEmptyDecisionDeferCreatesNothingAndAdvanceTwiceReopensSameSpec() = runTest {
+        val disk = Disk()
+        val first = Process(this, disk).apply { boot() }
+        val id = first.open()
+        first.replies(
+            """
+            {
+              "assessment": {
+                "facts": [
+                  {"text": "Entrevistas ficam salvas no aparelho SEGREDO", "source": "Histórico local"},
+                  {"text": "Todo mundo quer nuvem", "source": ""}
+                ],
+                "assumptions": ["Troca frequente de aparelho"],
+                "gaps": ["Sem evidência de demanda"],
+                "experiment": {"action": "Contar exportações por 2 semanas", "abandon": "Menos de 3 usos"},
+                "recommendation": "experimentar",
+                "verdict": "avancar"
+              },
+              "next": null,
+              "done": true,
+              "summary": "Falta evidência de demanda."
+            }
+            """.trimIndent(),
+        )
+        first.skills.start(id, BuiltInSkills.ASSESS, "Sincronizar entrevistas", "")
+        advanceUntilIdle()
+        val initial = first.interview(id).assessment!!
+        assertNull(initial.verdict)
+        assertEquals(AssessmentVerdict.Experimentar, initial.recommendation)
+        assertTrue(initial.facts.single().text.contains("***"))
+        assertFalse("SEGREDO" in disk.meta.values.joinToString())
+        assertTrue("Todo mundo quer nuvem" in initial.assumptions)
+        assertNull(first.skills.openSpecificationFromAssessment(id))
+        val callsAfterAssess = first.agent.requestCount.get()
+        first.kill()
+
+        // Fechar e reabrir com decisão vazia mantém a revisão sem enviar nada.
+        val second = Process(this, disk).apply { boot() }
+        assertTrue(second.store.load(id))
+        assertEquals(0, second.agent.requestCount.get())
+        assertNull(second.interview(id).assessment!!.verdict)
+        assertEquals("Contar exportações por 2 semanas", second.interview(id).assessment!!.experiment!!.action)
+
+        // Adiar registra localmente sem criar especificação nem tarefas nem chamadas de rede.
+        assertEquals(SendOutcome.LocalOnly, second.skills.recordAssessmentVerdict(id, AssessmentVerdict.Adiar, "Aguardar dados SEGREDO"))
+        assertEquals(AssessmentVerdict.Adiar, second.interview(id).assessment!!.verdict)
+        assertEquals("Aguardar dados ***", second.interview(id).assessment!!.reason)
+        assertNull(second.skills.openSpecificationFromAssessment(id))
+        assertEquals(1, second.store.sessions.value.size)
+        assertEquals(0, second.agent.requestCount.get())
+
+        // Avançar oferece abrir Planejar manualmente; abrir duas vezes reabre a mesma especificação.
+        assertEquals(SendOutcome.LocalOnly, second.skills.recordAssessmentVerdict(id, AssessmentVerdict.Avancar, "Demanda confirmada"))
+        assertEquals(1, second.store.sessions.value.size)
+        val specId1 = second.skills.openSpecificationFromAssessment(id)
+        assertNotNull(specId1)
+        assertEquals(2, second.store.sessions.value.size)
+        assertEquals(BuiltInSkills.PLAN, second.session(specId1!!).skill?.id)
+        assertEquals(0, second.agent.requestCount.get())
+
+        // Voltar para a sessão original e avançar de novo reabre a mesma especificação.
+        second.store.select(id)
+        val specId2 = second.skills.openSpecificationFromAssessment(id)
+        assertEquals(specId1, specId2)
+        assertEquals(2, second.store.sessions.value.size)
+        assertEquals(specId1, second.store.currentSessionId.value)
+        assertEquals(0, second.agent.requestCount.get())
+        assertEquals(1, callsAfterAssess)
+        second.kill()
+    }
+
+    /** CPS13: sincronizar rapidamente mesmo offline -> prazo e reconexão; reavaliar envia só afetados; exportar leva pendências. */
+    @Test
+    fun cps13QualityReviewChecksQuotesReevaluatesOnlyAffectedAndExportsPending() = runTest {
+        val disk = Disk()
+        val p = Process(this, disk).apply { boot() }
+        val id = p.open()
+        p.replies(
+            """
+            {
+              "findings": [
+                {
+                  "id": "prazo",
+                  "kind": "ausencia",
+                  "domain": "criterios",
+                  "why": "Falta definir prazo máximo.",
+                  "question": "Qual o prazo máximo após reconectar?"
+                },
+                {
+                  "id": "reconexao",
+                  "kind": "ambiguidade",
+                  "domain": "excecoes",
+                  "quote": "mesmo offline",
+                  "why": "Falta condição de reconexão.",
+                  "question": "Qual a condição de reconexão?"
+                }
+              ],
+              "next": null,
+              "done": true,
+              "summary": "Revisão concluída."
+            }
+            """.trimIndent(),
+            """{"resolved":["prazo"],"next":null,"done":true,"summary":"Prazo resolvido."}""",
+        )
+        p.skills.start(id, BuiltInSkills.QUALITY_REVIEW, "Sincronizar rapidamente mesmo offline", "")
+        advanceUntilIdle()
+        assertEquals("Sincronizar rapidamente mesmo offline", p.interview(id).goal)
+        assertEquals(listOf("prazo", "reconexao"), p.interview(id).pendingFindings.map { it.id })
+
+        // Inaplicável sem motivo é recusado.
+        assertEquals(SendOutcome.EmptyText, p.skills.markFindingInapplicable(id, "reconexao", "  "))
+
+        // Reavaliar envia apenas o achado afetado ("prazo"), sem reenviar "reconexao".
+        assertTrue(p.skills.reevaluateFindings(id, listOf("prazo"), "Prazo informado: até 30s após reconectar") is SendOutcome.Started)
+        advanceUntilIdle()
+        val sentSystem = p.system()
+        assertTrue("[prazo]" in sentSystem)
+        assertFalse("[reconexao]" in sentSystem)
+
+        // Alerta correspondente ("prazo") removido das pendências; "reconexao" segue pendente e vai na exportação.
+        assertEquals(FindingStatus.Corrigido, p.interview(id).findings.first { it.id == "prazo" }.status)
+        assertEquals(listOf("reconexao"), p.interview(id).pendingFindings.map { it.id })
+        val exported = p.interview(id).exportPromptWithPendingFindings("Pendências")
+        assertTrue(exported.contains("Qual a condição de reconexão?"))
+        assertFalse(exported.contains("Qual o prazo máximo após reconectar?"))
+
+        // Corrigir aplica máscara antes de gravar e nunca envia sozinho.
+        val callsBeforeFix = p.agent.requestCount.get()
+        assertEquals(
+            SendOutcome.LocalOnly,
+            p.skills.fixFinding(id, "reconexao", "Sincronizar em até 30s após reconectar SEGREDO"),
+        )
+        assertEquals(callsBeforeFix, p.agent.requestCount.get())
+        assertEquals("Sincronizar em até 30s após reconectar ***", p.interview(id).goal)
+        assertFalse("SEGREDO" in disk.meta.values.joinToString())
+        p.kill()
+    }
+
+    /** CPS14: perda da última resposta após reiniciar; sem log causa incerta; recusar encerra sem despacho; só teste posterior não prova regressão. */
+    @Test
+    fun cps14InvestigateBugKeepsUncertainWithoutLogRejectEndsWithoutDispatchAndOnlyAfterHasNoRegressionProof() = runTest {
+        val disk = Disk()
+        val p = Process(this, disk).apply { boot() }
+        val id = p.open()
+        p.replies(
+            """
+            {
+              "bug": {
+                "version": "1.4.0",
+                "environment": "Android 15 SEGREDO",
+                "steps": "1. Enviar mensagem\n2. Reiniciar o app",
+                "expected": "Última resposta preservada",
+                "observed": "Última resposta sumiu após reiniciar",
+                "frequency": "sempre",
+                "diagnosis": {
+                  "evidence": [],
+                  "hypothesis": "Gravação assíncrona perdida ao fechar",
+                  "rival": "Sessão em modo privado",
+                  "certain": true,
+                  "collect": ["Capturar log do encerramento"]
+                },
+                "approved": true
+              },
+              "next": null,
+              "done": true,
+              "summary": "Diagnóstico preliminar sem log."
+            }
+            """.trimIndent(),
+        )
+        p.skills.start(id, BuiltInSkills.INVESTIGATE_BUG, "Perda da última resposta após reiniciar", "")
+        advanceUntilIdle()
+        val bug = p.interview(id).bug!!
+        assertEquals("Android 15 ***", bug.environment)
+        assertFalse("SEGREDO" in disk.meta.values.joinToString())
+        // Sem log/evidência, causa permanece incerta e modelo não pode aprovar.
+        assertFalse(bug.diagnosis!!.certain)
+        assertFalse(bug.approved)
+        assertNull(p.skills.bugFixPrompt(id))
+
+        // Recusar encerra localmente sem despacho nem chamadas de rede.
+        val callsBeforeReject = p.agent.requestCount.get()
+        assertEquals(SendOutcome.LocalOnly, p.skills.approveBugDiagnosis(id, approved = false))
+        assertEquals(callsBeforeReject, p.agent.requestCount.get())
+        assertEquals(InterviewStatus.Done, p.interview(id).status)
+        assertFalse(p.interview(id).bug!!.approved)
+        assertNull(p.skills.bugFixPrompt(id))
+
+        // Com aprovação e teste só posterior, relatório permanece sem prova de regressão.
+        assertEquals(SendOutcome.LocalOnly, p.skills.approveBugDiagnosis(id, approved = true))
+        assertEquals(
+            SendOutcome.LocalOnly,
+            p.skills.recordBugProof(id, before = null, after = RegressionProof("Android 15 · build 1.4.0", "pass")),
+        )
+        assertFalse(p.interview(id).bug!!.regressionProven)
+        val promptAfterOnly = p.skills.bugFixPrompt(id)!!
+        assertTrue(promptAfterOnly.contains("Sem prova de regressão"))
+        assertEquals(callsBeforeReject, p.agent.requestCount.get())
+
+        // Com falha antes e sucesso depois na mesma configuração, regressão fica comprovada.
+        assertEquals(
+            SendOutcome.LocalOnly,
+            p.skills.recordBugProof(id, before = RegressionProof("Android 15 · build 1.4.0", "fail")),
+        )
+        assertTrue(p.interview(id).bug!!.regressionProven)
+        assertTrue(p.skills.bugFixPrompt(id)!!.contains("Prova de regressão confirmada"))
+        assertEquals(callsBeforeReject, p.agent.requestCount.get())
+        p.kill()
+    }
+
+    @Test
+    fun privateModeWritesNothingToDiskAcrossS11S13S14() = runTest {
+        val disk = Disk()
+        val p = Process(this, disk).apply { boot() }
+        val id = p.open(private = true)
+        p.replies(
+            """{"assessment":{"facts":[{"text":"F","source":"S"}],"recommendation":"avancar"},"next":null,"done":true}""",
+            """{"findings":[{"id":"p","kind":"ausencia","domain":"c","why":"w","question":"q?"}],"next":null,"done":true}""",
+            """{"bug":{"steps":"1. a","observed":"b","diagnosis":{"evidence":["e"],"hypothesis":"h","certain":true}},"next":null,"done":true}""",
+        )
+        p.skills.start(id, BuiltInSkills.ASSESS, "ideia privada", "")
+        advanceUntilIdle()
+        p.skills.recordAssessmentVerdict(id, AssessmentVerdict.Avancar, "ok")
+        val specId = p.skills.openSpecificationFromAssessment(id)
+        assertNotNull(specId)
+        assertTrue(p.session(specId!!).isPrivate)
+
+        p.skills.start(id, BuiltInSkills.QUALITY_REVIEW, "", "revisar")
+        advanceUntilIdle()
+        p.skills.fixFinding(id, "p", "ideia privada com prazo")
+
+        p.skills.start(id, BuiltInSkills.INVESTIGATE_BUG, "", "investigar")
+        advanceUntilIdle()
+        p.skills.approveBugDiagnosis(id, true)
+        p.skills.recordBugProof(id, RegressionProof("cfg", "fail"), RegressionProof("cfg", "pass"))
+
+        assertTrue(disk.meta.isEmpty())
+        assertTrue(disk.rows.isEmpty())
+        p.kill()
+    }
 }

@@ -52,8 +52,11 @@ object BuiltInSkills {
     const val QUESTIONNAIRE = "questionario"
     const val GRILL_ME = "grill-me"
     const val BRAINSTORM = "brainstorm"
+    const val ASSESS = "avaliar-ideia"
+    const val INVESTIGATE_BUG = "investigar-bug"
     const val PLAN = "planejar"
     const val REVIEW = "revisar-prompt"
+    const val QUALITY_REVIEW = "revisar-qualidade"
 
     val all: List<Skill> = listOf(
         builtIn(
@@ -99,6 +102,30 @@ object BuiltInSkills {
             """,
         ),
         builtIn(
+            ASSESS, "Avaliar ideia", SkillGroup.Discovery, SkillCapability.AsksQuestions,
+            """
+            Você avalia se uma ideia merece virar plano antes de qualquer execução.
+            Capture problema, público, alternativa atual e custo de não agir. Separe estritamente em "assessment":
+            fatos com fonte autorizada em "facts" (cada item com "text" e "source"), suposições sem fonte em
+            "assumptions" e lacunas em "gaps". Nunca apresente suposição como fato. Quando não houver pesquisa ou
+            evidência de demanda, registre a lacuna e proponha em "experiment" um experimento pequeno com "action" e
+            critério de abandono em "abandon". Dê uma recomendação em "recommendation" (avancar, experimentar, adiar
+            ou encerrar), nunca defina o veredito pela pessoa e nunca inicie o plano.
+            """,
+        ),
+        builtIn(
+            INVESTIGATE_BUG, "Investigar bug", SkillGroup.Discovery, SkillCapability.AsksQuestions,
+            """
+            Você investiga um bug antes de propor qualquer correção, preservando a diferença entre sintoma observado,
+            provável causa e correção comprovada.
+            Capture versão, ambiente, passos mínimos, esperado, observado e frequência em "bug". Em "diagnosis",
+            separe evidências observadas em "evidence", hipótese principal em "hypothesis", hipótese rival em "rival",
+            certeza em "certain" e passos de coleta em "collect". Sem passos mínimos e observado (ou sem evidência/log),
+            mantenha "certain":false e gere apenas instruções de coleta em "collect", sem propor correção. Nunca aprove
+            a correção pela pessoa, nunca execute comandos e nunca publique issue ou PR.
+            """,
+        ),
+        builtIn(
             PLAN, "Planejar", SkillGroup.Production, SkillCapability.WritesDocument,
             """
             Você transforma o pedido e as decisões em um plano executável.
@@ -115,6 +142,17 @@ object BuiltInSkills {
             do registro, elimine instruções repetidas ou contraditórias e deixe explícitos objetivo, contexto,
             restrições, formato da resposta e critério de aceite. Se houver conflito com o pedido original, mantenha o
             original e registre o conflito em Pontos em aberto.
+            """,
+        ),
+        builtIn(
+            QUALITY_REVIEW, "Revisar qualidade", SkillGroup.Production, SkillCapability.AsksQuestions,
+            """
+            Você revisa a qualidade do pedido por domínio antes do envio, sem reescrever o texto da pessoa.
+            Extraia obrigações, escopo, exceções e critérios mensuráveis. Para cada achado em "findings", classifique
+            "kind" em ausencia, ambiguidade ou contradicao, informe "domain", cite o trecho literal do pedido em
+            "quote" (obrigatório em ambiguidade e contradição), explique em "why" e faça uma pergunta objetiva em
+            "question". Não invente metas numéricas, não afirme que algo foi testado e não reescreva automaticamente.
+            Ao reavaliar achados específicos, analise apenas os itens informados e liste os resolvidos em "resolved".
             """,
         ),
     )

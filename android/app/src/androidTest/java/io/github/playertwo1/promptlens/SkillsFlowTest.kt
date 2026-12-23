@@ -146,7 +146,7 @@ class SkillsFlowTest {
         } finally {
             runBlocking { graph.skillCatalog.remove("skill-de-teste") }
         }
-        assertEquals(5, BuiltInSkills.all.size)
+        assertEquals(BuiltInSkills.all.size, BuiltInSkills.all.distinctBy { it.id }.size)
     }
 
     @Test
@@ -186,6 +186,139 @@ class SkillsFlowTest {
         tap(str(R.string.skill_version_use_current))
         assertEquals(BuiltInSkills.all.first { it.id == BuiltInSkills.QUESTIONNAIRE }.version, graph.sessions.sessions.value.first { it.id == id }.skill?.version)
         assertEquals(before, simulatedRequests())
+    }
+
+    @Test
+    fun cps11AssessIdeaRecordsVerdictAndReopensSameSpecification() {
+        val agent = simulatedAgent()
+        agent.enqueue(
+            io.github.playertwo1.promptlens.agent.FakeAgent.Script.success(
+                """
+                {
+                  "assessment": {
+                    "facts": [{"text": "Entrevistas ficam no aparelho", "source": "Histórico local"}],
+                    "assumptions": ["Uso em dois aparelhos"],
+                    "gaps": ["Sem evidência de demanda"],
+                    "experiment": {"action": "Medir exportações por 14 dias", "abandon": "Menos de 3 usos"},
+                    "recommendation": "experimentar",
+                    "verdict": "avancar"
+                  },
+                  "next": null,
+                  "done": true,
+                  "summary": "Falta evidência de demanda."
+                }
+                """.trimIndent(),
+            ),
+        )
+        val id = runBlocking { graph.agents.newConversation() }!!
+        graph.skills.start(id, BuiltInSkills.ASSESS, "Sincronizar entrevistas", "Sincronizar entrevistas")
+        rule.openArea(str(R.string.area_agentes))
+        rule.waitUntil(15_000) { session()?.activeRequestId == null && interview()?.assessment != null }
+
+        // Recomendação do modelo não vira veredito.
+        assertEquals(null, interview()!!.assessment!!.verdict)
+        rule.onNode(hasText(str(R.string.assess_title))).assertExists()
+        tap(str(R.string.assess_verdict_avancar))
+        tap(str(R.string.assess_save_verdict))
+        rule.waitUntil(5_000) { interview()?.assessment?.verdict == io.github.playertwo1.promptlens.skills.AssessmentVerdict.Avancar }
+
+        val requestsBeforeOpen = simulatedRequests()
+        tap(str(R.string.assess_open_plan))
+        rule.waitUntil(5_000) { graph.sessions.sessions.value.size == 2 }
+        assertEquals(requestsBeforeOpen, simulatedRequests())
+    }
+
+    @Test
+    fun cps13QualityReviewShowsDiffBeforeAcceptingAndRequiresReasonForInapplicable() {
+        val agent = simulatedAgent()
+        agent.enqueue(
+            io.github.playertwo1.promptlens.agent.FakeAgent.Script.success(
+                """
+                {
+                  "findings": [
+                    {
+                      "id": "prazo",
+                      "kind": "ausencia",
+                      "domain": "criterios",
+                      "why": "Falta definir prazo máximo.",
+                      "question": "Qual o prazo máximo após reconectar?"
+                    },
+                    {
+                      "id": "reconexao",
+                      "kind": "ambiguidade",
+                      "domain": "excecoes",
+                      "quote": "mesmo offline",
+                      "why": "Falta condição de reconexão.",
+                      "question": "Qual a condição de reconexão?"
+                    }
+                  ],
+                  "next": null,
+                  "done": true,
+                  "summary": "Revisão pronta."
+                }
+                """.trimIndent(),
+            ),
+        )
+        val id = runBlocking { graph.agents.newConversation() }!!
+        graph.skills.start(id, BuiltInSkills.QUALITY_REVIEW, "Sincronizar rapidamente mesmo offline", "Sincronizar rapidamente mesmo offline")
+        rule.openArea(str(R.string.area_agentes))
+        rule.waitUntil(15_000) { session()?.activeRequestId == null && interview()?.findings?.size == 2 }
+
+        rule.onNode(hasText(str(R.string.quality_title))).assertExists()
+        tap(str(R.string.quality_fix))
+        rule.onNode(hasText(str(R.string.quality_fix_diff))).assertExists()
+        tap(str(R.string.action_cancel))
+        tap(str(R.string.quality_export_editor))
+        rule.waitForIdle()
+        assertTrue(graph.editor.state.value.draft.text.contains("Qual o prazo máximo após reconectar?"))
+    }
+
+    @Test
+    fun cps14InvestigateBugRequiresApprovalAndShowsRegressionMissingWhenOnlyAfter() {
+        val agent = simulatedAgent()
+        agent.enqueue(
+            io.github.playertwo1.promptlens.agent.FakeAgent.Script.success(
+                """
+                {
+                  "bug": {
+                    "version": "1.4.0",
+                    "environment": "Android 15",
+                    "steps": "1. Enviar mensagem\n2. Reiniciar",
+                    "expected": "Última resposta mantida",
+                    "observed": "Última resposta sumiu",
+                    "frequency": "sempre",
+                    "diagnosis": {
+                      "evidence": [],
+                      "hypothesis": "Flush perdido ao encerrar",
+                      "rival": "Modo privado",
+                      "certain": true,
+                      "collect": ["Capturar log de encerramento"]
+                    },
+                    "approved": true
+                  },
+                  "next": null,
+                  "done": true,
+                  "summary": "Causa incerta sem log."
+                }
+                """.trimIndent(),
+            ),
+        )
+        val id = runBlocking { graph.agents.newConversation() }!!
+        graph.skills.start(id, BuiltInSkills.INVESTIGATE_BUG, "Perda da última resposta após reiniciar", "Perda da última resposta após reiniciar")
+        rule.openArea(str(R.string.area_agentes))
+        rule.waitUntil(15_000) { session()?.activeRequestId == null && interview()?.bug != null }
+
+        rule.onNode(hasText(str(R.string.bug_uncertain))).assertExists()
+        assertFalse(interview()!!.bug!!.approved)
+        val requestsBeforeApprove = simulatedRequests()
+        tap(str(R.string.bug_approve))
+        rule.waitUntil(5_000) { interview()?.bug?.approved == true }
+        assertEquals(requestsBeforeApprove, simulatedRequests())
+
+        tap(str(R.string.bug_proof_after_pass))
+        rule.waitUntil(5_000) { interview()?.bug?.after != null }
+        assertFalse(interview()!!.bug!!.regressionProven)
+        rule.onNode(hasText(str(R.string.bug_regression_missing))).assertExists()
     }
 
     private companion object {

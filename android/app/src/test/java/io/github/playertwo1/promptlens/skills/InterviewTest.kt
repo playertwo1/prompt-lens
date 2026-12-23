@@ -257,6 +257,198 @@ class InterviewTest {
     }
 
     @Test
+    fun s11RecommendationNeverBecomesVerdictAndSourcelessFactBecomesAssumption() {
+        val base = Interview(SkillRef(BuiltInSkills.ASSESS, 1), "Sincronizar entrevistas entre dispositivos")
+        val parsed = SkillProtocol.parseReply(
+            """
+            {
+              "assessment": {
+                "facts": [
+                  {"text": "Usuários editam no celular e no computador", "source": "Relato interno"},
+                  {"text": "A maioria quer sincronização em tempo real", "source": ""}
+                ],
+                "assumptions": ["Uso diário em dois aparelhos"],
+                "gaps": ["Sem evidência de demanda fora do piloto"],
+                "experiment": {
+                  "action": "Medir exportação manual por 14 dias",
+                  "abandon": "Menos de 20% exportando mais de uma vez"
+                },
+                "recommendation": "experimentar",
+                "verdict": "avancar",
+                "specSessionId": "forged-id"
+              },
+              "next": null,
+              "done": true,
+              "summary": "Avaliação concluída."
+            }
+            """.trimIndent(),
+        )!!
+        val merged = base.merge(parsed)
+        val a = merged.assessment!!
+        assertEquals(listOf(AssessmentFact("Usuários editam no celular e no computador", "Relato interno")), a.facts)
+        assertEquals(
+            listOf("Uso diário em dois aparelhos", "A maioria quer sincronização em tempo real"),
+            a.assumptions,
+        )
+        assertEquals(listOf("Sem evidência de demanda fora do piloto"), a.gaps)
+        assertEquals("Medir exportação manual por 14 dias", a.experiment!!.action)
+        assertEquals("Menos de 20% exportando mais de uma vez", a.experiment!!.abandon)
+        assertEquals(AssessmentVerdict.Experimentar, a.recommendation)
+        // Recomendação e tentativa de veredito do modelo nunca viram veredito da pessoa.
+        assertNull(a.verdict)
+        assertNull(a.specSessionId)
+
+        // Decisão vazia mantém a revisão intacta.
+        val kept = merged.recordVerdict(null, null)
+        assertEquals(merged.revision, kept.revision)
+        assertEquals(a, kept.assessment)
+    }
+
+    @Test
+    fun s13QuoteIsCheckedLiterallyExceptAusenciaAndInapplicableRequiresReason() {
+        val base = Interview(SkillRef(BuiltInSkills.QUALITY_REVIEW, 1), "Sincronizar rapidamente mesmo offline")
+        val parsed = SkillProtocol.parseReply(
+            """
+            {
+              "findings": [
+                {
+                  "id": "prazo",
+                  "kind": "ausencia",
+                  "domain": "criterios",
+                  "why": "Não define o prazo máximo para sincronizar.",
+                  "question": "Qual o prazo máximo após reconectar?"
+                },
+                {
+                  "id": "offline",
+                  "kind": "ambiguidade",
+                  "domain": "excecoes",
+                  "quote": "mesmo offline",
+                  "why": "Não define a condição de reconexão.",
+                  "question": "Como tratar conflitos ao reconectar?"
+                },
+                {
+                  "id": "inventado",
+                  "kind": "contradicao",
+                  "domain": "escopo",
+                  "quote": "trecho que nao existe no texto",
+                  "why": "Falsa contradição.",
+                  "question": "Qual?"
+                }
+              ],
+              "next": null,
+              "done": true,
+              "summary": "Dois achados reais."
+            }
+            """.trimIndent(),
+        )!!
+        val merged = base.merge(parsed)
+        assertEquals(listOf("prazo", "offline"), merged.findings.map { it.id })
+        assertNull(merged.findings.first { it.id == "prazo" }.quote)
+        assertEquals("mesmo offline", merged.findings.first { it.id == "offline" }.quote)
+        // O texto da pessoa não foi alterado pelo modelo.
+        assertEquals("Sincronizar rapidamente mesmo offline", merged.goal)
+
+        // Inaplicável exige motivo.
+        assertNull(merged.markFindingInapplicable("offline", "   "))
+        val inapp = merged.markFindingInapplicable("offline", "Escopo somente local nesta entrega")!!
+        assertEquals(FindingStatus.Inaplicavel, inapp.findings.first { it.id == "offline" }.status)
+        assertEquals("Escopo somente local nesta entrega", inapp.findings.first { it.id == "offline" }.note)
+
+        // Exportação leva as pendências restantes.
+        val exported = inapp.exportPromptWithPendingFindings("Pendências")
+        assertTrue(exported.contains("Qual o prazo máximo após reconectar?"))
+        assertFalse(exported.contains("Como tratar conflitos ao reconectar?"))
+    }
+
+    @Test
+    fun s14WithoutStepsAndObservedOnlyCollectAndUncertainAndRegressionRequiresSameConfig() {
+        val base = Interview(SkillRef(BuiltInSkills.INVESTIGATE_BUG, 1), "Perda da última resposta após reiniciar")
+        // Sem steps/observed: só coleta, causa incerta, não permite aprovar nem gerar correção.
+        val missingRepro = base.merge(
+            SkillProtocol.parseReply(
+                """
+                {
+                  "bug": {
+                    "version": "1.4.0",
+                    "diagnosis": {
+                      "evidence": [],
+                      "hypothesis": "Perda de gravação",
+                      "rival": "Modo privado",
+                      "certain": true,
+                      "collect": ["Capturar passos mínimos e log de encerramento"]
+                    },
+                    "approved": true,
+                    "before": {"config": "Android 15", "result": "fail"},
+                    "after": {"config": "Android 15", "result": "pass"}
+                  },
+                  "next": null,
+                  "done": true
+                }
+                """.trimIndent(),
+            )!!,
+        )
+        val b0 = missingRepro.bug!!
+        assertFalse(b0.hasReproduction)
+        assertFalse(b0.approved)
+        assertNull(b0.before)
+        assertNull(b0.after)
+        assertFalse(b0.diagnosis!!.certain)
+        assertNull(b0.diagnosis.hypothesis)
+        assertNull(b0.diagnosis.rival)
+        assertEquals(listOf("Capturar passos mínimos e log de encerramento"), b0.diagnosis.collect)
+        assertNull(missingRepro.bugFixPrompt())
+        assertFalse(missingRepro.approveBugDiagnosis(true).bug!!.approved)
+
+        // Com passos e observado, mas sem evidência/log: causa segue incerta.
+        val withRepro = missingRepro.updateBugReport(
+            environment = "Android 15",
+            steps = "1. Enviar mensagem\n2. Fechar app\n3. Reabrir",
+            expected = "Última resposta mantida",
+            observed = "Última resposta sumiu após reiniciar",
+            frequency = "sempre",
+        ).merge(
+            SkillProtocol.parseReply(
+                """
+                {
+                  "bug": {
+                    "diagnosis": {
+                      "evidence": [],
+                      "hypothesis": "Flush pendente ao encerrar",
+                      "rival": "Sessão privada",
+                      "certain": true,
+                      "collect": ["Coletar logcat ao fechar"]
+                    }
+                  },
+                  "next": null,
+                  "done": true
+                }
+                """.trimIndent(),
+            )!!,
+        )
+        assertTrue(withRepro.bug!!.hasReproduction)
+        assertFalse(withRepro.bug!!.diagnosis!!.certain)
+        assertNull(withRepro.bugFixPrompt())
+
+        // Aprovação libera o prompt de correção; teste só posterior não comprova regressão.
+        val approved = withRepro.approveBugDiagnosis(true)
+        assertTrue(approved.bug!!.approved)
+        assertTrue(approved.bugFixPrompt()!!.contains("Sem prova de regressão"))
+        val onlyAfter = approved.recordBugProof(before = null, after = RegressionProof("Android 15", "pass"))
+        assertFalse(onlyAfter.bug!!.regressionProven)
+        val diffConfig = approved.recordBugProof(
+            before = RegressionProof("Android 14", "fail"),
+            after = RegressionProof("Android 15", "pass"),
+        )
+        assertFalse(diffConfig.bug!!.regressionProven)
+        val sameConfig = approved.recordBugProof(
+            before = RegressionProof("Android 15", "fail"),
+            after = RegressionProof("Android 15", "pass"),
+        )
+        assertTrue(sameConfig.bug!!.regressionProven)
+        assertTrue(sameConfig.bugFixPrompt()!!.contains("Prova de regressão confirmada"))
+    }
+
+    @Test
     fun newFixtureEntrevistaJsonDecodesAndRoundTrips() {
         val file = generateSequence(File("").absoluteFile) { it.parentFile }
             .map { File(it, "docs/qa/spec-kit/fixtures/entrevista.json") }
@@ -272,5 +464,38 @@ class InterviewTest {
             val interview = (decoded as Decoded.Ok).value
             assertEquals(name, decoded, InterviewCodec.decode(InterviewCodec.encode(interview)))
         }
+    }
+
+    @Test
+    fun s14ApprovalFallsWhenReportOrDiagnosisChanges() {
+        val report = BugInvestigation(steps = "1. abrir", observed = "sumiu")
+        val base = Interview(SkillRef(BuiltInSkills.INVESTIGATE_BUG, 1), "Bug", bug = report)
+        assertFalse(base.approveBugDiagnosis(true).bug!!.approved) // sem diagnóstico não há o que aprovar
+
+        val diagnosis = BugDiagnosis(evidence = listOf("log"), hypothesis = "Gravação perdida")
+        val approved = base.copy(bug = report.copy(diagnosis = diagnosis)).approveBugDiagnosis(true)
+        assertTrue(approved.bug!!.approved)
+        assertEquals(approved, approved.updateBugReport())
+        assertFalse(approved.updateBugReport(steps = "1. fechar").bug!!.approved)
+
+        fun reply(d: BugDiagnosis) = SkillReply(emptyList(), null, true, "", bug = BugInvestigation(diagnosis = d))
+        assertTrue(approved.merge(reply(diagnosis)).bug!!.approved)
+        assertFalse(approved.merge(reply(diagnosis.copy(hypothesis = "Outra"))).bug!!.approved)
+    }
+
+    @Test
+    fun s13SelectiveReevaluationIgnoresFindingsThatWereNotSent() {
+        fun finding(id: String, why: String = "falta") =
+            QualityFinding(id, FindingKind.Ausencia, "criterios", null, why, "Qual?")
+        val base = Interview(
+            SkillRef(BuiltInSkills.QUALITY_REVIEW, 1), "Pedido",
+            findings = listOf(finding("a"), finding("b")),
+        ).prepareReevaluation(listOf("a"))
+        val merged = base.merge(
+            SkillReply(emptyList(), null, true, "", resolved = listOf("a", "b"), findings = listOf(finding("b", "x"), finding("c"))),
+        )
+        assertEquals(FindingStatus.Corrigido, merged.findings.first { it.id == "a" }.status)
+        assertEquals(finding("b"), merged.findings.first { it.id == "b" })
+        assertEquals(2, merged.findings.size)
     }
 }

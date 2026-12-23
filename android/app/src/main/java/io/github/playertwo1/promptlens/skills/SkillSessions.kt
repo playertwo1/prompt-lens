@@ -163,6 +163,211 @@ class SkillSessions(private val store: SessionStore, val catalog: SkillCatalog) 
         return advance(sessionId, turn)
     }
 
+    /**
+     * Registra o parecer escolhido pela pessoa na avaliação de ideia (S11).
+     * Operação estritamente local: nunca envia nada sozinha nem cria plano/tarefas.
+     */
+    fun recordAssessmentVerdict(
+        sessionId: String,
+        verdict: AssessmentVerdict?,
+        reason: String? = null,
+    ): SendOutcome {
+        if (session(sessionId)?.interview == null) return SendOutcome.SessionMissing
+        val maskedReason = reason?.takeIf { it.isNotBlank() }?.let {
+            store.maskedPreview(it) ?: return SendOutcome.RedactionFailed
+        }
+        return if (store.updateInterview(sessionId) { it?.recordVerdict(verdict, maskedReason) }) {
+            SendOutcome.LocalOnly
+        } else {
+            SendOutcome.Busy
+        }
+    }
+
+    /**
+     * Abre a especificação (Planejar) manualmente quando o veredito da pessoa é [AssessmentVerdict.Avancar].
+     * Chamar duas vezes reabre a mesma especificação ([IdeaAssessment.specSessionId]) sem criar outra.
+     * Nunca envia nada automaticamente nem inicia execução.
+     */
+    fun openSpecificationFromAssessment(sessionId: String): String? {
+        val current = session(sessionId) ?: return null
+        val interview = current.interview ?: return null
+        val assessment = interview.assessment ?: return null
+        if (assessment.verdict != AssessmentVerdict.Avancar) return null
+        val existingId = assessment.specSessionId
+        if (existingId != null && store.sessions.value.any { it.id == existingId }) {
+            store.select(existingId)
+            return existingId
+        }
+        val planSkill = catalog.find(BuiltInSkills.PLAN)?.takeIf { it.compatible } ?: return null
+        val specId = store.createSession(
+            account = current.account,
+            modelId = current.modelId,
+            modelName = current.modelName,
+            projectId = current.projectId,
+            projectName = current.projectName,
+            isPrivate = current.isPrivate,
+        ) ?: return null
+        val specInterview = Interview(
+            skill = planSkill.ref,
+            goal = interview.goal,
+            status = InterviewStatus.Active,
+            decisions = interview.decisions,
+            revision = interview.revision,
+            assessment = assessment.copy(specSessionId = specId),
+        )
+        val initialized = store.updateInterview(specId) { specInterview } && store.setSkill(specId, planSkill.ref)
+        if (!initialized) {
+            store.deleteSession(specId)
+            return null
+        }
+        store.updateInterview(sessionId) { it?.linkSpecSession(specId) }
+        store.select(specId)
+        return specId
+    }
+
+    /**
+     * Aplica correção de um achado de qualidade (S13) depois de a pessoa revisar a diferença.
+     * Operação local: nunca envia nada sozinha.
+     */
+    fun fixFinding(
+        sessionId: String,
+        findingId: String,
+        updatedGoal: String,
+        note: String? = null,
+    ): SendOutcome {
+        if (session(sessionId)?.interview == null) return SendOutcome.SessionMissing
+        if (updatedGoal.isBlank()) return SendOutcome.EmptyText
+        val maskedGoal = store.maskedPreview(updatedGoal) ?: return SendOutcome.RedactionFailed
+        if (maskedGoal.length > SessionStore.MAX_USER_CHARS) return SendOutcome.TooLarge
+        val maskedNote = note?.takeIf { it.isNotBlank() }?.let {
+            store.maskedPreview(it) ?: return SendOutcome.RedactionFailed
+        }
+        return if (store.updateInterview(sessionId) { it?.fixFinding(findingId, maskedGoal, maskedNote) }) {
+            SendOutcome.LocalOnly
+        } else {
+            SendOutcome.Busy
+        }
+    }
+
+    /** Marca um achado de qualidade como inaplicável (S13). Exige motivo obrigatório. */
+    fun markFindingInapplicable(sessionId: String, findingId: String, note: String): SendOutcome {
+        if (session(sessionId)?.interview == null) return SendOutcome.SessionMissing
+        if (note.isBlank()) return SendOutcome.EmptyText
+        val maskedNote = store.maskedPreview(note) ?: return SendOutcome.RedactionFailed
+        var updated = false
+        val ok = store.updateInterview(sessionId) { old ->
+            val next = old?.markFindingInapplicable(findingId, maskedNote)
+            if (next != null) {
+                updated = true
+                next
+            } else {
+                old
+            }
+        }
+        return when {
+            !ok -> SendOutcome.Busy
+            !updated -> SendOutcome.SessionMissing
+            else -> SendOutcome.LocalOnly
+        }
+    }
+
+    /** Mantém um achado explicitamente pendente (S13). */
+    fun keepFindingPending(sessionId: String, findingId: String): SendOutcome {
+        if (session(sessionId)?.interview == null) return SendOutcome.SessionMissing
+        return if (store.updateInterview(sessionId) { it?.keepFindingPending(findingId) }) {
+            SendOutcome.LocalOnly
+        } else {
+            SendOutcome.Busy
+        }
+    }
+
+    /**
+     * Reavalia apenas os achados afetados (S13).
+     * Se não houver nenhum achado afetado, não envia nada à IA.
+     */
+    fun reevaluateFindings(
+        sessionId: String,
+        findingIds: List<String>,
+        turn: String,
+    ): SendOutcome {
+        val interview = session(sessionId)?.interview ?: return SendOutcome.SessionMissing
+        val affected = interview.affectedFindings(findingIds.ifEmpty { null })
+        if (affected.isEmpty()) return SendOutcome.LocalOnly
+        val ids = affected.map { it.id }
+        if (!store.updateInterview(sessionId) { it?.prepareReevaluation(ids) }) return SendOutcome.Busy
+        val targetedTurn = buildString {
+            append(turn.trim().ifEmpty { "Reavaliar achados" })
+            append("\nAchados: ").append(ids.joinToString(", "))
+        }
+        return advance(sessionId, targetedTurn)
+    }
+
+    /** Atualiza os campos do relato de bug informados pela pessoa, aplicando máscara antes do disco (S14). */
+    fun updateBugReport(
+        sessionId: String,
+        version: String? = null,
+        environment: String? = null,
+        steps: String? = null,
+        expected: String? = null,
+        observed: String? = null,
+        frequency: String? = null,
+    ): SendOutcome {
+        if (session(sessionId)?.interview == null) return SendOutcome.SessionMissing
+        fun maskOrNull(value: String?): String? = value?.takeIf { it.isNotBlank() }?.let { store.maskedPreview(it) }
+        val mVersion = if (version != null && version.isNotBlank()) maskOrNull(version) ?: return SendOutcome.RedactionFailed else null
+        val mEnv = if (environment != null && environment.isNotBlank()) maskOrNull(environment) ?: return SendOutcome.RedactionFailed else null
+        val mSteps = if (steps != null && steps.isNotBlank()) maskOrNull(steps) ?: return SendOutcome.RedactionFailed else null
+        val mExpected = if (expected != null && expected.isNotBlank()) maskOrNull(expected) ?: return SendOutcome.RedactionFailed else null
+        val mObserved = if (observed != null && observed.isNotBlank()) maskOrNull(observed) ?: return SendOutcome.RedactionFailed else null
+        val mFreq = if (frequency != null && frequency.isNotBlank()) maskOrNull(frequency) ?: return SendOutcome.RedactionFailed else null
+        return if (
+            store.updateInterview(sessionId) {
+                it?.updateBugReport(mVersion, mEnv, mSteps, mExpected, mObserved, mFreq)
+            }
+        ) {
+            SendOutcome.LocalOnly
+        } else {
+            SendOutcome.Busy
+        }
+    }
+
+    /** Aprova ou recusa o diagnóstico de bug (S14). Recusar encerra localmente sem despacho. */
+    fun approveBugDiagnosis(sessionId: String, approved: Boolean): SendOutcome {
+        val current = session(sessionId)?.interview ?: return SendOutcome.SessionMissing
+        val bug = current.bug ?: return SendOutcome.SessionMissing
+        if (approved && !bug.normalized().canApprove) return SendOutcome.EmptyText
+        return if (store.updateInterview(sessionId) { it?.approveBugDiagnosis(approved) }) {
+            SendOutcome.LocalOnly
+        } else {
+            SendOutcome.Busy
+        }
+    }
+
+    /** Registra prova antes/depois (S14), aplicando máscara antes do disco. Nada é executado pelo app. */
+    fun recordBugProof(
+        sessionId: String,
+        before: RegressionProof? = null,
+        after: RegressionProof? = null,
+    ): SendOutcome {
+        val current = session(sessionId)?.interview ?: return SendOutcome.SessionMissing
+        fun maskProof(p: RegressionProof?): RegressionProof? {
+            if (p == null) return null
+            val c = store.maskedPreview(p.config) ?: return null
+            val r = store.maskedPreview(p.result) ?: return null
+            return RegressionProof(c, r)
+        }
+        val mBefore = if (before != null) maskProof(before) ?: return SendOutcome.RedactionFailed else current.bug?.before
+        val mAfter = if (after != null) maskProof(after) ?: return SendOutcome.RedactionFailed else current.bug?.after
+        return if (store.updateInterview(sessionId) { it?.recordBugProof(mBefore, mAfter) }) {
+            SendOutcome.LocalOnly
+        } else {
+            SendOutcome.Busy
+        }
+    }
+
+    /** Gera o prompt de correção limitado ao caso e à regressão, somente após aprovação explícita (S14). */
+    fun bugFixPrompt(sessionId: String): String? = session(sessionId)?.interview?.bugFixPrompt()
+
     fun revisit(sessionId: String, decisionId: String): Boolean =
         store.updateInterview(sessionId) { it?.revisit(decisionId) }
 

@@ -17,6 +17,9 @@ data class SkillReply(
     val dimensions: List<DimensionAssessment> = emptyList(),
     val resolved: List<String> = emptyList(),
     val conflicts: List<String> = emptyList(),
+    val assessment: IdeaAssessment? = null,
+    val findings: List<QualityFinding> = emptyList(),
+    val bug: BugInvestigation? = null,
 ) {
     fun mapText(f: (String) -> String): SkillReply {
         fun Decision.mapped() = copy(
@@ -34,6 +37,42 @@ data class SkillReply(
             dimensions = dimensions.map { it.copy(quote = it.quote?.let(f)) },
             resolved = resolved,
             conflicts = conflicts,
+            assessment = assessment?.let { a ->
+                a.copy(
+                    facts = a.facts.map { AssessmentFact(f(it.text), f(it.source)) },
+                    assumptions = a.assumptions.map(f),
+                    gaps = a.gaps.map(f),
+                    experiment = a.experiment?.let { AssessmentExperiment(f(it.action), f(it.abandon)) },
+                    reason = a.reason?.let(f),
+                ).normalized()
+            },
+            findings = findings.map { item ->
+                item.copy(
+                    domain = f(item.domain),
+                    quote = item.quote?.let(f),
+                    why = f(item.why),
+                    question = f(item.question),
+                    note = item.note?.let(f),
+                )
+            },
+            bug = bug?.let { b ->
+                b.copy(
+                    version = b.version?.let(f),
+                    environment = b.environment?.let(f),
+                    steps = b.steps?.let(f),
+                    expected = b.expected?.let(f),
+                    observed = b.observed?.let(f),
+                    frequency = b.frequency?.let(f),
+                    diagnosis = b.diagnosis?.let { d ->
+                        d.copy(
+                            evidence = d.evidence.map(f),
+                            hypothesis = d.hypothesis?.let(f),
+                            rival = d.rival?.let(f),
+                            collect = d.collect.map(f),
+                        )
+                    },
+                )
+            },
         )
     }
 }
@@ -49,6 +88,9 @@ object SkillProtocol {
         append(skill.instructions.trim())
         if (interview == null) return@buildString
         when {
+            skill.id == BuiltInSkills.ASSESS -> append("\n\n").append(QUESTION_FORMAT).append("\n\n").append(ASSESSMENT_FORMAT)
+            skill.id == BuiltInSkills.QUALITY_REVIEW -> append("\n\n").append(QUALITY_REVIEW_FORMAT)
+            skill.id == BuiltInSkills.INVESTIGATE_BUG -> append("\n\n").append(QUESTION_FORMAT).append("\n\n").append(BUG_FORMAT)
             skill.asksQuestions -> append("\n\n").append(QUESTION_FORMAT)
             skill.writesDocument -> append("\n\n").append(DOCUMENT_FORMAT)
         }
@@ -62,6 +104,67 @@ object SkillProtocol {
                 dim.quote?.let { append(" (\"").append(it).append("\")") }
                 append('\n')
             }
+        }
+        interview.assessment?.let { a ->
+            append("\nAvaliação da ideia:\n")
+            if (a.facts.isNotEmpty()) {
+                append("Fatos com fonte:\n")
+                a.facts.forEach { f -> append("- ").append(f.text).append(" (fonte: ").append(f.source).append(")\n") }
+            }
+            if (a.assumptions.isNotEmpty()) {
+                append("Suposições:\n")
+                a.assumptions.forEach { append("- ").append(it).append('\n') }
+            }
+            if (a.gaps.isNotEmpty()) {
+                append("Lacunas:\n")
+                a.gaps.forEach { append("- ").append(it).append('\n') }
+            }
+            a.experiment?.let { e ->
+                append("Experimento sugerido: ").append(e.action)
+                if (e.abandon.isNotEmpty()) append(" | Critério de abandono: ").append(e.abandon)
+                append('\n')
+            }
+            a.recommendation?.let { append("Recomendação do modelo: ").append(it.wire).append('\n') }
+            a.verdict?.let { append("Veredito da pessoa: ").append(it.wire).append('\n') }
+            a.reason?.let { append("Motivo do veredito: ").append(it).append('\n') }
+        }
+        val relevantFindings = when {
+            interview.reevaluateIds.isNotEmpty() -> {
+                val selected = interview.reevaluateIds.toSet()
+                interview.findings.filter { it.id in selected }
+            }
+            else -> interview.findings.filter { it.status == FindingStatus.Pendente }
+        }
+        if (relevantFindings.isNotEmpty()) {
+            append(
+                if (interview.reevaluateIds.isNotEmpty()) "\nAchados afetados para reavaliação:\n"
+                else "\nAchados de qualidade pendentes:\n",
+            )
+            relevantFindings.forEach { f ->
+                append("- [").append(f.id).append("] (").append(f.kind.wire)
+                if (f.domain.isNotEmpty()) append(", ").append(f.domain)
+                append(") ").append(f.why)
+                f.quote?.let { append(" | Trecho: \"").append(it).append('"') }
+                if (f.question.isNotEmpty()) append(" | Pergunta: ").append(f.question)
+                append('\n')
+            }
+        }
+        interview.bug?.let { b ->
+            append("\nInvestigação de bug:\n")
+            b.version?.let { append("Versão: ").append(it).append('\n') }
+            b.environment?.let { append("Ambiente: ").append(it).append('\n') }
+            b.steps?.let { append("Passos mínimos: ").append(it).append('\n') }
+            b.expected?.let { append("Esperado: ").append(it).append('\n') }
+            b.observed?.let { append("Observado: ").append(it).append('\n') }
+            b.frequency?.let { append("Frequência: ").append(it).append('\n') }
+            b.diagnosis?.let { d ->
+                if (d.evidence.isNotEmpty()) append("Evidências: ").append(d.evidence.joinToString("; ")).append('\n')
+                d.hypothesis?.let { append("Hipótese: ").append(it).append('\n') }
+                d.rival?.let { append("Hipótese rival: ").append(it).append('\n') }
+                append("Causa certa: ").append(if (d.certain) "sim" else "incerta").append('\n')
+                if (d.collect.isNotEmpty()) append("Coleta pendente: ").append(d.collect.joinToString("; ")).append('\n')
+            }
+            append("Diagnóstico aprovado: ").append(if (b.approved) "sim" else "não").append('\n')
         }
         if (interview.decisions.isEmpty()) append("\nNenhuma decisão registrada.\n")
         interview.decisions.forEach { d ->
@@ -103,6 +206,37 @@ object SkillProtocol {
         - Escreva no idioma do pedido original. Todo o texto do JSON deve ser simples, sem Markdown.
     """.trimIndent()
 
+    private val ASSESSMENT_FORMAT = """
+        Para avaliar a ideia, inclua também o campo "assessment" no mesmo objeto JSON:
+        "assessment":{"facts":[{"text":"fato observado","source":"fonte autorizada"}],"assumptions":["suposição sem fonte"],"gaps":["lacuna de evidência"],"experiment":{"action":"experimento pequeno","abandon":"critério objetivo para abandonar"},"recommendation":"avancar|experimentar|adiar|encerrar"}
+        Regras da avaliação:
+        - Todo item em "facts" exige "source" autorizada; sem fonte, coloque em "assumptions".
+        - Sem evidência de demanda ou pesquisa disponível, registre em "gaps" e proponha "experiment".
+        - Nunca inclua nem decida "verdict": a escolha é sempre da pessoa.
+    """.trimIndent()
+
+    private val QUALITY_REVIEW_FORMAT = """
+        Responda somente com um objeto JSON, sem texto antes ou depois:
+        {"findings":[{"id":"prazo-sync","kind":"ausencia|ambiguidade|contradicao","domain":"criterios","quote":"trecho literal do pedido","why":"motivo curto","question":"pergunta para resolver"}],
+         "resolved":["id de achado resolvido"],
+         "next":null,"done":true,"summary":"resumo curto"}
+        Regras da revisão de qualidade:
+        - "kind" deve ser ausencia, ambiguidade ou contradicao.
+        - Em ambiguidade e contradicao, "quote" deve ser um trecho literal do pedido ou de uma resposta.
+        - Não reescreva o texto da pessoa, não invente metas numéricas e não afirme que algo foi testado.
+        - Quando houver "Achados afetados para reavaliação", avalie apenas esses ids e liste em "resolved" os que foram resolvidos.
+    """.trimIndent()
+
+    private val BUG_FORMAT = """
+        Para investigar o bug, inclua também o campo "bug" no mesmo objeto JSON:
+        "bug":{"version":"...","environment":"...","steps":"...","expected":"...","observed":"...","frequency":"...","diagnosis":{"evidence":["..."],"hypothesis":"...","rival":"...","certain":false,"collect":["..."]}}
+        Regras da investigação:
+        - Sem passos mínimos e resultado observado, mantenha "certain":false e gere apenas instruções de coleta em "collect".
+        - Sem evidência/log observada, mantenha "certain":false.
+        - Nunca preencha "approved", "before" ou "after": aprovação e provas são sempre da pessoa.
+        - Nunca proponha executar comandos pelo app nem publicar issue ou PR.
+    """.trimIndent()
+
     private val DOCUMENT_FORMAT = """
         Responda somente com o documento em Markdown, no idioma do pedido original, sem introdução nem comentário final.
         Use as decisões do registro uma única vez cada. O que está sem resposta entra em uma seção de pontos em aberto,
@@ -117,14 +251,18 @@ object SkillProtocol {
         val next = (root["next"] as? JsonObject)?.let(::question)
         val gaps = (root["gaps"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(::question) }
         val done = root.flag("done")
-        if (next == null && !done) return null
+        val assessment = (root["assessment"] as? JsonObject)?.let(::parseAssessment)
+        val findings = (root["findings"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(::parseFinding) }
+            .distinctBy { it.id }.take(MAX_GAPS)
+        val bug = (root["bug"] as? JsonObject)?.let(::parseBug)
+        val resolved = root.strings("resolved").map(::decisionId).filter { it.isNotEmpty() }.distinct()
+        if (next == null && !done && assessment == null && findings.isEmpty() && bug == null && resolved.isEmpty()) return null
         val dimensions = (root["dimensions"] as? JsonArray).orEmpty().mapNotNull { item ->
             val obj = item as? JsonObject ?: return@mapNotNull null
             val id = obj.strOrNull("id")?.let(DimensionId::fromWire) ?: return@mapNotNull null
             val state = obj.strOrNull("state")?.let(DimensionState::fromWire) ?: return@mapNotNull null
             DimensionAssessment(id, state, obj.clean("quote"))
         }.distinctBy { it.id }
-        val resolved = root.strings("resolved").map(::decisionId).filter { it.isNotEmpty() }.distinct()
         val conflicts = root.strings("conflicts").map(::decisionId).filter { it.isNotEmpty() }.distinct()
         return SkillReply(
             gaps = gaps.filter { it.id != next?.id }.distinctBy { it.id }.take(MAX_GAPS),
@@ -134,13 +272,107 @@ object SkillProtocol {
             dimensions = dimensions,
             resolved = resolved,
             conflicts = conflicts,
+            assessment = assessment,
+            findings = findings,
+            bug = bug,
         )
+    }
+
+    /** Lê o diagnóstico de bug vindo do modelo. Ignora approved/before/after (sempre escolha e prova da pessoa). */
+    private fun parseBug(obj: JsonObject): BugInvestigation? {
+        val diagnosis = (obj["diagnosis"] as? JsonObject)?.let { d ->
+            BugDiagnosis(
+                evidence = d.strings("evidence").map { it.trim().take(MAX_TEXT) }.filter { it.isNotEmpty() },
+                hypothesis = d.clean("hypothesis"),
+                rival = d.clean("rival"),
+                certain = d.flag("certain"),
+                collect = d.strings("collect").map { it.trim().take(MAX_TEXT) }.filter { it.isNotEmpty() },
+            )
+        }
+        return BugInvestigation(
+            version = obj.clean("version"),
+            environment = obj.clean("environment"),
+            steps = obj.clean("steps"),
+            expected = obj.clean("expected"),
+            observed = obj.clean("observed"),
+            frequency = obj.clean("frequency"),
+            diagnosis = diagnosis,
+            approved = false,
+            before = null,
+            after = null,
+        ).takeIf { !it.isEmpty() }
+    }
+
+    private fun parseFinding(obj: JsonObject): QualityFinding? {
+        val id = obj.clean("id")?.let(::decisionId)?.ifEmpty { null } ?: return null
+        val kind = obj.clean("kind")?.let(FindingKind::fromWire) ?: return null
+        val why = obj.clean("why").orEmpty()
+        val question = obj.clean("question").orEmpty()
+        if (why.isEmpty() && question.isEmpty()) return null
+        return QualityFinding(
+            id = id,
+            kind = kind,
+            domain = obj.clean("domain").orEmpty(),
+            quote = obj.clean("quote"),
+            why = why,
+            question = question,
+            status = FindingStatus.Pendente,
+            note = null,
+        )
+    }
+
+    /** Lê a avaliação do modelo. Ignora veredito/specSessionId do modelo; fato sem fonte vira suposição. */
+    private fun parseAssessment(obj: JsonObject): IdeaAssessment? {
+        val facts = (obj["facts"] as? JsonArray).orEmpty().mapNotNull { item ->
+            val f = item as? JsonObject ?: return@mapNotNull null
+            val text = f.clean("text") ?: return@mapNotNull null
+            AssessmentFact(text, f.clean("source").orEmpty())
+        }
+        val assumptions = obj.strings("assumptions").map { it.trim().take(MAX_TEXT) }.filter { it.isNotEmpty() }
+        val gaps = obj.strings("gaps").map { it.trim().take(MAX_TEXT) }.filter { it.isNotEmpty() }
+        val experiment = (obj["experiment"] as? JsonObject)?.let { e ->
+            val action = e.clean("action").orEmpty()
+            val abandon = e.clean("abandon").orEmpty()
+            if (action.isEmpty() && abandon.isEmpty()) null else AssessmentExperiment(action, abandon)
+        }
+        val recommendation = obj.clean("recommendation")?.let(AssessmentVerdict::fromWire)
+        return IdeaAssessment(
+            facts = facts,
+            assumptions = assumptions,
+            gaps = gaps,
+            experiment = experiment,
+            recommendation = recommendation,
+            verdict = null,
+            reason = null,
+            specSessionId = null,
+        ).normalized().takeIf { !it.isEmpty() }
     }
 
     /** A rodada como texto de leitura, para a conversa não mostrar JSON. Nulo se não for uma rodada. */
     fun readable(text: String): String? {
         val reply = parseReply(text) ?: return null
-        val next = reply.next ?: return reply.summary.ifEmpty { null }
+        val next = reply.next
+        if (next == null) {
+            if (reply.summary.isNotEmpty()) return reply.summary
+            if (reply.findings.isNotEmpty()) {
+                return reply.findings.joinToString("\n") { f -> "• [${f.kind.wire}] ${f.why} ${f.question}".trim() }
+            }
+            reply.bug?.diagnosis?.let { d ->
+                return buildList {
+                    d.hypothesis?.let { add(it) }
+                    d.rival?.let { add(it) }
+                    d.collect.forEach { add("• $it") }
+                }.joinToString("\n").ifEmpty { null }
+            }
+            val a = reply.assessment ?: return null
+            return buildList {
+                a.recommendation?.let { add(it.wire) }
+                a.facts.forEach { add("• ${it.text} (${it.source})") }
+                a.assumptions.forEach { add("• $it") }
+                a.gaps.forEach { add("• $it") }
+                a.experiment?.let { add("${it.action} — ${it.abandon}".trim(' ', '—')) }
+            }.joinToString("\n").ifEmpty { null }
+        }
         return buildList {
             if (next.context.isNotEmpty()) add(next.context)
             add(next.question)
@@ -210,10 +442,16 @@ object SkillProtocol {
         return -1
     }
 
-    /** Garante que todo ponto em aberto apareça no documento, mesmo que a IA o tenha omitido. */
+    /** Garante que todo ponto em aberto e achado pendente apareçam no documento, mesmo que a IA os tenha omitido. */
     fun withOpenItems(document: String, interview: Interview, heading: String): String {
-        val missing = interview.open.filter { !document.contains(it.question, ignoreCase = true) }
+        val missingDecisions = interview.open
+            .filter { !document.contains(it.question, ignoreCase = true) }
+            .map { it.question }
+        val missingFindings = interview.pendingFindings
+            .map { f -> f.question.ifBlank { f.why } }
+            .filter { it.isNotBlank() && !document.contains(it, ignoreCase = true) }
+        val missing = (missingDecisions + missingFindings).distinct()
         if (missing.isEmpty()) return document.trim()
-        return document.trim() + "\n\n## " + heading + "\n" + missing.joinToString("\n") { "- " + it.question }
+        return document.trim() + "\n\n## " + heading + "\n" + missing.joinToString("\n") { "- " + it }
     }
 }
