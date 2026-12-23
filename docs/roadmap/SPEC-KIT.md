@@ -8,17 +8,17 @@ Propostas independentes de E0–E9. Começar por S10 e S12 para melhorar o promp
 |---|---|---|---|---|
 | [S6](spec-kit/S6.md) | Conferir restrições por campo | S4 | CPS6 | Concluída · [Evidência](../qa/spec-kit/S6.md) |
 | [S7](spec-kit/S7.md) | Comparar entrega e intenção | S6 | CPS7 | Concluída · [Evidência](../qa/spec-kit/S7.md) |
-| [S8](spec-kit/S8.md) | Fixar o roteiro da entrevista | E2 | CPS8 | Proposta |
-| [S9](spec-kit/S9.md) | Recuperar envios interrompidos | Plano persistente | CPS9 | Proposta |
-| [S10](spec-kit/S10.md) | Distinguir o que cada comando pode fazer | S5 | CPS10 | Proposta |
-| [S11](spec-kit/S11.md) | Avaliar uma ideia antes de gerar um plano | E2 · independente de S10 | CPS11 | Proposta |
-| [S12](spec-kit/S12.md) | Perguntar primeiro o que muda a solução | E2 · usar S8 para versões | CPS12 | Proposta |
-| [S13](spec-kit/S13.md) | Revisar a qualidade do pedido antes do envio | E2 · integra S12 quando disponível | CPS13 | Proposta |
-| [S14](spec-kit/S14.md) | Investigar um bug antes de propor a correção | E2 · S10 para atalhos | CPS14 | Proposta |
-| [S15](spec-kit/S15.md) | Explicar de onde veio cada instrução | S8 | CPS15 | Proposta |
-| [S16](spec-kit/S16.md) | Personalizar uma seção sem copiar a skill inteira | S15 | CPS16 | Proposta |
-| [S17](spec-kit/S17.md) | Montar rotinas com etapas reutilizáveis | S8 e S9 | CPS17 | Proposta |
-| [S18](spec-kit/S18.md) | Adaptar uma rotina por projeto com prévia | S17 · condicional ao piloto de rotinas | CPS18 | Condicional |
+| [S8](spec-kit/S8.md) | Fixar o roteiro da entrevista | E2 | CPS8 | Em andamento: falta S8.4 · [Evidência](../qa/spec-kit/S8.md) |
+| [S9](spec-kit/S9.md) | Recuperar envios interrompidos | Plano persistente | CPS9 | Em andamento: falta S9.4 · [Evidência](../qa/spec-kit/S9.md) |
+| [S10](spec-kit/S10.md) | Distinguir o que cada comando pode fazer | S5 | CPS10 | Em andamento: falta S10.4 · [Evidência](../qa/spec-kit/S10.md) |
+| [S11](spec-kit/S11.md) | Avaliar uma ideia antes de gerar um plano | E2 · independente de S10 | CPS11 | Em andamento: falta S11.4 · [Evidência](../qa/spec-kit/S11.md) |
+| [S12](spec-kit/S12.md) | Perguntar primeiro o que muda a solução | E2 · usar S8 para versões | CPS12 | Em andamento: falta S12.4 · [Evidência](../qa/spec-kit/S12.md) |
+| [S13](spec-kit/S13.md) | Revisar a qualidade do pedido antes do envio | E2 · integra S12 quando disponível | CPS13 | Em andamento: falta S13.4 · [Evidência](../qa/spec-kit/S13.md) |
+| [S14](spec-kit/S14.md) | Investigar um bug antes de propor a correção | E2 · S10 para atalhos | CPS14 | Em andamento: falta S14.4 · [Evidência](../qa/spec-kit/S14.md) |
+| [S15](spec-kit/S15.md) | Explicar de onde veio cada instrução | S8 | CPS15 | Em andamento: falta S15.4 · [Evidência](../qa/spec-kit/S15.md) |
+| [S16](spec-kit/S16.md) | Personalizar uma seção sem copiar a skill inteira | S15 | CPS16 | Em andamento: falta S16.4 · [Evidência](../qa/spec-kit/S16.md) |
+| [S17](spec-kit/S17.md) | Montar rotinas com etapas reutilizáveis | S8 e S9 | CPS17 | Em andamento: falta S17.4 · [Evidência](../qa/spec-kit/S17.md) |
+| [S18](spec-kit/S18.md) | Adaptar uma rotina por projeto com prévia | S17 · condicional ao piloto de rotinas | CPS18 | Em andamento: falta S18.4 · [Evidência](../qa/spec-kit/S18.md) |
 
 ## Como as entregas se conectam
 
