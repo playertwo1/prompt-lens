@@ -91,6 +91,9 @@ pub(super) fn popover_focus_items(
                 "pop-attach-more".into(),
             )))
             .collect(),
+        Pop::MiniAnchor => (0..crate::prefs::MiniAnchor::ALL.len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-mini-anchor:{i}")))
+            .collect(),
         Pop::Style => (0..matching_styles(ui, s, queries.style_query).len())
             .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
             .collect(),
@@ -520,6 +523,113 @@ pub fn attachments_popover(
         .into_any_element()
 }
 
+pub(super) const MINI_ANCHOR_POP_WIDTH: f32 = 176.0;
+pub(super) const MINI_ANCHOR_POP_MAX_HEIGHT: f32 = 200.0;
+pub(super) const MINI_ANCHOR_POP_LEFT: f32 = 24.0;
+pub(super) const MINI_ANCHOR_POP_TOP: f32 = 38.0;
+
+pub fn mini_anchor_popover(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    width: f32,
+    max_height: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let effective = s.prefs.effective_mini_anchor();
+    const GRID: [[Option<usize>; 3]; 3] = [
+        [Some(0), Some(1), Some(2)],
+        [Some(3), None, Some(4)],
+        [Some(5), Some(6), Some(7)],
+    ];
+    let rows = GRID.into_iter().enumerate().map(|(row_ix, row)| {
+        div()
+            .id(("pop-mini-anchor-row", row_ix))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .children(row.into_iter().map(|cell| {
+                match cell {
+                    Some(idx) => {
+                        let anchor = crate::prefs::MiniAnchor::ALL[idx];
+                        let active = anchor == effective;
+                        let selected = this.pop_sel == idx;
+                        let tip = ui.l.t(anchor.label_key());
+                        div()
+                            .id(("pop-mini-anchor", idx))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(34.))
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .cursor_pointer()
+                            .text_size(px(14.))
+                            .when(active, |d| {
+                                d.bg(p.primary_tint())
+                                    .border_color(p.primary())
+                                    .text_color(p.primary())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .when(!active && selected, |d| {
+                                d.bg(p.hover())
+                                    .border_color(p.primary())
+                                    .text_color(p.text())
+                            })
+                            .when(!active && !selected, |d| {
+                                d.border_color(p.border())
+                                    .text_color(p.text2())
+                                    .hover(move |h| h.bg(p.hover()).text_color(p.text()))
+                            })
+                            .focusable_ring(this.focus.get(format!("pop-mini-anchor:{idx}"), cx), p)
+                            .child(anchor.glyph())
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                            })
+                            .on_activate(cx, move |this, window, cx| {
+                                pop_apply(this, Pop::MiniAnchor, idx, window, cx)
+                            })
+                            .into_any_element()
+                    }
+                    None => div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(34.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .border_color(p.border())
+                        .child(div().size(px(6.)).rounded(px(9999.)).bg(p.border()))
+                        .into_any_element(),
+                }
+            }))
+    });
+    ui.popover_surface()
+        .w(px(width))
+        .max_h(px(max_height))
+        .flex()
+        .flex_col()
+        .child(popover_header(
+            ui,
+            ui.l.t("ui.mini_corner_label"),
+            Some(ui.kbd("Esc").into_any_element()),
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.))
+                .p(px(10.))
+                .children(rows),
+        )
+        .into_any_element()
+}
+
 pub fn overlay(
     this: &PromptLens,
     ui: &Ui,
@@ -546,6 +656,7 @@ pub fn overlay(
             (320.0, if mode == Mode::Mini { 258.0 } else { 300.0 })
         }
         Pop::Attachments => (224.0, if mode == Mode::Mini { 220.0 } else { 280.0 }),
+        Pop::MiniAnchor => (MINI_ANCHOR_POP_WIDTH, MINI_ANCHOR_POP_MAX_HEIGHT),
         _ => (300.0, if mode == Mode::Mini { 258.0 } else { 340.0 }),
     };
     let (left, top, right, bottom): (Option<f32>, Option<f32>, Option<f32>, Option<f32>) =
@@ -609,6 +720,12 @@ pub fn overlay(
             (Mode::Floating, _) => (Some(14.), Some(50.), None, None),
             (Mode::Mini, Pop::QuickPrompts) => (Some(10.), Some(38.), None, None),
             (Mode::Mini, Pop::Attachments) => (None, Some(66.), Some(10.), None),
+            (Mode::Mini, Pop::MiniAnchor) => (
+                Some(MINI_ANCHOR_POP_LEFT),
+                Some(MINI_ANCHOR_POP_TOP),
+                None,
+                None,
+            ),
             (Mode::Mini, _) => (Some(10.), Some(44.), None, None),
         };
     let placement = clamp_overlay(
@@ -670,6 +787,9 @@ pub fn overlay(
         Pop::Model => model_popover(this, ui, s, placement.width, placement.max_height, cx),
         Pop::Attachments => {
             attachments_popover(this, ui, s, placement.width, placement.max_height, cx)
+        }
+        Pop::MiniAnchor => {
+            mini_anchor_popover(this, ui, s, placement.width, placement.max_height, cx)
         }
         other => menu_popover(
             this,

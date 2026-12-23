@@ -29,7 +29,7 @@ class ContasSelecaoTest {
 
     private val graph get() = (rule.activity.application as PromptLensApp).graph
 
-    private fun str(id: Int): String = rule.activity.getString(id)
+    private fun str(id: Int, vararg args: Any): String = rule.activity.getString(id, *args)
 
     @Before
     fun resetChoice() {
@@ -64,5 +64,26 @@ class ContasSelecaoTest {
         rule.onNode(hasText(firstModel) and hasClickAction()).performScrollTo()
             .assert(hasContentDescription(str(R.string.contas_selected)))
         assertEquals("simulado-rapido", graph.agents.conversationChoice().modelId)
+
+        // Tapping the already selected account keeps the saved model selected.
+        rule.onNode(hasText("Simulado") and hasClickAction()).performScrollTo().performClick()
+        assertEquals("simulado-rapido", graph.agents.conversationChoice().modelId)
+    }
+
+    @Test
+    fun modeSwitcherUpdatesChoiceSectionIndependently() {
+        graph.agents.setImproveChoice(FunctionChoice(null, null))
+        rule.onNode(hasText(str(R.string.area_configuracoes_short)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.settings_accounts)) and hasClickAction()).performClick()
+
+        rule.onNode(hasText(str(R.string.contas_segment_improve)) and hasClickAction()).performScrollTo().performClick()
+        rule.onNode(
+            hasText(str(R.string.contas_choose_account, str(R.string.contas_function_improve))),
+        ).performScrollTo().assertIsDisplayed()
+
+        rule.onNode(hasText(str(R.string.contas_segment_agent)) and hasClickAction()).performScrollTo().performClick()
+        rule.onNode(
+            hasText(str(R.string.contas_choose_account, str(R.string.contas_function_agent))),
+        ).performScrollTo().assertIsDisplayed()
     }
 }

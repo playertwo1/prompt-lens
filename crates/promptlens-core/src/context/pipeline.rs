@@ -27,6 +27,7 @@ use std::sync::{Arc, RwLock};
 /// varredura direta paralela com Aho-Corasick e indexação em segundo plano.
 const COLD_SCAN_DIRTY_FILES_THRESHOLD: usize = 128;
 const COLD_SCAN_DIRTY_BYTES_THRESHOLD: u64 = 512 * 1024;
+const MAX_READ_BYTES: usize = 200_000;
 
 /// Entradas tipadas do pipeline `relevant_files`.
 pub(super) struct RelevanceInputs<'a> {
@@ -392,7 +393,11 @@ fn index_dirty_files(
                     inputs.cancel.check()?;
                     #[cfg(test)]
                     inputs.caches.stats.disk_reads.fetch_add(1, Ordering::Relaxed);
-                    match inputs.caches.reader.read_text_with_meta(path, meta, 200_000) {
+                    match inputs
+                        .caches
+                        .reader
+                        .read_text_with_meta(path, meta, MAX_READ_BYTES)
+                    {
                         Some(text) => {
                             let tris = extract_trigrams(&text);
                             out.push((path.clone(), *stamp, Some((Arc::<str>::from(text), tris))));
@@ -454,7 +459,11 @@ fn index_dirty_files(
                         content_updates.push((path, stamp, Some(text)));
                     }
                     None => {
-                        idx.remove_path(&path);
+                        if !stamp.is_symlink {
+                            idx.upsert_trigrams(path.clone(), stamp, Vec::new());
+                        } else {
+                            idx.remove_path(&path);
+                        }
                         content_updates.push((path, stamp, None));
                     }
                 }
@@ -525,6 +534,10 @@ enum BgIndexItem {
         path: String,
         stamp: FileStamp,
     },
+    Unindexable {
+        path: String,
+        stamp: FileStamp,
+    },
 }
 
 struct BgBuildParams {
@@ -563,19 +576,34 @@ fn spawn_background_trigram_build(params: BgBuildParams) -> bool {
                 {
                     break;
                 }
-                let (path, stamp, text) = match item {
-                    BgIndexItem::Preloaded { path, stamp, text } => (path, stamp, text),
+                let (path, stamp, tris) = match item {
+                    BgIndexItem::Preloaded { path, stamp, text } => {
+                        let tris = extract_trigrams(&text);
+                        (path, stamp, tris)
+                    }
                     BgIndexItem::PathOnly { path, stamp } => {
-                        let Some(loaded) = params.reader.read_text(&path, 200_000) else {
+                        match params.reader.read_text(&path, MAX_READ_BYTES) {
+                            Some(loaded) => {
+                                if params.bg.is_cancelled() {
+                                    return;
+                                }
+                                (path, stamp, extract_trigrams(&loaded))
+                            }
+                            None => {
+                                if stamp.is_symlink {
+                                    continue;
+                                }
+                                (path, stamp, Vec::new())
+                            }
+                        }
+                    }
+                    BgIndexItem::Unindexable { path, stamp } => {
+                        if stamp.is_symlink {
                             continue;
-                        };
-                        (path, stamp, Arc::<str>::from(loaded))
+                        }
+                        (path, stamp, Vec::new())
                     }
                 };
-                if params.bg.is_cancelled() {
-                    return;
-                }
-                let tris = extract_trigrams(&text);
                 if params.bg.is_cancelled() {
                     return;
                 }
@@ -727,6 +755,7 @@ fn cold_scan_pool(
         },
         Unreadable {
             pool_idx: usize,
+            stamp: FileStamp,
         },
     }
 
@@ -753,14 +782,20 @@ fn cold_scan_pool(
                         .fetch_add(1, Ordering::Relaxed);
                     let path = &pool[*pool_idx];
                     let text_opt = match meta {
-                        Some(m) => inputs.caches.reader.read_text_with_meta(path, m, 200_000),
-                        None => inputs.caches.reader.read_text(path, 200_000),
+                        Some(m) => {
+                            inputs
+                                .caches
+                                .reader
+                                .read_text_with_meta(path, m, MAX_READ_BYTES)
+                        }
+                        None => inputs.caches.reader.read_text(path, MAX_READ_BYTES),
                     };
                     match text_opt {
                         Some(t) => (*pool_idx, *stamp, Arc::<str>::from(t), true),
                         None => {
                             out.push(ScanOutcome::Unreadable {
                                 pool_idx: *pool_idx,
+                                stamp: *stamp,
                             });
                             continue;
                         }
@@ -861,16 +896,15 @@ fn cold_scan_pool(
                         }
                     }
                 }
-                ScanOutcome::Unreadable { pool_idx } => {
-                    disk_updates.push((
-                        pool[pool_idx].clone(),
-                        FileStamp {
-                            modified: None,
-                            len: 0,
-                            is_symlink: false,
-                        },
-                        None,
-                    ));
+                ScanOutcome::Unreadable { pool_idx, stamp } => {
+                    let path = &pool[pool_idx];
+                    disk_updates.push((path.clone(), stamp, None));
+                    if should_prepare_bg && !stamp.is_symlink {
+                        bg_items.push(BgIndexItem::Unindexable {
+                            path: path.clone(),
+                            stamp,
+                        });
+                    }
                 }
             }
         }
@@ -979,7 +1013,11 @@ pub(super) fn relevant_files(inputs: RelevanceInputs<'_>) -> Result<(Vec<Item>, 
         pool_stamps = meta.pool_stamps;
         pool_meta = meta.pool_meta;
 
-        let dirty_bytes: u64 = meta.dirty.iter().map(|(_, s, _)| s.len).sum();
+        let dirty_bytes: u64 = meta
+            .dirty
+            .iter()
+            .map(|(_, s, _)| s.len.min(MAX_READ_BYTES as u64))
+            .sum();
         let use_cold_scan = force_cold_scan
             || meta.dirty.len() >= COLD_SCAN_DIRTY_FILES_THRESHOLD
             || dirty_bytes >= COLD_SCAN_DIRTY_BYTES_THRESHOLD;

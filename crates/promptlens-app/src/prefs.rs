@@ -17,33 +17,6 @@ pub enum MiniCorner {
     BottomRight,
 }
 
-impl MiniCorner {
-    pub const ALL: [MiniCorner; 4] = [
-        MiniCorner::TopLeft,
-        MiniCorner::TopRight,
-        MiniCorner::BottomLeft,
-        MiniCorner::BottomRight,
-    ];
-
-    pub fn glyph(self) -> &'static str {
-        match self {
-            MiniCorner::TopLeft => "↖",
-            MiniCorner::TopRight => "↗",
-            MiniCorner::BottomLeft => "↙",
-            MiniCorner::BottomRight => "↘",
-        }
-    }
-
-    pub fn label_key(self) -> &'static str {
-        match self {
-            MiniCorner::TopLeft => "ui.corner_tl",
-            MiniCorner::TopRight => "ui.corner_tr",
-            MiniCorner::BottomLeft => "ui.corner_bl",
-            MiniCorner::BottomRight => "ui.corner_br",
-        }
-    }
-}
-
 /// Borda ou canto da área de trabalho onde o Modo Mini se ancora (estilo OpenUsage).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,10 +111,6 @@ impl MiniAnchor {
 
     pub const fn is_bottom(self) -> bool {
         self.platform().is_bottom()
-    }
-
-    pub const fn is_edge(self) -> bool {
-        self.platform().is_edge()
     }
 
     pub fn glyph(self) -> &'static str {

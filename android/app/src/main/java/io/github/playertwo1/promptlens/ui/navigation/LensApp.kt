@@ -42,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,7 +82,9 @@ import io.github.playertwo1.promptlens.navigation.LensRoutes
 import io.github.playertwo1.promptlens.ui.components.LensBrandHeader
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
 import io.github.playertwo1.promptlens.ui.components.LensSubHeader
+import io.github.playertwo1.promptlens.project.ProjectRepositoryState
 import io.github.playertwo1.promptlens.ui.editor.ContextContent
+import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.editor.ModesContent
 import io.github.playertwo1.promptlens.ui.editor.ResultContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -93,7 +96,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.ui.project.ProjectSelectorSection
+import io.github.playertwo1.promptlens.ui.github.GitHubOriginBadge
+import io.github.playertwo1.promptlens.ui.github.GitHubPanel
 import io.github.playertwo1.promptlens.ui.library.libraryRoutes
+import kotlinx.coroutines.launch
 import io.github.playertwo1.promptlens.ui.overlay.BUBBLE_ROUTE
 import io.github.playertwo1.promptlens.ui.overlay.BubbleSettingsScreen
 import io.github.playertwo1.promptlens.ui.screens.AppearanceScreen
@@ -200,6 +206,7 @@ private fun LensNavHost(
 ) {
     val editor = graph.editor
     val openSettings = { onSelectArea(LensDestination.Configuracoes) }
+    val onSentToAgent: (String) -> Unit = { id -> navController.navigate(LensRoutes.conversaRoute(id)) }
     NavHost(
         navController = navController,
         startDestination = LensDestination.Inicio.graphRoute,
@@ -219,11 +226,14 @@ private fun LensNavHost(
                     onOpenModes = { navController.navigate(LensRoutes.MODES) },
                     onOpenResult = { navController.navigate(LensRoutes.RESULT) },
                     onOpenAccounts = { openAccounts(navController) },
+                    onOpenProjects = { onSelectArea(LensDestination.Projetos) },
                     onOpenBalloon = {
                         // Primeiro acesso: a tela Balão de Configurações, com a área Configurações na barra.
                         navigateToArea(navController, LensDestination.Configuracoes)
                         navController.navigate(BUBBLE_ROUTE)
                     },
+                    agents = graph.agents,
+                    onSentToAgent = onSentToAgent,
                 )
             }
             composable(LensRoutes.RESULT) {
@@ -242,7 +252,7 @@ private fun LensNavHost(
                             onAccepted = { navController.popBackStack() },
                             onShared = { navController.popBackStack() },
                             agents = graph.agents,
-                            onSentToAgent = { id -> navController.navigate(LensRoutes.conversaRoute(id)) },
+                            onSentToAgent = onSentToAgent,
                         )
                     } else {
                         LensEmptyState(
@@ -313,15 +323,13 @@ private fun LensNavHost(
                     graph.projects.verifyAccessOnResume()
                 }
                 AreaFrame(onOpenSettings = openSettings) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        ProjectSelectorSection(
-                            state = projectState,
-                            onOpenFolder = { treeLauncher.launch(null) },
-                            onSelectNone = { graph.projects.clearActiveProject() },
-                            onSelectRecent = { graph.projects.selectRecentProject(it) },
-                            onForgetProject = { graph.projects.forgetProject(it) },
-                        )
-                    }
+                    ProjetosContent(
+                        state = projectState,
+                        onOpenFolder = { treeLauncher.launch(null) },
+                        onSelectNone = { graph.projects.clearActiveProject() },
+                        onSelectRecent = { graph.projects.selectRecentProject(it) },
+                        onForgetProject = { graph.projects.forgetProject(it) },
+                    )
                 }
             }
         }
@@ -342,6 +350,59 @@ private fun LensNavHost(
                         settings = graph.settings,
                         agents = graph.agents,
                         onOpenAccounts = { navController.navigate(LensRoutes.CONTAS) },
+                        onOpenGitHub = { navController.navigate(LensRoutes.GITHUB) },
+                    )
+                }
+            }
+            composable(LensRoutes.GITHUB) {
+                val githubRepo = graph.github
+                val accountState by githubRepo.accountStore.state.collectAsStateWithLifecycle()
+                val workspaceState by githubRepo.workspace.collectAsStateWithLifecycle()
+                val scope = rememberCoroutineScope()
+                DetailFrame(
+                    title = stringResource(R.string.github_title),
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = openSettings,
+                ) {
+                    workspaceState.activeContext?.let { activeContext ->
+                        GitHubOriginBadge(
+                            context = activeContext,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+                    GitHubPanel(
+                        accountState = accountState,
+                        workspaceState = workspaceState,
+                        deviceFlowEnabled = githubRepo.isDeviceFlowConfigured,
+                        onStartDeviceFlow = {
+                            scope.launch {
+                                runCatching { githubRepo.signInWithDeviceFlow() }
+                            }
+                        },
+                        onConnectToken = { token ->
+                            scope.launch {
+                                runCatching { githubRepo.connectWithPersonalToken(token) }
+                            }
+                        },
+                        onDisconnect = { githubRepo.disconnect() },
+                        onSelectRepo = { repoSummary ->
+                            scope.launch {
+                                runCatching { githubRepo.selectRepository(repoSummary) }
+                            }
+                        },
+                        onApproveAndPublish = { pushHash, prTitle, prBody, prBase ->
+                            scope.launch {
+                                runCatching {
+                                    githubRepo.approveAndPublishProposal(
+                                        approvedPushHash = pushHash,
+                                        createPrTitle = prTitle,
+                                        createPrBody = prBody,
+                                        createPrBaseBranch = prBase,
+                                    )
+                                }
+                            }
+                        },
+                        onCancelProposal = { githubRepo.cancelProposal() },
                     )
                 }
             }
@@ -410,12 +471,43 @@ internal fun ConversaFrame(
     }
 }
 
-/** Tela de área raiz: cabeçalho da marca e conteúdo com rolagem e espaço para o teclado. */
+/**
+ * Tela de área raiz: cabeçalho da marca acima do conteúdo da área.
+ * Cada tela raiz gerencia sua própria rolagem (por exemplo, `verticalScroll` e `imePadding`) e margem.
+ */
 @Composable
 internal fun AreaFrame(onOpenSettings: () -> Unit, content: @Composable () -> Unit) {
     Column(modifier = Modifier.fillMaxSize()) {
         LensBrandHeader(onOpenSettings = onOpenSettings)
         content()
+    }
+}
+
+/** Área Projetos: título da área e seletor de projeto em contêiner rolável com margem padrão. */
+@Composable
+internal fun ProjetosContent(
+    state: ProjectRepositoryState,
+    onOpenFolder: () -> Unit,
+    onSelectNone: () -> Unit,
+    onSelectRecent: (String) -> Unit,
+    onForgetProject: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
+    ) {
+        LensScreenTitle(text = stringResource(R.string.area_projetos))
+        ProjectSelectorSection(
+            state = state,
+            onOpenFolder = onOpenFolder,
+            onSelectNone = onSelectNone,
+            onSelectRecent = onSelectRecent,
+            onForgetProject = onForgetProject,
+        )
     }
 }
 

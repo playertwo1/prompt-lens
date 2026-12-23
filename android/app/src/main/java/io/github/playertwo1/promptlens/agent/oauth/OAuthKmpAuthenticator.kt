@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
-import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -603,11 +603,6 @@ class OAuthKmpAuthenticator(
         }
     }
 
-    private fun isCancellationError(rawError: String): Boolean {
-        val lower = rawError.lowercase()
-        return "cancelled" in lower || "canceled" in lower
-    }
-
     private fun mapFailure(rawError: String): AgentFailure {
         val lower = rawError.lowercase()
         return when {
@@ -616,6 +611,24 @@ class OAuthKmpAuthenticator(
                 AgentFailure.BrowserUnavailable
             else -> AgentFailure.Unexpected
         }
+    }
+
+    private fun isCancellationError(rawError: String): Boolean {
+        val normalized = rawError.trim().lowercase()
+        if (normalized.isEmpty()) return false
+        return normalized == "oauth_cancelled" ||
+            normalized == "oauth_canceled" ||
+            normalized == "cancelled" ||
+            normalized == "canceled" ||
+            normalized == "user_cancelled" ||
+            normalized == "user_canceled" ||
+            normalized == "login_cancelled" ||
+            normalized == "login_canceled" ||
+            "user cancel" in normalized ||
+            "auth cancelled" in normalized ||
+            "auth canceled" in normalized ||
+            "authentication cancelled" in normalized ||
+            "authentication canceled" in normalized
     }
 
     private data class CallbackValidation(

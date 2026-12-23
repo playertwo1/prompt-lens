@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.editor.EditorNotice
 import io.github.playertwo1.promptlens.editor.EditorSession
 import io.github.playertwo1.promptlens.editor.FailureReason
@@ -77,7 +78,10 @@ fun InicioScreen(
     onOpenResult: () -> Unit,
     onOpenAccounts: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenProjects: () -> Unit = {},
     onOpenBalloon: () -> Unit = onOpenSettings,
+    agents: AgentUseCases? = null,
+    onSentToAgent: (String) -> Unit = {},
 ) {
     val state by session.state.collectAsStateWithLifecycle()
     val done = state.operation is ImproveState.Done
@@ -102,7 +106,20 @@ fun InicioScreen(
                         .imePadding()
                         .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
                 ) {
-                    InicioEditorColumn(session, state.operation, state.notice, state.draft.text, state.draft.level, onOpenContext, onOpenModes, onOpenAccounts, onOpenResult, showResultLink = false, onOpenBalloon = onOpenBalloon)
+                    InicioEditorColumn(
+                        session = session,
+                        operation = state.operation,
+                        notice = state.notice,
+                        draftText = state.draft.text,
+                        level = state.draft.level,
+                        onOpenContext = onOpenContext,
+                        onOpenModes = onOpenModes,
+                        onOpenAccounts = onOpenAccounts,
+                        onOpenResult = onOpenResult,
+                        showResultLink = false,
+                        onOpenProjects = onOpenProjects,
+                        onOpenBalloon = onOpenBalloon,
+                    )
                 }
                 VerticalDivider(color = LensTheme.colors.divider)
                 Column(
@@ -112,7 +129,11 @@ fun InicioScreen(
                         .verticalScroll(rememberScrollState())
                         .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
                 ) {
-                    ResultPane(session)
+                    ResultPane(
+                        session = session,
+                        agents = agents,
+                        onSentToAgent = onSentToAgent,
+                    )
                 }
             }
         } else {
@@ -124,7 +145,20 @@ fun InicioScreen(
                     .imePadding()
                     .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
             ) {
-                InicioEditorColumn(session, state.operation, state.notice, state.draft.text, state.draft.level, onOpenContext, onOpenModes, onOpenAccounts, onOpenResult, showResultLink = true, onOpenBalloon = onOpenBalloon)
+                InicioEditorColumn(
+                    session = session,
+                    operation = state.operation,
+                    notice = state.notice,
+                    draftText = state.draft.text,
+                    level = state.draft.level,
+                    onOpenContext = onOpenContext,
+                    onOpenModes = onOpenModes,
+                    onOpenAccounts = onOpenAccounts,
+                    onOpenResult = onOpenResult,
+                    showResultLink = true,
+                    onOpenProjects = onOpenProjects,
+                    onOpenBalloon = onOpenBalloon,
+                )
             }
         }
     }
@@ -142,11 +176,12 @@ private fun InicioEditorColumn(
     onOpenAccounts: () -> Unit,
     onOpenResult: () -> Unit,
     showResultLink: Boolean,
+    onOpenProjects: () -> Unit,
     onOpenBalloon: () -> Unit,
 ) {
     LensContextStrip(level = level, onOpenContext = onOpenContext)
     if (operation is ImproveState.Running) {
-        RunningSection(session = session, draftText = draftText, onCancel = session::cancel)
+        RunningSection(draftText = draftText, onCancel = session::cancel)
         return
     }
     val received = session.state.collectAsStateWithLifecycle().value.received
@@ -185,7 +220,7 @@ private fun InicioEditorColumn(
         ResultReadyRow(onClick = onOpenResult)
     }
     if (firstAccess) {
-        FirstAccessRows(onOpenBalloon = onOpenBalloon)
+        FirstAccessRows(onOpenProjects = onOpenProjects, onOpenBalloon = onOpenBalloon)
     } else {
         ShortcutsRow()
     }
@@ -193,10 +228,8 @@ private fun InicioEditorColumn(
 
 /** Tela 51: o texto em edição, progresso indeterminado e cancelar. Sem dados falsos de etapa. */
 @Composable
-private fun RunningSection(session: EditorSession, draftText: String, onCancel: () -> Unit) {
+private fun RunningSection(draftText: String, onCancel: () -> Unit) {
     val colors = LensTheme.colors
-    val state by session.state.collectAsStateWithLifecycle()
-    LensContextStrip(level = state.draft.level, onOpenContext = {})
     LensScreenTitle(text = stringResource(R.string.running_title))
     LensCard {
         Text(text = draftText, style = LensTheme.type.body, color = colors.text)
@@ -238,14 +271,18 @@ private fun ResultReadyRow(onClick: () -> Unit) {
     }
 }
 
-/** Primeiro acesso sem texto: linhas de ajuda. Ações sem implementação aparecem desabilitadas com motivo. */
+/** Primeiro acesso sem texto: atalhos iniciais para projeto e balão flutuante. */
 @Composable
-private fun FirstAccessRows(onOpenBalloon: () -> Unit) {
+private fun FirstAccessRows(
+    onOpenProjects: () -> Unit,
+    onOpenBalloon: () -> Unit,
+) {
     LensSectionTitle(text = stringResource(R.string.inicio_start_here))
-    DisabledRow(
+    ActionRow(
         icon = R.drawable.ic_nav_folder,
         title = stringResource(R.string.start_select_project),
         supporting = stringResource(R.string.start_select_project_detail),
+        onClick = onOpenProjects,
     )
     LensRowDivider()
     ActionRow(
@@ -273,26 +310,6 @@ private fun ActionRow(icon: Int, title: String, supporting: String, onClick: () 
         Spacer(Modifier.width(13.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = LensTheme.type.action, color = colors.text)
-            LensCaption(supporting)
-        }
-    }
-}
-
-@Composable
-private fun DisabledRow(icon: Int, title: String, supporting: String) {
-    val colors = LensTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 64.dp)
-            .padding(vertical = 10.dp)
-            .semantics { disabled() },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        LensTile(icon = icon, tint = colors.control)
-        Spacer(Modifier.width(13.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, style = LensTheme.type.action, color = colors.control)
             LensCaption(supporting)
         }
     }
@@ -369,10 +386,19 @@ private fun RowScope.ShortcutButton(label: String, icon: Int, reason: String) {
 
 /** Painel direito da largura ampla: resultado quando pronto, ou estado vazio honesto. */
 @Composable
-private fun ResultPane(session: EditorSession) {
+private fun ResultPane(
+    session: EditorSession,
+    agents: AgentUseCases?,
+    onSentToAgent: (String) -> Unit,
+) {
     val state by session.state.collectAsStateWithLifecycle()
     if (state.operation is ImproveState.Done) {
-        ResultContent(session = session, onAccepted = {})
+        ResultContent(
+            session = session,
+            onAccepted = {},
+            agents = agents,
+            onSentToAgent = onSentToAgent,
+        )
     } else {
         LensEmptyState(
             icon = R.drawable.ic_spark,

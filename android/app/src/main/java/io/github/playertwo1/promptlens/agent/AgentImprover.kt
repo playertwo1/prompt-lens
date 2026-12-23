@@ -8,6 +8,11 @@ import io.github.playertwo1.promptlens.editor.PreparedPayload
 import io.github.playertwo1.promptlens.editor.PromptImprover
 import io.github.playertwo1.promptlens.editor.ResultSource
 import java.util.UUID
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.transformWhile
 
 /** Escolha de conta e modelo para Melhorar. Persiste só IDs; a conversa tem a sua própria escolha. */
@@ -28,17 +33,37 @@ class AgentImprover(
     private val paused: () -> Set<AccountRef> = { emptySet() },
     private val newId: () -> String = { UUID.randomUUID().toString() },
     private val awaitRestored: suspend () -> Unit = {},
+    private val choiceFlow: Flow<FunctionChoice> = flow { emit(choice()) },
+    private val pausedFlow: Flow<Set<AccountRef>> = flow { emit(paused()) },
 ) : PromptImprover {
     /**
      * Origem que um envio feito agora usaria: mesma regra de [improve] (resolveAccount). "Simulado" é rotulado
      * na tela; provedor real usa o nome dele. Sem nenhuma conta, não há origem (nome vazio).
      */
     override val source: ResultSource
-        get() = when (val resolved = resolveAccount(choice(), accounts(), paused())) {
-            is AccountResolution.Ready -> originOf(resolved.account.ref)
-            is AccountResolution.Unavailable -> originOf(resolved.ref)
-            AccountResolution.None -> ResultSource.Provider(name = "")
-        }
+        get() = resolveSource(choice(), accounts(), paused())
+
+    override val sourceFlow: Flow<ResultSource> = combine(
+        if (adapters.isEmpty()) {
+            flowOf(emptyList())
+        } else {
+            combine(adapters.map { it.accounts }) { lists -> lists.flatMap { it } }
+        },
+        choiceFlow,
+        pausedFlow,
+    ) { allAccounts, selected, pausedSet ->
+        resolveSource(selected, allAccounts, pausedSet)
+    }.distinctUntilChanged()
+
+    private fun resolveSource(
+        selected: FunctionChoice,
+        allAccounts: List<AgentAccount>,
+        pausedSet: Set<AccountRef>,
+    ): ResultSource = when (val resolved = resolveAccount(selected, allAccounts, pausedSet)) {
+        is AccountResolution.Ready -> originOf(resolved.account.ref)
+        is AccountResolution.Unavailable -> originOf(resolved.ref)
+        AccountResolution.None -> ResultSource.Provider(name = "")
+    }
 
     private fun accounts(): List<AgentAccount> = adapters.flatMap { it.accounts.value }
 
