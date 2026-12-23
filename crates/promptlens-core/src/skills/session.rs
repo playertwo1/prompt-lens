@@ -8,8 +8,13 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::Lang;
+
 use super::catalog::{SkillCatalog, SkillFile, SkillOrigin, SkillRef, SkillResolution};
-use super::interview::{DecisionStatus, Interview, InterviewStatus, Proposal};
+use super::interview::{
+    AssessmentVerdict, BugReport, DecisionStatus, Interview, InterviewStatus, Proposal,
+    RegressionProof,
+};
 use super::protocol::{answer_turn, parse_reply, skip_turn, system_prompt, with_open_items};
 
 /// O que fazer depois de uma ação.
@@ -183,6 +188,167 @@ impl SkillState {
         let interview = self.interview.as_mut().ok_or(SkillError::NoInterview)?;
         interview.start_new_round();
         self.advance(catalog, catalog.mask(turn))
+    }
+
+    /// Registra o parecer escolhido pela pessoa na avaliação de ideia (S11).
+    /// Operação estritamente local: nunca envia nada sozinha nem cria plano/tarefas.
+    pub fn record_assessment_verdict<F: SkillFile>(
+        &mut self,
+        catalog: &SkillCatalog<F>,
+        verdict: Option<AssessmentVerdict>,
+        reason: Option<&str>,
+    ) -> Result<Step, SkillError> {
+        let interview = self.interview.as_mut().ok_or(SkillError::NoInterview)?;
+        let masked_reason = reason
+            .filter(|r| !r.trim().is_empty())
+            .map(|r| catalog.mask(r));
+        interview.record_verdict(verdict, masked_reason.as_deref());
+        Ok(Step::LocalOnly)
+    }
+
+    /// Vincula a sessão de especificação aberta a partir de um parecer `avancar` (S11).
+    pub fn link_spec_session(&mut self, spec_session_id: &str) -> bool {
+        self.interview
+            .as_mut()
+            .is_some_and(|i| i.link_spec_session(spec_session_id))
+    }
+
+    /// Aplica correção de um achado de qualidade (S13) depois de a pessoa revisar a diferença.
+    /// Operação local: nunca envia nada sozinha.
+    pub fn fix_finding<F: SkillFile>(
+        &mut self,
+        catalog: &SkillCatalog<F>,
+        finding_id: &str,
+        updated_goal: &str,
+        note: Option<&str>,
+    ) -> Result<Step, SkillError> {
+        let interview = self.interview.as_mut().ok_or(SkillError::NoInterview)?;
+        if updated_goal.trim().is_empty() {
+            return Err(SkillError::EmptyText);
+        }
+        let masked_goal = catalog.mask(updated_goal);
+        let masked_note = note
+            .filter(|n| !n.trim().is_empty())
+            .map(|n| catalog.mask(n));
+        if !interview.fix_finding(finding_id, &masked_goal, masked_note.as_deref()) {
+            return Err(SkillError::DecisionMissing);
+        }
+        Ok(Step::LocalOnly)
+    }
+
+    /// Marca um achado de qualidade como inaplicável (S13). Exige motivo obrigatório.
+    pub fn mark_finding_inapplicable<F: SkillFile>(
+        &mut self,
+        catalog: &SkillCatalog<F>,
+        finding_id: &str,
+        note: &str,
+    ) -> Result<Step, SkillError> {
+        let interview = self.interview.as_mut().ok_or(SkillError::NoInterview)?;
+        if note.trim().is_empty() {
+            return Err(SkillError::EmptyText);
+        }
+        let masked_note = catalog.mask(note);
+        if !interview.mark_finding_inapplicable(finding_id, &masked_note) {
+            return Err(SkillError::DecisionMissing);
+        }
+        Ok(Step::LocalOnly)
+    }
+
+    /// Mantém um achado explicitamente pendente (S13).
+    pub fn keep_finding_pending(&mut self, finding_id: &str) -> Result<Step, SkillError> {
+        let interview = self.interview.as_mut().ok_or(SkillError::NoInterview)?;
+        if !interview.keep_finding_pending(finding_id) {
+            return Err(SkillError::DecisionMissing);
+        }
+        Ok(Step::LocalOnly)
+    }
+
+    /// Reavalia apenas os achados afetados (S13). Sem achados afetados, não envia nada à IA.
+    pub fn reevaluate_findings<F: SkillFile>(
+        &mut self,
+        catalog: &SkillCatalog<F>,
+        finding_ids: &[String],
+        turn: &str,
+    ) -> Result<Step, SkillError> {
+        let interview = self.interview.as_mut().ok_or(SkillError::NoInterview)?;
+        let ids: Vec<String> = interview
+            .affected_findings((!finding_ids.is_empty()).then_some(finding_ids))
+            .into_iter()
+            .map(|f| f.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return Ok(Step::LocalOnly);
+        }
+        interview.prepare_reevaluation(Some(&ids));
+        let base = if turn.trim().is_empty() {
+            "Reavaliar achados"
+        } else {
+            turn.trim()
+        };
+        let targeted = format!("{base}\nAchados: {}", ids.join(", "));
+        self.advance(catalog, catalog.mask(&targeted))
+    }
+
+    /// Atualiza os campos do relato de bug informados pela pessoa, aplicando máscara antes do disco (S14).
+    pub fn update_bug_report<F: SkillFile>(
+        &mut self,
+        catalog: &SkillCatalog<F>,
+        report: BugReport,
+    ) -> Result<Step, SkillError> {
+        let interview = self.interview.as_mut().ok_or(SkillError::NoInterview)?;
+        let mask_opt =
+            |v: Option<String>| v.filter(|s| !s.trim().is_empty()).map(|s| catalog.mask(&s));
+        interview.update_bug_report(BugReport {
+            version: mask_opt(report.version),
+            environment: mask_opt(report.environment),
+            steps: mask_opt(report.steps),
+            expected: mask_opt(report.expected),
+            observed: mask_opt(report.observed),
+            frequency: mask_opt(report.frequency),
+        });
+        Ok(Step::LocalOnly)
+    }
+
+    /// Aprova ou recusa o diagnóstico de bug (S14). Recusar encerra localmente sem despacho.
+    pub fn approve_bug_diagnosis(&mut self, approved: bool) -> Result<Step, SkillError> {
+        let interview = self.interview.as_mut().ok_or(SkillError::NoInterview)?;
+        let Some(bug) = &interview.bug else {
+            return Err(SkillError::DecisionMissing);
+        };
+        if approved && !bug.normalized().can_approve() {
+            return Err(SkillError::EmptyText);
+        }
+        if !interview.approve_bug_diagnosis(approved) {
+            return Err(SkillError::DecisionMissing);
+        }
+        Ok(Step::LocalOnly)
+    }
+
+    /// Registra prova antes/depois (S14), aplicando máscara antes do disco. Nada é executado pelo app.
+    pub fn record_bug_proof<F: SkillFile>(
+        &mut self,
+        catalog: &SkillCatalog<F>,
+        before: Option<RegressionProof>,
+        after: Option<RegressionProof>,
+    ) -> Result<Step, SkillError> {
+        let interview = self.interview.as_mut().ok_or(SkillError::NoInterview)?;
+        let mask_proof = |p: RegressionProof| RegressionProof {
+            config: catalog.mask(&p.config),
+            result: catalog.mask(&p.result),
+        };
+        let next_before = before
+            .map(mask_proof)
+            .or_else(|| interview.bug.as_ref().and_then(|b| b.before.clone()));
+        let next_after = after
+            .map(mask_proof)
+            .or_else(|| interview.bug.as_ref().and_then(|b| b.after.clone()));
+        interview.record_bug_proof(next_before, next_after);
+        Ok(Step::LocalOnly)
+    }
+
+    /// Gera o prompt de correção limitado ao caso e à regressão, somente após aprovação explícita (S14).
+    pub fn bug_fix_prompt(&self, lang: Lang) -> Option<String> {
+        self.interview.as_ref()?.bug_fix_prompt(lang)
     }
 
     /// Grava a resposta. Com `ask_next` falso a pessoa vai levar a decisão para outra skill.
@@ -718,18 +884,141 @@ mod tests {
         s.apply_reply(&c, "m3", r#"{"next":null,"done":true,"summary":"fim"}"#);
 
         let exported = record(&s).to_markdown(&InterviewExportLabels {
-            title: "Decisões",
             goal: "Pedido",
-            decided: "Decididas",
             open: "Em aberto",
-            reason: "Motivo",
-            discarded: "Descartadas",
             review: "antes",
+            ..InterviewExportLabels::for_lang(Lang::PtBr)
         });
         assert!(exported.contains("- Por quanto tempo guardar?"));
 
         // Nova rodada reinicia o ciclo e pede a próxima pergunta.
         assert!(is_ask(s.new_round(&c, "Iniciar nova rodada")));
         assert_eq!(record(&s).cycle.map(|cy| cy.asked), Some(0));
+    }
+
+    #[test]
+    fn cps11_cps13_cps14_skill_state_flows_mask_secrets_and_never_send_unasked() {
+        use crate::skills::catalog::{ASSESS, INVESTIGATE_BUG, QUALITY_REVIEW};
+        use crate::skills::interview::{AssessmentVerdict, FindingStatus};
+
+        let c = catalog();
+
+        // CPS11: avaliar-ideia — máscara no motivo, decisão vazia mantém revisão, adiar é LocalOnly.
+        let mut s11 = SkillState::default();
+        assert!(is_ask(s11.start(&c, ASSESS, "Sincronizar entrevistas", "")));
+        s11.apply_reply(
+            &c,
+            "m1",
+            r#"{"done":true,"assessment":{"facts":[],"assumptions":["trocam de aparelho"],"gaps":["sem evidencia"],"experiment":{"action":"medir","abandon":"<20%"},"recommendation":"avancar","verdict":"avancar"}}"#,
+        );
+        let rev = record(&s11).revision;
+        assert_eq!(
+            s11.record_assessment_verdict(&c, None, None),
+            Ok(Step::LocalOnly)
+        );
+        assert_eq!(record(&s11).revision, rev);
+        assert_eq!(
+            s11.record_assessment_verdict(
+                &c,
+                Some(AssessmentVerdict::Adiar),
+                Some("motivo SEGREDO")
+            ),
+            Ok(Step::LocalOnly)
+        );
+        assert_eq!(
+            record(&s11)
+                .assessment
+                .as_ref()
+                .and_then(|a| a.reason.as_deref()),
+            Some("motivo ***")
+        );
+
+        // CPS13: revisar-qualidade — corrigir/inaplicável locais, reavaliar envia só escolhidos.
+        let mut s13 = SkillState::default();
+        assert!(is_ask(s13.start(
+            &c,
+            QUALITY_REVIEW,
+            "Sincronizar rapidamente mesmo offline",
+            ""
+        )));
+        s13.apply_reply(
+            &c,
+            "m1",
+            r#"{"done":true,"findings":[{"id":"prazo","kind":"ausencia","domain":"criterios","why":"Falta prazo","question":"Qual prazo?"},{"id":"reconexao","kind":"ambiguidade","domain":"excecoes","quote":"mesmo offline","why":"Vago","question":"Quando retoma?"}]}"#,
+        );
+        assert_eq!(
+            s13.mark_finding_inapplicable(&c, "reconexao", "   "),
+            Err(SkillError::EmptyText)
+        );
+        assert_eq!(
+            s13.fix_finding(
+                &c,
+                "prazo",
+                "Sincronizar em 5s após reconectar mesmo offline SEGREDO",
+                None
+            ),
+            Ok(Step::LocalOnly)
+        );
+        assert!(!record(&s13).goal.contains("SEGREDO"));
+        let step = s13.reevaluate_findings(&c, &["reconexao".into()], "Reavaliar");
+        assert!(
+            matches!(step, Ok(Step::Ask(ref t)) if t.contains("reconexao") && !t.contains("prazo"))
+        );
+        let sys = s13.system(&c, "m").expect("sys");
+        assert!(sys.contains("reconexao") && !sys.contains("[prazo]"));
+        s13.apply_reply(&c, "m2", r#"{"done":true,"resolved":["reconexao"]}"#);
+        assert_eq!(record(&s13).findings[1].status, FindingStatus::Corrigido);
+
+        // CPS14: investigar-bug — sem reprodução não aprova; recusar encerra local; só depois não prova regressão.
+        let mut s14 = SkillState::default();
+        assert!(is_ask(s14.start(
+            &c,
+            INVESTIGATE_BUG,
+            "Perda da última resposta após reiniciar",
+            ""
+        )));
+        s14.apply_reply(
+            &c,
+            "m1",
+            r#"{"done":true,"bug":{"diagnosis":{"evidence":[],"hypothesis":"x","certain":true,"collect":["pegar log"]}}}"#,
+        );
+        assert_eq!(s14.approve_bug_diagnosis(true), Err(SkillError::EmptyText));
+        assert!(s14.bug_fix_prompt(Lang::PtBr).is_none());
+
+        assert_eq!(
+            s14.update_bug_report(
+                &c,
+                BugReport {
+                    version: Some("1.4.0".into()),
+                    environment: Some("Windows SEGREDO".into()),
+                    steps: Some("1. Enviar\n2. Reiniciar".into()),
+                    expected: Some("Manter resposta".into()),
+                    observed: Some("Sumiu resposta".into()),
+                    frequency: Some("sempre".into()),
+                }
+            ),
+            Ok(Step::LocalOnly)
+        );
+        assert!(!serde_json::to_string(&s14).unwrap().contains("SEGREDO"));
+        assert_eq!(s14.approve_bug_diagnosis(false), Ok(Step::LocalOnly));
+        assert_eq!(record(&s14).status, InterviewStatus::Done);
+        assert!(s14.bug_fix_prompt(Lang::PtBr).is_none());
+
+        assert_eq!(s14.approve_bug_diagnosis(true), Ok(Step::LocalOnly));
+        assert_eq!(
+            s14.record_bug_proof(
+                &c,
+                None,
+                Some(RegressionProof {
+                    config: "Win11 SEGREDO".into(),
+                    result: "pass".into(),
+                })
+            ),
+            Ok(Step::LocalOnly)
+        );
+        assert!(!record(&s14).bug.as_ref().unwrap().regression_proven());
+        let fix = s14.bug_fix_prompt(Lang::PtBr).expect("prompt");
+        assert!(fix.contains("Sem prova de regressão completa"));
+        assert!(!fix.contains("SEGREDO"));
     }
 }

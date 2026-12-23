@@ -5,7 +5,8 @@ use promptlens_core::agent_hub::SendError;
 use promptlens_core::remote::SourceState;
 use promptlens_core::skills::catalog::{BRAINSTORM, GRILL_ME};
 use promptlens_core::skills::interview::{
-    Decision, DecisionOption, Interview, InterviewCycle, InterviewStatus,
+    AssessmentVerdict, Decision, DecisionOption, FindingKind, FindingStatus, Interview,
+    InterviewCycle, InterviewStatus,
 };
 use promptlens_core::skills::session::{SkillError, SkillState};
 
@@ -143,6 +144,34 @@ pub fn impact_key(impact: u8) -> &'static str {
         3 => "ui.chat_impact_high",
         2 => "ui.chat_impact_medium",
         _ => "ui.chat_impact_low",
+    }
+}
+
+/// Rótulo traduzido para um veredito de avaliação de ideia (S11).
+pub fn verdict_key(verdict: AssessmentVerdict) -> &'static str {
+    match verdict {
+        AssessmentVerdict::Avancar => "ui.chat_assess_verdict_avancar",
+        AssessmentVerdict::Experimentar => "ui.chat_assess_verdict_experimentar",
+        AssessmentVerdict::Adiar => "ui.chat_assess_verdict_adiar",
+        AssessmentVerdict::Encerrar => "ui.chat_assess_verdict_encerrar",
+    }
+}
+
+/// Rótulo traduzido para o tipo de achado de qualidade (S13).
+pub fn finding_kind_key(kind: FindingKind) -> &'static str {
+    match kind {
+        FindingKind::Ausencia => "ui.chat_quality_kind_ausencia",
+        FindingKind::Ambiguidade => "ui.chat_quality_kind_ambiguidade",
+        FindingKind::Contradicao => "ui.chat_quality_kind_contradicao",
+    }
+}
+
+/// Rótulo traduzido para o estado de um achado de qualidade (S13).
+pub fn finding_status_key(status: FindingStatus) -> &'static str {
+    match status {
+        FindingStatus::Pendente => "ui.chat_quality_status_pendente",
+        FindingStatus::Corrigido => "ui.chat_quality_status_corrigido",
+        FindingStatus::Inaplicavel => "ui.chat_quality_status_inaplicavel",
     }
 }
 
@@ -485,5 +514,49 @@ mod tests {
         assert!(at_cycle_limit(&interview));
         interview.exhausted = true;
         assert!(!at_cycle_limit(&interview));
+    }
+
+    #[test]
+    fn s11_s13_model_label_keys_cover_all_variants() {
+        assert_eq!(
+            verdict_key(AssessmentVerdict::Avancar),
+            "ui.chat_assess_verdict_avancar"
+        );
+        assert_eq!(
+            verdict_key(AssessmentVerdict::Experimentar),
+            "ui.chat_assess_verdict_experimentar"
+        );
+        assert_eq!(
+            verdict_key(AssessmentVerdict::Adiar),
+            "ui.chat_assess_verdict_adiar"
+        );
+        assert_eq!(
+            verdict_key(AssessmentVerdict::Encerrar),
+            "ui.chat_assess_verdict_encerrar"
+        );
+        assert_eq!(
+            finding_kind_key(FindingKind::Ausencia),
+            "ui.chat_quality_kind_ausencia"
+        );
+        assert_eq!(
+            finding_kind_key(FindingKind::Ambiguidade),
+            "ui.chat_quality_kind_ambiguidade"
+        );
+        assert_eq!(
+            finding_kind_key(FindingKind::Contradicao),
+            "ui.chat_quality_kind_contradicao"
+        );
+        assert_eq!(
+            finding_status_key(FindingStatus::Pendente),
+            "ui.chat_quality_status_pendente"
+        );
+        assert_eq!(
+            finding_status_key(FindingStatus::Corrigido),
+            "ui.chat_quality_status_corrigido"
+        );
+        assert_eq!(
+            finding_status_key(FindingStatus::Inaplicavel),
+            "ui.chat_quality_status_inaplicavel"
+        );
     }
 }

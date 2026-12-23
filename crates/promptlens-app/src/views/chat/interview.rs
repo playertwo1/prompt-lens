@@ -1,8 +1,9 @@
 //! Entrevista dentro da conversa: pergunta, decisões e proposta.
 
 use super::model::{
-    InterviewStep, InterviewView, at_cycle_limit, choice_key, confirm_label, impact_key,
-    initial_choice, interview_step, options_of, percent,
+    InterviewStep, InterviewView, at_cycle_limit, choice_key, confirm_label, finding_kind_key,
+    finding_status_key, impact_key, initial_choice, interview_step, options_of, percent,
+    verdict_key,
 };
 use super::{area, eid, panels, step};
 use crate::app::PromptLens;
@@ -12,12 +13,15 @@ use crate::theme::{RADIUS_MD, TEXT_SMALL};
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{Context, Div, ParentElement, Styled, Window, div, prelude::*, px};
 use gpui_component::input::{Input, Textarea};
-use promptlens_core::agent_chat::{Conversation, Turn, TurnState};
+use promptlens_core::agent_chat::{Conversation, NewConversation, Turn, TurnState};
 use promptlens_core::agent_hub::AgentHub;
 use promptlens_core::providers::ChatRole;
-use promptlens_core::skills::catalog::{BRAINSTORM, GRILL_ME, SkillResolution, built_in};
+use promptlens_core::skills::catalog::{BRAINSTORM, GRILL_ME, PLAN, SkillResolution, built_in};
 use promptlens_core::skills::export::{DiffKind, InterviewExportLabels, line_diff};
-use promptlens_core::skills::interview::{Decision, DecisionStatus, Interview};
+use promptlens_core::skills::interview::{
+    AssessmentVerdict, BugInvestigation, BugReport, Decision, DecisionStatus, FindingStatus,
+    IdeaAssessment, Interview, InterviewStatus, RegressionProof,
+};
 use promptlens_core::skills::protocol::{parse_reply, with_open_items};
 use promptlens_core::skills::session::{SkillError, SkillState};
 use std::sync::Arc;
@@ -84,6 +88,44 @@ pub(super) fn load_fields(
             .proposal
             .clone()
             .update(cx, |i, cx| i.set_value(text, window, cx));
+    }
+    if let Some(assessment) = &interview.assessment {
+        let key = format!(
+            "{conversation}/assess/{}/{}",
+            assessment.based_on,
+            assessment.verdict.map_or("", AssessmentVerdict::wire)
+        );
+        if this.areas.chat.assess_key != key {
+            this.areas.chat.assess_key = key;
+            this.areas.chat.assess_verdict = assessment.verdict;
+            let reason = assessment.reason.clone().unwrap_or_default();
+            this.areas
+                .chat
+                .assess_reason
+                .clone()
+                .update(cx, |i, cx| i.set_value(reason, window, cx));
+        }
+    }
+    if let Some(bug) = &interview.bug {
+        let b = bug.normalized();
+        let key = format!("{conversation}/bug/{}/{}", interview.revision, b.approved);
+        if this.areas.chat.bug_key != key {
+            this.areas.chat.bug_key = key;
+            let cfg = b
+                .before
+                .as_ref()
+                .map(|p| p.config.clone())
+                .or_else(|| b.after.as_ref().map(|p| p.config.clone()))
+                .or_else(|| b.environment.clone())
+                .unwrap_or_default();
+            if this.areas.chat.bug_proof_config.read(cx).value().is_empty() && !cfg.is_empty() {
+                this.areas
+                    .chat
+                    .bug_proof_config
+                    .clone()
+                    .update(cx, |i, cx| i.set_value(cfg, window, cx));
+            }
+        }
     }
 }
 
@@ -1316,6 +1358,15 @@ fn next(
             );
         }
     }
+    if let Some(assessment) = &interview.assessment {
+        out = out.child(assessment_card(this, ui, c, assessment, cx));
+    }
+    if !interview.findings.is_empty() {
+        out = out.child(quality_review_card(this, ui, c, interview, cx));
+    }
+    if let Some(bug) = &interview.bug {
+        out = out.child(bug_investigation_card(this, ui, c, interview, bug, cx));
+    }
     out = out.child(
         ui.micro(ui.l.t("ui.chat_continue_with"))
             .text_color(ui.p.muted()),
@@ -1456,6 +1507,34 @@ fn export(this: &mut PromptLens, id: &str, cx: &mut Context<PromptLens>) {
         reason: &l.t("ui.chat_reason"),
         discarded: &l.t("ui.chat_discarded"),
         review: &l.t("ui.chat_export_review"),
+        assessment: &l.t("ui.chat_assess_title"),
+        facts: &l.t("ui.chat_assess_facts"),
+        assumptions: &l.t("ui.chat_assess_assumptions"),
+        gaps: &l.t("ui.chat_assess_gaps"),
+        experiment: &l.t("ui.chat_assess_experiment"),
+        abandon: &l.t("ui.chat_assess_abandon_label"),
+        verdict: &l.t("ui.chat_assess_verdict_label"),
+        pending_findings: &l.t("ui.chat_quality_pending_title"),
+        bug_investigation: &l.t("ui.chat_bug_title"),
+        regression_proven: &l.t("ui.chat_bug_regression_proven"),
+        regression_missing: &l.t("ui.chat_bug_regression_missing"),
+        bug_version: &l.t("ui.chat_bug_version"),
+        bug_environment: &l.t("ui.chat_bug_environment"),
+        bug_steps: &l.t("ui.chat_bug_steps"),
+        bug_expected: &l.t("ui.chat_bug_expected"),
+        bug_observed: &l.t("ui.chat_bug_observed"),
+        bug_frequency: &l.t("ui.chat_bug_frequency"),
+        bug_evidence: &l.t("ui.chat_bug_evidence"),
+        bug_hypothesis: &l.t("ui.chat_bug_hypothesis"),
+        bug_rival: &l.t("ui.chat_bug_rival"),
+        bug_collect: &l.t("ui.chat_bug_collect_title"),
+        verdict_avancar: &l.t("ui.chat_assess_verdict_avancar"),
+        verdict_experimentar: &l.t("ui.chat_assess_verdict_experimentar"),
+        verdict_adiar: &l.t("ui.chat_assess_verdict_adiar"),
+        verdict_encerrar: &l.t("ui.chat_assess_verdict_encerrar"),
+        kind_ausencia: &l.t("ui.chat_quality_kind_ausencia"),
+        kind_ambiguidade: &l.t("ui.chat_quality_kind_ambiguidade"),
+        kind_contradicao: &l.t("ui.chat_quality_kind_contradicao"),
     });
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
@@ -1669,4 +1748,908 @@ fn proposal(
         );
     }
     out.child(secondary.child(show_messages(this, ui, cx)))
+}
+
+/// Abre a especificação (Planejar) manualmente a partir de um veredito `avancar` (S11).
+/// Chamar duas vezes reabre a mesma especificação (`spec_session_id`) sem duplicar nem enviar nada.
+fn open_specification_from_assessment(
+    this: &mut PromptLens,
+    source_id: &str,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let Some(hub) = this.agents(cx) else { return };
+    let Some(current) = hub.chat().get(source_id) else {
+        return;
+    };
+    let Ok(state) = hub.skill(source_id) else {
+        return;
+    };
+    let Some(interview) = state.interview else {
+        return;
+    };
+    let Some(assessment) = interview.assessment.clone() else {
+        return;
+    };
+    if assessment.verdict != Some(AssessmentVerdict::Avancar) {
+        return;
+    }
+    if let Some(existing_id) = assessment.spec_session_id.as_deref()
+        && hub.chat().get(existing_id).is_some()
+    {
+        this.open_chat(existing_id, window, cx);
+        return;
+    }
+    let Some(plan_ref) = hub.catalog(|c| {
+        c.find(PLAN)
+            .filter(|s| s.compatible())
+            .map(|s| s.skill_ref())
+    }) else {
+        return;
+    };
+    let new_conv = NewConversation {
+        project_key: current.project_key.clone(),
+        project_name: current.project_name.clone(),
+        account: current.account.clone(),
+        account_name: current.account_name.clone(),
+        model_id: current.model_id.clone(),
+        model_name: current.model_name.clone(),
+    };
+    let spec_id = hub.edit(|chat| {
+        if current.is_private() {
+            chat.create_private(new_conv)
+        } else {
+            chat.create(new_conv)
+        }
+    });
+    let mut linked_assessment = assessment;
+    linked_assessment.spec_session_id = Some(spec_id.clone());
+    let spec_interview = Interview {
+        skill: plan_ref.clone(),
+        goal: interview.goal,
+        status: InterviewStatus::Active,
+        decisions: interview.decisions,
+        current_id: None,
+        exhausted: false,
+        revision: interview.revision,
+        script_revision: 0,
+        proposal: None,
+        dimensions: Vec::new(),
+        cycle: None,
+        assessment: Some(linked_assessment),
+        findings: Vec::new(),
+        bug: None,
+        reevaluate_ids: Vec::new(),
+    };
+    let initialized = hub
+        .edit_skill(&spec_id, |spec_state, _| {
+            spec_state.skill = Some(plan_ref);
+            spec_state.skill_once = false;
+            spec_state.skill_pinned = false;
+            spec_state.interview = Some(spec_interview);
+        })
+        .is_ok();
+    if !initialized {
+        hub.close_conversation(&spec_id);
+        return;
+    }
+    let _ = hub.edit_skill(source_id, |src_state, _| {
+        src_state.link_spec_session(&spec_id)
+    });
+    this.open_chat(&spec_id, window, cx);
+}
+
+/// Envia texto estruturado (S13 pendências / S14 prompt de correção) para o editor.
+fn send_text_to_editor(
+    this: &mut PromptLens,
+    text: &str,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    this.set_composer(text, window, cx);
+    this.set_tab(Tab::Improve, window, cx);
+}
+
+/// Parecer da avaliação de ideia (S11). A recomendação da IA nunca vira veredito; avançar abre Planejar só por toque.
+fn assessment_card(
+    this: &PromptLens,
+    ui: &Ui,
+    c: &Conversation,
+    assessment: &IdeaAssessment,
+    cx: &Context<PromptLens>,
+) -> Div {
+    let p = ui.p;
+    let normalized = assessment.normalized();
+    let chosen = this.areas.chat.assess_verdict;
+    let mut out = area::panel(ui)
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(ui.title_md(ui.l.t("ui.chat_assess_title")));
+    if let Some(rec) = normalized.recommendation {
+        let label = ui.l.t(verdict_key(rec));
+        out = out.child(
+            ui.micro(ui.l.f("ui.chat_assess_recommendation", &[("verdict", &label)]))
+                .text_color(p.muted()),
+        );
+    }
+    if !normalized.facts.is_empty() {
+        out = out.child(ui.label(ui.l.t("ui.chat_assess_facts")));
+        for f in &normalized.facts {
+            out = out.child(ui.body_sm(format!("• {} ({})", f.text, f.source)));
+        }
+    }
+    if !normalized.assumptions.is_empty() {
+        out = out.child(ui.label(ui.l.t("ui.chat_assess_assumptions")));
+        for item in &normalized.assumptions {
+            out = out.child(ui.body_sm(format!("• {item}")).text_color(p.muted()));
+        }
+    }
+    if !normalized.gaps.is_empty() {
+        out = out.child(ui.label(ui.l.t("ui.chat_assess_gaps")));
+        for item in &normalized.gaps {
+            out = out.child(ui.body_sm(format!("• {item}")).text_color(p.muted()));
+        }
+    }
+    if let Some(exp) = &normalized.experiment {
+        out = out.child(ui.label(ui.l.t("ui.chat_assess_experiment")));
+        if !exp.action.is_empty() {
+            out = out.child(ui.body_sm(exp.action.clone()));
+        }
+        if !exp.abandon.is_empty() {
+            out = out.child(
+                ui.micro(ui.l.f("ui.chat_assess_abandon", &[("text", &exp.abandon)]))
+                    .text_color(p.muted()),
+            );
+        }
+    }
+    out = out.child(ui.label(ui.l.t("ui.chat_assess_verdict_label")));
+    let mut choices = div().flex().flex_wrap().gap(px(6.));
+    for option in AssessmentVerdict::ALL {
+        let key = format!("chat-assess-verdict:{}", option.wire());
+        let selected = chosen == Some(option);
+        choices = choices.child(
+            area::chip(
+                ui,
+                eid(key.clone()),
+                if selected { "◉" } else { "○" },
+                ui.l.t(verdict_key(option)),
+                selected,
+                this.focus.get(key, cx),
+            )
+            .on_activate(cx, move |this, _, cx| {
+                this.areas.chat.assess_verdict = Some(option);
+                cx.notify();
+            }),
+        );
+    }
+    out = out
+        .child(choices)
+        .child(ui.field_label(ui.l.t("ui.chat_assess_reason_label")))
+        .child(
+            ui.field_frame().child(
+                Textarea::new(&this.areas.chat.assess_reason)
+                    .appearance(false)
+                    .bordered(false),
+            ),
+        );
+    let id_save = c.id.clone();
+    let ready = chosen.is_some();
+    out = out.child(
+        area::cta(
+            ui,
+            "chat-assess-save",
+            ui.l.t("ui.chat_assess_save_verdict"),
+            ready,
+            this.focus.get("chat-assess-save", cx),
+        )
+        .when(ready, |b| {
+            b.on_activate(cx, move |this, _, cx| {
+                if let Some(hub) = this.agents(cx) {
+                    let verdict = this.areas.chat.assess_verdict;
+                    let reason = this.areas.chat.assess_reason.read(cx).value().to_string();
+                    let _ = hub.edit_skill(&id_save, |state, catalog| {
+                        state.record_assessment_verdict(catalog, verdict, Some(&reason))
+                    });
+                    cx.notify();
+                }
+            })
+        }),
+    );
+    if let Some(saved) = normalized.verdict {
+        let saved_label = ui.l.t(verdict_key(saved));
+        out = out.child(area::notice(
+            ui,
+            ui.l.f(
+                "ui.chat_assess_verdict_saved",
+                &[
+                    ("rev", &normalized.based_on.to_string()),
+                    ("verdict", &saved_label),
+                ],
+            ),
+        ));
+        if saved == AssessmentVerdict::Avancar {
+            let id_plan = c.id.clone();
+            let btn_key = if normalized.spec_session_id.is_some() {
+                "ui.chat_assess_reopen_plan"
+            } else {
+                "ui.chat_assess_open_plan"
+            };
+            out = out.child(
+                div().flex().child(
+                    ui.btn_secondary(
+                        "chat-assess-open-plan",
+                        ui.l.t(btn_key),
+                        this.focus.get("chat-assess-open-plan", cx),
+                    )
+                    .on_activate(cx, move |this, window, cx| {
+                        open_specification_from_assessment(this, &id_plan, window, cx);
+                    }),
+                ),
+            );
+        }
+    }
+    out
+}
+
+/// Achados de revisão de qualidade (S13): corrigir com diff antes de aceitar, inaplicável com motivo ou manter pendente.
+fn quality_review_card(
+    this: &PromptLens,
+    ui: &Ui,
+    c: &Conversation,
+    interview: &Interview,
+    cx: &Context<PromptLens>,
+) -> Div {
+    let p = ui.p;
+    let mut out = area::panel(ui)
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(ui.title_md(ui.l.t("ui.chat_quality_title")));
+    for finding in &interview.findings {
+        let mut header = ui.l.t(finding_kind_key(finding.kind)).to_string();
+        if !finding.domain.is_empty() {
+            header.push_str(" · ");
+            header.push_str(&finding.domain);
+        }
+        header.push_str(" · ");
+        header.push_str(&ui.l.t(finding_status_key(finding.status)));
+        let mut item = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(ui.micro(header).text_color(p.muted()));
+        if let Some(q) = &finding.quote {
+            item = item.child(
+                ui.micro(ui.l.f("ui.chat_quality_quote", &[("quote", q)]))
+                    .text_color(p.muted()),
+            );
+        }
+        if !finding.why.is_empty() {
+            item = item.child(ui.body_sm(finding.why.clone()));
+        }
+        if !finding.question.is_empty() {
+            item = item.child(ui.body_sm(finding.question.clone()).text_color(p.muted()));
+        }
+        if let Some(n) = &finding.note {
+            item = item.child(ui.micro(n.clone()).text_color(p.muted()));
+        }
+        let fid = finding.id.clone();
+        if this.areas.chat.fixing_finding.as_deref() == Some(fid.as_str()) {
+            let edited = this.areas.chat.finding_goal.read(cx).value().to_string();
+            item = item
+                .child(ui.field_label(ui.l.t("ui.chat_quality_fix_label")))
+                .child(
+                    ui.field_frame().child(
+                        Textarea::new(&this.areas.chat.finding_goal)
+                            .appearance(false)
+                            .bordered(false),
+                    ),
+                )
+                .child(
+                    ui.micro(ui.l.t("ui.chat_quality_fix_diff"))
+                        .text_color(p.muted()),
+                );
+            let mut diff_box = area::panel(ui);
+            for line in line_diff(&interview.goal, &edited) {
+                let (mark, color) = match line.kind {
+                    DiffKind::Same => (" ", p.muted()),
+                    DiffKind::Removed => ("−", p.danger()),
+                    DiffKind::Added => ("+", p.success()),
+                };
+                if line.kind == DiffKind::Same || !line.text.trim().is_empty() {
+                    diff_box = diff_box.child(
+                        ui.mono(format!("{mark} {}", line.text), TEXT_SMALL)
+                            .text_color(color),
+                    );
+                }
+            }
+            let can_accept = !edited.trim().is_empty() && edited.trim() != interview.goal.trim();
+            let id_fix = c.id.clone();
+            let fid_fix = fid.clone();
+            item = item.child(diff_box).child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(
+                        area::cta(
+                            ui,
+                            "chat-quality-fix-accept",
+                            ui.l.t("ui.chat_quality_fix_accept"),
+                            can_accept,
+                            this.focus.get("chat-quality-fix-accept", cx),
+                        )
+                        .when(can_accept, |b| {
+                            b.on_activate(cx, move |this, _, cx| {
+                                if let Some(hub) = this.agents(cx) {
+                                    let updated =
+                                        this.areas.chat.finding_goal.read(cx).value().to_string();
+                                    let _ = hub.edit_skill(&id_fix, |state, catalog| {
+                                        state.fix_finding(catalog, &fid_fix, &updated, None)
+                                    });
+                                    this.areas.chat.fixing_finding = None;
+                                    cx.notify();
+                                }
+                            })
+                        }),
+                    )
+                    .child(
+                        ui.btn_secondary(
+                            "chat-quality-fix-cancel",
+                            ui.l.t("ui.skills_cancel"),
+                            this.focus.get("chat-quality-fix-cancel", cx),
+                        )
+                        .on_activate(cx, |this, _, cx| {
+                            this.areas.chat.fixing_finding = None;
+                            cx.notify();
+                        }),
+                    ),
+            );
+        } else if this.areas.chat.inapplicable_finding.as_deref() == Some(fid.as_str()) {
+            let note = this.areas.chat.finding_note.read(cx).value().to_string();
+            let can_confirm = !note.trim().is_empty();
+            let id_inapp = c.id.clone();
+            let fid_inapp = fid.clone();
+            item = item
+                .child(ui.field_label(ui.l.t("ui.chat_quality_inapplicable_reason")))
+                .child(
+                    ui.field_frame().child(
+                        Textarea::new(&this.areas.chat.finding_note)
+                            .appearance(false)
+                            .bordered(false),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(
+                            area::cta(
+                                ui,
+                                "chat-quality-inapp-confirm",
+                                ui.l.t("ui.chat_quality_inapplicable_confirm"),
+                                can_confirm,
+                                this.focus.get("chat-quality-inapp-confirm", cx),
+                            )
+                            .when(can_confirm, |b| {
+                                b.on_activate(cx, move |this, _, cx| {
+                                    if let Some(hub) = this.agents(cx) {
+                                        let reason = this
+                                            .areas
+                                            .chat
+                                            .finding_note
+                                            .read(cx)
+                                            .value()
+                                            .to_string();
+                                        let _ = hub.edit_skill(&id_inapp, |state, catalog| {
+                                            state.mark_finding_inapplicable(
+                                                catalog, &fid_inapp, &reason,
+                                            )
+                                        });
+                                        this.areas.chat.inapplicable_finding = None;
+                                        cx.notify();
+                                    }
+                                })
+                            }),
+                        )
+                        .child(
+                            ui.btn_secondary(
+                                "chat-quality-inapp-cancel",
+                                ui.l.t("ui.skills_cancel"),
+                                this.focus.get("chat-quality-inapp-cancel", cx),
+                            )
+                            .on_activate(cx, |this, _, cx| {
+                                this.areas.chat.inapplicable_finding = None;
+                                cx.notify();
+                            }),
+                        ),
+                );
+        } else {
+            let goal_copy = interview.goal.clone();
+            let fid_start_fix = fid.clone();
+            let fid_start_inapp = fid.clone();
+            let note_copy = finding.note.clone().unwrap_or_default();
+            let mut actions = div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .child(
+                    ui.btn_ghost(
+                        eid(format!("chat-quality-fix:{fid}")),
+                        ui.l.t("ui.chat_quality_fix"),
+                        this.focus.get(format!("chat-quality-fix:{fid}"), cx),
+                    )
+                    .on_activate(cx, move |this, window, cx| {
+                        this.areas.chat.inapplicable_finding = None;
+                        this.areas.chat.fixing_finding = Some(fid_start_fix.clone());
+                        let val = goal_copy.clone();
+                        this.areas
+                            .chat
+                            .finding_goal
+                            .clone()
+                            .update(cx, |i, cx| i.set_value(val, window, cx));
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    ui.btn_ghost(
+                        eid(format!("chat-quality-inapp:{fid}")),
+                        ui.l.t("ui.chat_quality_inapplicable"),
+                        this.focus.get(format!("chat-quality-inapp:{fid}"), cx),
+                    )
+                    .on_activate(cx, move |this, window, cx| {
+                        this.areas.chat.fixing_finding = None;
+                        this.areas.chat.inapplicable_finding = Some(fid_start_inapp.clone());
+                        let val = note_copy.clone();
+                        this.areas
+                            .chat
+                            .finding_note
+                            .clone()
+                            .update(cx, |i, cx| i.set_value(val, window, cx));
+                        cx.notify();
+                    }),
+                );
+            if finding.status != FindingStatus::Pendente {
+                let id_pend = c.id.clone();
+                let fid_pend = fid.clone();
+                actions = actions.child(
+                    ui.btn_ghost(
+                        eid(format!("chat-quality-pend:{fid}")),
+                        ui.l.t("ui.chat_quality_keep_pending"),
+                        this.focus.get(format!("chat-quality-pend:{fid}"), cx),
+                    )
+                    .on_activate(cx, move |this, _, cx| {
+                        if let Some(hub) = this.agents(cx) {
+                            let _ = hub.edit_skill(&id_pend, |state, _| {
+                                state.keep_finding_pending(&fid_pend)
+                            });
+                            cx.notify();
+                        }
+                    }),
+                );
+            }
+            item = item.child(actions);
+        }
+        out = out.child(item);
+    }
+    let pending_ids: Vec<String> = interview.pending_findings().map(|f| f.id.clone()).collect();
+    if !pending_ids.is_empty() {
+        let id_re = c.id.clone();
+        let turn = ui.l.t("ui.chat_quality_reevaluate_turn").to_string();
+        out = out.child(
+            area::cta(
+                ui,
+                "chat-quality-reevaluate",
+                ui.l.t("ui.chat_quality_reevaluate"),
+                true,
+                this.focus.get("chat-quality-reevaluate", cx),
+            )
+            .on_activate(cx, move |this, window, cx| {
+                let ids = pending_ids.clone();
+                let turn = turn.clone();
+                step(
+                    this,
+                    id_re.clone(),
+                    move |state, catalog| state.reevaluate_findings(catalog, &ids, &turn),
+                    window,
+                    cx,
+                );
+            }),
+        );
+    }
+    let exported = interview.export_prompt_with_pending_findings(&ui.l.t("ui.chat_open_heading"));
+    out.child(
+        div().flex().child(
+            ui.btn_secondary(
+                "chat-quality-export-editor",
+                ui.l.t("ui.chat_quality_export_editor"),
+                this.focus.get("chat-quality-export-editor", cx),
+            )
+            .on_activate(cx, move |this, window, cx| {
+                send_text_to_editor(this, &exported, window, cx);
+            }),
+        ),
+    )
+}
+
+/// Investigação de bug (S14): relato visível e editável; sem passos e observado só coleta; correção exige aprovação.
+fn bug_investigation_card(
+    this: &PromptLens,
+    ui: &Ui,
+    c: &Conversation,
+    interview: &Interview,
+    bug: &BugInvestigation,
+    cx: &Context<PromptLens>,
+) -> Div {
+    let p = ui.p;
+    let normalized = bug.normalized();
+    let diagnosis = normalized.diagnosis.as_ref();
+    let mut out = area::panel(ui)
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(ui.title_md(ui.l.t("ui.chat_bug_title")))
+        .child(bug_report_section(this, ui, c, &normalized, cx));
+    if !normalized.has_reproduction() {
+        out = out.child(area::notice(ui, ui.l.t("ui.chat_bug_collect_only")));
+    }
+    if diagnosis.is_none_or(|d| !d.certain) {
+        out = out.child(area::notice(ui, ui.l.t("ui.chat_bug_uncertain")));
+    }
+    if let Some(d) = diagnosis {
+        if !d.evidence.is_empty() {
+            out = out.child(ui.label(ui.l.t("ui.chat_bug_evidence")));
+            for item in &d.evidence {
+                out = out.child(ui.body_sm(format!("• {item}")));
+            }
+        }
+        if normalized.has_reproduction() {
+            if let Some(h) = &d.hypothesis {
+                out = out
+                    .child(ui.label(ui.l.t("ui.chat_bug_hypothesis")))
+                    .child(ui.body_sm(h.clone()));
+            }
+            if let Some(r) = &d.rival {
+                out = out
+                    .child(ui.label(ui.l.t("ui.chat_bug_rival")))
+                    .child(ui.body_sm(r.clone()).text_color(p.muted()));
+            }
+        }
+        if !d.collect.is_empty() {
+            out = out.child(ui.label(ui.l.t("ui.chat_bug_collect_title")));
+            for item in &d.collect {
+                out = out.child(ui.body_sm(format!("• {item}")).text_color(p.muted()));
+            }
+        }
+    }
+    if normalized.can_approve() && !normalized.approved {
+        let id_approve = c.id.clone();
+        let id_reject = c.id.clone();
+        out = out.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(
+                    area::cta(
+                        ui,
+                        "chat-bug-approve",
+                        ui.l.t("ui.chat_bug_approve"),
+                        true,
+                        this.focus.get("chat-bug-approve", cx),
+                    )
+                    .on_activate(cx, move |this, _, cx| {
+                        if let Some(hub) = this.agents(cx) {
+                            let _ = hub.edit_skill(&id_approve, |state, _| {
+                                state.approve_bug_diagnosis(true)
+                            });
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(
+                    ui.btn_secondary(
+                        "chat-bug-reject",
+                        ui.l.t("ui.chat_bug_reject"),
+                        this.focus.get("chat-bug-reject", cx),
+                    )
+                    .on_activate(cx, move |this, _, cx| {
+                        if let Some(hub) = this.agents(cx) {
+                            let _ = hub.edit_skill(&id_reject, |state, _| {
+                                state.approve_bug_diagnosis(false)
+                            });
+                            cx.notify();
+                        }
+                    }),
+                ),
+        );
+    }
+    if normalized.approved {
+        let cfg = this
+            .areas
+            .chat
+            .bug_proof_config
+            .read(cx)
+            .value()
+            .to_string();
+        let has_cfg = !cfg.trim().is_empty();
+        let id_before = c.id.clone();
+        let id_after = c.id.clone();
+        out = out
+            .child(area::notice(ui, ui.l.t("ui.chat_bug_approved_note")))
+            .child(area::notice(
+                ui,
+                ui.l.t(if normalized.regression_proven() {
+                    "ui.chat_bug_regression_proven"
+                } else {
+                    "ui.chat_bug_regression_missing"
+                }),
+            ))
+            .child(ui.field_label(ui.l.t("ui.chat_bug_proof_config")))
+            .child(
+                ui.field_frame().child(
+                    Input::new(&this.areas.chat.bug_proof_config)
+                        .appearance(false)
+                        .bordered(false),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(
+                        ui.btn_secondary_state(
+                            "chat-bug-before-fail",
+                            ui.l.t("ui.chat_bug_proof_before_fail"),
+                            has_cfg,
+                            this.focus.get("chat-bug-before-fail", cx),
+                        )
+                        .when(has_cfg, |b| {
+                            b.on_activate(cx, move |this, _, cx| {
+                                if let Some(hub) = this.agents(cx) {
+                                    let config = this
+                                        .areas
+                                        .chat
+                                        .bug_proof_config
+                                        .read(cx)
+                                        .value()
+                                        .to_string();
+                                    let _ = hub.edit_skill(&id_before, |state, catalog| {
+                                        state.record_bug_proof(
+                                            catalog,
+                                            Some(RegressionProof {
+                                                config,
+                                                result: "fail".into(),
+                                            }),
+                                            None,
+                                        )
+                                    });
+                                    cx.notify();
+                                }
+                            })
+                        }),
+                    )
+                    .child(
+                        ui.btn_secondary_state(
+                            "chat-bug-after-pass",
+                            ui.l.t("ui.chat_bug_proof_after_pass"),
+                            has_cfg,
+                            this.focus.get("chat-bug-after-pass", cx),
+                        )
+                        .when(has_cfg, |b| {
+                            b.on_activate(cx, move |this, _, cx| {
+                                if let Some(hub) = this.agents(cx) {
+                                    let config = this
+                                        .areas
+                                        .chat
+                                        .bug_proof_config
+                                        .read(cx)
+                                        .value()
+                                        .to_string();
+                                    let _ = hub.edit_skill(&id_after, |state, catalog| {
+                                        state.record_bug_proof(
+                                            catalog,
+                                            None,
+                                            Some(RegressionProof {
+                                                config,
+                                                result: "pass".into(),
+                                            }),
+                                        )
+                                    });
+                                    cx.notify();
+                                }
+                            })
+                        }),
+                    ),
+            );
+        if let Some(prompt) = interview.bug_fix_prompt(ui.l.lang()) {
+            out = out.child(
+                area::cta(
+                    ui,
+                    "chat-bug-use-fix",
+                    ui.l.t("ui.chat_bug_use_fix_prompt"),
+                    true,
+                    this.focus.get("chat-bug-use-fix", cx),
+                )
+                .on_activate(cx, move |this, window, cx| {
+                    send_text_to_editor(this, &prompt, window, cx);
+                }),
+            );
+        }
+    }
+    out
+}
+
+/// Relato de bug sempre visível e corrigível pela pessoa antes de aprovar (S14).
+fn bug_report_section(
+    this: &PromptLens,
+    ui: &Ui,
+    c: &Conversation,
+    bug: &BugInvestigation,
+    cx: &Context<PromptLens>,
+) -> Div {
+    let p = ui.p;
+    if !this.areas.chat.bug_editing {
+        let missing = ui.l.t("ui.chat_bug_field_missing");
+        let mut out = div().flex().flex_col().gap(px(4.));
+        for (label_key, val) in [
+            ("ui.chat_bug_version", bug.version.as_deref()),
+            ("ui.chat_bug_environment", bug.environment.as_deref()),
+            ("ui.chat_bug_steps", bug.steps.as_deref()),
+            ("ui.chat_bug_expected", bug.expected.as_deref()),
+            ("ui.chat_bug_observed", bug.observed.as_deref()),
+            ("ui.chat_bug_frequency", bug.frequency.as_deref()),
+        ] {
+            out = out.child(ui.micro(ui.l.t(label_key)).text_color(p.muted()));
+            let shown = val.unwrap_or(&missing).to_string();
+            let line = ui.body_sm(shown);
+            out = out.child(if val.is_none() {
+                line.text_color(p.muted())
+            } else {
+                line
+            });
+        }
+        let snapshot = bug.clone();
+        return out.child(
+            div().flex().child(
+                ui.btn_ghost(
+                    "chat-bug-report-edit",
+                    ui.l.t("ui.chat_bug_report_edit"),
+                    this.focus.get("chat-bug-report-edit", cx),
+                )
+                .on_activate(cx, move |this, window, cx| {
+                    let s = snapshot.clone();
+                    this.areas.chat.bug_version.clone().update(cx, |i, cx| {
+                        i.set_value(s.version.unwrap_or_default(), window, cx)
+                    });
+                    this.areas.chat.bug_environment.clone().update(cx, |i, cx| {
+                        i.set_value(s.environment.unwrap_or_default(), window, cx)
+                    });
+                    this.areas.chat.bug_steps.clone().update(cx, |i, cx| {
+                        i.set_value(s.steps.unwrap_or_default(), window, cx)
+                    });
+                    this.areas.chat.bug_expected.clone().update(cx, |i, cx| {
+                        i.set_value(s.expected.unwrap_or_default(), window, cx)
+                    });
+                    this.areas.chat.bug_observed.clone().update(cx, |i, cx| {
+                        i.set_value(s.observed.unwrap_or_default(), window, cx)
+                    });
+                    this.areas.chat.bug_frequency.clone().update(cx, |i, cx| {
+                        i.set_value(s.frequency.unwrap_or_default(), window, cx)
+                    });
+                    this.areas.chat.bug_editing = true;
+                    cx.notify();
+                }),
+            ),
+        );
+    }
+    let id_save = c.id.clone();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(ui.field_label(ui.l.t("ui.chat_bug_version")))
+        .child(
+            ui.field_frame().child(
+                Input::new(&this.areas.chat.bug_version)
+                    .appearance(false)
+                    .bordered(false),
+            ),
+        )
+        .child(ui.field_label(ui.l.t("ui.chat_bug_environment")))
+        .child(
+            ui.field_frame().child(
+                Input::new(&this.areas.chat.bug_environment)
+                    .appearance(false)
+                    .bordered(false),
+            ),
+        )
+        .child(ui.field_label(ui.l.t("ui.chat_bug_steps")))
+        .child(
+            ui.field_frame().child(
+                Textarea::new(&this.areas.chat.bug_steps)
+                    .appearance(false)
+                    .bordered(false),
+            ),
+        )
+        .child(ui.field_label(ui.l.t("ui.chat_bug_expected")))
+        .child(
+            ui.field_frame().child(
+                Input::new(&this.areas.chat.bug_expected)
+                    .appearance(false)
+                    .bordered(false),
+            ),
+        )
+        .child(ui.field_label(ui.l.t("ui.chat_bug_observed")))
+        .child(
+            ui.field_frame().child(
+                Textarea::new(&this.areas.chat.bug_observed)
+                    .appearance(false)
+                    .bordered(false),
+            ),
+        )
+        .child(ui.field_label(ui.l.t("ui.chat_bug_frequency")))
+        .child(
+            ui.field_frame().child(
+                Input::new(&this.areas.chat.bug_frequency)
+                    .appearance(false)
+                    .bordered(false),
+            ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(
+                    area::cta(
+                        ui,
+                        "chat-bug-report-save",
+                        ui.l.t("ui.chat_bug_report_save"),
+                        true,
+                        this.focus.get("chat-bug-report-save", cx),
+                    )
+                    .on_activate(cx, move |this, _, cx| {
+                        if let Some(hub) = this.agents(cx) {
+                            let report = BugReport {
+                                version: Some(
+                                    this.areas.chat.bug_version.read(cx).value().to_string(),
+                                ),
+                                environment: Some(
+                                    this.areas.chat.bug_environment.read(cx).value().to_string(),
+                                ),
+                                steps: Some(this.areas.chat.bug_steps.read(cx).value().to_string()),
+                                expected: Some(
+                                    this.areas.chat.bug_expected.read(cx).value().to_string(),
+                                ),
+                                observed: Some(
+                                    this.areas.chat.bug_observed.read(cx).value().to_string(),
+                                ),
+                                frequency: Some(
+                                    this.areas.chat.bug_frequency.read(cx).value().to_string(),
+                                ),
+                            };
+                            let _ = hub.edit_skill(&id_save, |state, catalog| {
+                                state.update_bug_report(catalog, report)
+                            });
+                            this.areas.chat.bug_editing = false;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(
+                    ui.btn_secondary(
+                        "chat-bug-report-cancel",
+                        ui.l.t("ui.skills_cancel"),
+                        this.focus.get("chat-bug-report-cancel", cx),
+                    )
+                    .on_activate(cx, |this, _, cx| {
+                        this.areas.chat.bug_editing = false;
+                        cx.notify();
+                    }),
+                ),
+        )
 }

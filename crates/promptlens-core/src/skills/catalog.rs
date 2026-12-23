@@ -22,10 +22,16 @@ pub const QUESTIONNAIRE: &str = "questionario";
 pub const GRILL_ME: &str = "grill-me";
 /// Id do roteiro Brainstorm.
 pub const BRAINSTORM: &str = "brainstorm";
+/// Id do roteiro Avaliar ideia (S11).
+pub const ASSESS: &str = "avaliar-ideia";
+/// Id do roteiro Investigar bug (S14).
+pub const INVESTIGATE_BUG: &str = "investigar-bug";
 /// Id do roteiro Planejar.
 pub const PLAN: &str = "planejar";
 /// Id do roteiro Revisar prompt.
 pub const REVIEW: &str = "revisar-prompt";
+/// Id do roteiro Revisar qualidade (S13).
+pub const QUALITY_REVIEW: &str = "revisar-qualidade";
 /// Nome do arquivo de skills importadas.
 pub const FILE_NAME: &str = "skills.json";
 /// Tamanho máximo das instruções de uma skill importada.
@@ -173,7 +179,7 @@ struct Script {
     instructions: &'static str,
 }
 
-const SCRIPTS: [Script; 5] = [
+const SCRIPTS: [Script; 8] = [
     Script {
         id: QUESTIONNAIRE,
         version: 2,
@@ -224,6 +230,48 @@ pessoa pode combinar alternativas ou recusar todas. Se ela recusar, proponha um 
 Depois da escolha, só pergunte de novo se ela abrir outra decisão do mesmo tamanho."#,
     },
     Script {
+        id: ASSESS,
+        version: 1,
+        group: SkillGroup::Discovery,
+        capability: SkillCapability::AsksQuestions,
+        pt: (
+            "Avaliar ideia",
+            "Separa fatos com fonte, suposições e lacunas antes de gerar um plano.",
+        ),
+        en: (
+            "Assess idea",
+            "Separates sourced facts, assumptions, and gaps before creating a plan.",
+        ),
+        instructions: r#"Você avalia se uma ideia merece virar plano antes de qualquer execução.
+Capture problema, público, alternativa atual e custo de não agir. Separe estritamente em "assessment":
+fatos com fonte autorizada em "facts" (cada item com "text" e "source"), suposições sem fonte em
+"assumptions" e lacunas em "gaps". Nunca apresente suposição como fato. Quando não houver pesquisa ou
+evidência de demanda, registre a lacuna e proponha em "experiment" um experimento pequeno com "action" e
+critério de abandono em "abandon". Dê uma recomendação em "recommendation" (avancar, experimentar, adiar
+ou encerrar), nunca defina o veredito pela pessoa e nunca inicie o plano."#,
+    },
+    Script {
+        id: INVESTIGATE_BUG,
+        version: 1,
+        group: SkillGroup::Discovery,
+        capability: SkillCapability::AsksQuestions,
+        pt: (
+            "Investigar bug",
+            "Separa sintoma observado, hipótese e prova de regressão antes de propor correção.",
+        ),
+        en: (
+            "Investigate bug",
+            "Separates observed symptom, hypothesis, and regression proof before proposing a fix.",
+        ),
+        instructions: r#"Você investiga um bug antes de propor qualquer correção, preservando a diferença entre sintoma observado,
+provável causa e correção comprovada.
+Capture versão, ambiente, passos mínimos, esperado, observado e frequência em "bug". Em "diagnosis",
+separe evidências observadas em "evidence", hipótese principal em "hypothesis", hipótese rival em "rival",
+certeza em "certain" e passos de coleta em "collect". Sem passos mínimos e observado (ou sem evidência/log),
+mantenha "certain":false e gere apenas instruções de coleta em "collect", sem propor correção. Nunca aprove
+a correção pela pessoa, nunca execute comandos e nunca publique issue ou PR."#,
+    },
+    Script {
         id: PLAN,
         version: 1,
         group: SkillGroup::Production,
@@ -248,6 +296,26 @@ do registro, elimine instruções repetidas ou contraditórias e deixe explícit
 restrições, formato da resposta e critério de aceite. Se houver conflito com o pedido original, mantenha o
 original e registre o conflito em Pontos em aberto."#,
     },
+    Script {
+        id: QUALITY_REVIEW,
+        version: 1,
+        group: SkillGroup::Production,
+        capability: SkillCapability::AsksQuestions,
+        pt: (
+            "Revisar qualidade",
+            "Aponta ausências, ambiguidades e contradições por domínio sem reescrever sozinho.",
+        ),
+        en: (
+            "Quality review",
+            "Flags omissions, ambiguities, and contradictions by domain without auto-rewriting.",
+        ),
+        instructions: r#"Você revisa a qualidade do pedido por domínio antes do envio, sem reescrever o texto da pessoa.
+Extraia obrigações, escopo, exceções e critérios mensuráveis. Para cada achado em "findings", classifique
+"kind" em ausencia, ambiguidade ou contradicao, informe "domain", cite o trecho literal do pedido em
+"quote" (obrigatório em ambiguidade e contradição), explique em "why" e faça uma pergunta objetiva em
+"question". Não invente metas numéricas, não afirme que algo foi testado e não reescreva automaticamente.
+Ao reavaliar achados específicos, analise apenas os itens informados e liste os resolvidos em "resolved"."#,
+    },
 ];
 
 static BUILT_IN: LazyLock<Vec<Skill>> = LazyLock::new(|| {
@@ -270,7 +338,7 @@ static BUILT_IN: LazyLock<Vec<Skill>> = LazyLock::new(|| {
         .collect()
 });
 
-/// Os cinco roteiros do app.
+/// Os oito roteiros do app.
 pub fn built_in() -> &'static [Skill] {
     &BUILT_IN
 }
@@ -805,14 +873,33 @@ pub(super) mod tests {
     #[test]
     fn built_in_scripts_are_complete_in_both_languages() {
         let ids: Vec<&str> = built_in().iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, [QUESTIONNAIRE, GRILL_ME, BRAINSTORM, PLAN, REVIEW]);
+        assert_eq!(
+            ids,
+            [
+                QUESTIONNAIRE,
+                GRILL_ME,
+                BRAINSTORM,
+                ASSESS,
+                INVESTIGATE_BUG,
+                PLAN,
+                REVIEW,
+                QUALITY_REVIEW,
+            ]
+        );
         let c = catalog(Memory::default());
         for skill in built_in() {
             assert!(skill.instructions.starts_with("Você ") && skill.compatible());
             assert!(!skill.summary(Lang::PtBr).is_empty() && !skill.summary(Lang::En).is_empty());
             assert!(c.usable(&skill.skill_ref(), false).is_some());
         }
-        assert_eq!(built_in()[3].title(Lang::En), "Plan");
+        assert_eq!(
+            built_in()
+                .iter()
+                .find(|s| s.id == PLAN)
+                .expect("plan")
+                .title(Lang::En),
+            "Plan"
+        );
     }
 
     #[test]
@@ -966,6 +1053,40 @@ pub(super) mod tests {
         assert_eq!(
             skill_digest(&q.instructions.replace('\n', "\r\n")),
             "8b1a9fdfbb62a2f6"
+        );
+    }
+
+    #[test]
+    fn s11_s13_s14_built_in_digests_match_fixed_cross_platform_values() {
+        let assess = built_in()
+            .iter()
+            .find(|s| s.id == ASSESS)
+            .expect("avaliar-ideia");
+        let bug = built_in()
+            .iter()
+            .find(|s| s.id == INVESTIGATE_BUG)
+            .expect("investigar-bug");
+        let quality = built_in()
+            .iter()
+            .find(|s| s.id == QUALITY_REVIEW)
+            .expect("revisar-qualidade");
+        assert_eq!(assess.version, 1);
+        assert_eq!(bug.version, 1);
+        assert_eq!(quality.version, 1);
+        assert_eq!(assess.digest(), "273c8c31811598ff");
+        assert_eq!(bug.digest(), "92e03513a8b901b4");
+        assert_eq!(quality.digest(), "4aee46e9dd52295c");
+        assert_eq!(
+            skill_digest(&assess.instructions.replace('\n', "\r\n")),
+            "273c8c31811598ff"
+        );
+        assert_eq!(
+            skill_digest(&bug.instructions.replace('\n', "\r\n")),
+            "92e03513a8b901b4"
+        );
+        assert_eq!(
+            skill_digest(&quality.instructions.replace('\n', "\r\n")),
+            "4aee46e9dd52295c"
         );
     }
 

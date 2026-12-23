@@ -8,11 +8,12 @@ use std::fmt::Write as _;
 
 use serde_json::{Map, Value};
 
-use super::catalog::Skill;
+use super::catalog::{ASSESS, INVESTIGATE_BUG, QUALITY_REVIEW, Skill};
 use super::dashed;
 use super::interview::{
+    AssessmentExperiment, AssessmentFact, AssessmentVerdict, BugDiagnosis, BugInvestigation,
     Decision, DecisionOption, DecisionStatus, DimensionAssessment, DimensionId, DimensionState,
-    Interview,
+    FindingKind, FindingStatus, IdeaAssessment, Interview, QualityFinding,
 };
 
 const MAX_TEXT: usize = 1_200;
@@ -39,6 +40,31 @@ const DOCUMENT_FORMAT: &str = r#"Responda somente com o documento em Markdown, n
 Use as decisões do registro uma única vez cada. O que está sem resposta entra em uma seção de pontos em aberto,
 com a pergunta como está no registro. Não preencha a lacuna por conta própria."#;
 
+const ASSESSMENT_FORMAT: &str = r#"Para avaliar a ideia, inclua também o campo "assessment" no mesmo objeto JSON:
+"assessment":{"facts":[{"text":"fato observado","source":"fonte autorizada"}],"assumptions":["suposição sem fonte"],"gaps":["lacuna de evidência"],"experiment":{"action":"experimento pequeno","abandon":"critério objetivo para abandonar"},"recommendation":"avancar|experimentar|adiar|encerrar"}
+Regras da avaliação:
+- Todo item em "facts" exige "source" autorizada; sem fonte, coloque em "assumptions".
+- Sem evidência de demanda ou pesquisa disponível, registre em "gaps" e proponha "experiment".
+- Nunca inclua nem decida "verdict": a escolha é sempre da pessoa."#;
+
+const QUALITY_REVIEW_FORMAT: &str = r#"Responda somente com um objeto JSON, sem texto antes ou depois:
+{"findings":[{"id":"prazo-sync","kind":"ausencia|ambiguidade|contradicao","domain":"criterios","quote":"trecho literal do pedido","why":"motivo curto","question":"pergunta para resolver"}],
+ "resolved":["id de achado resolvido"],
+ "next":null,"done":true,"summary":"resumo curto"}
+Regras da revisão de qualidade:
+- "kind" deve ser ausencia, ambiguidade ou contradicao.
+- Em ambiguidade e contradicao, "quote" deve ser um trecho literal do pedido ou de uma resposta.
+- Não reescreva o texto da pessoa, não invente metas numéricas e não afirme que algo foi testado.
+- Quando houver "Achados afetados para reavaliação", avalie apenas esses ids e liste em "resolved" os que foram resolvidos."#;
+
+const BUG_FORMAT: &str = r#"Para investigar o bug, inclua também o campo "bug" no mesmo objeto JSON:
+"bug":{"version":"...","environment":"...","steps":"...","expected":"...","observed":"...","frequency":"...","diagnosis":{"evidence":["..."],"hypothesis":"...","rival":"...","certain":false,"collect":["..."]}}
+Regras da investigação:
+- Sem passos mínimos e resultado observado, mantenha "certain":false e gere apenas instruções de coleta em "collect".
+- Sem evidência/log observada, mantenha "certain":false.
+- Nunca preencha "approved", "before" ou "after": aprovação e provas são sempre da pessoa.
+- Nunca proponha executar comandos pelo app nem publicar issue ou PR."#;
+
 /// Uma rodada da entrevista: lacunas, próxima pergunta, dimensões, resoluções e conflitos.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SkillReply {
@@ -49,6 +75,9 @@ pub struct SkillReply {
     pub dimensions: Vec<DimensionAssessment>,
     pub resolved: Vec<String>,
     pub conflicts: Vec<String>,
+    pub assessment: Option<IdeaAssessment>,
+    pub findings: Vec<QualityFinding>,
+    pub bug: Option<BugInvestigation>,
 }
 
 impl fmt::Debug for SkillReply {
@@ -60,6 +89,9 @@ impl fmt::Debug for SkillReply {
             .field("dimensions", &self.dimensions)
             .field("resolved", &self.resolved)
             .field("conflicts", &self.conflicts)
+            .field("assessment", &self.assessment)
+            .field("findings", &self.findings)
+            .field("bug", &self.bug)
             .finish_non_exhaustive()
     }
 }
@@ -82,6 +114,51 @@ impl SkillReply {
         for dim in &mut self.dimensions {
             dim.quote = dim.quote.as_deref().map(&f);
         }
+        if let Some(a) = &mut self.assessment {
+            *a = IdeaAssessment {
+                facts: a
+                    .facts
+                    .iter()
+                    .map(|item| AssessmentFact {
+                        text: f(&item.text),
+                        source: f(&item.source),
+                    })
+                    .collect(),
+                assumptions: a.assumptions.iter().map(|s| f(s)).collect(),
+                gaps: a.gaps.iter().map(|s| f(s)).collect(),
+                experiment: a.experiment.as_ref().map(|e| AssessmentExperiment {
+                    action: f(&e.action),
+                    abandon: f(&e.abandon),
+                }),
+                recommendation: a.recommendation,
+                verdict: a.verdict,
+                reason: a.reason.as_deref().map(&f),
+                based_on: a.based_on,
+                spec_session_id: a.spec_session_id.clone(),
+            }
+            .normalized();
+        }
+        for item in &mut self.findings {
+            item.domain = f(&item.domain);
+            item.quote = item.quote.as_deref().map(&f);
+            item.why = f(&item.why);
+            item.question = f(&item.question);
+            item.note = item.note.as_deref().map(&f);
+        }
+        if let Some(b) = &mut self.bug {
+            b.version = b.version.as_deref().map(&f);
+            b.environment = b.environment.as_deref().map(&f);
+            b.steps = b.steps.as_deref().map(&f);
+            b.expected = b.expected.as_deref().map(&f);
+            b.observed = b.observed.as_deref().map(&f);
+            b.frequency = b.frequency.as_deref().map(&f);
+            if let Some(d) = &mut b.diagnosis {
+                d.evidence = d.evidence.iter().map(|s| f(s)).collect();
+                d.hypothesis = d.hypothesis.as_deref().map(&f);
+                d.rival = d.rival.as_deref().map(&f);
+                d.collect = d.collect.iter().map(|s| f(s)).collect();
+            }
+        }
         self.summary = f(&self.summary);
         self
     }
@@ -93,7 +170,13 @@ pub fn system_prompt(skill: &Skill, interview: Option<&Interview>, mark: &str) -
     let Some(interview) = interview else {
         return out;
     };
-    if skill.asks_questions() {
+    if skill.id == ASSESS {
+        let _ = write!(out, "\n\n{QUESTION_FORMAT}\n\n{ASSESSMENT_FORMAT}");
+    } else if skill.id == QUALITY_REVIEW {
+        let _ = write!(out, "\n\n{QUALITY_REVIEW_FORMAT}");
+    } else if skill.id == INVESTIGATE_BUG {
+        let _ = write!(out, "\n\n{QUESTION_FORMAT}\n\n{BUG_FORMAT}");
+    } else if skill.asks_questions() {
         let _ = write!(out, "\n\n{QUESTION_FORMAT}");
     } else if skill.writes_document() {
         let _ = write!(out, "\n\n{DOCUMENT_FORMAT}");
@@ -110,6 +193,118 @@ pub fn system_prompt(skill: &Skill, interview: Option<&Interview>, mark: &str) -
             }
             out.push('\n');
         }
+    }
+    if let Some(a) = &interview.assessment {
+        out.push_str("\nAvaliação da ideia:\n");
+        if !a.facts.is_empty() {
+            out.push_str("Fatos com fonte:\n");
+            for f in &a.facts {
+                let _ = writeln!(out, "- {} (fonte: {})", f.text, f.source);
+            }
+        }
+        if !a.assumptions.is_empty() {
+            out.push_str("Suposições:\n");
+            for item in &a.assumptions {
+                let _ = writeln!(out, "- {item}");
+            }
+        }
+        if !a.gaps.is_empty() {
+            out.push_str("Lacunas:\n");
+            for item in &a.gaps {
+                let _ = writeln!(out, "- {item}");
+            }
+        }
+        if let Some(e) = &a.experiment {
+            let _ = write!(out, "Experimento sugerido: {}", e.action);
+            if !e.abandon.is_empty() {
+                let _ = write!(out, " | Critério de abandono: {}", e.abandon);
+            }
+            out.push('\n');
+        }
+        if let Some(rec) = a.recommendation {
+            let _ = writeln!(out, "Recomendação do modelo: {}", rec.wire());
+        }
+        if let Some(v) = a.verdict {
+            let _ = writeln!(out, "Veredito da pessoa: {}", v.wire());
+        }
+        if let Some(reason) = &a.reason {
+            let _ = writeln!(out, "Motivo do veredito: {reason}");
+        }
+    }
+    let relevant_findings: Vec<&QualityFinding> = if !interview.reevaluate_ids.is_empty() {
+        interview
+            .findings
+            .iter()
+            .filter(|f| interview.reevaluate_ids.iter().any(|id| id == &f.id))
+            .collect()
+    } else {
+        interview.pending_findings().collect()
+    };
+    if !relevant_findings.is_empty() {
+        out.push_str(if !interview.reevaluate_ids.is_empty() {
+            "\nAchados afetados para reavaliação:\n"
+        } else {
+            "\nAchados de qualidade pendentes:\n"
+        });
+        for f in relevant_findings {
+            let _ = write!(out, "- [{}] ({}", f.id, f.kind.wire());
+            if !f.domain.is_empty() {
+                let _ = write!(out, ", {}", f.domain);
+            }
+            let _ = write!(out, ") {}", f.why);
+            if let Some(q) = &f.quote {
+                let _ = write!(out, " | Trecho: \"{q}\"");
+            }
+            if !f.question.is_empty() {
+                let _ = write!(out, " | Pergunta: {}", f.question);
+            }
+            out.push('\n');
+        }
+    }
+    if let Some(b) = &interview.bug {
+        out.push_str("\nInvestigação de bug:\n");
+        if let Some(v) = &b.version {
+            let _ = writeln!(out, "Versão: {v}");
+        }
+        if let Some(v) = &b.environment {
+            let _ = writeln!(out, "Ambiente: {v}");
+        }
+        if let Some(v) = &b.steps {
+            let _ = writeln!(out, "Passos mínimos: {v}");
+        }
+        if let Some(v) = &b.expected {
+            let _ = writeln!(out, "Esperado: {v}");
+        }
+        if let Some(v) = &b.observed {
+            let _ = writeln!(out, "Observado: {v}");
+        }
+        if let Some(v) = &b.frequency {
+            let _ = writeln!(out, "Frequência: {v}");
+        }
+        if let Some(d) = &b.diagnosis {
+            if !d.evidence.is_empty() {
+                let _ = writeln!(out, "Evidências: {}", d.evidence.join("; "));
+            }
+            if let Some(h) = &d.hypothesis {
+                let _ = writeln!(out, "Hipótese: {h}");
+            }
+            if let Some(r) = &d.rival {
+                let _ = writeln!(out, "Hipótese rival: {r}");
+            }
+            let _ = writeln!(
+                out,
+                "Causa certa: {}",
+                if d.certain { "sim" } else { "incerta" }
+            );
+            if !d.collect.is_empty() {
+                let _ = writeln!(out, "Coleta pendente: {}", d.collect.join("; "));
+            }
+        }
+        let _ = writeln!(
+            out,
+            "Diagnóstico aprovado: {}",
+            if b.approved { "sim" } else { "não" }
+        );
     }
     if interview.decisions.is_empty() {
         out.push_str("\nNenhuma decisão registrada.\n");
@@ -173,12 +368,29 @@ pub fn parse_reply(text: &str) -> Option<SkillReply> {
         .get("next")
         .and_then(Value::as_object)
         .and_then(question);
-    let done = match root.get("done") {
-        Some(Value::Bool(done)) => *done,
-        Some(Value::String(done)) => done.eq_ignore_ascii_case("true"),
-        _ => false,
-    };
-    if next.is_none() && !done {
+    let done = flag(&root, "done");
+    let assessment = root
+        .get("assessment")
+        .and_then(Value::as_object)
+        .and_then(parse_assessment);
+    let mut seen_findings = HashSet::new();
+    let findings: Vec<QualityFinding> = objects(&root, "findings")
+        .filter_map(parse_finding)
+        .filter(|f| seen_findings.insert(f.id.clone()))
+        .take(MAX_GAPS)
+        .collect();
+    let bug = root
+        .get("bug")
+        .and_then(Value::as_object)
+        .and_then(parse_bug);
+    let resolved = id_list(&root, "resolved");
+    if next.is_none()
+        && !done
+        && assessment.is_none()
+        && findings.is_empty()
+        && bug.is_none()
+        && resolved.is_empty()
+    {
         return None;
     }
     let mut seen: HashSet<String> = next.iter().map(|d| d.id.clone()).collect();
@@ -201,7 +413,6 @@ pub fn parse_reply(text: &str) -> Option<SkillReply> {
         })
         .filter(|d| seen_dims.insert(d.id))
         .collect();
-    let resolved = id_list(&root, "resolved");
     let conflicts = id_list(&root, "conflicts");
     Some(SkillReply {
         gaps,
@@ -211,14 +422,178 @@ pub fn parse_reply(text: &str) -> Option<SkillReply> {
         dimensions,
         resolved,
         conflicts,
+        assessment,
+        findings,
+        bug,
     })
+}
+
+fn flag(obj: &Map<String, Value>, key: &str) -> bool {
+    match obj.get(key) {
+        Some(Value::Bool(v)) => *v,
+        Some(Value::String(v)) => v.eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+
+fn string_list(obj: &Map<String, Value>, key: &str) -> Vec<String> {
+    obj.get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|v| scalar(Some(v)))
+        .map(|s| s.trim().chars().take(MAX_TEXT).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Lê a avaliação do modelo. Ignora veredito/specSessionId do modelo; fato sem fonte vira suposição.
+fn parse_assessment(obj: &Map<String, Value>) -> Option<IdeaAssessment> {
+    let facts: Vec<AssessmentFact> = objects(obj, "facts")
+        .filter_map(|f| {
+            let text = clean(f, "text")?;
+            Some(AssessmentFact {
+                text,
+                source: clean(f, "source").unwrap_or_default(),
+            })
+        })
+        .collect();
+    let assumptions = string_list(obj, "assumptions");
+    let gaps = string_list(obj, "gaps");
+    let experiment = obj
+        .get("experiment")
+        .and_then(Value::as_object)
+        .and_then(|e| {
+            let action = clean(e, "action").unwrap_or_default();
+            let abandon = clean(e, "abandon").unwrap_or_default();
+            if action.is_empty() && abandon.is_empty() {
+                None
+            } else {
+                Some(AssessmentExperiment { action, abandon })
+            }
+        });
+    let recommendation =
+        clean(obj, "recommendation").and_then(|r| AssessmentVerdict::from_wire(&r));
+    let assessment = IdeaAssessment {
+        facts,
+        assumptions,
+        gaps,
+        experiment,
+        recommendation,
+        verdict: None,
+        reason: None,
+        based_on: 0,
+        spec_session_id: None,
+    }
+    .normalized();
+    (!assessment.is_empty()).then_some(assessment)
+}
+
+fn parse_finding(obj: &Map<String, Value>) -> Option<QualityFinding> {
+    let id = decision_id(&clean(obj, "id")?);
+    if id.is_empty() {
+        return None;
+    }
+    let kind = clean(obj, "kind").and_then(|k| FindingKind::from_wire(&k))?;
+    let why = clean(obj, "why").unwrap_or_default();
+    let question = clean(obj, "question").unwrap_or_default();
+    if why.is_empty() && question.is_empty() {
+        return None;
+    }
+    Some(QualityFinding {
+        id,
+        kind,
+        domain: clean(obj, "domain").unwrap_or_default(),
+        quote: clean(obj, "quote"),
+        why,
+        question,
+        status: FindingStatus::Pendente,
+        note: None,
+    })
+}
+
+/// Lê o diagnóstico de bug vindo do modelo. Ignora approved/before/after (sempre escolha e prova da pessoa).
+fn parse_bug(obj: &Map<String, Value>) -> Option<BugInvestigation> {
+    let diagnosis = obj
+        .get("diagnosis")
+        .and_then(Value::as_object)
+        .map(|d| BugDiagnosis {
+            evidence: string_list(d, "evidence"),
+            hypothesis: clean(d, "hypothesis"),
+            rival: clean(d, "rival"),
+            certain: flag(d, "certain"),
+            collect: string_list(d, "collect"),
+        });
+    let bug = BugInvestigation {
+        version: clean(obj, "version"),
+        environment: clean(obj, "environment"),
+        steps: clean(obj, "steps"),
+        expected: clean(obj, "expected"),
+        observed: clean(obj, "observed"),
+        frequency: clean(obj, "frequency"),
+        diagnosis,
+        approved: false,
+        before: None,
+        after: None,
+    };
+    (!bug.is_empty()).then_some(bug)
 }
 
 /// A rodada como texto de leitura, para a conversa não mostrar JSON. `None` se não for uma rodada.
 pub fn readable(text: &str) -> Option<String> {
     let reply = parse_reply(text)?;
     let Some(next) = reply.next else {
-        return Some(reply.summary).filter(|s| !s.is_empty());
+        if !reply.summary.is_empty() {
+            return Some(reply.summary);
+        }
+        if !reply.findings.is_empty() {
+            let lines: Vec<String> = reply
+                .findings
+                .iter()
+                .map(|f| {
+                    format!("• [{}] {} {}", f.kind.wire(), f.why, f.question)
+                        .trim()
+                        .to_string()
+                })
+                .collect();
+            return Some(lines.join("\n"));
+        }
+        if let Some(d) = reply.bug.as_ref().and_then(|b| b.diagnosis.as_ref()) {
+            let mut parts = Vec::new();
+            if let Some(h) = &d.hypothesis {
+                parts.push(h.clone());
+            }
+            if let Some(r) = &d.rival {
+                parts.push(r.clone());
+            }
+            for c in &d.collect {
+                parts.push(format!("• {c}"));
+            }
+            return (!parts.is_empty()).then(|| parts.join("\n"));
+        }
+        let a = reply.assessment.as_ref()?;
+        let mut parts = Vec::new();
+        if let Some(rec) = a.recommendation {
+            parts.push(rec.wire().to_string());
+        }
+        for f in &a.facts {
+            parts.push(format!("• {} ({})", f.text, f.source));
+        }
+        for item in &a.assumptions {
+            parts.push(format!("• {item}"));
+        }
+        for item in &a.gaps {
+            parts.push(format!("• {item}"));
+        }
+        if let Some(e) = &a.experiment {
+            let line = format!("{} — {}", e.action, e.abandon)
+                .trim_matches([' ', '—'])
+                .to_string();
+            if !line.is_empty() {
+                parts.push(line);
+            }
+        }
+        return (!parts.is_empty()).then(|| parts.join("\n"));
     };
     let options = next
         .options
@@ -239,22 +614,37 @@ pub fn readable(text: &str) -> Option<String> {
     )
 }
 
-/// Garante que todo ponto em aberto apareça no documento, mesmo que a IA o tenha omitido.
+/// Garante que todo ponto em aberto e achado pendente apareçam no documento, mesmo que a IA os tenha omitido.
 pub fn with_open_items(document: &str, interview: &Interview, heading: &str) -> String {
     let lower = document.to_lowercase();
-    let missing: Vec<String> = interview
-        .open()
-        .filter(|d| !lower.contains(&d.question.to_lowercase()))
-        .map(|d| format!("- {}", d.question))
-        .collect();
+    let mut missing: Vec<String> = Vec::new();
+    for d in interview.open() {
+        if !lower.contains(&d.question.to_lowercase()) && !missing.contains(&d.question) {
+            missing.push(d.question.clone());
+        }
+    }
+    for f in interview.pending_findings() {
+        let text = if f.question.trim().is_empty() {
+            f.why.trim()
+        } else {
+            f.question.trim()
+        };
+        if !text.is_empty()
+            && !lower.contains(&text.to_lowercase())
+            && !missing.iter().any(|m| m == text)
+        {
+            missing.push(text.to_string());
+        }
+    }
     if missing.is_empty() {
         return document.trim().to_string();
     }
-    format!(
-        "{}\n\n## {heading}\n{}",
-        document.trim(),
-        missing.join("\n")
-    )
+    let bullets = missing
+        .into_iter()
+        .map(|item| format!("- {item}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("{}\n\n## {heading}\n{bullets}", document.trim())
 }
 
 fn objects<'a>(
@@ -520,5 +910,39 @@ mod tests {
             (read.gaps[0].question.as_str(), read.summary.as_str()),
             ("*", "*")
         );
+    }
+
+    #[test]
+    fn s11_s13_s14_parse_reply_ignores_user_only_fields_and_masks_all_text() {
+        let assess_json = r#"{"done":true,"assessment":{"facts":[{"text":"SEGREDO fato","source":"SEGREDO fonte"},{"text":"sem fonte SEGREDO","source":""}],"assumptions":["SEGREDO sup"],"gaps":["SEGREDO lac"],"experiment":{"action":"SEGREDO acao","abandon":"SEGREDO ab"},"recommendation":"experimentar","verdict":"avancar","reason":"nao pode","specSessionId":"nope"}}"#;
+        let parsed = parse_reply(assess_json)
+            .expect("assess")
+            .map_text(|t| t.replace("SEGREDO", "***"));
+        let a = parsed.assessment.expect("assessment");
+        assert_eq!(a.recommendation, Some(AssessmentVerdict::Experimentar));
+        assert_eq!(a.verdict, None);
+        assert_eq!(a.reason, None);
+        assert_eq!(a.spec_session_id, None);
+        assert_eq!(a.facts[0].text, "*** fato");
+        assert_eq!(a.facts[0].source, "*** fonte");
+        assert!(a.assumptions.contains(&"sem fonte ***".to_string()));
+
+        let bug_json = r#"{"done":true,"bug":{"version":"SEGREDO","steps":"SEGREDO","observed":"SEGREDO","diagnosis":{"evidence":["SEGREDO"],"hypothesis":"SEGREDO","rival":"SEGREDO","certain":true,"collect":["SEGREDO"]},"approved":true,"before":{"config":"x","result":"fail"}}}"#;
+        let parsed_bug = parse_reply(bug_json)
+            .expect("bug")
+            .map_text(|t| t.replace("SEGREDO", "***"));
+        let b = parsed_bug.bug.expect("bug");
+        assert!(!b.approved);
+        assert!(b.before.is_none());
+        assert_eq!(b.version.as_deref(), Some("***"));
+        assert_eq!(b.diagnosis.as_ref().unwrap().evidence, vec!["***"]);
+
+        let quality_json = r#"{"findings":[{"id":"prazo","kind":"ausencia","domain":"SEGREDO","why":"SEGREDO why","question":"SEGREDO q?"}],"done":true}"#;
+        let parsed_q = parse_reply(quality_json)
+            .expect("quality")
+            .map_text(|t| t.replace("SEGREDO", "***"));
+        assert_eq!(parsed_q.findings.len(), 1);
+        assert_eq!(parsed_q.findings[0].domain, "***");
+        assert_eq!(parsed_q.findings[0].why, "*** why");
     }
 }

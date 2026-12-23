@@ -131,6 +131,507 @@ impl InterviewCycle {
     }
 }
 
+/// Parecer sobre uma ideia (S11). `recommendation` é do modelo; `verdict` é sempre escolha da pessoa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AssessmentVerdict {
+    Avancar,
+    Experimentar,
+    Adiar,
+    Encerrar,
+}
+
+impl AssessmentVerdict {
+    pub const ALL: [Self; 4] = [
+        Self::Avancar,
+        Self::Experimentar,
+        Self::Adiar,
+        Self::Encerrar,
+    ];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Avancar => "avancar",
+            Self::Experimentar => "experimentar",
+            Self::Adiar => "adiar",
+            Self::Encerrar => "encerrar",
+        }
+    }
+
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_lowercase().as_str() {
+            "avancar" => Some(Self::Avancar),
+            "experimentar" => Some(Self::Experimentar),
+            "adiar" => Some(Self::Adiar),
+            "encerrar" => Some(Self::Encerrar),
+            _ => None,
+        }
+    }
+}
+
+/// Fato com fonte autorizada na avaliação de ideia (S11).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssessmentFact {
+    pub text: String,
+    pub source: String,
+}
+
+impl fmt::Debug for AssessmentFact {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AssessmentFact(..)")
+    }
+}
+
+/// Experimento pequeno sugerido quando falta evidência de demanda (S11).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssessmentExperiment {
+    pub action: String,
+    pub abandon: String,
+}
+
+impl fmt::Debug for AssessmentExperiment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AssessmentExperiment(..)")
+    }
+}
+
+/// Avaliação de uma ideia antes de gerar um plano (S11).
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeaAssessment {
+    #[serde(default)]
+    pub facts: Vec<AssessmentFact>,
+    #[serde(default)]
+    pub assumptions: Vec<String>,
+    #[serde(default)]
+    pub gaps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment: Option<AssessmentExperiment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation: Option<AssessmentVerdict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<AssessmentVerdict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub based_on: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_session_id: Option<String>,
+}
+
+impl fmt::Debug for IdeaAssessment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IdeaAssessment")
+            .field("facts", &self.facts.len())
+            .field("assumptions", &self.assumptions.len())
+            .field("gaps", &self.gaps.len())
+            .field("recommendation", &self.recommendation)
+            .field("verdict", &self.verdict)
+            .field("based_on", &self.based_on)
+            .finish_non_exhaustive()
+    }
+}
+
+fn dedup_vec<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut out = Vec::new();
+    for item in items {
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+fn clean_opt(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+impl IdeaAssessment {
+    /// Todo fato sem fonte autorizada vira suposição.
+    pub fn normalized(&self) -> Self {
+        let mut valid_facts = Vec::new();
+        let mut extra_assumptions = Vec::new();
+        for f in &self.facts {
+            let text = f.text.trim();
+            let source = f.source.trim();
+            if text.is_empty() {
+                continue;
+            }
+            if source.is_empty() {
+                extra_assumptions.push(text.to_string());
+            } else {
+                valid_facts.push(AssessmentFact {
+                    text: text.to_string(),
+                    source: source.to_string(),
+                });
+            }
+        }
+        let clean_assumptions = dedup_vec(
+            self.assumptions
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .chain(extra_assumptions),
+        );
+        let clean_gaps = dedup_vec(
+            self.gaps
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        );
+        let clean_experiment = self.experiment.as_ref().and_then(|e| {
+            let action = e.action.trim();
+            let abandon = e.abandon.trim();
+            if action.is_empty() && abandon.is_empty() {
+                None
+            } else {
+                Some(AssessmentExperiment {
+                    action: action.to_string(),
+                    abandon: abandon.to_string(),
+                })
+            }
+        });
+        Self {
+            facts: dedup_vec(valid_facts),
+            assumptions: clean_assumptions,
+            gaps: clean_gaps,
+            experiment: clean_experiment,
+            recommendation: self.recommendation,
+            verdict: self.verdict,
+            reason: clean_opt(self.reason.as_deref()),
+            based_on: self.based_on,
+            spec_session_id: clean_opt(self.spec_session_id.as_deref()),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.facts.is_empty()
+            && self.assumptions.is_empty()
+            && self.gaps.is_empty()
+            && self.experiment.is_none()
+            && self.recommendation.is_none()
+            && self.verdict.is_none()
+            && self.reason.is_none()
+            && self.spec_session_id.is_none()
+    }
+}
+
+/// Tipo de achado na revisão de qualidade do pedido (S13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FindingKind {
+    Ausencia,
+    Ambiguidade,
+    Contradicao,
+}
+
+impl FindingKind {
+    pub const ALL: [Self; 3] = [Self::Ausencia, Self::Ambiguidade, Self::Contradicao];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Ausencia => "ausencia",
+            Self::Ambiguidade => "ambiguidade",
+            Self::Contradicao => "contradicao",
+        }
+    }
+
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_lowercase().as_str() {
+            "ausencia" => Some(Self::Ausencia),
+            "ambiguidade" => Some(Self::Ambiguidade),
+            "contradicao" => Some(Self::Contradicao),
+            _ => None,
+        }
+    }
+}
+
+/// Estado de um achado de qualidade (S13). `Inaplicavel` exige justificativa em `note`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FindingStatus {
+    #[default]
+    Pendente,
+    Corrigido,
+    Inaplicavel,
+}
+
+impl FindingStatus {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Pendente => "pendente",
+            Self::Corrigido => "corrigido",
+            Self::Inaplicavel => "inaplicavel",
+        }
+    }
+
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_lowercase().as_str() {
+            "pendente" => Some(Self::Pendente),
+            "corrigido" => Some(Self::Corrigido),
+            "inaplicavel" => Some(Self::Inaplicavel),
+            _ => None,
+        }
+    }
+}
+
+/// Um achado da revisão de qualidade do pedido (S13).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QualityFinding {
+    pub id: String,
+    pub kind: FindingKind,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
+    #[serde(default)]
+    pub why: String,
+    #[serde(default)]
+    pub question: String,
+    #[serde(default)]
+    pub status: FindingStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl fmt::Debug for QualityFinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QualityFinding")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Diagnóstico de um bug (S14): separa evidências, hipótese, hipótese rival e instruções de coleta.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BugDiagnosis {
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hypothesis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rival: Option<String>,
+    #[serde(default)]
+    pub certain: bool,
+    #[serde(default)]
+    pub collect: Vec<String>,
+}
+
+impl fmt::Debug for BugDiagnosis {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BugDiagnosis")
+            .field("evidence", &self.evidence.len())
+            .field("certain", &self.certain)
+            .field("collect", &self.collect.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl BugDiagnosis {
+    pub fn is_empty(&self) -> bool {
+        self.evidence.is_empty()
+            && self
+                .hypothesis
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            && self.rival.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self.collect.is_empty()
+    }
+}
+
+/// Prova de teste antes ou depois da correção (S14).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegressionProof {
+    pub config: String,
+    pub result: String,
+}
+
+impl fmt::Debug for RegressionProof {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RegressionProof(..)")
+    }
+}
+
+impl RegressionProof {
+    pub fn is_fail(&self) -> bool {
+        matches!(
+            self.result.trim().to_lowercase().as_str(),
+            "fail" | "failed" | "falhou" | "falha"
+        )
+    }
+
+    pub fn is_pass(&self) -> bool {
+        matches!(
+            self.result.trim().to_lowercase().as_str(),
+            "pass" | "passed" | "passou" | "ok"
+        )
+    }
+}
+
+/// Campos editáveis do relato de bug informados pela pessoa (S14).
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct BugReport {
+    pub version: Option<String>,
+    pub environment: Option<String>,
+    pub steps: Option<String>,
+    pub expected: Option<String>,
+    pub observed: Option<String>,
+    pub frequency: Option<String>,
+}
+
+/// Investigação de bug (S14). Sem passos e observado, só coleta e causa incerta; correção exige `approved`.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BugInvestigation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnosis: Option<BugDiagnosis>,
+    #[serde(default)]
+    pub approved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<RegressionProof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<RegressionProof>,
+}
+
+impl fmt::Debug for BugInvestigation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BugInvestigation")
+            .field("has_reproduction", &self.has_reproduction())
+            .field("approved", &self.approved)
+            .field("regression_proven", &self.regression_proven())
+            .finish_non_exhaustive()
+    }
+}
+
+impl BugInvestigation {
+    pub fn has_reproduction(&self) -> bool {
+        self.steps.as_deref().is_some_and(|s| !s.trim().is_empty())
+            && self
+                .observed
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+    }
+
+    /// Só há o que aprovar com reprodução e um diagnóstico na tela.
+    pub fn can_approve(&self) -> bool {
+        self.has_reproduction() && self.diagnosis.is_some()
+    }
+
+    /// Regressão comprovada só com antes e depois na mesma configuração, falhou antes e passou depois.
+    pub fn regression_proven(&self) -> bool {
+        let (Some(before), Some(after)) = (&self.before, &self.after) else {
+            return false;
+        };
+        let b_cfg = before.config.trim();
+        let a_cfg = after.config.trim();
+        !b_cfg.is_empty()
+            && b_cfg.to_lowercase() == a_cfg.to_lowercase()
+            && before.is_fail()
+            && after.is_pass()
+    }
+
+    pub fn normalized(&self) -> Self {
+        let clean_steps = clean_opt(self.steps.as_deref());
+        let clean_observed = clean_opt(self.observed.as_deref());
+        let repro = clean_steps.is_some() && clean_observed.is_some();
+        let clean_diagnosis = self
+            .diagnosis
+            .as_ref()
+            .map(|d| {
+                let ev = dedup_vec(
+                    d.evidence
+                        .iter()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                );
+                let col = dedup_vec(
+                    d.collect
+                        .iter()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                );
+                if !repro {
+                    BugDiagnosis {
+                        evidence: ev,
+                        hypothesis: None,
+                        rival: None,
+                        certain: false,
+                        collect: col,
+                    }
+                } else {
+                    BugDiagnosis {
+                        certain: d.certain && !ev.is_empty(),
+                        evidence: ev,
+                        hypothesis: clean_opt(d.hypothesis.as_deref()),
+                        rival: clean_opt(d.rival.as_deref()),
+                        collect: col,
+                    }
+                }
+            })
+            .filter(|d| !d.is_empty());
+        let clean_proof = |p: Option<&RegressionProof>| {
+            p.and_then(|p| {
+                let config = p.config.trim();
+                let result = p.result.trim();
+                if config.is_empty() && result.is_empty() {
+                    None
+                } else {
+                    Some(RegressionProof {
+                        config: config.to_string(),
+                        result: result.to_string(),
+                    })
+                }
+            })
+        };
+        let has_diag = clean_diagnosis.is_some();
+        Self {
+            version: clean_opt(self.version.as_deref()),
+            environment: clean_opt(self.environment.as_deref()),
+            steps: clean_steps,
+            expected: clean_opt(self.expected.as_deref()),
+            observed: clean_observed,
+            frequency: clean_opt(self.frequency.as_deref()),
+            diagnosis: clean_diagnosis,
+            approved: self.approved && repro && has_diag,
+            before: clean_proof(self.before.as_ref()),
+            after: clean_proof(self.after.as_ref()),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.version.is_none()
+            && self.environment.is_none()
+            && self.steps.is_none()
+            && self.expected.is_none()
+            && self.observed.is_none()
+            && self.frequency.is_none()
+            && self.diagnosis.is_none()
+            && !self.approved
+            && self.before.is_none()
+            && self.after.is_none()
+    }
+}
+
 /// Situação da entrevista.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -245,6 +746,11 @@ pub struct Interview {
     pub proposal: Option<Proposal>,
     pub dimensions: Vec<DimensionAssessment>,
     pub cycle: Option<InterviewCycle>,
+    pub assessment: Option<IdeaAssessment>,
+    pub findings: Vec<QualityFinding>,
+    pub bug: Option<BugInvestigation>,
+    /// Ids selecionados para a próxima reavaliação seletiva (S13). Não é gravado em disco.
+    pub reevaluate_ids: Vec<String>,
 }
 
 impl fmt::Debug for Interview {
@@ -274,6 +780,10 @@ impl Interview {
             proposal: None,
             dimensions: Vec::new(),
             cycle: None,
+            assessment: None,
+            findings: Vec::new(),
+            bug: None,
+            reevaluate_ids: Vec::new(),
         }
     }
 
@@ -310,6 +820,180 @@ impl Interview {
         self.decisions
             .iter()
             .filter(|d| d.status != DecisionStatus::Decided)
+    }
+
+    /// Achados de qualidade pendentes (S13).
+    pub fn pending_findings(&self) -> impl Iterator<Item = &QualityFinding> {
+        self.findings
+            .iter()
+            .filter(|f| f.status == FindingStatus::Pendente)
+    }
+
+    /// Registra o parecer escolhido pela pessoa (S11). Decisão vazia mantém a revisão intacta.
+    pub fn record_verdict(&mut self, verdict: Option<AssessmentVerdict>, reason: Option<&str>) {
+        let mut current = self.assessment.clone().unwrap_or(IdeaAssessment {
+            based_on: self.revision,
+            ..IdeaAssessment::default()
+        });
+        let clean_reason = clean_opt(reason);
+        match verdict {
+            None => {
+                current.verdict = None;
+                if clean_reason.is_some() {
+                    current.reason = clean_reason;
+                }
+                self.assessment = Some(current.normalized());
+            }
+            Some(v) => {
+                current.verdict = Some(v);
+                current.reason = clean_reason;
+                current.based_on = self.revision;
+                self.assessment = Some(current.normalized());
+                self.revision += 1;
+            }
+        }
+    }
+
+    /// Vincula a sessão de especificação aberta a partir de um parecer `avancar` (S11).
+    pub fn link_spec_session(&mut self, spec_session_id: &str) -> bool {
+        let Some(assessment) = &mut self.assessment else {
+            return false;
+        };
+        if assessment.verdict != Some(AssessmentVerdict::Avancar) {
+            return false;
+        }
+        let Some(clean_id) = clean_opt(Some(spec_session_id)) else {
+            return false;
+        };
+        assessment.spec_session_id = Some(clean_id);
+        true
+    }
+
+    /// Aplica uma correção aceita pela pessoa após ver a diferença e marca o achado como corrigido (S13).
+    pub fn fix_finding(
+        &mut self,
+        finding_id: &str,
+        updated_goal: &str,
+        note: Option<&str>,
+    ) -> bool {
+        let Some(clean_goal) = clean_opt(Some(updated_goal)) else {
+            return false;
+        };
+        let Some(finding) = self.findings.iter_mut().find(|f| f.id == finding_id) else {
+            return false;
+        };
+        let clean_note = clean_opt(note);
+        finding.status = FindingStatus::Corrigido;
+        if clean_note.is_some() {
+            finding.note = clean_note;
+        }
+        self.goal = clean_goal;
+        self.revision += 1;
+        true
+    }
+
+    /// Marca um achado como inaplicável (S13). Exige motivo não vazio.
+    pub fn mark_finding_inapplicable(&mut self, finding_id: &str, note: &str) -> bool {
+        let Some(clean_note) = clean_opt(Some(note)) else {
+            return false;
+        };
+        let Some(finding) = self.findings.iter_mut().find(|f| f.id == finding_id) else {
+            return false;
+        };
+        finding.status = FindingStatus::Inaplicavel;
+        finding.note = Some(clean_note);
+        self.revision += 1;
+        true
+    }
+
+    /// Mantém um achado explicitamente pendente (S13).
+    pub fn keep_finding_pending(&mut self, finding_id: &str) -> bool {
+        let Some(finding) = self.findings.iter_mut().find(|f| f.id == finding_id) else {
+            return false;
+        };
+        finding.status = FindingStatus::Pendente;
+        finding.note = None;
+        self.revision += 1;
+        true
+    }
+
+    /// Achados afetados para reavaliação seletiva (S13).
+    pub fn affected_findings(&self, ids: Option<&[String]>) -> Vec<&QualityFinding> {
+        if let Some(ids) = ids.filter(|slice| !slice.is_empty()) {
+            self.findings
+                .iter()
+                .filter(|f| ids.iter().any(|id| id == &f.id))
+                .collect()
+        } else {
+            self.pending_findings().collect()
+        }
+    }
+
+    /// Prepara o conjunto exato de achados que será enviado na próxima reavaliação (S13).
+    pub fn prepare_reevaluation(&mut self, ids: Option<&[String]>) {
+        self.reevaluate_ids = self
+            .affected_findings(ids)
+            .into_iter()
+            .map(|f| f.id.clone())
+            .collect();
+    }
+
+    /// Atualiza os campos do relato de bug informados pela pessoa (S14).
+    /// Mudar o relato derruba a aprovação anterior.
+    pub fn update_bug_report(&mut self, report: BugReport) -> bool {
+        let current = self.bug.clone().unwrap_or_default().normalized();
+        let updated = BugInvestigation {
+            version: report.version,
+            environment: report.environment,
+            steps: report.steps,
+            expected: report.expected,
+            observed: report.observed,
+            frequency: report.frequency,
+            ..current.clone()
+        }
+        .normalized();
+        if updated == current {
+            return false;
+        }
+        // A aprovação valia para o relato anterior: mudou o relato, a pessoa decide de novo.
+        let mut next = updated;
+        next.approved = false;
+        self.bug = (!next.is_empty()).then_some(next);
+        self.revision += 1;
+        true
+    }
+
+    /// Aprova ou recusa explicitamente o diagnóstico antes da proposta de correção (S14).
+    pub fn approve_bug_diagnosis(&mut self, approved: bool) -> bool {
+        let Some(current) = self.bug.clone() else {
+            return false;
+        };
+        if approved && !current.normalized().can_approve() {
+            return false;
+        }
+        let mut next = current;
+        next.approved = approved;
+        let next = next.normalized();
+        self.bug = (!next.is_empty()).then_some(next);
+        if !approved {
+            self.status = InterviewStatus::Done;
+        }
+        self.revision += 1;
+        true
+    }
+
+    /// Registra prova de teste anterior ou posterior (S14). Regressão só é comprovada com ambas na mesma config.
+    pub fn record_bug_proof(
+        &mut self,
+        before: Option<RegressionProof>,
+        after: Option<RegressionProof>,
+    ) {
+        let mut current = self.bug.clone().unwrap_or_default();
+        current.before = before;
+        current.after = after;
+        let next = current.normalized();
+        self.bug = (!next.is_empty()).then_some(next);
+        self.revision += 1;
     }
 
     /// Perguntas pendentes ordenadas do maior impacto para o menor (S12).
@@ -558,6 +1242,10 @@ impl Interview {
         }
 
         self.merge_dimensions(&reply.dimensions);
+        self.merge_assessment(reply.assessment.as_ref());
+        self.merge_findings(&reply.findings, &reply.resolved);
+        self.merge_bug(reply.bug.as_ref());
+        self.reevaluate_ids.clear();
 
         let current_cycle = self.cycle.unwrap_or_default();
         let candidate_next = reply
@@ -640,6 +1328,157 @@ impl Interview {
             .into_iter()
             .filter_map(|id| by_id.remove(&id))
             .collect();
+    }
+
+    /// Mescla avaliação vinda do modelo (S11): recomendação nunca vira veredito e escolha da pessoa é preservada.
+    fn merge_assessment(&mut self, incoming: Option<&IdeaAssessment>) {
+        let Some(incoming) = incoming else {
+            return;
+        };
+        let clean = incoming.normalized();
+        if clean.is_empty() {
+            return;
+        }
+        let prev = self.assessment.as_ref();
+        let merged = IdeaAssessment {
+            facts: if clean.facts.is_empty() {
+                prev.map(|p| p.facts.clone()).unwrap_or_default()
+            } else {
+                clean.facts
+            },
+            assumptions: if clean.assumptions.is_empty() {
+                prev.map(|p| p.assumptions.clone()).unwrap_or_default()
+            } else {
+                clean.assumptions
+            },
+            gaps: if clean.gaps.is_empty() {
+                prev.map(|p| p.gaps.clone()).unwrap_or_default()
+            } else {
+                clean.gaps
+            },
+            experiment: clean
+                .experiment
+                .or_else(|| prev.and_then(|p| p.experiment.clone())),
+            recommendation: clean
+                .recommendation
+                .or_else(|| prev.and_then(|p| p.recommendation)),
+            verdict: prev.and_then(|p| p.verdict),
+            reason: prev.and_then(|p| p.reason.clone()),
+            based_on: self.revision,
+            spec_session_id: prev.and_then(|p| p.spec_session_id.clone()),
+        }
+        .normalized();
+        self.assessment = (!merged.is_empty()).then_some(merged);
+    }
+
+    /// Mescla achados de qualidade (S13):
+    /// - `quote` precisa existir literalmente no pedido ou em uma resposta (exceto em `ausencia`);
+    /// - achados marcados como `inaplicavel` ou `corrigido` pela pessoa nunca são reabertos pelo modelo;
+    /// - em reavaliação seletiva, o que não foi enviado não muda, mesmo que a IA responda sobre ele.
+    fn merge_findings(&mut self, incoming: &[QualityFinding], resolved: &[String]) {
+        if incoming.is_empty() && resolved.is_empty() {
+            return;
+        }
+        let mut sources: Vec<&str> = Vec::with_capacity(1 + self.decisions.len());
+        sources.push(&self.goal);
+        for d in &self.decisions {
+            if let Some(answer) = &d.answer {
+                sources.push(answer);
+            }
+        }
+        let in_scope = |id: &str| {
+            self.reevaluate_ids.is_empty() || self.reevaluate_ids.iter().any(|x| x == id)
+        };
+        let resolved_set: HashSet<&str> = resolved
+            .iter()
+            .map(String::as_str)
+            .filter(|id| in_scope(id))
+            .collect();
+        for f in &mut self.findings {
+            if resolved_set.contains(f.id.as_str()) && f.status == FindingStatus::Pendente {
+                f.status = FindingStatus::Corrigido;
+            }
+        }
+        for item in incoming.iter().filter(|f| in_scope(&f.id)) {
+            let raw_quote = item
+                .quote
+                .as_deref()
+                .map(str::trim)
+                .filter(|q| !q.is_empty());
+            let literal_quote = raw_quote
+                .filter(|q| sources.iter().any(|src| src.contains(q)))
+                .map(str::to_string);
+            if item.kind != FindingKind::Ausencia && literal_quote.is_none() {
+                continue;
+            }
+            if resolved_set.contains(item.id.as_str()) {
+                continue;
+            }
+            if let Some(existing) = self.findings.iter_mut().find(|f| f.id == item.id) {
+                if existing.status != FindingStatus::Pendente {
+                    continue;
+                }
+                existing.kind = item.kind;
+                existing.domain.clone_from(&item.domain);
+                existing.quote = literal_quote;
+                existing.why.clone_from(&item.why);
+                existing.question.clone_from(&item.question);
+            } else {
+                self.findings.push(QualityFinding {
+                    id: item.id.clone(),
+                    kind: item.kind,
+                    domain: item.domain.clone(),
+                    quote: literal_quote,
+                    why: item.why.clone(),
+                    question: item.question.clone(),
+                    status: FindingStatus::Pendente,
+                    note: None,
+                });
+            }
+        }
+    }
+
+    /// Mescla investigação de bug vinda do modelo (S14):
+    /// - nunca sobrescreve campos já preenchidos pela pessoa, nem `approved`, `before` ou `after`;
+    /// - sem passos e observado, mantém apenas instruções de coleta e causa incerta;
+    /// - relato ou diagnóstico diferente do aprovado exige nova aprovação.
+    fn merge_bug(&mut self, incoming: Option<&BugInvestigation>) {
+        let Some(incoming) = incoming else {
+            return;
+        };
+        let prev = self.bug.as_ref();
+        let merged = BugInvestigation {
+            version: prev
+                .and_then(|p| p.version.clone())
+                .or_else(|| incoming.version.clone()),
+            environment: prev
+                .and_then(|p| p.environment.clone())
+                .or_else(|| incoming.environment.clone()),
+            steps: prev
+                .and_then(|p| p.steps.clone())
+                .or_else(|| incoming.steps.clone()),
+            expected: prev
+                .and_then(|p| p.expected.clone())
+                .or_else(|| incoming.expected.clone()),
+            observed: prev
+                .and_then(|p| p.observed.clone())
+                .or_else(|| incoming.observed.clone()),
+            frequency: prev
+                .and_then(|p| p.frequency.clone())
+                .or_else(|| incoming.frequency.clone()),
+            diagnosis: incoming
+                .diagnosis
+                .clone()
+                .or_else(|| prev.and_then(|p| p.diagnosis.clone())),
+            approved: prev.is_some_and(|p| p.approved),
+            before: prev.and_then(|p| p.before.clone()),
+            after: prev.and_then(|p| p.after.clone()),
+        }
+        .normalized();
+        let unchanged = prev.is_some_and(|p| merged == p.normalized());
+        let mut final_bug = merged;
+        final_bug.approved = final_bug.approved && unchanged;
+        self.bug = (!final_bug.is_empty()).then_some(final_bug);
     }
 
     /// Se `from` já depende de `target`: aceitar a ligação inversa criaria um ciclo.
@@ -760,6 +1599,12 @@ struct WireInterview {
     dimensions: Vec<DimensionAssessment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cycle: Option<InterviewCycle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assessment: Option<IdeaAssessment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    findings: Vec<QualityFinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bug: Option<BugInvestigation>,
     decisions: Vec<Decision>,
 }
 
@@ -793,6 +1638,43 @@ impl TryFrom<WireInterview> for Interview {
             asked: c.asked,
             limit: c.limit.max(1),
         });
+        let assessment = w
+            .assessment
+            .map(|a| a.normalized())
+            .filter(|a| !a.is_empty());
+        let mut seen_findings = HashSet::new();
+        let findings = w
+            .findings
+            .into_iter()
+            .filter_map(|f| {
+                let id = f.id.trim().to_string();
+                if id.is_empty() || !seen_findings.insert(id.clone()) {
+                    return None;
+                }
+                let why = f.why.trim().to_string();
+                let question = f.question.trim().to_string();
+                if why.is_empty() && question.is_empty() {
+                    return None;
+                }
+                let note = clean_opt(f.note.as_deref());
+                let status = if f.status == FindingStatus::Inaplicavel && note.is_none() {
+                    FindingStatus::Pendente
+                } else {
+                    f.status
+                };
+                Some(QualityFinding {
+                    id,
+                    kind: f.kind,
+                    domain: f.domain.trim().to_string(),
+                    quote: clean_opt(f.quote.as_deref()),
+                    why,
+                    question,
+                    status,
+                    note,
+                })
+            })
+            .collect();
+        let bug = w.bug.map(|b| b.normalized()).filter(|b| !b.is_empty());
         Ok(Self {
             skill: w.skill,
             goal: w.goal,
@@ -805,6 +1687,10 @@ impl TryFrom<WireInterview> for Interview {
             proposal: w.proposal,
             dimensions,
             cycle,
+            assessment,
+            findings,
+            bug,
+            reevaluate_ids: Vec::new(),
         })
     }
 }
@@ -823,6 +1709,12 @@ impl From<Interview> for WireInterview {
             proposal: i.proposal,
             dimensions: i.dimensions,
             cycle: i.cycle,
+            assessment: i
+                .assessment
+                .map(|a| a.normalized())
+                .filter(|a| !a.is_empty()),
+            findings: i.findings,
+            bug: i.bug.map(|b| b.normalized()).filter(|b| !b.is_empty()),
             decisions: i.decisions,
         }
     }
@@ -851,6 +1743,9 @@ pub(super) mod tests {
             dimensions: Vec::new(),
             resolved: Vec::new(),
             conflicts: Vec::new(),
+            assessment: None,
+            findings: Vec::new(),
+            bug: None,
         }
     }
 
@@ -1097,15 +1992,20 @@ pub(super) mod tests {
             .iter()
             .filter(|c| c["contract"] == "interview" && c["expect"] == "ok")
             .collect();
-        assert!(cases.len() >= 3);
+        assert!(cases.len() >= 6);
+        let mut names = Vec::new();
         for case in cases {
             let name = case["name"].as_str().expect("name");
+            names.push(name);
             let value = case["value"].to_string();
             let decoded = Interview::from_json(&value).expect(name);
             let encoded = decoded.to_json().expect("json");
             let again = Interview::from_json(&encoded).expect("round-trip");
             assert_eq!(again, decoded, "{name}");
         }
+        assert!(names.contains(&"s11-avaliar-ideia-experimento"));
+        assert!(names.contains(&"s13-revisar-qualidade-achados"));
+        assert!(names.contains(&"s14-investigar-bug-sem-regressao"));
     }
 
     #[test]
@@ -1135,6 +2035,9 @@ pub(super) mod tests {
             ],
             resolved: vec![],
             conflicts: vec![],
+            assessment: None,
+            findings: vec![],
+            bug: None,
         });
         assert_eq!(i.dimensions.len(), 3);
         assert_eq!(i.dimensions[0].state, DimensionState::Clara);
@@ -1164,6 +2067,9 @@ pub(super) mod tests {
             // Tenta resolver tanto pendente (convite) quanto respondida (acesso).
             resolved: vec!["convite".into(), "acesso".into()],
             conflicts: vec!["acesso".into()],
+            assessment: None,
+            findings: vec![],
+            bug: None,
         });
         // convite pendente foi removido; acesso respondida continuou com a resposta intacta em Review.
         assert!(i.decision("convite").is_none());
@@ -1238,5 +2144,284 @@ pub(super) mod tests {
             .map(|d| d.id.as_str())
             .collect();
         assert_eq!(ordered, ["acesso", "retencao", "formato"]);
+    }
+
+    #[test]
+    fn s11_recommendation_never_becomes_verdict_sourceless_fact_becomes_assumption_and_empty_verdict_keeps_revision()
+     {
+        let mut i = Interview::new(
+            SkillRef {
+                id: "avaliar-ideia".into(),
+                version: 1,
+                digest: None,
+            },
+            "Sincronizar entrevistas",
+        );
+        i.merge(&SkillReply {
+            done: true,
+            assessment: Some(IdeaAssessment {
+                facts: vec![
+                    AssessmentFact {
+                        text: "Entrevistas salvas localmente".into(),
+                        source: "Histórico do app".into(),
+                    },
+                    AssessmentFact {
+                        text: "Usuários trocam de aparelho".into(),
+                        source: "  ".into(),
+                    },
+                ],
+                assumptions: vec![],
+                gaps: vec!["Sem evidência de demanda".into()],
+                experiment: Some(AssessmentExperiment {
+                    action: "Medir exportações por 14 dias".into(),
+                    abandon: "Menos de 20%".into(),
+                }),
+                recommendation: Some(AssessmentVerdict::Avancar),
+                verdict: Some(AssessmentVerdict::Avancar),
+                reason: Some("modelo tentando decidir".into()),
+                based_on: 0,
+                spec_session_id: Some("fake-spec".into()),
+            }),
+            ..reply(None, vec![], true)
+        });
+        let a = i.assessment.as_ref().expect("assessment");
+        assert_eq!(a.recommendation, Some(AssessmentVerdict::Avancar));
+        assert_eq!(a.verdict, None);
+        assert_eq!(a.spec_session_id, None);
+        assert_eq!(a.facts.len(), 1);
+        assert_eq!(a.facts[0].text, "Entrevistas salvas localmente");
+        assert_eq!(a.assumptions, vec!["Usuários trocam de aparelho"]);
+
+        // Decisão vazia mantém a revisão intacta.
+        let rev_before = i.revision;
+        i.record_verdict(None, None);
+        assert_eq!(i.revision, rev_before);
+        assert_eq!(i.assessment.as_ref().and_then(|x| x.verdict), None);
+
+        // Registrar veredito da pessoa avança revisão; link_spec_session só vale com Avancar.
+        i.record_verdict(Some(AssessmentVerdict::Adiar), Some("aguardar"));
+        assert_eq!(i.revision, rev_before + 1);
+        assert!(!i.link_spec_session("spec-1"));
+
+        i.record_verdict(Some(AssessmentVerdict::Avancar), Some("prioridade"));
+        assert!(i.link_spec_session("spec-1"));
+        assert_eq!(
+            i.assessment
+                .as_ref()
+                .and_then(|x| x.spec_session_id.as_deref()),
+            Some("spec-1")
+        );
+    }
+
+    #[test]
+    fn s13_quote_checked_literally_inapplicable_requires_reason_and_selective_reeval_ignores_others()
+     {
+        let mut i = Interview::new(
+            SkillRef {
+                id: "revisar-qualidade".into(),
+                version: 1,
+                digest: None,
+            },
+            "Sincronizar rapidamente mesmo offline",
+        );
+        i.merge(&SkillReply {
+            done: true,
+            findings: vec![
+                QualityFinding {
+                    id: "prazo".into(),
+                    kind: FindingKind::Ausencia,
+                    domain: "criterios".into(),
+                    quote: None,
+                    why: "Falta prazo".into(),
+                    question: "Qual o prazo?".into(),
+                    status: FindingStatus::Pendente,
+                    note: None,
+                },
+                QualityFinding {
+                    id: "reconexao".into(),
+                    kind: FindingKind::Ambiguidade,
+                    domain: "excecoes".into(),
+                    quote: Some("mesmo offline".into()),
+                    why: "Condição vaga".into(),
+                    question: "Quando retoma?".into(),
+                    status: FindingStatus::Pendente,
+                    note: None,
+                },
+                QualityFinding {
+                    id: "inventado".into(),
+                    kind: FindingKind::Contradicao,
+                    domain: "escopo".into(),
+                    quote: Some("trecho que não existe".into()),
+                    why: "Inventado".into(),
+                    question: "?".into(),
+                    status: FindingStatus::Pendente,
+                    note: None,
+                },
+            ],
+            ..reply(None, vec![], true)
+        });
+        assert_eq!(i.findings.len(), 2);
+        assert!(i.findings.iter().all(|f| f.id != "inventado"));
+
+        // Inaplicável exige motivo não vazio.
+        assert!(!i.mark_finding_inapplicable("reconexao", "   "));
+        assert_eq!(i.findings[1].status, FindingStatus::Pendente);
+
+        // Reavaliação seletiva: envia só `prazo`, ignora resposta tentando resolver `reconexao`.
+        i.prepare_reevaluation(Some(&["prazo".into()]));
+        i.merge(&SkillReply {
+            done: true,
+            resolved: vec!["prazo".into(), "reconexao".into()],
+            ..reply(None, vec![], true)
+        });
+        assert_eq!(i.findings[0].status, FindingStatus::Corrigido);
+        assert_eq!(i.findings[1].status, FindingStatus::Pendente);
+        assert!(i.reevaluate_ids.is_empty());
+
+        // Inaplicável com motivo grava e nunca é reaberto pelo modelo.
+        assert!(i.mark_finding_inapplicable("reconexao", "Fora do escopo"));
+        i.merge(&SkillReply {
+            done: true,
+            findings: vec![QualityFinding {
+                id: "reconexao".into(),
+                kind: FindingKind::Ambiguidade,
+                domain: "excecoes".into(),
+                quote: Some("mesmo offline".into()),
+                why: "Tentar reabrir".into(),
+                question: "?".into(),
+                status: FindingStatus::Pendente,
+                note: None,
+            }],
+            ..reply(None, vec![], true)
+        });
+        assert_eq!(i.findings[1].status, FindingStatus::Inaplicavel);
+        assert_eq!(i.findings[1].note.as_deref(), Some("Fora do escopo"));
+    }
+
+    #[test]
+    fn s14_without_repro_only_collect_report_or_diagnosis_change_drops_approval_and_regression_needs_same_config()
+     {
+        let mut i = Interview::new(
+            SkillRef {
+                id: "investigar-bug".into(),
+                version: 1,
+                digest: None,
+            },
+            "Perda da última resposta após reiniciar",
+        );
+        // Sem passos e observado: só coleta, causa incerta, não pode aprovar.
+        i.merge(&SkillReply {
+            done: true,
+            bug: Some(BugInvestigation {
+                diagnosis: Some(BugDiagnosis {
+                    evidence: vec!["log 1".into()],
+                    hypothesis: Some("gravação perdida".into()),
+                    rival: Some("modo privado".into()),
+                    certain: true,
+                    collect: vec!["capturar log ao fechar".into()],
+                }),
+                ..BugInvestigation::default()
+            }),
+            ..reply(None, vec![], true)
+        });
+        let b = i.bug.as_ref().expect("bug");
+        assert!(!b.has_reproduction());
+        assert!(!b.can_approve());
+        let d = b.diagnosis.as_ref().expect("diag");
+        assert!(!d.certain);
+        assert_eq!(d.hypothesis, None);
+        assert_eq!(d.rival, None);
+        assert_eq!(d.collect, vec!["capturar log ao fechar"]);
+        assert!(!i.approve_bug_diagnosis(true));
+
+        // Pessoa preenche relato completo -> diagnóstico pode ser aprovado.
+        assert!(i.update_bug_report(BugReport {
+            version: Some("1.4.0".into()),
+            environment: Some("Windows 11".into()),
+            steps: Some("1. Enviar\n2. Reiniciar".into()),
+            expected: Some("Resposta preservada".into()),
+            observed: Some("Última resposta sumiu".into()),
+            frequency: Some("sempre".into()),
+        }));
+        i.merge(&SkillReply {
+            done: true,
+            bug: Some(BugInvestigation {
+                diagnosis: Some(BugDiagnosis {
+                    evidence: vec![],
+                    hypothesis: Some("gravação pendente perdida".into()),
+                    rival: Some("modo privado".into()),
+                    certain: true,
+                    collect: vec!["capturar log".into()],
+                }),
+                ..BugInvestigation::default()
+            }),
+            ..reply(None, vec![], true)
+        });
+        // Sem evidência/log, causa continua incerta mesmo com reprodução.
+        assert!(!i.bug.as_ref().unwrap().diagnosis.as_ref().unwrap().certain);
+        assert!(i.approve_bug_diagnosis(true));
+        assert!(i.bug.as_ref().unwrap().approved);
+
+        // Mudar o relato derruba a aprovação.
+        assert!(i.update_bug_report(BugReport {
+            version: Some("1.4.1".into()),
+            environment: Some("Windows 11".into()),
+            steps: Some("1. Enviar\n2. Reiniciar".into()),
+            expected: Some("Resposta preservada".into()),
+            observed: Some("Última resposta sumiu".into()),
+            frequency: Some("sempre".into()),
+        }));
+        assert!(!i.bug.as_ref().unwrap().approved);
+
+        // Reaprovar e mudar diagnóstico vindo do modelo também derruba aprovação.
+        assert!(i.approve_bug_diagnosis(true));
+        assert!(i.bug.as_ref().unwrap().approved);
+        i.merge(&SkillReply {
+            done: true,
+            bug: Some(BugInvestigation {
+                diagnosis: Some(BugDiagnosis {
+                    evidence: vec!["novo log".into()],
+                    hypothesis: Some("outra causa".into()),
+                    rival: None,
+                    certain: true,
+                    collect: vec![],
+                }),
+                ..BugInvestigation::default()
+            }),
+            ..reply(None, vec![], true)
+        });
+        assert!(!i.bug.as_ref().unwrap().approved);
+
+        // Prova de regressão exige antes (falhou) e depois (passou) na mesma configuração.
+        i.record_bug_proof(
+            None,
+            Some(RegressionProof {
+                config: "Win11 · 1.4.1".into(),
+                result: "pass".into(),
+            }),
+        );
+        assert!(!i.bug.as_ref().unwrap().regression_proven());
+        i.record_bug_proof(
+            Some(RegressionProof {
+                config: "Linux · 1.4.1".into(),
+                result: "fail".into(),
+            }),
+            Some(RegressionProof {
+                config: "Win11 · 1.4.1".into(),
+                result: "pass".into(),
+            }),
+        );
+        assert!(!i.bug.as_ref().unwrap().regression_proven());
+        i.record_bug_proof(
+            Some(RegressionProof {
+                config: "win11 · 1.4.1".into(),
+                result: "falhou".into(),
+            }),
+            Some(RegressionProof {
+                config: "Win11 · 1.4.1".into(),
+                result: "passou".into(),
+            }),
+        );
+        assert!(i.bug.as_ref().unwrap().regression_proven());
     }
 }

@@ -20,6 +20,7 @@ use gpui_component::input::{InputEvent, InputState, TextareaState};
 use model::{InterviewView, default_view};
 use panels::Panel;
 use promptlens_core::agent_hub::{Catalog, SendError};
+use promptlens_core::skills::interview::AssessmentVerdict;
 use promptlens_core::skills::session::{SkillError, SkillState, Step};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -39,6 +40,25 @@ pub struct View {
     answer: Entity<TextareaState>,
     reason: Entity<InputState>,
     proposal: Entity<TextareaState>,
+    /// Campos e estado local de S11 (Avaliar ideia).
+    assess_reason: Entity<TextareaState>,
+    assess_verdict: Option<AssessmentVerdict>,
+    assess_key: String,
+    /// Campos e estado local de S13 (Revisar qualidade).
+    fixing_finding: Option<String>,
+    finding_goal: Entity<TextareaState>,
+    inapplicable_finding: Option<String>,
+    finding_note: Entity<TextareaState>,
+    /// Campos e estado local de S14 (Investigar bug).
+    bug_editing: bool,
+    bug_key: String,
+    bug_version: Entity<InputState>,
+    bug_environment: Entity<InputState>,
+    bug_steps: Entity<TextareaState>,
+    bug_expected: Entity<InputState>,
+    bug_observed: Entity<TextareaState>,
+    bug_frequency: Entity<InputState>,
+    bug_proof_config: Entity<InputState>,
     /// Conversa que a tela está mostrando; o campo de mensagem é o rascunho dela.
     shown: Option<String>,
     panel: Panel,
@@ -83,6 +103,27 @@ impl View {
             answer: textarea(window, cx, &l.t("ui.chat_answer_label"), (2, 6)),
             reason: input(window, cx, &l.t("ui.chat_reason_label")),
             proposal: textarea(window, cx, &l.t("ui.chat_proposal_tab"), (8, 24)),
+            assess_reason: textarea(window, cx, &l.t("ui.chat_assess_reason_label"), (2, 4)),
+            assess_verdict: None,
+            assess_key: String::new(),
+            fixing_finding: None,
+            finding_goal: textarea(window, cx, &l.t("ui.chat_quality_fix_label"), (3, 8)),
+            inapplicable_finding: None,
+            finding_note: textarea(
+                window,
+                cx,
+                &l.t("ui.chat_quality_inapplicable_reason"),
+                (2, 4),
+            ),
+            bug_editing: false,
+            bug_key: String::new(),
+            bug_version: input(window, cx, &l.t("ui.chat_bug_version")),
+            bug_environment: input(window, cx, &l.t("ui.chat_bug_environment")),
+            bug_steps: textarea(window, cx, &l.t("ui.chat_bug_steps"), (2, 6)),
+            bug_expected: input(window, cx, &l.t("ui.chat_bug_expected")),
+            bug_observed: textarea(window, cx, &l.t("ui.chat_bug_observed"), (2, 6)),
+            bug_frequency: input(window, cx, &l.t("ui.chat_bug_frequency")),
+            bug_proof_config: input(window, cx, &l.t("ui.chat_bug_proof_config")),
             shown: None,
             panel: Panel::None,
             interview_view: InterviewView::Messages,
@@ -169,6 +210,20 @@ impl View {
             ),
             cx.subscribe_in(&self.goal, window, notify),
             cx.subscribe_in(&self.answer, window, notify),
+            cx.subscribe_in(&self.assess_reason, window, notify),
+            cx.subscribe_in(&self.finding_goal, window, notify),
+            cx.subscribe_in(&self.finding_note, window, notify),
+            cx.subscribe_in(&self.bug_steps, window, notify),
+            cx.subscribe_in(&self.bug_observed, window, notify),
+            cx.subscribe_in(
+                &self.bug_proof_config,
+                window,
+                |_, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                },
+            ),
             cx.subscribe_in(
                 &self.proposal,
                 window,
@@ -187,6 +242,11 @@ impl View {
             (&self.goal, "ui.chat_goal_label"),
             (&self.answer, "ui.chat_answer_label"),
             (&self.proposal, "ui.chat_proposal_tab"),
+            (&self.assess_reason, "ui.chat_assess_reason_label"),
+            (&self.finding_goal, "ui.chat_quality_fix_label"),
+            (&self.finding_note, "ui.chat_quality_inapplicable_reason"),
+            (&self.bug_steps, "ui.chat_bug_steps"),
+            (&self.bug_observed, "ui.chat_bug_observed"),
         ] {
             field.update(cx, |i, cx| i.set_placeholder(l.t(key), window, cx));
         }
@@ -194,6 +254,11 @@ impl View {
             (&self.search, "ui.chat_search"),
             (&self.rename, "ui.chat_rename_hint"),
             (&self.reason, "ui.chat_reason_label"),
+            (&self.bug_version, "ui.chat_bug_version"),
+            (&self.bug_environment, "ui.chat_bug_environment"),
+            (&self.bug_expected, "ui.chat_bug_expected"),
+            (&self.bug_frequency, "ui.chat_bug_frequency"),
+            (&self.bug_proof_config, "ui.chat_bug_proof_config"),
         ] {
             field.update(cx, |i, cx| i.set_placeholder(l.t(key), window, cx));
         }
@@ -239,12 +304,21 @@ fn sync(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>
         v.choice = Default::default();
         v.focused_step = None;
         v.version_choice_dismissed = None;
+        v.assess_verdict = None;
+        v.assess_key.clear();
+        v.fixing_finding = None;
+        v.inapplicable_finding = None;
+        v.bug_editing = false;
+        v.bug_key.clear();
+        let proof_config = v.bug_proof_config.clone();
         v.load_seq += 1;
         v.markdown.borrow_mut().clear();
         v.interview_view = match &state {
             Some(Ok(state)) => default_view(state),
             _ => InterviewView::Messages,
         };
+        // A configuração da prova é da conversa anterior; `load_fields` põe a desta.
+        proof_config.update(cx, |i, cx| i.set_value("", window, cx));
     }
     let draft = current
         .as_deref()

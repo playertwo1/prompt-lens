@@ -386,3 +386,74 @@ fn s8_version_change_between_reopens_makes_zero_calls_and_pin_uses_v1() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].1.system, "Prompt exato V1.");
 }
+
+#[test]
+fn s11_s13_s14_private_mode_writes_nothing_to_disk() {
+    use crate::skills::catalog::{ASSESS, INVESTIGATE_BUG, QUALITY_REVIEW};
+    use crate::skills::interview::{AssessmentVerdict, BugReport};
+
+    let dir = tempfile::tempdir().unwrap();
+    let seen = Arc::new(model(&[
+        r#"{"done":true,"assessment":{"facts":[],"assumptions":["sup"],"gaps":["sem evidencia"],"experiment":{"action":"medir","abandon":"<20%"},"recommendation":"experimentar"}}"#,
+        r#"{"done":true,"findings":[{"id":"prazo","kind":"ausencia","domain":"criterios","why":"Falta prazo","question":"Qual prazo?"}]}"#,
+        r#"{"done":true,"bug":{"diagnosis":{"evidence":["log"],"hypothesis":"flush","certain":true,"collect":[]}}}"#,
+    ]));
+    let hub = open(dir.path(), &seen, config(true));
+
+    // S11 em modo privado
+    let s11 = hub.edit(|chat| chat.create_private(new_chat(&hub)));
+    shared()
+        .block_on(hub.step_skill(&s11, |s, c| s.start(c, ASSESS, "Ideia privada", "")))
+        .unwrap();
+    assert_eq!(settle(&hub, &s11), TurnState::Completed);
+    hub.edit_skill(&s11, |s, c| {
+        s.record_assessment_verdict(c, Some(AssessmentVerdict::Adiar), Some("motivo privado"))
+    })
+    .unwrap()
+    .unwrap();
+
+    // S13 em modo privado
+    let s13 = hub.edit(|chat| chat.create_private(new_chat(&hub)));
+    shared()
+        .block_on(hub.step_skill(&s13, |s, c| {
+            s.start(c, QUALITY_REVIEW, "Sincronizar offline privado", "")
+        }))
+        .unwrap();
+    assert_eq!(settle(&hub, &s13), TurnState::Completed);
+    hub.edit_skill(&s13, |s, c| {
+        s.mark_finding_inapplicable(c, "prazo", "motivo privado")
+    })
+    .unwrap()
+    .unwrap();
+
+    // S14 em modo privado
+    let s14 = hub.edit(|chat| chat.create_private(new_chat(&hub)));
+    shared()
+        .block_on(hub.step_skill(&s14, |s, c| s.start(c, INVESTIGATE_BUG, "Bug privado", "")))
+        .unwrap();
+    assert_eq!(settle(&hub, &s14), TurnState::Completed);
+    hub.edit_skill(&s14, |s, c| {
+        s.update_bug_report(
+            c,
+            BugReport {
+                steps: Some("1. Enviar\n2. Reiniciar".into()),
+                observed: Some("Sumiu".into()),
+                ..BugReport::default()
+            },
+        )
+    })
+    .unwrap()
+    .unwrap();
+
+    assert!(hub.save_now());
+    let conv_dir = dir.path().join("conversations");
+    let files: Vec<_> = std::fs::read_dir(&conv_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    assert!(
+        files.is_empty(),
+        "private S11/S13/S14 sessions must not write to disk: {files:?}"
+    );
+}
