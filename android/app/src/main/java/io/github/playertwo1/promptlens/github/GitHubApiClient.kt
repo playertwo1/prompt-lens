@@ -18,6 +18,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -731,6 +732,7 @@ class OkHttpGitHubApiClient(
     }
 
     override suspend fun downloadBytes(token: String, url: String): ByteArray = withContext(Dispatchers.IO) {
+        validateDownloadUrl(url)
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $token")
@@ -742,13 +744,36 @@ class OkHttpGitHubApiClient(
         } catch (e: SocketTimeoutException) {
             throw GitHubError.NetworkTimeout(e.message ?: "timeout")
         } catch (e: IOException) {
-            throw GitHubError.NetworkTimeout(e.message ?: "io_error")
+            throw GitHubError.ApiFailure(0, e.message ?: "io_error")
         }
         response.use { res ->
             if (!res.isSuccessful) {
                 throw GitHubError.ApiFailure(res.code, "Failed to download artifact: HTTP ${res.code}")
             }
             res.body?.bytes() ?: ByteArray(0)
+        }
+    }
+
+    private fun validateDownloadUrl(url: String) {
+        val parsed = url.toHttpUrlOrNull()
+            ?: throw GitHubError.PolicyViolation("Invalid artifact download URL")
+        val configuredApi = apiBaseUrl.toHttpUrlOrNull()
+        if (configuredApi != null &&
+            parsed.scheme.equals(configuredApi.scheme, ignoreCase = true) &&
+            parsed.host.equals(configuredApi.host, ignoreCase = true) &&
+            parsed.port == configuredApi.port
+        ) {
+            return
+        }
+        val host = parsed.host.lowercase()
+        val allowedHost = host == "github.com" ||
+            host == "api.github.com" ||
+            host == "codeload.github.com" ||
+            host == "uploads.github.com" ||
+            host == "githubusercontent.com" ||
+            host.endsWith(".githubusercontent.com")
+        if (!parsed.isHttps || !allowedHost) {
+            throw GitHubError.PolicyViolation("Artifact download blocked for untrusted host or insecure scheme")
         }
     }
 
@@ -831,7 +856,7 @@ class OkHttpGitHubApiClient(
         } catch (e: SocketTimeoutException) {
             throw GitHubError.NetworkTimeout(e.message ?: "timeout")
         } catch (e: IOException) {
-            throw GitHubError.NetworkTimeout(e.message ?: "io_error")
+            throw GitHubError.ApiFailure(0, e.message ?: "io_error")
         }
 
         response.use { res ->

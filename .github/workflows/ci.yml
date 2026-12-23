@@ -26,10 +26,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Run portable crate tests
         run: cargo test -p promptlens-core -p promptlens-platform --locked
@@ -40,15 +40,18 @@ jobs:
       - name: Run offline avaliar check
         run: cargo run --locked -p promptlens-core --example avaliar
 
+      - name: Run pre-commit script tests
+        run: python3 -B -m unittest discover -s scripts -p "test_*.py" -v
+
   windows-test:
     name: Windows Workspace Test
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Run workspace tests
         run: cargo test --workspace --locked
@@ -62,16 +65,19 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace --locked
 
+      - name: Run pre-commit script tests
+        run: python -B -m unittest discover -s scripts -p "test_*.py" -v
+
   windows-release-build:
     name: Windows Release Build
     if: ${{ toJSON(inputs.run_release_build) != 'false' }}
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build release binary
         run: cargo build --release --locked

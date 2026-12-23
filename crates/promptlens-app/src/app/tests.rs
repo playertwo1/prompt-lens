@@ -1687,6 +1687,7 @@ fn quick_and_folder_edit_dirty_checks() {
     ));
 
     let mut trigger_state = InlineTriggerState {
+        kind: InlineTriggerKind::QuickPrompt,
         token: Some(":rev".into()),
         range: Some(6..10),
         selected: 1,
@@ -3339,5 +3340,58 @@ fn cross_tab_save_quick_passes_prefill_after_dirty_guard() {
     assert!(
         !history_block.contains("this.inp"),
         "h-save-quick must not mutate inp.quick_text directly"
+    );
+}
+
+#[test]
+fn match_mention_triggers_at_requires_project_ignores_emails_and_matches_providers() {
+    use promptlens_core::context::EphemeralMention;
+
+    let files = vec![
+        "src/main.rs".to_owned(),
+        "src/app/mod.rs".to_owned(),
+        "docs/guide.md".to_owned(),
+    ];
+
+    // Sem projeto selecionado, nunca ativa o picker `@`.
+    assert!(match_mention_triggers_at(&files, false, "review @src", 11).is_none());
+
+    // E-mails e `@` no meio de uma palavra não disparam menção.
+    assert!(match_mention_triggers_at(&files, true, "mail user@example.com", 21).is_none());
+
+    // `@git` seleciona `GitDiff`.
+    let git_lookup =
+        match_mention_triggers_at(&files, true, "check @git", 10).expect("@git should match");
+    assert_eq!(git_lookup.token, "@git");
+    assert_eq!(git_lookup.range, 6..10);
+    assert_eq!(git_lookup.matches.len(), 1);
+    assert_eq!(git_lookup.matches[0].mention, EphemeralMention::GitDiff);
+
+    // `@src/` retorna pasta e arquivos dentro de `src/`.
+    let src_lookup =
+        match_mention_triggers_at(&files, true, "inspect @src/", 13).expect("@src/ should match");
+    assert_eq!(src_lookup.token, "@src/");
+    assert_eq!(src_lookup.range, 8..13);
+    assert!(
+        src_lookup
+            .matches
+            .iter()
+            .any(|m| m.mention == EphemeralMention::File("src/main.rs".to_owned()))
+    );
+    assert!(
+        src_lookup
+            .matches
+            .iter()
+            .any(|m| m.mention == EphemeralMention::File("src/app/mod.rs".to_owned()))
+    );
+
+    // `@src` também sugere a pasta `src`.
+    let folder_lookup =
+        match_mention_triggers_at(&files, true, "@src", 4).expect("@src should match");
+    assert!(
+        folder_lookup
+            .matches
+            .iter()
+            .any(|m| m.mention == EphemeralMention::Folder("src".to_owned()))
     );
 }

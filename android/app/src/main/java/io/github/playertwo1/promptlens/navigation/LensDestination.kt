@@ -51,5 +51,8 @@ object LensRoutes {
     /** Contas e modelos (tela 26), dentro de Configurações. */
     const val CONTAS = "configuracoes/contas"
 
+    /** Integração GitHub (conta separada), dentro de Configurações. */
+    const val GITHUB = "configuracoes/github"
+
     fun conversaRoute(sessionId: String): String = CONVERSA_PREFIX + sessionId
 }

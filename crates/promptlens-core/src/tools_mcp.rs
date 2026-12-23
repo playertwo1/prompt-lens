@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::Url;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -28,6 +28,9 @@ pub const MCP_SESSION_ID_HEADER: &str = "Mcp-Session-Id";
 
 /// Maximum number of pages fetched during paginated `tools/list` discovery.
 pub const MAX_MCP_TOOLS_LIST_PAGES: usize = 20;
+
+/// Maximum buffered byte size for an MCP Streamable HTTP SSE response or event payload.
+pub const MAX_MCP_SSE_BUFFER_BYTES: usize = 2 * 1024 * 1024;
 
 const MCP_CLIENT_NAME: &str = "PromptLens";
 const MCP_CLIENT_VERSION: &str = "0.3.0";
@@ -1558,6 +1561,19 @@ struct ServerSession {
     initialized: bool,
     session_id: Option<String>,
     endpoint: String,
+    headers: BTreeMap<String, String>,
+}
+
+struct CancelGuard<'a> {
+    client: &'a McpHttpClient,
+    server_id: String,
+    tx: watch::Sender<bool>,
+}
+
+impl Drop for CancelGuard<'_> {
+    fn drop(&mut self) {
+        self.client.unregister_cancel(&self.server_id, &self.tx);
+    }
 }
 
 /// Async MCP Streamable HTTP (2025-03-26) client built on `reqwest` and `tokio`.
@@ -1576,6 +1592,7 @@ pub struct McpHttpClient {
     credentials: Mutex<HashMap<String, String>>,
     sessions: Mutex<HashMap<String, ServerSession>>,
     active_cancels: Mutex<HashMap<String, Vec<watch::Sender<bool>>>>,
+    init_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Default for McpHttpClient {
@@ -1600,6 +1617,7 @@ impl McpHttpClient {
             credentials: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             active_cancels: Mutex::new(HashMap::new()),
+            init_locks: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1670,12 +1688,22 @@ impl McpHttpClient {
             return;
         }
 
+        let token = self.credential_for(server_id);
         let mut req = self
             .client
             .delete(&session.endpoint)
             .header(ACCEPT, MCP_ACCEPT_HEADER)
-            .header(MCP_SESSION_ID_HEADER, session_id);
-        if let Some(token) = self.credential_for(server_id) {
+            .header(MCP_SESSION_ID_HEADER, session_id.as_str());
+        if let Ok(with_headers) = apply_server_headers(req, &session.headers, token.is_some()) {
+            req = with_headers;
+        } else {
+            req = self
+                .client
+                .delete(&session.endpoint)
+                .header(ACCEPT, MCP_ACCEPT_HEADER)
+                .header(MCP_SESSION_ID_HEADER, session_id.as_str());
+        }
+        if let Some(token) = token {
             req = req.header(AUTHORIZATION, format!("Bearer {token}"));
         }
         let _ = tokio::time::timeout(MCP_DELETE_TIMEOUT, req.send()).await;
@@ -1827,6 +1855,7 @@ impl McpHttpClient {
     ) -> Result<Value, McpClientError> {
         self.initialize_session_inner(server, timeout, false)
             .await?;
+        let attempted_session_id = self.session_id(&server.id);
 
         match self
             .send_json_rpc_request(server, method, params.clone(), timeout, false)
@@ -1834,8 +1863,16 @@ impl McpHttpClient {
         {
             Ok(val) => Ok(val),
             Err(McpClientError::HttpStatus { status: 404, .. }) => {
-                self.clear_session_state(&server.id);
-                self.initialize_session_inner(server, timeout, true).await?;
+                let lock = self.init_lock_for(&server.id);
+                let _guard = lock.lock().await;
+                let current_session_id = self.session_id(&server.id);
+                let already_recovered = self.is_initialized(&server.id)
+                    && current_session_id.is_some()
+                    && current_session_id != attempted_session_id;
+                if !already_recovered {
+                    self.initialize_session_locked(server, timeout).await?;
+                }
+                drop(_guard);
                 self.send_json_rpc_request(server, method, params, timeout, false)
                     .await
             }
@@ -1852,6 +1889,19 @@ impl McpHttpClient {
         if !force_reinit && self.is_initialized(&server.id) {
             return Ok(());
         }
+        let lock = self.init_lock_for(&server.id);
+        let _guard = lock.lock().await;
+        if !force_reinit && self.is_initialized(&server.id) {
+            return Ok(());
+        }
+        self.initialize_session_locked(server, timeout).await
+    }
+
+    async fn initialize_session_locked(
+        &self,
+        server: &McpServerConfig,
+        timeout: Duration,
+    ) -> Result<(), McpClientError> {
         self.clear_session_state(&server.id);
 
         let init_params = json!({
@@ -1875,6 +1925,7 @@ impl McpHttpClient {
         let entry = sessions.entry(server.id.clone()).or_default();
         entry.initialized = true;
         entry.endpoint = server.endpoint.clone();
+        entry.headers = server.headers.clone();
         Ok(())
     }
 
@@ -1896,93 +1947,93 @@ impl McpHttpClient {
 
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
         self.register_cancel(&server.id, cancel_tx.clone());
+        let _cancel_guard = CancelGuard {
+            client: self,
+            server_id: server.id.clone(),
+            tx: cancel_tx,
+        };
         let deadline = Instant::now() + timeout;
 
-        let result = async {
-            let mut req = self
-                .client
-                .post(&server.endpoint)
-                .header(ACCEPT, MCP_ACCEPT_HEADER)
-                .header(CONTENT_TYPE, "application/json")
-                .json(&payload);
+        let token = self.credential_for(&server.id);
+        let mut req = self
+            .client
+            .post(&server.endpoint)
+            .header(ACCEPT, MCP_ACCEPT_HEADER)
+            .header(CONTENT_TYPE, "application/json")
+            .json(&payload);
+        req = apply_server_headers(req, &server.headers, token.is_some())?;
 
-            if let Some(token) = self.credential_for(&server.id) {
-                req = req.header(AUTHORIZATION, format!("Bearer {token}"));
-            }
-            if !capture_session_id
-                && let Some(sid) = self.session_id(&server.id)
-            {
-                req = req.header(MCP_SESSION_ID_HEADER, sid);
-            }
+        if let Some(token) = token {
+            req = req.header(AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if !capture_session_id && let Some(sid) = self.session_id(&server.id) {
+            req = req.header(MCP_SESSION_ID_HEADER, sid);
+        }
 
-            let mut resp = tokio::select! {
+        let mut resp = tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => return Err(McpClientError::Cancelled),
+            () = tokio::time::sleep_until(deadline) => return Err(McpClientError::Timeout),
+            res = req.send() => res.map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?,
+        };
+
+        if capture_session_id
+            && let Some(sid) = resp
+                .headers()
+                .get(MCP_SESSION_ID_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = sessions.entry(server.id.clone()).or_default();
+            entry.session_id = Some(sid.to_owned());
+            entry.endpoint = server.endpoint.clone();
+            entry.headers = server.headers.clone();
+        }
+
+        let status = resp.status();
+        if !status.is_success() {
+            let reason = status.canonical_reason().unwrap_or("HTTP error");
+            return Err(McpClientError::HttpStatus {
+                status: status.as_u16(),
+                message: reason.to_owned(),
+            });
+        }
+
+        let content_type = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        let rpc_obj = if content_type.contains("text/event-stream") {
+            read_sse_json_rpc_response(&mut resp, req_id, &mut cancel_rx, deadline).await?
+        } else {
+            let body = tokio::select! {
                 biased;
                 _ = cancel_rx.changed() => return Err(McpClientError::Cancelled),
                 () = tokio::time::sleep_until(deadline) => return Err(McpClientError::Timeout),
-                res = req.send() => res.map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?,
+                res = resp.text() => res.map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?,
             };
+            parse_json_rpc_body(&body, req_id)?
+        };
 
-            if capture_session_id
-                && let Some(sid) = resp
-                    .headers()
-                    .get(MCP_SESSION_ID_HEADER)
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            {
-                let mut sessions = self
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let entry = sessions.entry(server.id.clone()).or_default();
-                entry.session_id = Some(sid.to_owned());
-                entry.endpoint = server.endpoint.clone();
-            }
-
-            let status = resp.status();
-            if !status.is_success() {
-                let reason = status.canonical_reason().unwrap_or("HTTP error");
-                return Err(McpClientError::HttpStatus {
-                    status: status.as_u16(),
-                    message: reason.to_owned(),
-                });
-            }
-
-            let content_type = resp
-                .headers()
-                .get(CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-
-            let rpc_obj = if content_type.contains("text/event-stream") {
-                read_sse_json_rpc_response(&mut resp, req_id, &mut cancel_rx, deadline).await?
-            } else {
-                let body = tokio::select! {
-                    biased;
-                    _ = cancel_rx.changed() => return Err(McpClientError::Cancelled),
-                    () = tokio::time::sleep_until(deadline) => return Err(McpClientError::Timeout),
-                    res = resp.text() => res.map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?,
-                };
-                parse_json_rpc_body(&body, req_id)?
-            };
-
-            if let Some(err_val) = rpc_obj.get("error").filter(|v| !v.is_null()) {
-                let code = err_val.get("code").and_then(Value::as_i64);
-                let message = err_val
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .map(redact_secrets)
-                    .unwrap_or_else(|| redact_secrets(&err_val.to_string()));
-                return Err(McpClientError::JsonRpc { code, message });
-            }
-
-            Ok(rpc_obj)
+        if let Some(err_val) = rpc_obj.get("error").filter(|v| !v.is_null()) {
+            let code = err_val.get("code").and_then(Value::as_i64);
+            let message = err_val
+                .get("message")
+                .and_then(Value::as_str)
+                .map(redact_secrets)
+                .unwrap_or_else(|| redact_secrets(&err_val.to_string()));
+            return Err(McpClientError::JsonRpc { code, message });
         }
-        .await;
 
-        self.unregister_cancel(&server.id, &cancel_tx);
-        result
+        Ok(rpc_obj)
     }
 
     async fn send_notification(
@@ -1998,44 +2049,56 @@ impl McpHttpClient {
 
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
         self.register_cancel(&server.id, cancel_tx.clone());
+        let _cancel_guard = CancelGuard {
+            client: self,
+            server_id: server.id.clone(),
+            tx: cancel_tx,
+        };
         let deadline = Instant::now() + timeout;
 
-        let result = async {
-            let mut req = self
-                .client
-                .post(&server.endpoint)
-                .header(ACCEPT, MCP_ACCEPT_HEADER)
-                .header(CONTENT_TYPE, "application/json")
-                .json(&payload);
+        let token = self.credential_for(&server.id);
+        let mut req = self
+            .client
+            .post(&server.endpoint)
+            .header(ACCEPT, MCP_ACCEPT_HEADER)
+            .header(CONTENT_TYPE, "application/json")
+            .json(&payload);
+        req = apply_server_headers(req, &server.headers, token.is_some())?;
 
-            if let Some(token) = self.credential_for(&server.id) {
-                req = req.header(AUTHORIZATION, format!("Bearer {token}"));
-            }
-            if let Some(sid) = self.session_id(&server.id) {
-                req = req.header(MCP_SESSION_ID_HEADER, sid);
-            }
-
-            let resp = tokio::select! {
-                biased;
-                _ = cancel_rx.changed() => return Err(McpClientError::Cancelled),
-                () = tokio::time::sleep_until(deadline) => return Err(McpClientError::Timeout),
-                res = req.send() => res.map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?,
-            };
-
-            let status = resp.status();
-            if !status.is_success() {
-                let reason = status.canonical_reason().unwrap_or("HTTP error");
-                return Err(McpClientError::HttpStatus {
-                    status: status.as_u16(),
-                    message: reason.to_owned(),
-                });
-            }
-            Ok(())
+        if let Some(token) = token {
+            req = req.header(AUTHORIZATION, format!("Bearer {token}"));
         }
-        .await;
+        if let Some(sid) = self.session_id(&server.id) {
+            req = req.header(MCP_SESSION_ID_HEADER, sid);
+        }
 
-        self.unregister_cancel(&server.id, &cancel_tx);
-        result
+        let resp = tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => return Err(McpClientError::Cancelled),
+            () = tokio::time::sleep_until(deadline) => return Err(McpClientError::Timeout),
+            res = req.send() => res.map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?,
+        };
+
+        let status = resp.status();
+        if !status.is_success() {
+            let reason = status.canonical_reason().unwrap_or("HTTP error");
+            return Err(McpClientError::HttpStatus {
+                status: status.as_u16(),
+                message: reason.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn init_lock_for(&self, server_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .init_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks
+            .entry(server_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     fn credential_for(&self, server_id: &str) -> Option<String> {
@@ -2085,6 +2148,40 @@ impl McpHttpClient {
             }
         }
     }
+}
+
+fn apply_server_headers(
+    mut req: reqwest::RequestBuilder,
+    headers: &BTreeMap<String, String>,
+    has_credential: bool,
+) -> Result<reqwest::RequestBuilder, McpClientError> {
+    for (name, value) in headers {
+        let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+            McpClientError::Protocol(format!(
+                "invalid MCP header name `{}`",
+                redact_secrets(name)
+            ))
+        })?;
+        if header_name == ACCEPT
+            || header_name == CONTENT_TYPE
+            || header_name
+                .as_str()
+                .eq_ignore_ascii_case(MCP_SESSION_ID_HEADER)
+        {
+            continue;
+        }
+        if has_credential && header_name == AUTHORIZATION {
+            continue;
+        }
+        let header_value = HeaderValue::from_str(value).map_err(|_| {
+            McpClientError::Protocol(format!(
+                "invalid MCP header value for `{}`",
+                redact_secrets(name)
+            ))
+        })?;
+        req = req.header(header_name, header_value);
+    }
+    Ok(req)
 }
 
 fn validate_remote_server(server: &McpServerConfig) -> Result<(), McpClientError> {
@@ -2190,8 +2287,9 @@ async fn read_sse_json_rpc_response(
     cancel_rx: &mut watch::Receiver<bool>,
     deadline: Instant,
 ) -> Result<Value, McpClientError> {
-    let mut raw_buf = String::new();
+    let mut raw_buf: Vec<u8> = Vec::new();
     let mut data_lines: Vec<String> = Vec::new();
+    let mut data_bytes: usize = 0;
 
     loop {
         let chunk = tokio::select! {
@@ -2204,27 +2302,39 @@ async fn read_sse_json_rpc_response(
         let Some(bytes) = chunk else {
             break;
         };
-        raw_buf.push_str(&String::from_utf8_lossy(&bytes));
+        if raw_buf.len().saturating_add(bytes.len()) > MAX_MCP_SSE_BUFFER_BYTES {
+            return Err(McpClientError::Protocol(format!(
+                "SSE buffer exceeded limit of {MAX_MCP_SSE_BUFFER_BYTES} bytes"
+            )));
+        }
+        raw_buf.extend_from_slice(&bytes);
 
-        while let Some(pos) = raw_buf.find('\n') {
-            let mut line = raw_buf[..pos].to_owned();
-            raw_buf.drain(..=pos);
-            if line.ends_with('\r') {
-                line.pop();
+        while let Some(pos) = raw_buf.iter().position(|&b| b == b'\n') {
+            let mut line_bytes: Vec<u8> = raw_buf.drain(..=pos).collect();
+            line_bytes.pop(); // remove '\n'
+            if line_bytes.last() == Some(&b'\r') {
+                line_bytes.pop();
             }
-            if let Some(found) = process_sse_line(&line, &mut data_lines, request_id) {
+            let line = String::from_utf8_lossy(&line_bytes);
+            if let Some(found) =
+                process_sse_line(&line, &mut data_lines, &mut data_bytes, request_id)?
+            {
                 return Ok(found);
             }
         }
     }
 
     if !raw_buf.is_empty() {
-        let line = raw_buf.trim_end_matches('\r');
-        if let Some(found) = process_sse_line(line, &mut data_lines, request_id) {
+        if raw_buf.last() == Some(&b'\r') {
+            raw_buf.pop();
+        }
+        let line = String::from_utf8_lossy(&raw_buf);
+        if let Some(found) = process_sse_line(&line, &mut data_lines, &mut data_bytes, request_id)?
+        {
             return Ok(found);
         }
     }
-    if let Some(found) = flush_sse_event(&mut data_lines, request_id) {
+    if let Some(found) = flush_sse_event(&mut data_lines, &mut data_bytes, request_id) {
         return Ok(found);
     }
 
@@ -2233,21 +2343,38 @@ async fn read_sse_json_rpc_response(
     )))
 }
 
-fn process_sse_line(line: &str, data_lines: &mut Vec<String>, request_id: u64) -> Option<Value> {
+fn process_sse_line(
+    line: &str,
+    data_lines: &mut Vec<String>,
+    data_bytes: &mut usize,
+    request_id: u64,
+) -> Result<Option<Value>, McpClientError> {
     if line.is_empty() {
-        return flush_sse_event(data_lines, request_id);
+        return Ok(flush_sse_event(data_lines, data_bytes, request_id));
     }
     if line.starts_with(':') {
-        return None;
+        return Ok(None);
     }
     if let Some(rest) = line.strip_prefix("data:") {
         let payload = rest.strip_prefix(' ').unwrap_or(rest);
+        let next_bytes = data_bytes.saturating_add(payload.len());
+        if next_bytes > MAX_MCP_SSE_BUFFER_BYTES {
+            return Err(McpClientError::Protocol(format!(
+                "SSE event payload exceeded limit of {MAX_MCP_SSE_BUFFER_BYTES} bytes"
+            )));
+        }
+        *data_bytes = next_bytes;
         data_lines.push(payload.to_owned());
     }
-    None
+    Ok(None)
 }
 
-fn flush_sse_event(data_lines: &mut Vec<String>, request_id: u64) -> Option<Value> {
+fn flush_sse_event(
+    data_lines: &mut Vec<String>,
+    data_bytes: &mut usize,
+    request_id: u64,
+) -> Option<Value> {
+    *data_bytes = 0;
     if data_lines.is_empty() {
         return None;
     }
@@ -3349,5 +3476,412 @@ mod tests {
             redact_preview_kv("Authorization", "bEaReR secret-token-123"),
             "Bearer [redacted]"
         );
+    }
+
+    async fn read_http_request_raw(stream: &mut tokio::net::TcpStream) -> (String, String) {
+        use tokio::io::AsyncReadExt;
+
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+
+        while let Ok(n) = stream.read(&mut tmp).await {
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if header_end.is_none()
+                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let end = pos + 4;
+                header_end = Some(end);
+                let head = String::from_utf8_lossy(&buf[..end]);
+                for line in head.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            if let Some(end) = header_end
+                && buf.len() >= end + content_len
+            {
+                break;
+            }
+        }
+
+        let end = header_end.unwrap_or(buf.len());
+        let headers = String::from_utf8_lossy(&buf[..end]).into_owned();
+        let body = String::from_utf8_lossy(&buf[end..]).into_owned();
+        (headers, body)
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_propagates_custom_headers_and_preserves_precedence() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let recorded = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let recorded_srv = Arc::clone(&recorded);
+
+        let server_task = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let (headers, body) = read_http_request_raw(&mut stream).await;
+                recorded_srv
+                    .lock()
+                    .unwrap()
+                    .push((headers.clone(), body.clone()));
+
+                let resp = if headers.starts_with("DELETE ") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                } else if body.contains("\"initialize\"") {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = parsed["id"].as_u64().unwrap_or(1);
+                    let resp_body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {} }
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-42\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    )
+                } else if body.contains("\"notifications/initialized\"") {
+                    "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                } else {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = parsed["id"].as_u64().unwrap_or(2);
+                    let resp_body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "tools": [] }
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    )
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let mut cfg = McpServerConfig::new(
+            "srv-headers",
+            "Headers Test",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+        cfg.headers
+            .insert("X-Tenant".to_owned(), "acme-corp".to_owned());
+        cfg.headers
+            .insert("Accept".to_owned(), "text/plain".to_owned());
+        cfg.headers
+            .insert("Mcp-Session-Id".to_owned(), "forged-session".to_owned());
+        cfg.headers.insert(
+            "Authorization".to_owned(),
+            "Bearer config-fallback".to_owned(),
+        );
+
+        let client = McpHttpClient::new();
+        client
+            .set_credential(&cfg.id, "explicit-secret-token")
+            .unwrap();
+
+        let tools = client
+            .list_tools(&cfg, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert!(tools.is_empty());
+        client.disconnect(&cfg.id).await;
+        let _ = server_task.await;
+
+        let reqs = recorded.lock().unwrap();
+        assert_eq!(reqs.len(), 4);
+        for (hdrs, _) in reqs.iter() {
+            let lower = hdrs.to_ascii_lowercase();
+            assert!(
+                lower.contains("x-tenant: acme-corp"),
+                "missing custom header in: {hdrs}"
+            );
+            assert!(
+                lower.contains("authorization: bearer explicit-secret-token"),
+                "explicit credential must win in: {hdrs}"
+            );
+            assert!(
+                !lower.contains("forged-session"),
+                "protocol session header must not be overwritten in: {hdrs}"
+            );
+            assert!(
+                !lower.contains("accept: text/plain"),
+                "protocol accept header must not be overwritten in: {hdrs}"
+            );
+        }
+        assert!(reqs[3].0.starts_with("DELETE "));
+        assert!(
+            reqs[3]
+                .0
+                .to_ascii_lowercase()
+                .contains("mcp-session-id: sess-42")
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_sse_handles_split_multibyte_utf8_chunks() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let (_, body) = read_http_request_raw(&mut stream).await;
+                if body.contains("\"initialize\"") {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = parsed["id"].as_u64().unwrap_or(1);
+                    let resp_body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {} }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else if body.contains("\"notifications/initialized\"") {
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                } else {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = parsed["id"].as_u64().unwrap_or(2);
+                    let payload = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{
+                                "name": "buscar_ação",
+                                "description": "Descrição com emoji 🚀 e acentuação"
+                            }]
+                        }
+                    })
+                    .to_string();
+                    let sse = format!("data: {payload}\n\n");
+                    let bytes = sse.as_bytes();
+                    // Split right inside the 4-byte UTF-8 sequence of '🚀'.
+                    let emoji_pos = sse.find('🚀').unwrap();
+                    let split_at = emoji_pos + 2;
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let part1 = &bytes[..split_at];
+                    let part2 = &bytes[split_at..];
+                    let _ = stream
+                        .write_all(format!("{:x}\r\n", part1.len()).as_bytes())
+                        .await;
+                    let _ = stream.write_all(part1).await;
+                    let _ = stream.write_all(b"\r\n").await;
+                    let _ = stream.flush().await;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let _ = stream
+                        .write_all(format!("{:x}\r\n", part2.len()).as_bytes())
+                        .await;
+                    let _ = stream.write_all(part2).await;
+                    let _ = stream.write_all(b"\r\n0\r\n\r\n").await;
+                }
+            }
+        });
+
+        let cfg = McpServerConfig::new(
+            "srv-sse-utf8",
+            "SSE UTF-8",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+        let client = McpHttpClient::new();
+        let tools = client
+            .list_tools(&cfg, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let _ = server_task.await;
+
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "buscar_ação");
+        assert_eq!(tools[0].description, "Descrição com emoji 🚀 e acentuação");
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_sse_rejects_oversized_unterminated_stream() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let _ = read_http_request_raw(&mut stream).await;
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes()).await;
+            let chunk = vec![b'a'; 64 * 1024];
+            let count = (MAX_MCP_SSE_BUFFER_BYTES / chunk.len()) + 2;
+            for _ in 0..count {
+                if stream.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let cfg = McpServerConfig::new(
+            "srv-sse-big",
+            "SSE Big",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+        let client = McpHttpClient::new();
+        let err = client
+            .initialize(&cfg, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        let _ = server_task.await;
+
+        assert!(
+            matches!(err, McpClientError::Protocol(ref msg) if msg.contains("SSE buffer exceeded limit")),
+            "expected SSE buffer limit error, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_cleans_up_active_cancels_when_future_is_dropped() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            if let Ok((_stream, _)) = listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+
+        let cfg = McpServerConfig::new(
+            "srv-drop",
+            "Drop Test",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+        let client = McpHttpClient::new();
+
+        // Drop the in-flight initialize future before its internal timeout expires.
+        let timed_out = tokio::time::timeout(
+            Duration::from_millis(50),
+            client.initialize(&cfg, Duration::from_secs(10)),
+        )
+        .await;
+        assert!(timed_out.is_err());
+
+        let remaining = client
+            .active_cancels
+            .lock()
+            .unwrap()
+            .get(&cfg.id)
+            .map(Vec::len)
+            .unwrap_or(0);
+        assert_eq!(remaining, 0, "dropped future must clean up active_cancels");
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_serializes_concurrent_initialize() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let init_count = Arc::new(AtomicU64::new(0));
+        let init_count_srv = Arc::clone(&init_count);
+
+        let server_task = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let init_counter = Arc::clone(&init_count_srv);
+                tokio::spawn(async move {
+                    let (_, body) = read_http_request_raw(&mut stream).await;
+                    let resp = if body.contains("\"initialize\"") {
+                        init_counter.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                        let id = parsed["id"].as_u64().unwrap_or(1);
+                        let resp_body = json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {} }
+                        })
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-conc\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        )
+                    } else if body.contains("\"notifications/initialized\"") {
+                        "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned()
+                    } else {
+                        let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                        let id = parsed["id"].as_u64().unwrap_or(2);
+                        let resp_body = json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "tools": [{ "name": "ping", "description": "ok" }] }
+                        })
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        )
+                    };
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let cfg = McpServerConfig::new(
+            "srv-conc",
+            "Concurrent Init",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+        let client = Arc::new(McpHttpClient::new());
+        let (r1, r2) = tokio::join!(
+            client.list_tools(&cfg, Duration::from_secs(5)),
+            client.list_tools(&cfg, Duration::from_secs(5)),
+        );
+        assert_eq!(r1.unwrap().len(), 1);
+        assert_eq!(r2.unwrap().len(), 1);
+        assert_eq!(
+            init_count.load(Ordering::SeqCst),
+            1,
+            "concurrent callers must share a single initialize handshake"
+        );
+        let _ = server_task.await;
     }
 }
