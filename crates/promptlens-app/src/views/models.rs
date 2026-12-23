@@ -545,8 +545,10 @@ fn chain_section(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(px(8.))
                 .child(ui.headline_md(ui.l.t("ui.chain_title")))
                 .child(
                     div()
@@ -570,6 +572,7 @@ fn chain_section(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(8.))
                 .child(ui.micro(ui.l.t("models.fallback_on")).text_color(p.muted()))
@@ -864,27 +867,16 @@ fn chain_section(
         )
 }
 
-pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
-    div()
-        .id("models-scroll")
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .p(px(24.))
-        .flex()
-        .flex_col()
-        .gap(px(20.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(ui.headline_lg(ui.l.t("ui.models_title")))
-                .child(ui.body_sm(ui.l.t("ui.models_sub"))),
-        )
-        .child(cli_section(this, ui, s, cx))
-        .child(chain_section(this, ui, s, cx))
-        .into_any_element()
+mod account;
+
+pub fn render(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    width: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    account::render(this, ui, s, width, cx)
 }
 
 // ------------------------------------------------------------------------------------------

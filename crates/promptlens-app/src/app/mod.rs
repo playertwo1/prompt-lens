@@ -269,6 +269,10 @@ pub struct PromptLens {
     pub inline_triggers: InlineTriggerState,
     pub comparing: bool,
     pub ab_panel_open: bool,
+    /// Skill que o botão principal do editor vai começar.
+    pub agent_skill: Option<String>,
+    /// Conta aberta na área Modelos.
+    pub models_account: Option<String>,
     pub ab_diff_mode: AbDiffMode,
     pub history_diff: bool,
     pub filters_open: bool,

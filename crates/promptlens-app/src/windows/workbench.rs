@@ -74,7 +74,7 @@ pub fn render(
     let content: AnyElement = match s.tab {
         Tab::Improve => improve::render(this, ui, s, viewport_w, cx),
         Tab::Quick => quick::render(this, ui, s, viewport_w, cx),
-        Tab::Models => models::render(this, ui, s, cx),
+        Tab::Models => models::render(this, ui, s, viewport_w, cx),
         Tab::Rules => rules::render(this, ui, s, cx),
         Tab::History => history::render(this, ui, s, viewport_w, cx),
         Tab::Settings => settings::render(this, ui, s, cx),

@@ -656,7 +656,7 @@ impl PromptLens {
                     if this.has_active_inline_triggers(cx) {
                         this.confirm_inline_trigger(this.inline_triggers.selected, window, cx);
                     } else {
-                        this.enhance(window, cx);
+                        this.submit_composer(window, cx);
                     }
                 }
                 _ => {}
@@ -879,6 +879,8 @@ impl PromptLens {
             inline_triggers: InlineTriggerState::default(),
             comparing: false,
             ab_panel_open: false,
+            agent_skill: None,
+            models_account: None,
             ab_diff_mode: AbDiffMode::VsOriginal,
             history_diff: false,
             filters_open: false,

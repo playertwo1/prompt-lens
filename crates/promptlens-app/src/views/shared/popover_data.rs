@@ -19,6 +19,8 @@ pub struct SkillEntry {
     pub desc: String,
     pub trigger: String,
     pub quick: Option<QuickSel>,
+    /// Skill de conversa: marca no editor em vez de mudar o texto.
+    pub agent: Option<String>,
 }
 
 pub fn skill_entries(ui: &Ui, s: &AppState) -> Vec<SkillEntry> {
@@ -28,26 +30,43 @@ pub fn skill_entries(ui: &Ui, s: &AppState) -> Vec<SkillEntry> {
             desc: ui.l.t("ui.skill_fix_desc").into(),
             trigger: "/fix".into(),
             quick: Some(QuickSel::Style(Style::Bugfix)),
+            agent: None,
         },
         SkillEntry {
             title: ui.l.t("ui.skill_sdd").into(),
             desc: ui.l.t("ui.skill_sdd_desc").into(),
             trigger: "/sdd".into(),
             quick: Some(QuickSel::Structure("spec".into())),
+            agent: None,
         },
         SkillEntry {
             title: ui.l.t("ui.skill_refactor").into(),
             desc: ui.l.t("ui.skill_refactor_desc").into(),
             trigger: "/refactor".into(),
             quick: Some(QuickSel::Style(Style::Refactor)),
+            agent: None,
         },
         SkillEntry {
             title: ui.l.t("ui.skill_review").into(),
             desc: ui.l.t("ui.skill_review_desc").into(),
             trigger: "/review".into(),
             quick: Some(QuickSel::Style(Style::Review)),
+            agent: None,
         },
     ];
+    if s.agents().is_some() {
+        list.extend(
+            promptlens_core::skills::catalog::built_in()
+                .iter()
+                .map(|skill| SkillEntry {
+                    title: skill.title(ui.l.lang()).into(),
+                    desc: skill.summary(ui.l.lang()).into(),
+                    trigger: format!("/{}", skill.id),
+                    quick: None,
+                    agent: Some(skill.id.clone()),
+                }),
+        );
+    }
     for cap in s.capabilities.iter().take(8) {
         if list.iter().any(|e| e.trigger == cap.trigger) {
             continue;
@@ -61,6 +80,7 @@ pub fn skill_entries(ui: &Ui, s: &AppState) -> Vec<SkillEntry> {
             },
             trigger: cap.trigger.clone(),
             quick: None,
+            agent: None,
         });
     }
     list
@@ -501,6 +521,11 @@ pub fn pop_apply_with_shift(
                 skill_entries(&items_ui, s).into_iter().nth(index)
             };
             if let Some(entry) = entry {
+                if let Some(skill) = entry.agent {
+                    this.close_pop(window, cx);
+                    this.pick_agent_skill(&skill, window, cx);
+                    return;
+                }
                 match entry.quick {
                     Some(quick) => this.st.update(cx, |s, cx| s.set_quick(quick, cx)),
                     None => {

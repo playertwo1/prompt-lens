@@ -2083,7 +2083,12 @@ impl RunKeyStore for RegistryRunKey {
 // Instância única (mutex nomeado + evento de ativação)
 // ---------------------------------------------------------------------------
 
-const SINGLE_INSTANCE_BASE: &str = "Local\\PromptLens.SingleInstance";
+/// A compilação de desenvolvimento roda ao lado do app instalado, sem ativá-lo nem ser barrada por ele.
+const SINGLE_INSTANCE_BASE: &str = if cfg!(debug_assertions) {
+    "Local\\PromptLens.SingleInstance.Dev"
+} else {
+    "Local\\PromptLens.SingleInstance"
+};
 
 fn encode_wide_nul(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()

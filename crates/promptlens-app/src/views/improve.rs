@@ -1150,11 +1150,14 @@ fn left_column(
     } else {
         ui.btn_primary(
             "improve",
-            ui.l.t("ui.improve"),
+            deepen::picked_name(this, ui, s).map_or_else(
+                || ui.l.t("ui.improve"),
+                |name| ui.l.f("ui.deepen_start", &[("name", &name)]).into(),
+            ),
             Some("Enter"),
             this.focus.get("improve", cx),
         )
-        .on_activate(cx, |this, window, cx| this.enhance(window, cx))
+        .on_activate(cx, |this, window, cx| this.submit_composer(window, cx))
         .into_any_element()
     };
     div()
@@ -1226,11 +1229,13 @@ fn left_column(
         .when(ab_bar_visible, |d| {
             d.child(ab_model_pair_bar(this, ui, s, cx))
         })
+        .children(deepen::strip(this, ui, s, cx))
         .child(options_row(this, ui, s, viewport_w, cx))
         .child(context_checklist(this, ui, s, stacked, cx))
 }
 
 pub(crate) mod comparison;
+mod deepen;
 
 pub(crate) fn right_pane_width(viewport_w: f32, stacked: bool) -> f32 {
     let content_w = (viewport_w - SIDEBAR_WIDTH).max(0.0);
