@@ -902,9 +902,7 @@ class OAuthFallbackCoordinatorTest {
         assertFalse("loopbackFallback must not be invoked on cancellation", loopbackFallbackCalled)
 
         // Verify loopback socket was closed in finally by rebinding the same port
-        ServerSocket(port).use { socket ->
-            assertEquals(port, socket.localPort)
-        }
+        assertPortReleased(port)
     }
 
     @Test
@@ -1351,10 +1349,7 @@ class OAuthFallbackCoordinatorTest {
         assertFalse(loopbackCalled)
         assertFalse(logs.any { it.event == "AUTH_FAILED_FALLBACK" })
         // Loopback socket must be closed by finally block on cancellation.
-        ServerSocket().use { socket ->
-            socket.reuseAddress = true
-            socket.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port))
-        }
+        assertPortReleased(port)
     }
 
     @Test
@@ -1579,6 +1574,23 @@ class OAuthFallbackCoordinatorTest {
     }
 
     private fun findFreePort(): Int = ServerSocket(0).use { it.localPort }
+
+    /** close() returns before the OS frees the port while a thread is still in accept(), so retry briefly. */
+    private fun assertPortReleased(port: Int) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (true) {
+            try {
+                ServerSocket().use { socket ->
+                    socket.reuseAddress = true
+                    socket.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port))
+                }
+                return
+            } catch (error: java.net.BindException) {
+                if (System.nanoTime() >= deadline) throw error
+                Thread.sleep(20)
+            }
+        }
+    }
 
     private class CountingCodexVault(private val delegate: CodexVault) : CodexVault by delegate {
         var accountsCalls = 0
