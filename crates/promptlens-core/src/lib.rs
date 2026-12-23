@@ -12,6 +12,7 @@
 //! - [`i18n`]: dicionário `PT-BR`/`EN` compilado no binário (P2.6).
 
 pub mod accounts;
+pub mod agent_chat;
 pub mod agent_session;
 pub mod attachments;
 pub mod autonomy;
@@ -28,10 +29,13 @@ pub mod prompts;
 pub mod providers;
 pub mod quick;
 pub mod quota;
+pub mod remote;
 pub mod rules;
 pub mod runtime;
+pub mod skills;
 pub mod storage;
 pub mod stream;
+pub mod swarm;
 pub mod tools_mcp;
 pub mod variables;
 

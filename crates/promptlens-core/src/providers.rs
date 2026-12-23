@@ -14,6 +14,7 @@ use crate::stream::{CompletionOutput, StreamEvent, StreamSender, ThinkFilter, Ut
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::time::Duration;
 
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -120,6 +121,39 @@ fn auth_headers(cfg: &ApiConfig) -> Result<Vec<(String, String)>, LlmError> {
             "error.not_api_profile",
         )),
     }
+}
+
+/// Quem falou em uma mensagem anterior da conversa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatRole {
+    User,
+    Assistant,
+}
+
+/// Mensagem anterior enviada como contexto de uma conversa.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub role: ChatRole,
+    pub text: String,
+}
+
+/// Coloca as mensagens anteriores antes da mensagem atual, na ordem.
+fn insert_history(req: &mut HttpRequest, provider: ProviderKind, history: &[ChatMessage]) {
+    let Some(messages) = req.body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return;
+    };
+    // Na OpenAI a mensagem de sistema ocupa a primeira posição.
+    let at = usize::from(provider == ProviderKind::OpenAi);
+    messages.splice(
+        at..at,
+        history.iter().map(|m| {
+            let role = match m.role {
+                ChatRole::User => "user",
+                ChatRole::Assistant => "assistant",
+            };
+            json!({"role": role, "content": m.text})
+        }),
+    );
 }
 
 /// Monta URL, cabeçalhos e corpo da chamada de completar (sem rede).
@@ -889,10 +923,38 @@ pub async fn complete_cancellable(
     cancel: &CancellationToken,
     stream: Option<&StreamSender>,
 ) -> Result<CompletionOutput, LlmError> {
+    let turn = ChatTurn {
+        system,
+        history: &[],
+        user,
+        images,
+    };
+    complete_chat_cancellable(client, cfg, turn, timeout, cancel, stream).await
+}
+
+/// Conteúdo de uma chamada com as mensagens anteriores da conversa.
+#[derive(Debug, Clone, Copy)]
+pub struct ChatTurn<'a> {
+    pub system: &'a str,
+    pub history: &'a [ChatMessage],
+    pub user: &'a str,
+    pub images: &'a [ImageData],
+}
+
+/// Como [`complete_cancellable`], levando junto as mensagens anteriores.
+pub async fn complete_chat_cancellable(
+    client: &reqwest::Client,
+    cfg: &ApiConfig,
+    turn: ChatTurn<'_>,
+    timeout: Duration,
+    cancel: &CancellationToken,
+    stream: Option<&StreamSender>,
+) -> Result<CompletionOutput, LlmError> {
     if cancel.is_cancelled() {
         return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
     }
-    let req = build_request(cfg, system, user, images)?;
+    let mut req = build_request(cfg, turn.system, turn.user, turn.images)?;
+    insert_history(&mut req, cfg.provider, turn.history);
     send_streaming(client, cfg.provider, &req, timeout, cancel, stream).await
 }
 
@@ -910,16 +972,20 @@ pub struct ModelInfo {
 /// Lê `{ "data": [{ "id": ... }] }` (OpenAI, OpenRouter, Groq, Ollama...) ou o formato da
 /// Anthropic (`display_name`). Ids do Gemini vêm como `models/gemini-...`. Ordenado e sem repetidos.
 pub fn parse_models(body: &str) -> Result<Vec<ModelInfo>, LlmError> {
-    let v: Value = serde_json::from_str(body)
-        .map_err(|_| LlmError::new(ErrorCode::Unavailable, "error.bad_response"))?;
+    let v: Value = serde_json::from_str(body).map_err(|_| bad_catalog("invalid JSON"))?;
     let list = v
         .get("data")
         .or_else(|| v.get("models"))
         .and_then(Value::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
-    let mut out: Vec<ModelInfo> = list
-        .iter()
+    let mut out = read_models(list);
+    sort_models(&mut out);
+    Ok(out)
+}
+
+fn read_models(list: &[Value]) -> Vec<ModelInfo> {
+    list.iter()
         .filter_map(|m| {
             let raw = m
                 .get("id")
@@ -936,13 +1002,57 @@ pub fn parse_models(body: &str) -> Result<Vec<ModelInfo>, LlmError> {
                 .to_string();
             Some(ModelInfo { id, name })
         })
-        .collect();
-    out.sort_by(|a, b| a.id.cmp(&b.id));
-    out.dedup_by(|a, b| a.id == b.id);
-    Ok(out)
+        .collect()
 }
 
-/// Busca `/models` do provedor (ou `/v1/models` na Anthropic).
+fn sort_models(models: &mut Vec<ModelInfo>) {
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    models.dedup_by(|a, b| a.id == b.id);
+}
+
+fn bad_catalog(detail: &str) -> LlmError {
+    LlmError::new(ErrorCode::Unavailable, "error.bad_response").with_detail(detail.to_string())
+}
+
+/// Máximo de páginas lidas do catálogo da Anthropic; passar disso é erro, não lista parcial.
+pub const MAX_CATALOG_PAGES: usize = 20;
+const ANTHROPIC_PAGE_SIZE: &str = "1000";
+
+/// Uma página de `GET /v1/models` da Anthropic. Devolve o cursor da próxima, quando há.
+fn parse_anthropic_page(body: &str) -> Result<(Vec<ModelInfo>, Option<String>), LlmError> {
+    let v: Value = serde_json::from_str(body).map_err(|_| bad_catalog("invalid JSON"))?;
+    let list = v
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad_catalog("catalog page without data"))?;
+    let next = match v.get("has_more").and_then(Value::as_bool) {
+        Some(true) => Some(
+            v.get("last_id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| bad_catalog("catalog cursor missing"))?
+                .to_string(),
+        ),
+        _ => None,
+    };
+    Ok((read_models(list), next))
+}
+
+fn anthropic_page_url(url: &str, after_id: Option<&str>) -> Result<String, LlmError> {
+    let mut url = Url::parse(url)
+        .map_err(|_| LlmError::new(ErrorCode::InvalidParams, "error.invalid_url"))?;
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("limit", ANTHROPIC_PAGE_SIZE);
+        if let Some(id) = after_id {
+            query.append_pair("after_id", id);
+        }
+    }
+    Ok(url.to_string())
+}
+
+/// Catálogo da chave usada: `/models`, ou todas as páginas de `/v1/models` na Anthropic. Qualquer
+/// página que falhe, cursor repetido ou excesso de páginas devolve erro, nunca uma lista parcial.
 pub async fn fetch_models(
     client: &reqwest::Client,
     cfg: &ApiConfig,
@@ -950,6 +1060,7 @@ pub async fn fetch_models(
 ) -> Result<Vec<ModelInfo>, LlmError> {
     check_key(cfg)?;
     let headers = auth_headers(cfg)?;
+    let paged = cfg.provider == ProviderKind::Anthropic;
     let url = match cfg.provider {
         ProviderKind::Anthropic => endpoint_url(&cfg.base_url, "/v1/models")?,
         ProviderKind::OpenAi => endpoint_url(&cfg.base_url, "/models")?,
@@ -960,24 +1071,46 @@ pub async fn fetch_models(
             ));
         }
     };
-    let req = HttpRequest {
-        url,
-        headers,
-        body: Value::Null,
-    };
-    let (status, reason, retry_after, body) =
-        send(client, reqwest::Method::GET, &req, timeout, false).await?;
-    if !(200..300).contains(&status) {
-        return Err(parse_response_with_retry_after(
-            cfg.provider,
-            status,
-            &reason,
-            &body,
-            retry_after,
-        )
-        .unwrap_err());
+    let mut found = Vec::new();
+    let mut cursors = HashSet::new();
+    let mut after: Option<String> = None;
+    for _ in 0..MAX_CATALOG_PAGES {
+        let req = HttpRequest {
+            url: if paged {
+                anthropic_page_url(&url, after.as_deref())?
+            } else {
+                url.clone()
+            },
+            headers: headers.clone(),
+            body: Value::Null,
+        };
+        let (status, reason, retry_after, body) =
+            send(client, reqwest::Method::GET, &req, timeout, false).await?;
+        if !(200..300).contains(&status) {
+            return Err(parse_response_with_retry_after(
+                cfg.provider,
+                status,
+                &reason,
+                &body,
+                retry_after,
+            )
+            .unwrap_err());
+        }
+        if !paged {
+            return parse_models(&body);
+        }
+        let (models, next) = parse_anthropic_page(&body)?;
+        found.extend(models);
+        let Some(next) = next else {
+            sort_models(&mut found);
+            return Ok(found);
+        };
+        if !cursors.insert(next.clone()) {
+            return Err(bad_catalog("catalog cursor repeated"));
+        }
+        after = Some(next);
     }
-    parse_models(&body)
+    Err(bad_catalog("catalog exceeded the page limit"))
 }
 
 #[cfg(test)]
@@ -1338,6 +1471,47 @@ mod tests {
     }
 
     #[test]
+    fn history_goes_before_the_current_message_in_order() {
+        let history = [
+            ChatMessage {
+                role: ChatRole::User,
+                text: "primeira".into(),
+            },
+            ChatMessage {
+                role: ChatRole::Assistant,
+                text: "resposta".into(),
+            },
+        ];
+        for (provider, expected) in [
+            (
+                ProviderKind::Anthropic,
+                vec!["primeira", "resposta", "atual"],
+            ),
+            (
+                ProviderKind::OpenAi,
+                vec!["S", "primeira", "resposta", "atual"],
+            ),
+        ] {
+            let cfg = ApiConfig {
+                provider,
+                base_url: "https://example.com/v1".into(),
+                model: "m".into(),
+                api_key: Some("k".into()),
+                max_tokens: 10,
+            };
+            let mut req = build_request(&cfg, "S", "atual", &[]).unwrap();
+            insert_history(&mut req, provider, &history);
+            let texts: Vec<_> = req.body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["content"].as_str().unwrap())
+                .collect();
+            assert_eq!(texts, expected);
+        }
+    }
+
+    #[test]
     fn missing_key_is_invalid_params_except_for_local_openai() {
         let mut c = cfg(ProviderKind::OpenAi, "https://api.openai.com/v1");
         c.api_key = None;
@@ -1693,10 +1867,94 @@ mod tests {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "claude-sonnet-4-5");
         let raw_req = server.requests.lock().unwrap()[0].to_ascii_lowercase();
-        assert!(raw_req.starts_with("get /v1/models "));
+        assert!(
+            raw_req.starts_with("get /v1/models?limit=1000 "),
+            "{raw_req}"
+        );
         assert!(raw_req.contains("x-api-key: k-123\r\n"));
         assert!(raw_req.contains(&format!("anthropic-version: {ANTHROPIC_VERSION}\r\n")));
         assert!(!raw_req.contains("content-type:"));
+    }
+
+    fn anthropic_cfg(base: &str) -> ApiConfig {
+        ApiConfig {
+            provider: ProviderKind::Anthropic,
+            base_url: base.to_string(),
+            model: String::new(),
+            api_key: Some("k-123".into()),
+            max_tokens: 100,
+        }
+    }
+
+    async fn catalog_of(responses: Vec<Canned>) -> (Result<Vec<ModelInfo>, LlmError>, Vec<String>) {
+        let server = serve(responses);
+        let found = fetch_models(
+            &build_client().unwrap(),
+            &anthropic_cfg(&server.base),
+            Duration::from_secs(5),
+        )
+        .await;
+        let seen = server.requests.lock().unwrap().clone();
+        (found, seen)
+    }
+
+    fn page(ids: &[&str], has_more: bool, last_id: &str) -> Canned {
+        let data: Vec<_> = ids.iter().map(|id| json!({"id": id})).collect();
+        Canned::ok(&json!({"data": data, "has_more": has_more, "last_id": last_id}).to_string())
+    }
+
+    #[tokio::test]
+    async fn anthropic_catalog_follows_every_page_without_repeating_ids() {
+        let (found, seen) = catalog_of(vec![
+            page(&["m-b", "m-a"], true, "m-a"),
+            page(&["m-a", "m-c"], false, "m-c"),
+        ])
+        .await;
+        let ids: Vec<_> = found.unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["m-a", "m-b", "m-c"]);
+        assert_eq!(seen.len(), 2);
+        assert!(
+            seen[0].starts_with("GET /v1/models?limit=1000 "),
+            "{}",
+            seen[0]
+        );
+        assert!(
+            seen[1].starts_with("GET /v1/models?limit=1000&after_id=m-a "),
+            "{}",
+            seen[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_catalog_rejects_a_repeated_or_missing_cursor() {
+        let (found, seen) = catalog_of(vec![page(&["m-a"], true, "m-a")]).await;
+        assert_eq!(found.unwrap_err().message, "error.bad_response");
+        assert_eq!(seen.len(), 2);
+        let (found, seen) = catalog_of(vec![page(&["m-a"], true, "")]).await;
+        assert_eq!(found.unwrap_err().message, "error.bad_response");
+        assert_eq!(seen.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn anthropic_catalog_failure_midway_is_not_a_partial_list() {
+        let (found, _) = catalog_of(vec![
+            page(&["m-a"], true, "m-a"),
+            Canned::status(500, r#"{"error":{"message":"down"}}"#),
+        ])
+        .await;
+        assert_eq!(found.unwrap_err().status, Some(500));
+        let (found, _) = catalog_of(vec![page(&["m-a"], true, "m-a"), Canned::ok("{}")]).await;
+        assert_eq!(found.unwrap_err().message, "error.bad_response");
+    }
+
+    #[tokio::test]
+    async fn anthropic_catalog_stops_at_the_page_limit() {
+        let pages = (0..=MAX_CATALOG_PAGES)
+            .map(|i| page(&["m-a"], true, &format!("c-{i}")))
+            .collect();
+        let (found, seen) = catalog_of(pages).await;
+        assert_eq!(found.unwrap_err().message, "error.bad_response");
+        assert_eq!(seen.len(), MAX_CATALOG_PAGES);
     }
 
     #[tokio::test]

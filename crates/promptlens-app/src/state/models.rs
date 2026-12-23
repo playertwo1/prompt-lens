@@ -1,5 +1,13 @@
 use super::*;
 
+/// Vaga do catálogo que o modal de provedor está mostrando, ainda não gravado em um perfil.
+pub const DRAFT_CATALOG: &str = "";
+
+fn catalog_key(profile_id: &str, preset: &str, base_url: &str) -> (String, String, String) {
+    let (preset, base_url) = model_catalog_cache_key(preset, base_url);
+    (profile_id.to_string(), preset, base_url)
+}
+
 impl AppState {
     pub fn detect_clis(&mut self, cx: &mut Context<Self>) {
         self.run_bg(
@@ -103,6 +111,7 @@ impl AppState {
             cancel.cancel();
         }
         self.conn.remove(id);
+        self.forget_catalog(id);
         if self.active_profile_override.as_deref() == Some(id) {
             self.active_profile_override = None;
         }
@@ -234,8 +243,9 @@ impl AppState {
         }
         self.set_profiles_and_sync_emptied(profiles, cx);
         self.cancel_draft_test();
-        self.draft = None;
         let secret = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+        self.adopt_draft_catalog(&profile, secret.is_some() || clear_saved_secret);
+        self.draft = None;
         let profile_id = profile.id;
         self.run_key_sources_refresh(
             cx,
@@ -301,6 +311,11 @@ impl AppState {
         let lang = self.lang;
         let cache_preset = profile.preset.clone();
         let cache_base_url = profile.base_url.clone();
+        let cache_id = if for_draft {
+            DRAFT_CATALOG.to_string()
+        } else {
+            id.clone()
+        };
         let is_cli_profile = profile.provider == ProviderKind::Cli;
         cx.notify();
         let cancel_for_task = cancel.clone();
@@ -317,7 +332,12 @@ impl AppState {
             let outcome = handle.await;
             let _ = this.update(cx, |state, cx| {
                 if for_draft {
-                    if state.draft_test_gen != generation || cancel.is_cancelled() {
+                    // Chave ou URL editadas durante o teste zeram `conn`: o catálogo é de outra conta.
+                    let edited = state
+                        .draft
+                        .as_ref()
+                        .is_some_and(|d| d.conn != Some(Conn::Testing));
+                    if state.draft_test_gen != generation || cancel.is_cancelled() || edited {
                         return;
                     }
                     state.draft_test_cancel = None;
@@ -340,12 +360,20 @@ impl AppState {
                     Ok(Err(e)) => Conn::Failed(promptlens_core::i18n::error_text(lang, e)),
                     Err(e) => Conn::Failed(e.to_string()),
                 };
-                if let Ok(Ok(res)) = &outcome
-                    && !res.online_models_skipped
-                    && !is_cli_profile
-                    && !res.models.is_empty()
-                {
-                    state.cache_models(&cache_preset, &cache_base_url, res.models.clone());
+                match &outcome {
+                    Ok(Ok(res)) if !res.online_models_skipped && !is_cli_profile => state
+                        .store_catalog(
+                            &cache_id,
+                            &cache_preset,
+                            &cache_base_url,
+                            res.models.clone(),
+                            promptlens_core::variables::current_date_time().2,
+                        ),
+                    // Chave recusada: o que ela confirmava antes deixa de valer.
+                    Ok(Err(e)) if matches!(e.status, Some(401 | 403)) => {
+                        state.forget_catalog(&cache_id);
+                    }
+                    _ => {}
                 }
                 if for_draft {
                     if let Some(d) = &mut state.draft {
@@ -371,18 +399,97 @@ impl AppState {
         .detach();
     }
 
-    pub fn cached_models(&self, preset: &str, base_url: &str) -> Vec<ModelInfo> {
+    /// Modelos que a conta do perfil devolveu nesta sessão e a data e hora da consulta.
+    pub fn catalog(
+        &self,
+        profile_id: &str,
+        preset: &str,
+        base_url: &str,
+    ) -> Option<&(Vec<ModelInfo>, String)> {
         self.model_catalog_cache
-            .get(&model_catalog_cache_key(preset, base_url))
+            .get(&catalog_key(profile_id, preset, base_url))
+    }
+
+    /// Guarda o catálogo recém-consultado; lista vazia não confirma nada e apaga a anterior.
+    pub fn store_catalog(
+        &mut self,
+        profile_id: &str,
+        preset: &str,
+        base_url: &str,
+        models: Vec<ModelInfo>,
+        fetched_at: String,
+    ) {
+        let key = catalog_key(profile_id, preset, base_url);
+        if models.is_empty() {
+            self.model_catalog_cache.remove(&key);
+        } else {
+            self.model_catalog_cache.insert(key, (models, fetched_at));
+        }
+    }
+
+    /// Prepara o catálogo do modal: só o que o próprio perfil editado já consultou.
+    pub fn open_draft_catalog(
+        &mut self,
+        editing: Option<&str>,
+        preset: &str,
+        base_url: &str,
+    ) -> Vec<ModelInfo> {
+        self.forget_catalog(DRAFT_CATALOG);
+        let Some((models, at)) = editing
+            .and_then(|id| self.catalog(id, preset, base_url))
             .cloned()
+        else {
+            return Vec::new();
+        };
+        self.store_catalog(DRAFT_CATALOG, preset, base_url, models.clone(), at);
+        models
+    }
+
+    /// Catálogo que o modal está mostrando.
+    pub fn draft_catalog(&self, preset: &str, base_url: &str) -> Option<&(Vec<ModelInfo>, String)> {
+        self.catalog(DRAFT_CATALOG, preset, base_url)
+    }
+
+    /// Invalida todos os catálogos de um perfil (chave trocada ou removida).
+    pub fn forget_catalog(&mut self, profile_id: &str) {
+        self.model_catalog_cache
+            .retain(|(id, _, _), _| id != profile_id);
+    }
+
+    /// Ao salvar o modal: troca de chave invalida o catálogo do perfil e o que foi consultado no
+    /// rascunho (com essa mesma chave) passa a ser dele.
+    fn adopt_draft_catalog(&mut self, profile: &Profile, key_changed: bool) {
+        // O modal esvazia `models` quando a chave ou a URL mudam depois da consulta.
+        let tested = self
+            .draft
+            .as_ref()
+            .filter(|d| !d.models.is_empty())
+            .and_then(|_| self.catalog(DRAFT_CATALOG, &profile.preset, &profile.base_url))
+            .cloned();
+        if key_changed {
+            self.forget_catalog(&profile.id);
+            // Um teste da linha ainda em voo usa a chave antiga.
+            if let Some((_, cancel)) = self.profile_test_cancels.remove(&profile.id) {
+                cancel.cancel();
+                self.conn.remove(&profile.id);
+            }
+        }
+        if let Some((models, at)) = tested {
+            self.store_catalog(&profile.id, &profile.preset, &profile.base_url, models, at);
+        }
+        self.forget_catalog(DRAFT_CATALOG);
+    }
+
+    #[cfg(test)]
+    pub fn cached_models(&self, preset: &str, base_url: &str) -> Vec<ModelInfo> {
+        self.catalog(DRAFT_CATALOG, preset, base_url)
+            .map(|(models, _)| models.clone())
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub fn cache_models(&mut self, preset: &str, base_url: &str, models: Vec<ModelInfo>) {
-        if !models.is_empty() {
-            self.model_catalog_cache
-                .insert(model_catalog_cache_key(preset, base_url), models);
-        }
+        self.store_catalog(DRAFT_CATALOG, preset, base_url, models, String::new());
     }
 
     pub fn average_ms(&self, profile_id: &str) -> Option<u64> {
@@ -546,4 +653,115 @@ pub fn ago(lang: Lang, created_ms: i64) -> String {
         _ => ("ui.ago_day", secs / 86400),
     };
     trx(lang, key, &[("n", &n.to_string())])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const URL: &str = "https://api.anthropic.com";
+
+    fn models(id: &str) -> Vec<ModelInfo> {
+        vec![ModelInfo {
+            id: id.into(),
+            name: id.into(),
+        }]
+    }
+
+    fn stored(state: &AppState, profile_id: &str) -> Option<(String, String)> {
+        state
+            .catalog(profile_id, "anthropic", URL)
+            .map(|(m, at)| (m[0].id.clone(), at.clone()))
+    }
+
+    fn draft(models: Vec<ModelInfo>) -> ProviderDraft {
+        ProviderDraft {
+            editing: Some("p-a".into()),
+            original_preset: Some("anthropic".into()),
+            preset: "anthropic".into(),
+            effort: None,
+            conn: None,
+            models,
+            model_highlight: 0,
+            url_error: None,
+            key_error: None,
+            model_error: None,
+            command_error: None,
+            args_error: None,
+            max_tokens_error: None,
+            initial: ProviderDraftSnapshot {
+                preset: "anthropic".into(),
+                label: "Anthropic".into(),
+                model: String::new(),
+                base_url: String::new(),
+                command: String::new(),
+                custom_args: String::new(),
+                max_tokens: String::new(),
+                effort: None,
+            },
+        }
+    }
+
+    #[test]
+    fn two_profiles_with_the_same_url_keep_separate_catalogs() {
+        let mut state = AppState::new();
+        state.store_catalog("p-a", "anthropic", "", models("m-a"), "t1".into());
+        state.store_catalog("p-b", "anthropic", URL, models("m-b"), "t2".into());
+        assert_eq!(stored(&state, "p-a"), Some(("m-a".into(), "t1".into())));
+        assert_eq!(stored(&state, "p-b"), Some(("m-b".into(), "t2".into())));
+        assert_eq!(stored(&state, "p-c"), None);
+
+        state.forget_catalog("p-a");
+        assert_eq!(stored(&state, "p-a"), None);
+        assert!(stored(&state, "p-b").is_some());
+
+        state.store_catalog("p-b", "anthropic", "", Vec::new(), "t3".into());
+        assert_eq!(stored(&state, "p-b"), None);
+    }
+
+    #[test]
+    fn saving_with_another_key_invalidates_or_adopts_the_tested_catalog() {
+        let profile = Profile::from_preset("p-a", "anthropic");
+        let mut state = AppState::new();
+        state.store_catalog("p-a", "anthropic", "", models("old"), "t1".into());
+
+        // Sem troca de chave e sem teste novo, o catálogo do perfil continua.
+        state.draft = Some(draft(Vec::new()));
+        state.adopt_draft_catalog(&profile, false);
+        assert_eq!(stored(&state, "p-a"), Some(("old".into(), "t1".into())));
+
+        // Chave nova ou removida sem teste: nada confirmado, e o teste em voo é cancelado.
+        let in_flight = CancellationToken::new();
+        state
+            .profile_test_cancels
+            .insert("p-a".into(), (1, in_flight.clone()));
+        state.draft = Some(draft(Vec::new()));
+        state.adopt_draft_catalog(&profile, true);
+        assert_eq!(stored(&state, "p-a"), None);
+        assert!(in_flight.is_cancelled() && state.profile_test_cancels.is_empty());
+
+        // Chave nova testada no modal: vale o que ela devolveu.
+        state.store_catalog(DRAFT_CATALOG, "anthropic", "", models("new"), "t2".into());
+        state.draft = Some(draft(models("new")));
+        state.adopt_draft_catalog(&profile, true);
+        assert_eq!(stored(&state, "p-a"), Some(("new".into(), "t2".into())));
+        assert_eq!(stored(&state, DRAFT_CATALOG), None);
+    }
+
+    #[test]
+    fn the_modal_only_shows_the_edited_profiles_own_catalog() {
+        let mut state = AppState::new();
+        state.store_catalog("p-a", "anthropic", "", models("m-a"), "t1".into());
+        assert!(state.open_draft_catalog(None, "anthropic", "").is_empty());
+        assert!(
+            state
+                .open_draft_catalog(Some("p-b"), "anthropic", "")
+                .is_empty()
+        );
+        assert_eq!(
+            state.open_draft_catalog(Some("p-a"), "anthropic", ""),
+            models("m-a")
+        );
+        assert!(state.draft_catalog("anthropic", "").is_some());
+    }
 }

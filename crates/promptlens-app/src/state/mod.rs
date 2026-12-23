@@ -360,8 +360,8 @@ pub struct AppState {
     project_filters_gen: u64,
 
     pub conn: HashMap<String, Conn>,
-    /// Cache em memória (apenas na sessão atual) de catálogos de modelos por `(preset, base_url)`.
-    pub model_catalog_cache: HashMap<(String, String), Vec<ModelInfo>>,
+    /// Cache em memória (apenas na sessão atual) de catálogos por `(perfil, preset, base_url)`, com a data e hora da consulta.
+    pub model_catalog_cache: HashMap<(String, String, String), (Vec<ModelInfo>, String)>,
     pub draft: Option<ProviderDraft>,
     draft_test_cancel: Option<CancellationToken>,
     draft_test_gen: u64,

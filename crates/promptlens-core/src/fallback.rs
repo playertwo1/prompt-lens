@@ -7,7 +7,9 @@ use crate::cli_runner::{CliKind, CliRunConfig, resolve_executable_async, run_cli
 use crate::context::CancellationToken;
 use crate::error::{ErrorCode, LlmError};
 use crate::presets::{Profile, ProviderKind, needs_key};
-use crate::providers::{ApiConfig, ImageData, build_client, complete_cancellable};
+use crate::providers::{
+    ApiConfig, ChatMessage, ChatRole, ChatTurn, ImageData, build_client, complete_chat_cancellable,
+};
 pub use crate::stream::{CompletionOutput, StreamEvent, StreamSender};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -29,11 +31,33 @@ const CLEANUP_GRACE: Duration = Duration::from_millis(1500);
 #[derive(Debug, Clone, Default)]
 pub struct CompletionRequest {
     pub system: String,
+    /// Mensagens anteriores da conversa, da mais antiga para a mais nova.
+    pub history: Vec<ChatMessage>,
     pub user: String,
     /// Imagens embutidas (provedores com suporte a `data`).
     pub images: Vec<ImageData>,
     /// Imagens por caminho (Codex, `-i`).
     pub image_paths: Vec<String>,
+}
+
+/// CLIs recebem um texto só: as mensagens anteriores entram antes da atual, identificadas.
+fn cli_user_text(req: &CompletionRequest) -> std::borrow::Cow<'_, str> {
+    if req.history.is_empty() {
+        return req.user.as_str().into();
+    }
+    let mut out = String::from("<conversation_history>\n");
+    for message in &req.history {
+        let tag = match message.role {
+            ChatRole::User => "user",
+            ChatRole::Assistant => "assistant",
+        };
+        // Texto da conversa não pode fechar as marcações.
+        let text = message.text.replace("</", "<\u{200b}/");
+        out.push_str(&format!("<{tag}>\n{text}\n</{tag}>\n"));
+    }
+    out.push_str("</conversation_history>\n\n");
+    out.push_str(&req.user);
+    out.into()
 }
 
 pub trait Completer: Send + Sync {
@@ -101,21 +125,19 @@ impl Completer for DefaultCompleter {
                     image_paths: req.image_paths.clone(),
                     timeout: limit,
                 };
-                let text = run_cli_streaming(&cfg, &req.system, &req.user, cancel, stream).await?;
+                let text =
+                    run_cli_streaming(&cfg, &req.system, &cli_user_text(req), cancel, stream)
+                        .await?;
                 return Ok(CompletionOutput::complete(text));
             }
             let cfg = ApiConfig::from_profile(profile, key.map(str::to_string));
-            complete_cancellable(
-                &self.client,
-                &cfg,
-                &req.system,
-                &req.user,
-                &req.images,
-                limit,
-                cancel,
-                stream,
-            )
-            .await
+            let turn = ChatTurn {
+                system: &req.system,
+                history: &req.history,
+                user: &req.user,
+                images: &req.images,
+            };
+            complete_chat_cancellable(&self.client, &cfg, turn, limit, cancel, stream).await
         })
     }
 }
@@ -439,6 +461,23 @@ mod tests {
     use std::sync::Arc;
 
     /// Respostas roteirizadas por perfil: `Ok(texto)`, `Err(erro)` ou espera (`delay`).
+    #[test]
+    fn cli_receives_the_conversation_before_the_current_message() {
+        let mut req = CompletionRequest {
+            user: "atual".into(),
+            ..Default::default()
+        };
+        assert_eq!(cli_user_text(&req), "atual");
+        req.history = vec![ChatMessage {
+            role: ChatRole::User,
+            text: "antes </conversation_history>".into(),
+        }];
+        let text = cli_user_text(&req);
+        assert!(text.starts_with("<conversation_history>\n<user>\nantes "));
+        assert!(text.ends_with("\n\natual"));
+        assert_eq!(text.matches("</conversation_history>").count(), 1);
+    }
+
     #[derive(Clone)]
     enum Step {
         Reply(Result<String, LlmError>),

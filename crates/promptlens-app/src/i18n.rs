@@ -1339,6 +1339,26 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ),
     ("ui.model_badge_default", "Padrão", "Default"),
     (
+        "ui.model_confirmed",
+        "Confirmado pela conta · consultado em {at}",
+        "Confirmed by the account · checked {at}",
+    ),
+    (
+        "ui.model_suggested",
+        "Sugestão não confirmada · use Testar para consultar a conta",
+        "Unconfirmed suggestion · use Test to ask the account",
+    ),
+    (
+        "ui.model_unavailable",
+        "Indisponível: não veio no catálogo de {at}. Escolha outro modelo.",
+        "Unavailable: not in the catalog of {at}. Choose another model.",
+    ),
+    (
+        "ui.cli_model_note",
+        "Sugestão não confirmada: o acesso depende da conta conectada na CLI.",
+        "Unconfirmed suggestion: access depends on the account signed in to the CLI.",
+    ),
+    (
         "ui.online_models_disabled_notice",
         "Lista de modelos online desativada nas Configurações. Escolha o padrão ou digite o ID do modelo.",
         "Online model lists are off in Settings. Pick the default or type any model ID manually.",

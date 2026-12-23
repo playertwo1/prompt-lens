@@ -315,28 +315,60 @@ pub fn step_model_highlight(current: usize, len: usize, down: bool) -> usize {
     }
 }
 
-/// Modelos sugeridos por CLI de assinatura (chips); o campo livre fica em "Outro…" (Editar).
+/// Nomes curtos que a CLI aceita (chips). Não confirmam acesso: isso depende da conta conectada.
+/// Codex e Agy não têm apelidos conhecidos; o ID vai em "Outro…" (Editar).
 fn suggested_models(preset: &str) -> &'static [&'static str] {
     match preset {
-        "claude-code" => &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
-        "codex" => &[
-            "gpt-6.3-astra",
-            "gpt-6.2-sol",
-            "gpt-6.2-astra",
-            "gpt-6.1-sol",
-            "gpt-6.1-terra",
-            "gpt-6-astra",
-            "gpt-6-luna",
-        ],
-        "agy-cli" => &[
-            "gemini-4-neon",
-            "gemini-4-carbon",
-            "gemini-4-hydrogen",
-            "claude-sonnet-5-5",
-            "claude-opus-5-5",
-        ],
+        "claude-code" => &["haiku", "sonnet", "opus"],
         _ => &[],
     }
+}
+
+/// O que a tela pode afirmar sobre um modelo escrito em um perfil de API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelStatus<'a> {
+    /// Veio no catálogo da conta; traz a data e hora da consulta.
+    Confirmed(&'a str),
+    /// Sem catálogo consultado.
+    Suggested,
+    /// Estava escolhido e não veio no catálogo consultado nessa data e hora.
+    Unavailable(&'a str),
+}
+
+/// Classifica `model` sem nunca trocá-lo.
+pub fn model_status<'a>(
+    model: &str,
+    catalog: Option<&'a (Vec<ModelInfo>, String)>,
+) -> ModelStatus<'a> {
+    let Some((models, at)) = catalog else {
+        return ModelStatus::Suggested;
+    };
+    let wanted = model.trim();
+    let wanted = wanted.strip_prefix("models/").unwrap_or(wanted);
+    // O Ollama lista `nome:latest` e aceita só `nome`.
+    let listed = |m: &ModelInfo| m.id == wanted || m.id.strip_suffix(":latest") == Some(wanted);
+    if models.iter().any(listed) {
+        ModelStatus::Confirmed(at)
+    } else {
+        ModelStatus::Unavailable(at)
+    }
+}
+
+fn model_status_text(l: L, status: ModelStatus<'_>) -> String {
+    match status {
+        ModelStatus::Confirmed(at) => l.f("ui.model_confirmed", &[("at", at)]),
+        ModelStatus::Suggested => l.t("ui.model_suggested").to_string(),
+        ModelStatus::Unavailable(at) => l.f("ui.model_unavailable", &[("at", at)]),
+    }
+}
+
+fn model_status_line(ui: &Ui, status: ModelStatus<'_>) -> gpui::Div {
+    let color = match status {
+        ModelStatus::Confirmed(_) => ui.p.success(),
+        ModelStatus::Suggested => ui.p.muted(),
+        ModelStatus::Unavailable(_) => ui.p.warning(),
+    };
+    ui.micro(model_status_text(ui.l, status)).text_color(color)
 }
 
 /// Claude Code (`--effort`), Codex (`model_reasoning_effort`) e Agy CLI (`--effort`) aceitam esforço.
@@ -448,6 +480,7 @@ fn model_controls(
             );
         }
         col = col.child(efforts);
+        col = col.child(ui.micro(ui.l.t("ui.cli_model_note")).text_color(p.muted()));
     }
     col.into_any_element()
 }
@@ -585,6 +618,15 @@ fn chain_section(
                     let test_profile = profile.clone();
                     let source = s.key_sources.get(&profile.id).copied();
                     let detail = chain_row_detail(ui.l, profile, source);
+                    let api_model = (profile.provider != ProviderKind::Cli)
+                        .then(|| effective_model(profile))
+                        .filter(|m| !m.is_empty());
+                    let status = api_model.map(|model| {
+                        model_status(
+                            &model,
+                            s.catalog(&profile.id, &profile.preset, &profile.base_url),
+                        )
+                    });
                     let latency = s
                         .average_ms(&profile.id)
                         .map(|ms| ui.l.f("models.latency", &[("ms", &ms.to_string())]));
@@ -689,13 +731,15 @@ fn chain_section(
                                                         .truncate(),
                                                 )
                                                 .children(
+                                                    status.map(|st| model_status_line(ui, st)),
+                                                )
+                                                .children(
                                                     latency
                                                         .map(|t| ui.micro(t).text_color(p.muted())),
                                                 )
                                                 .when(
                                                     profile.provider == ProviderKind::Cli
-                                                        && !suggested_models(&profile.preset)
-                                                            .is_empty(),
+                                                        && supports_effort(&profile.preset),
                                                     |d| {
                                                         d.child(model_controls(
                                                             this, ui, i, profile, cx,
@@ -1097,7 +1141,8 @@ impl PromptLens {
             s.cancel_draft_test();
             let cached = if kind != ProviderKind::Cli && (s.prefs.online_models || target_is_local)
             {
-                s.cached_models(&preset, &url)
+                let editing_id = editing.as_ref().map(|p| p.id.as_str());
+                s.open_draft_catalog(editing_id, &preset, &url)
             } else {
                 Vec::new()
             };
@@ -1217,7 +1262,8 @@ impl PromptLens {
         self.st.update(cx, |s, cx| {
             s.cancel_draft_test();
             let cached = if !next_is_cli && (s.prefs.online_models || next_is_local) {
-                s.cached_models(&id, &reset.url)
+                let editing_id = s.draft.as_ref().and_then(|d| d.editing.clone());
+                s.open_draft_catalog(editing_id.as_deref(), &id, &reset.url)
             } else {
                 Vec::new()
             };
@@ -1417,13 +1463,22 @@ pub(crate) fn clear_draft_errors(draft: &mut ProviderDraft) {
     draft.max_tokens_error = None;
 }
 
+/// Limpa o erro do campo editado. Devolve algo quando a tela precisa redesenhar, inclusive quando
+/// uma chave ou URL nova invalida o catálogo consultado no modal.
 pub(crate) fn clear_provider_field_error(
     draft: &mut ProviderDraft,
     field: &str,
 ) -> Option<&'static str> {
+    let invalidated = matches!(field, "prov_url" | "prov_key")
+        && (!draft.models.is_empty() || draft.conn.is_some());
+    if invalidated {
+        draft.models.clear();
+        draft.conn = None;
+    }
+    let invalidated = invalidated.then_some("ui.model_suggested");
     match field {
-        "prov_url" => draft.url_error.take(),
-        "prov_key" => draft.key_error.take(),
+        "prov_url" => draft.url_error.take().or(invalidated),
+        "prov_key" => draft.key_error.take().or(invalidated),
         "prov_model" => draft.model_error.take(),
         "prov_cmd" => {
             let cmd_err = draft.command_error.take();
@@ -1502,6 +1557,9 @@ pub fn provider_modal(
 
     let current_model = this.inp.prov_model.read(cx).value().trim().to_string();
     let current_url = this.inp.prov_url.read(cx).value().trim().to_string();
+    let draft_catalog = (!is_cli && !draft.models.is_empty())
+        .then(|| s.draft_catalog(preset.id, &current_url))
+        .flatten();
     let effective_url = if current_url.is_empty() {
         preset.base_url.to_string()
     } else {
@@ -1876,6 +1934,17 @@ pub fn provider_modal(
                     .when_some(draft.model_error, |d, key| {
                         d.child(ui.field_error(ui.l.t(key)))
                     })
+                    .when(!is_cli && !current_model.is_empty(), |d| {
+                        let status = model_status(&current_model, draft_catalog);
+                        d.child(model_status_line(ui, status).pt(px(4.)))
+                    })
+                    .when(is_cli, |d| {
+                        d.child(
+                            ui.micro(ui.l.t("ui.cli_model_note"))
+                                .text_color(p.muted())
+                                .pt(px(4.)),
+                        )
+                    })
                     .when_some(ranked_models, |d, ranked| {
                         let count_label = ui.l.f(
                             "ui.model_picker_count",
@@ -1888,6 +1957,14 @@ pub fn provider_modal(
                             "ui.live_models_local"
                         } else {
                             "ui.live_models_from_provider"
+                        };
+                        let caption = match draft_catalog {
+                            Some((_, at)) => format!(
+                                "{} · {}",
+                                ui.l.t(caption_key),
+                                ui.l.f("ui.model_confirmed", &[("at", at)])
+                            ),
+                            None => ui.l.t(caption_key).to_string(),
                         };
                         let default_badge = ui.l.t("ui.model_badge_default");
                         let rows: Vec<AnyElement> = if ranked.visible.is_empty() {
@@ -2084,7 +2161,7 @@ pub fn provider_modal(
                                         .bg(p.card())
                                         .flex()
                                         .items_center()
-                                        .child(ui.micro(ui.l.t(caption_key)).text_color(p.muted())),
+                                        .child(ui.micro(caption).text_color(p.muted()).truncate()),
                                 ),
                         )
                     })
@@ -2360,32 +2437,10 @@ mod tests {
 
     #[test]
     fn suggested_models_per_cli() {
-        assert_eq!(
-            suggested_models("claude-code"),
-            ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
-        );
-        assert_eq!(
-            suggested_models("codex"),
-            [
-                "gpt-6.3-astra",
-                "gpt-6.2-sol",
-                "gpt-6.2-astra",
-                "gpt-6.1-sol",
-                "gpt-6.1-terra",
-                "gpt-6-astra",
-                "gpt-6-luna"
-            ]
-        );
-        assert_eq!(
-            suggested_models("agy-cli"),
-            [
-                "gemini-4-neon",
-                "gemini-4-carbon",
-                "gemini-4-hydrogen",
-                "claude-sonnet-5-5",
-                "claude-opus-5-5"
-            ]
-        );
+        assert_eq!(suggested_models("claude-code"), ["haiku", "sonnet", "opus"]);
+        // Sem ID presumido: nada de equivalência entre Claude Code e Antigravity.
+        assert!(suggested_models("codex").is_empty());
+        assert!(suggested_models("agy-cli").is_empty());
         assert!(suggested_models("gemini-cli").is_empty());
         assert!(suggested_models("custom-cli").is_empty());
     }
@@ -2394,9 +2449,66 @@ mod tests {
     fn all_three_subscription_clis_offer_effort() {
         for preset in ["claude-code", "codex", "agy-cli"] {
             assert!(supports_effort(preset), "{preset}");
-            assert!(!suggested_models(preset).is_empty(), "{preset}");
         }
         assert!(!supports_effort("custom-cli"));
+    }
+
+    fn catalog(ids: &[&str]) -> (Vec<ModelInfo>, String) {
+        let models = ids
+            .iter()
+            .map(|id| ModelInfo {
+                id: (*id).into(),
+                name: (*id).into(),
+            })
+            .collect();
+        (models, "2026-12-22 14:03".into())
+    }
+
+    #[test]
+    fn a_model_is_confirmed_suggested_or_unavailable() {
+        let found = catalog(&["m-a", "llama3:latest", "gemini-x"]);
+        let at = "2026-12-22 14:03";
+        for listed in ["m-a", " llama3 ", "models/gemini-x"] {
+            assert_eq!(
+                model_status(listed, Some(&found)),
+                ModelStatus::Confirmed(at),
+                "{listed}"
+            );
+        }
+        assert_eq!(model_status("m-a", None), ModelStatus::Suggested);
+        assert_eq!(
+            model_status("m-gone", Some(&found)),
+            ModelStatus::Unavailable(at)
+        );
+    }
+
+    #[test]
+    fn status_text_carries_the_consultation_time() {
+        for lang in [crate::i18n::Lang::PtBr, crate::i18n::Lang::En] {
+            for status in [
+                ModelStatus::Confirmed("2026-12-22 14:03"),
+                ModelStatus::Unavailable("2026-12-22 14:03"),
+            ] {
+                assert!(model_status_text(L(lang), status).contains("2026-12-22 14:03"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_saved_profile_keeps_its_model_even_when_unavailable() {
+        let old =
+            r#"{"id":"cc","preset":"claude-code","provider":"cli","model":"claude-opus-5-5"}"#;
+        let profile: Profile = serde_json::from_str(old).unwrap();
+        assert_eq!(effective_model(&profile), "claude-opus-5-5");
+
+        let old = r#"{"id":"an","preset":"anthropic","provider":"anthropic","model":"m-gone"}"#;
+        let profile: Profile = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            model_status(&effective_model(&profile), Some(&catalog(&["m-a"]))),
+            ModelStatus::Unavailable("2026-12-22 14:03")
+        );
+        let sent = promptlens_core::providers::ApiConfig::from_profile(&profile, None);
+        assert_eq!(sent.model, "m-gone");
     }
 
     #[test]
@@ -2919,6 +3031,17 @@ mod tests {
         assert!(!should_notify_on_field_change("prov_url"));
         assert!(!should_notify_on_field_change("prov_key"));
         assert!(!should_notify_on_field_change("prov_cmd"));
+
+        // Chave ou URL nova invalida o que foi consultado no modal e pede redesenho.
+        for field in ["prov_key", "prov_url"] {
+            draft.models = catalog(&["m-a"]).0;
+            draft.conn = Some(Conn::Testing);
+            assert!(clear_provider_field_error(&mut draft, field).is_some());
+            assert!(draft.models.is_empty() && draft.conn.is_none(), "{field}");
+        }
+        draft.models = catalog(&["m-a"]).0;
+        assert_eq!(clear_provider_field_error(&mut draft, "prov_model"), None);
+        assert_eq!(draft.models.len(), 1);
     }
 
     #[test]

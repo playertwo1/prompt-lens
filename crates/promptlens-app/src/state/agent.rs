@@ -974,6 +974,8 @@ mod tests {
             )
             .unwrap();
 
+        state.rebuild_mcp_server_views();
+
         let denied_key = McpPermissionKey::new("srv-1", "create_task", "proj-1");
         state
             .mcp_gate

@@ -63,6 +63,7 @@ pub async fn run_enhance(
     }
     let req = CompletionRequest {
         system: input.system.clone(),
+        history: Vec::new(),
         user: input.user.clone(),
         images: attachments.images.clone(),
         image_paths: attachments.image_paths.clone(),
