@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -58,14 +59,22 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AgentUseCases
+import io.github.playertwo1.promptlens.editor.EditorNotice
 import io.github.playertwo1.promptlens.editor.EditorSession
+import io.github.playertwo1.promptlens.editor.EditorUiState
 import io.github.playertwo1.promptlens.ui.agent.OverlayAgentTab
+import io.github.playertwo1.promptlens.ui.components.LARGE_FONT_SCALE
+import io.github.playertwo1.promptlens.ui.components.LensCard
+import io.github.playertwo1.promptlens.ui.components.LensProgress
+import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.rememberBrandIconPainter
 import io.github.playertwo1.promptlens.editor.FailureReason
 import io.github.playertwo1.promptlens.editor.ImproveState
@@ -135,8 +144,7 @@ fun OverlayScreen(controller: OverlayWindowController, session: EditorSession, a
                 layout = layout,
                 session = session,
                 activity = activity,
-                failure = (editor.operation as? ImproveState.Failed)?.reason,
-                done = editor.operation is ImproveState.Done,
+                editor = editor,
                 actions = controller,
                 agents = agents,
             )
@@ -277,14 +285,16 @@ private fun OverlayPanel(
     layout: OverlayLayout,
     session: EditorSession,
     activity: OverlayActivity,
-    failure: FailureReason?,
-    done: Boolean,
+    editor: EditorUiState,
     actions: OverlayActions,
     agents: AgentUseCases,
 ) {
     val colors = LensTheme.colors
     val currentSessionId by agents.store.currentSessionId.collectAsStateWithLifecycle()
     val shape = LensTheme.shapes.panel
+    val running = editor.operation is ImproveState.Running
+    val done = editor.operation is ImproveState.Done
+    val failure = (editor.operation as? ImproveState.Failed)?.reason
     val fadeIn = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         // Entrada em 340 ms; sem animação quando o sistema reduz movimento.
@@ -396,17 +406,52 @@ private fun OverlayPanel(
                     agents = agents,
                     onSentToAgent = { actions.onSelectTab(OverlayTab.Agent) },
                 )
+            } else if (running) {
+                OverlayRunningSection(
+                    draftText = editor.draft.text,
+                    onCancel = session::cancel,
+                )
             } else {
+                when (editor.notice) {
+                    EditorNotice.StaleResultDiscarded -> LensNote(stringResource(R.string.notice_stale_result))
+                    EditorNotice.AttachmentsLost -> LensNote(stringResource(R.string.notice_attachments_lost))
+                    null -> Unit
+                }
                 EditorPanel(
                     session = session,
                     compact = true,
-                    onOpenModes = { actions.onOpenApp(LensDestination.Inicio.id) },
-                    onOpenAccounts = { actions.onOpenApp(LensDestination.Configuracoes.id) },
+                    onOpenModes = { actions.onOpenApp(LensRoutes.MODES) },
+                    onOpenAccounts = { actions.onOpenApp(LensRoutes.CONTAS) },
                 )
                 ActivityNote(activity = activity, failure = failure)
             }
         }
     }
+}
+
+/** Visão somente leitura durante a melhoria no balão: prévia do rascunho, progresso e cancelar. */
+@Composable
+private fun OverlayRunningSection(draftText: String, onCancel: () -> Unit) {
+    val colors = LensTheme.colors
+    Text(
+        text = stringResource(R.string.overlay_state_running),
+        style = LensTheme.type.title,
+        color = colors.text,
+    )
+    LensCard {
+        Text(text = draftText, style = LensTheme.type.body, color = colors.text)
+    }
+    Text(
+        text = stringResource(R.string.running_stage),
+        style = LensTheme.type.caption,
+        color = colors.textSecondary,
+    )
+    LensProgress(fraction = null)
+    LensSecondaryButton(
+        text = stringResource(R.string.action_cancel),
+        onClick = onCancel,
+        icon = R.drawable.ic_close,
+    )
 }
 
 /** Chip com rótulo e ícone (design 37). Selecionado ganha o tom de destaque. Altura de alvo: 48 dp. */
@@ -420,37 +465,62 @@ private fun OverlayChip(
     modifier: Modifier = Modifier,
 ) {
     val colors = LensTheme.colors
-    val shape = RoundedCornerShape(50)
+    val largeFont = LocalConfiguration.current.fontScale >= LARGE_FONT_SCALE
+    val shape = if (largeFont) RoundedCornerShape(14.dp) else RoundedCornerShape(50)
     val tint = if (selected) colors.accent else colors.textSecondary
     val clickModifier = if (isTab) {
         Modifier.selectable(selected = selected, role = Role.Tab, onClick = onClick)
     } else {
         Modifier.clickable(role = Role.Button, onClick = onClick)
     }
-    Row(
-        modifier = modifier
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(shape)
-            .background(if (selected) colors.accent.copy(alpha = 0.14f) else Color.Transparent)
-            .border(1.dp, if (selected) colors.accent else colors.divider, shape)
-            .then(clickModifier)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
+    val chipModifier = modifier
+        .defaultMinSize(minHeight = 48.dp)
+        .clip(shape)
+        .background(if (selected) colors.accent.copy(alpha = 0.14f) else Color.Transparent)
+        .border(1.dp, if (selected) colors.accent else colors.divider, shape)
+        .then(clickModifier)
+        .padding(horizontal = if (largeFont) 8.dp else 10.dp, vertical = if (largeFont) 6.dp else 0.dp)
+    val iconView: @Composable () -> Unit = {
         Icon(
             painter = painterResource(icon),
             contentDescription = null,
             tint = tint,
             modifier = Modifier.size(16.dp),
         )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = label,
-            style = LensTheme.type.caption,
-            color = tint,
-            maxLines = 1,
-        )
+    }
+    if (largeFont) {
+        Column(
+            modifier = chipModifier,
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            iconView()
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = label,
+                style = LensTheme.type.caption,
+                color = tint,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    } else {
+        Row(
+            modifier = chipModifier,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            iconView()
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = LensTheme.type.caption,
+                color = tint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

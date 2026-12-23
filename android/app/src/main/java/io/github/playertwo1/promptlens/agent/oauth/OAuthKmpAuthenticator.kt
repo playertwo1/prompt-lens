@@ -32,9 +32,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Configuração de um provedor OAuth PKCE para o fluxo `collectiveidea/oauth-kmp` (0.1.2).
@@ -333,9 +332,13 @@ class OAuthKmpAuthenticator(
         pkceFlow.resetState()
         return try {
             pkceFlow.startSignIn()
-            val finishedState = withTimeout(config.timeoutMs) {
+            val finishedState = withTimeoutOrNull(config.timeoutMs) {
                 pkceFlow.authState.first { it.state == PKCEFlow.PKCEAuthState.State.FINISHED }
-            }
+            } ?: return OAuthAttemptResult.Failed(
+                failure = AgentFailure.LoginTimedOut,
+                strategy = OAuthAuthStrategy.OAUTH_KMP,
+                sanitizedReason = "oauth_kmp_timeout",
+            )
 
             val tokenResponse = finishedState.tokenResponse
             if (tokenResponse != null) {
@@ -354,12 +357,6 @@ class OAuthKmpAuthenticator(
                     )
                 }
             }
-        } catch (_: TimeoutCancellationException) {
-            OAuthAttemptResult.Failed(
-                failure = AgentFailure.LoginTimedOut,
-                strategy = OAuthAuthStrategy.OAUTH_KMP,
-                sanitizedReason = "oauth_kmp_timeout",
-            )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {

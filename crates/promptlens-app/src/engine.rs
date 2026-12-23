@@ -873,6 +873,9 @@ struct PreparedStage<C> {
     attached: Attachments,
     images: Vec<AttachedImage>,
     labels: HashMap<String, String>,
+    wants_data: bool,
+    wants_files: bool,
+    base_dropped_attachments: Vec<DroppedAttachment>,
 }
 
 async fn prepare_stage<C>(
@@ -929,6 +932,7 @@ where
         }
         Err(_) => PreparedInputs::default(),
     };
+    let base_dropped_attachments = prepared.dropped_attachments.clone();
     prepared.dropped_attachments.extend(dropped_images);
 
     if cancel.is_cancelled() {
@@ -941,6 +945,9 @@ where
         attached,
         images,
         labels,
+        wants_data,
+        wants_files,
+        base_dropped_attachments,
     })
 }
 
@@ -958,6 +965,46 @@ fn build_chain_options(timeout_s: u64, fallback_on: FallbackOn) -> ChainOptions 
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Executa a cadeia com completer injetável e mescla telemetria."
+)]
+async fn execute_enhance_chain_with_completer(
+    backend: &Arc<Backend>,
+    input: &EnhanceInput,
+    chain: &[ChainProfile],
+    completer: &dyn promptlens_core::fallback::Completer,
+    attached: &Attachments,
+    exec: ChainExecOptions,
+    cancel: &CancellationToken,
+    stream: Option<&StreamSender>,
+) -> (Result<EnhanceOutput, EnhanceError>, Option<Telemetry>) {
+    let runtime = promptlens_core::runtime::shared();
+    let telemetry = Mutex::new(Telemetry::default());
+    let opts = build_chain_options(exec.timeout_s, exec.fallback_on);
+    let result = run_enhance(
+        input,
+        chain,
+        completer,
+        attached,
+        &opts,
+        cancel,
+        Some(&telemetry),
+        stream,
+    )
+    .await;
+    let delta: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
+    let backend_save = Arc::clone(backend);
+    let snapshot = match runtime
+        .spawn_blocking(move || backend_save.storage.merge_telemetry(&delta))
+        .await
+    {
+        Ok(Ok(merged)) => Some(merged),
+        _ => None,
+    };
+    (result, snapshot)
+}
+
 async fn execute_enhance_chain(
     backend: &Arc<Backend>,
     input: &EnhanceInput,
@@ -967,32 +1014,12 @@ async fn execute_enhance_chain(
     cancel: &CancellationToken,
     stream: Option<&StreamSender>,
 ) -> (Result<EnhanceOutput, EnhanceError>, Option<Telemetry>) {
-    let runtime = promptlens_core::runtime::shared();
     match backend.http_client().map(DefaultCompleter::with_client) {
         Ok(completer) => {
-            let telemetry = Mutex::new(Telemetry::default());
-            let opts = build_chain_options(exec.timeout_s, exec.fallback_on);
-            let result = run_enhance(
-                input,
-                chain,
-                &completer,
-                attached,
-                &opts,
-                cancel,
-                Some(&telemetry),
-                stream,
+            execute_enhance_chain_with_completer(
+                backend, input, chain, &completer, attached, exec, cancel, stream,
             )
-            .await;
-            let delta: Telemetry = telemetry.into_inner().unwrap_or_else(|e| e.into_inner());
-            let backend_save = Arc::clone(backend);
-            let snapshot = match runtime
-                .spawn_blocking(move || backend_save.storage.merge_telemetry(&delta))
-                .await
-            {
-                Ok(Ok(merged)) => Some(merged),
-                _ => None,
-            };
-            (result, snapshot)
+            .await
         }
         Err(error) => (
             Err(EnhanceError {
@@ -1063,6 +1090,7 @@ pub async fn run_job(
         attached,
         images,
         labels,
+        ..
     } = stage;
 
     let mut params = EnhanceParams::new(&prepared.prompt, &job.context);
@@ -1133,12 +1161,53 @@ pub struct AbRunJob {
     pub allow_env: bool,
 }
 
+/// Modelo interno já mascarado para reconstruir `EnhanceInput` de um slot A/B em retries
+/// quando a lista de imagens efetivas muda (ex.: upgrade de `None` para `Data`/`File` ou downgrade).
+struct PreparedAbInputTemplate {
+    context: ContextBlock,
+    agent: Option<String>,
+    output_language: String,
+    custom_instructions: String,
+    rules: Vec<String>,
+    other_files: Vec<String>,
+    slot_a_style: Style,
+    slot_a_structure: Option<Structure>,
+    slot_b_style: Style,
+    slot_b_structure: Option<Structure>,
+}
+
+impl PreparedAbInputTemplate {
+    fn build_input(
+        &self,
+        sent_prompt: &str,
+        use_slot_b: bool,
+        images: &[AttachedImage],
+    ) -> EnhanceInput {
+        let (style, structure) = if use_slot_b {
+            (self.slot_b_style, self.slot_b_structure.clone())
+        } else {
+            (self.slot_a_style, self.slot_a_structure.clone())
+        };
+        let mut params = EnhanceParams::new(sent_prompt, &self.context);
+        params.style = style;
+        params.structure = structure;
+        params.agent = self.agent.as_deref();
+        params.output_language = &self.output_language;
+        params.custom_instructions = &self.custom_instructions;
+        params.rules = self.rules.clone();
+        params.images = images;
+        params.other_files = &self.other_files;
+        build_enhance_input(&params)
+    }
+}
+
 /// Entradas preparadas uma única vez para os dois slots A/B.
 pub struct PreparedAbJob {
     pub backend: Arc<Backend>,
     pub input_a: EnhanceInput,
     pub input_b: EnhanceInput,
     pub attached: Attachments,
+    pub attachments: Vec<SavedAttachment>,
     pub chain_a: Vec<ChainProfile>,
     pub chain_b: Vec<ChainProfile>,
     pub labels: HashMap<String, String>,
@@ -1149,6 +1218,10 @@ pub struct PreparedAbJob {
     pub dropped_attachments: Vec<DroppedAttachment>,
     pub timeout_s: u64,
     pub fallback_on: FallbackOn,
+    prepared_image_data: bool,
+    prepared_image_files: bool,
+    base_dropped_attachments: Vec<DroppedAttachment>,
+    input_template: PreparedAbInputTemplate,
 }
 
 impl std::fmt::Debug for PreparedAbJob {
@@ -1190,6 +1263,9 @@ pub async fn prepare_ab_job(
         attached,
         images,
         labels,
+        wants_data,
+        wants_files,
+        base_dropped_attachments,
     } = prepare_stage(
         text_inputs,
         &job.attachments,
@@ -1233,20 +1309,20 @@ pub async fn prepare_ab_job(
         });
     }
 
-    let build_slot_input = |style: Style, structure: Option<Structure>| {
-        let mut params = EnhanceParams::new(&prepared.prompt, &job.context);
-        params.style = style;
-        params.structure = structure;
-        params.agent = job.agent.as_deref();
-        params.output_language = &job.output_language;
-        params.custom_instructions = &prepared.custom_instructions;
-        params.rules = prepared.rules.clone();
-        params.images = &images;
-        params.other_files = &prepared.other_files;
-        build_enhance_input(&params)
+    let input_template = PreparedAbInputTemplate {
+        context: job.context,
+        agent: job.agent,
+        output_language: job.output_language,
+        custom_instructions: prepared.custom_instructions,
+        rules: prepared.rules,
+        other_files: prepared.other_files,
+        slot_a_style: job.slot_a.style,
+        slot_a_structure: structure_a,
+        slot_b_style: job.slot_b.style,
+        slot_b_structure: structure_b,
     };
-    let input_a = build_slot_input(job.slot_a.style, structure_a);
-    let input_b = build_slot_input(job.slot_b.style, structure_b);
+    let input_a = input_template.build_input(&prepared.prompt, false, &images);
+    let input_b = input_template.build_input(&prepared.prompt, true, &images);
 
     let redacted_files = prepared
         .redacted_files
@@ -1260,6 +1336,7 @@ pub async fn prepare_ab_job(
         input_a,
         input_b,
         attached,
+        attachments: job.attachments,
         chain_a,
         chain_b,
         labels,
@@ -1270,6 +1347,10 @@ pub async fn prepare_ab_job(
         dropped_attachments: prepared.dropped_attachments,
         timeout_s: job.timeout_s,
         fallback_on: job.fallback_on,
+        prepared_image_data: wants_data,
+        prepared_image_files: wants_files,
+        base_dropped_attachments,
+        input_template,
     })
 }
 
@@ -1326,6 +1407,104 @@ pub async fn run_ab_slot(
     .await
 }
 
+enum SlotExecutionPayload<'a> {
+    Cached {
+        input: &'a EnhanceInput,
+        attached: &'a Attachments,
+        dropped_attachments: &'a [DroppedAttachment],
+    },
+    Prepared {
+        input: EnhanceInput,
+        attached: Attachments,
+        dropped_attachments: Vec<DroppedAttachment>,
+    },
+}
+
+impl<'a> SlotExecutionPayload<'a> {
+    fn input(&self) -> &EnhanceInput {
+        match self {
+            Self::Cached { input, .. } => input,
+            Self::Prepared { input, .. } => input,
+        }
+    }
+
+    fn attached(&self) -> &Attachments {
+        match self {
+            Self::Cached { attached, .. } => attached,
+            Self::Prepared { attached, .. } => attached,
+        }
+    }
+
+    fn into_dropped_attachments(self) -> Vec<DroppedAttachment> {
+        match self {
+            Self::Cached {
+                dropped_attachments,
+                ..
+            } => dropped_attachments.to_vec(),
+            Self::Prepared {
+                dropped_attachments,
+                ..
+            } => dropped_attachments,
+        }
+    }
+}
+
+async fn resolve_ab_slot_payload<'a>(
+    prepared: &'a PreparedAbJob,
+    use_slot_b: bool,
+    chain: &[ChainProfile],
+    cancel: &CancellationToken,
+) -> Option<SlotExecutionPayload<'a>> {
+    let base_input = if use_slot_b {
+        &prepared.input_b
+    } else {
+        &prepared.input_a
+    };
+    let has_images = prepared.attachments.iter().any(SavedAttachment::is_image);
+    if !has_images || chain.is_empty() {
+        return Some(SlotExecutionPayload::Cached {
+            input: base_input,
+            attached: &prepared.attached,
+            dropped_attachments: &prepared.dropped_attachments,
+        });
+    }
+
+    let wants_data = chain
+        .iter()
+        .any(|c| image_support(&c.profile) == ImageSupport::Data);
+    let wants_files = chain
+        .iter()
+        .any(|c| image_support(&c.profile) == ImageSupport::File);
+
+    let cache_satisfies_chain = if wants_data || wants_files {
+        (!wants_data || prepared.prepared_image_data)
+            && (!wants_files || prepared.prepared_image_files)
+    } else {
+        !prepared.prepared_image_data && !prepared.prepared_image_files
+    };
+    if cache_satisfies_chain {
+        return Some(SlotExecutionPayload::Cached {
+            input: base_input,
+            attached: &prepared.attached,
+            dropped_attachments: &prepared.dropped_attachments,
+        });
+    }
+
+    let (attached, images, dropped_images) =
+        prepare_images(&prepared.attachments, wants_data, wants_files, cancel).await?;
+    let mut dropped_attachments = prepared.base_dropped_attachments.clone();
+    dropped_attachments.extend(dropped_images);
+    let input = prepared
+        .input_template
+        .build_input(&prepared.sent_prompt, use_slot_b, &images);
+
+    Some(SlotExecutionPayload::Prepared {
+        input,
+        attached,
+        dropped_attachments,
+    })
+}
+
 /// Executa um único slot A/B com cadeia, timeout e rótulos resolvidos para retry ou troca de modelo.
 #[expect(
     clippy::too_many_arguments,
@@ -1341,25 +1520,92 @@ pub async fn run_ab_slot_with_chain(
     cancel: CancellationToken,
     stream: Option<StreamSender>,
 ) -> RunOutcome {
-    let input = if use_slot_b {
-        &prepared.input_b
-    } else {
-        &prepared.input_a
+    if cancel.is_cancelled() {
+        return RunOutcome {
+            result: Err(EnhanceError {
+                error: LlmError::new(ErrorCode::Cancelled, "error.cancelled"),
+                attempts: Vec::new(),
+            }),
+            labels: labels_override.unwrap_or(&prepared.labels).clone(),
+            prompt_secrets: prepared.prompt_secrets,
+            sent_prompt: prepared.sent_prompt.clone(),
+            redactions: prepared.redactions.clone(),
+            redacted_files: Vec::new(),
+            telemetry: None,
+            dropped_attachments: prepared.dropped_attachments.clone(),
+        };
+    }
+
+    let completer = match prepared
+        .backend
+        .http_client()
+        .map(DefaultCompleter::with_client)
+    {
+        Ok(completer) => completer,
+        Err(error) => {
+            return RunOutcome {
+                result: Err(EnhanceError {
+                    error,
+                    attempts: Vec::new(),
+                }),
+                labels: labels_override.unwrap_or(&prepared.labels).clone(),
+                prompt_secrets: prepared.prompt_secrets,
+                sent_prompt: prepared.sent_prompt.clone(),
+                redactions: prepared.redactions.clone(),
+                redacted_files: Vec::new(),
+                telemetry: None,
+                dropped_attachments: prepared.dropped_attachments.clone(),
+            };
+        }
     };
-    let (result, updated_telemetry) = if cancel.is_cancelled() {
+
+    run_ab_slot_with_completer(
+        prepared,
+        use_slot_b,
+        chain,
+        &completer,
+        labels_override,
+        timeout_s,
+        fallback_on,
+        cancel,
+        stream,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Executa um slot A/B individual com completer injetável para testes e execução real."
+)]
+async fn run_ab_slot_with_completer(
+    prepared: &PreparedAbJob,
+    use_slot_b: bool,
+    chain: &[ChainProfile],
+    completer: &dyn promptlens_core::fallback::Completer,
+    labels_override: Option<&HashMap<String, String>>,
+    timeout_s: u64,
+    fallback_on: FallbackOn,
+    cancel: CancellationToken,
+    stream: Option<StreamSender>,
+) -> RunOutcome {
+    let (result, updated_telemetry, dropped_attachments) = if cancel.is_cancelled() {
         (
             Err(EnhanceError {
                 error: LlmError::new(ErrorCode::Cancelled, "error.cancelled"),
                 attempts: Vec::new(),
             }),
             None,
+            prepared.dropped_attachments.clone(),
         )
-    } else {
-        execute_enhance_chain(
+    } else if let Some(payload) =
+        resolve_ab_slot_payload(prepared, use_slot_b, chain, &cancel).await
+    {
+        let (result, snapshot) = execute_enhance_chain_with_completer(
             &prepared.backend,
-            input,
+            payload.input(),
             chain,
-            &prepared.attached,
+            completer,
+            payload.attached(),
             ChainExecOptions {
                 timeout_s,
                 fallback_on,
@@ -1367,7 +1613,17 @@ pub async fn run_ab_slot_with_chain(
             &cancel,
             stream.as_ref(),
         )
-        .await
+        .await;
+        (result, snapshot, payload.into_dropped_attachments())
+    } else {
+        (
+            Err(EnhanceError {
+                error: LlmError::new(ErrorCode::Cancelled, "error.cancelled"),
+                attempts: Vec::new(),
+            }),
+            None,
+            prepared.dropped_attachments.clone(),
+        )
     };
 
     let redacted_files = if result.is_ok() {
@@ -1384,7 +1640,7 @@ pub async fn run_ab_slot_with_chain(
         redactions: prepared.redactions.clone(),
         redacted_files,
         telemetry: updated_telemetry,
-        dropped_attachments: prepared.dropped_attachments.clone(),
+        dropped_attachments,
     }
 }
 
@@ -2963,5 +3219,436 @@ mod tests {
         assert_eq!(opts.timeout, Duration::from_secs(30));
         assert_eq!(opts.total, None);
         assert_eq!(opts.fallback_on, FallbackOn::Transient);
+    }
+
+    const TEST_PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+
+    struct CaptureAbCompleter {
+        requests: std::sync::Mutex<Vec<promptlens_core::fallback::CompletionRequest>>,
+    }
+
+    impl CaptureAbCompleter {
+        fn new() -> Self {
+            Self {
+                requests: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn take_requests(&self) -> Vec<promptlens_core::fallback::CompletionRequest> {
+            std::mem::take(&mut *self.requests.lock().unwrap())
+        }
+    }
+
+    impl promptlens_core::fallback::Completer for CaptureAbCompleter {
+        fn complete<'a>(
+            &'a self,
+            _profile: &'a Profile,
+            _api_key: Option<&'a str>,
+            req: &'a promptlens_core::fallback::CompletionRequest,
+            _timeout: Duration,
+            _cancel: &'a CancellationToken,
+            _stream: Option<&'a StreamSender>,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<promptlens_core::fallback::CompletionOutput, LlmError>,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            self.requests.lock().unwrap().push(req.clone());
+            Box::pin(async move {
+                Ok(promptlens_core::fallback::CompletionOutput {
+                    text: "Improved prompt".into(),
+                    truncated: false,
+                })
+            })
+        }
+    }
+
+    fn make_ab_job_with_image(
+        backend: Arc<Backend>,
+        profile_a: Profile,
+        profile_b: Profile,
+        png_path: &std::path::Path,
+    ) -> AbRunJob {
+        AbRunJob {
+            backend,
+            prompt: "Inspect screenshot".into(),
+            context: ContextBlock::default(),
+            slot_a: AbSlotSpec {
+                profile_id: profile_a.id.clone(),
+                style: Style::Balanced,
+                structure: None,
+            },
+            slot_b: AbSlotSpec {
+                profile_id: profile_b.id.clone(),
+                style: Style::Balanced,
+                structure: None,
+            },
+            agent: None,
+            output_language: "en".into(),
+            custom_instructions: String::new(),
+            rules: Vec::new(),
+            attachments: vec![SavedAttachment {
+                path: png_path.to_path_buf(),
+                name: "screen.png".into(),
+                bytes: TEST_PNG.len() as u64,
+                kind: AttachmentKind::Image(promptlens_core::attachments::ImageType::Png),
+            }],
+            mask_secrets: false,
+            profiles: vec![profile_a, profile_b],
+            clis: Vec::new(),
+            fallback_on: FallbackOn::default(),
+            timeout_s: 15,
+            allow_env: false,
+        }
+    }
+
+    #[test]
+    fn run_ab_slot_prepares_image_data_on_demand_when_switching_from_file_to_data() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-ab-file-to-data-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png_path = dir.join("screen.png");
+        std::fs::write(&png_path, TEST_PNG).unwrap();
+        let storage = promptlens_core::storage::Storage::open(dir.join("storage")).unwrap();
+        let backend = Backend::for_test(storage);
+        let rt = promptlens_core::runtime::shared();
+
+        let codex_a = Profile::from_preset("codex-a", "codex");
+        let codex_b = Profile::from_preset("codex-b", "codex");
+        let job = make_ab_job_with_image(backend, codex_a, codex_b, &png_path);
+
+        let prepared = rt
+            .block_on(prepare_ab_job(job, CancellationToken::new()))
+            .unwrap_or_else(|_| panic!("prepare_ab_job should succeed"));
+        assert!(prepared.attached.images.is_empty());
+        assert_eq!(prepared.attached.image_paths.len(), 1);
+        assert_eq!(prepared.attachments.len(), 1);
+
+        let data_profile = Profile::from_preset("openai-retry", "openai");
+        let retry_chain = vec![ChainProfile {
+            profile: data_profile,
+            key: Some("test-key".into()),
+        }];
+        let completer = CaptureAbCompleter::new();
+        let outcome = rt.block_on(run_ab_slot_with_completer(
+            &prepared,
+            true,
+            &retry_chain,
+            &completer,
+            None,
+            15,
+            FallbackOn::default(),
+            CancellationToken::new(),
+            None,
+        ));
+        assert!(outcome.result.is_ok());
+        assert!(outcome.dropped_attachments.is_empty());
+        let reqs = completer.take_requests();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].images.len(), 1);
+        assert_eq!(reqs[0].images[0].media_type, "image/png");
+        assert!(reqs[0].image_paths.is_empty());
+        assert!(reqs[0].user.contains("<attached_images>"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_ab_slot_prepares_image_paths_on_demand_when_switching_from_data_to_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-ab-data-to-file-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png_path = dir.join("screen.png");
+        std::fs::write(&png_path, TEST_PNG).unwrap();
+        let storage = promptlens_core::storage::Storage::open(dir.join("storage")).unwrap();
+        let backend = Backend::for_test(storage);
+        let rt = promptlens_core::runtime::shared();
+
+        let openai_a = Profile::from_preset("openai-a", "openai");
+        let anthropic_b = Profile::from_preset("anthropic-b", "anthropic");
+        let job = make_ab_job_with_image(backend, openai_a, anthropic_b, &png_path);
+
+        let prepared = rt
+            .block_on(prepare_ab_job(job, CancellationToken::new()))
+            .unwrap_or_else(|_| panic!("prepare_ab_job should succeed"));
+        assert_eq!(prepared.attached.images.len(), 1);
+        assert!(prepared.attached.image_paths.is_empty());
+
+        let file_profile = Profile::from_preset("codex-retry", "codex");
+        let retry_chain = vec![ChainProfile {
+            profile: file_profile,
+            key: None,
+        }];
+        let completer = CaptureAbCompleter::new();
+        let outcome = rt.block_on(run_ab_slot_with_completer(
+            &prepared,
+            false,
+            &retry_chain,
+            &completer,
+            None,
+            15,
+            FallbackOn::default(),
+            CancellationToken::new(),
+            None,
+        ));
+        assert!(outcome.result.is_ok());
+        assert!(outcome.dropped_attachments.is_empty());
+        let reqs = completer.take_requests();
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].images.is_empty());
+        assert_eq!(
+            reqs[0].image_paths,
+            vec![png_path.to_string_lossy().into_owned()]
+        );
+        assert!(reqs[0].user.contains("<attached_images>"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_ab_slot_reuses_cached_attachments_without_rereading_disk_for_same_image_support() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-ab-cache-reuse-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png_path = dir.join("screen.png");
+        std::fs::write(&png_path, TEST_PNG).unwrap();
+        let storage = promptlens_core::storage::Storage::open(dir.join("storage")).unwrap();
+        let backend = Backend::for_test(storage);
+        let rt = promptlens_core::runtime::shared();
+
+        // 1. Data -> Data reuses cached ImageData even after the source file is removed.
+        let openai_a = Profile::from_preset("openai-a", "openai");
+        let openai_b = Profile::from_preset("openai-b", "openai");
+        let prepared_data = rt
+            .block_on(prepare_ab_job(
+                make_ab_job_with_image(backend.clone(), openai_a, openai_b, &png_path),
+                CancellationToken::new(),
+            ))
+            .unwrap_or_else(|_| panic!("prepare_ab_job (data) should succeed"));
+
+        // 2. File -> File reuses cached image_paths even after the source file is removed.
+        let codex_a = Profile::from_preset("codex-a", "codex");
+        let codex_b = Profile::from_preset("codex-b", "codex");
+        let prepared_file = rt
+            .block_on(prepare_ab_job(
+                make_ab_job_with_image(backend, codex_a, codex_b, &png_path),
+                CancellationToken::new(),
+            ))
+            .unwrap_or_else(|_| panic!("prepare_ab_job (file) should succeed"));
+
+        // Remove the file from disk before retrying so any disk read would fail or drop it.
+        std::fs::remove_file(&png_path).unwrap();
+
+        let data_completer = CaptureAbCompleter::new();
+        let data_retry_chain = vec![ChainProfile {
+            profile: Profile::from_preset("anthropic-retry", "anthropic"),
+            key: Some("test-key".into()),
+        }];
+        let data_outcome = rt.block_on(run_ab_slot_with_completer(
+            &prepared_data,
+            false,
+            &data_retry_chain,
+            &data_completer,
+            None,
+            15,
+            FallbackOn::default(),
+            CancellationToken::new(),
+            None,
+        ));
+        assert!(data_outcome.result.is_ok());
+        assert!(data_outcome.dropped_attachments.is_empty());
+        let data_reqs = data_completer.take_requests();
+        assert_eq!(data_reqs[0].images.len(), 1);
+
+        let file_completer = CaptureAbCompleter::new();
+        let file_retry_chain = vec![ChainProfile {
+            profile: Profile::from_preset("codex-retry", "codex"),
+            key: None,
+        }];
+        let file_outcome = rt.block_on(run_ab_slot_with_completer(
+            &prepared_file,
+            true,
+            &file_retry_chain,
+            &file_completer,
+            None,
+            15,
+            FallbackOn::default(),
+            CancellationToken::new(),
+            None,
+        ));
+        assert!(file_outcome.result.is_ok());
+        assert!(file_outcome.dropped_attachments.is_empty());
+        let file_reqs = file_completer.take_requests();
+        assert_eq!(file_reqs[0].image_paths.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_ab_slot_handles_none_upgrade_downgrade_missing_file_and_cancellation() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-ab-none-transitions-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png_path = dir.join("screen.png");
+        std::fs::write(&png_path, TEST_PNG).unwrap();
+        let storage = promptlens_core::storage::Storage::open(dir.join("storage")).unwrap();
+        let backend = Backend::for_test(storage);
+        let rt = promptlens_core::runtime::shared();
+
+        // 1. Initial pair with ImageSupport::None -> upgrade to Data and File.
+        let cc_a = Profile::from_preset("cc-a", "claude-code");
+        let cc_b = Profile::from_preset("cc-b", "claude-code");
+        let prepared_none = rt
+            .block_on(prepare_ab_job(
+                make_ab_job_with_image(backend.clone(), cc_a, cc_b, &png_path),
+                CancellationToken::new(),
+            ))
+            .unwrap_or_else(|_| panic!("prepare_ab_job (none) should succeed"));
+        assert!(prepared_none.attached.images.is_empty());
+        assert!(prepared_none.attached.image_paths.is_empty());
+        assert!(!prepared_none.input_a.user.contains("<attached_images>"));
+        assert_eq!(prepared_none.dropped_attachments.len(), 1);
+        assert_eq!(
+            prepared_none.dropped_attachments[0].reason,
+            DroppedAttachmentReason::ModelUnsupportedImage
+        );
+
+        let data_completer = CaptureAbCompleter::new();
+        let data_chain = vec![ChainProfile {
+            profile: Profile::from_preset("openai-upgrade", "openai"),
+            key: Some("test-key".into()),
+        }];
+        let upgraded_data = rt.block_on(run_ab_slot_with_completer(
+            &prepared_none,
+            false,
+            &data_chain,
+            &data_completer,
+            None,
+            15,
+            FallbackOn::default(),
+            CancellationToken::new(),
+            None,
+        ));
+        assert!(upgraded_data.result.is_ok());
+        assert!(upgraded_data.dropped_attachments.is_empty());
+        let data_reqs = data_completer.take_requests();
+        assert_eq!(data_reqs[0].images.len(), 1);
+        assert!(data_reqs[0].user.contains("<attached_images>"));
+
+        let file_completer = CaptureAbCompleter::new();
+        let file_chain = vec![ChainProfile {
+            profile: Profile::from_preset("codex-upgrade", "codex"),
+            key: None,
+        }];
+        let upgraded_file = rt.block_on(run_ab_slot_with_completer(
+            &prepared_none,
+            true,
+            &file_chain,
+            &file_completer,
+            None,
+            15,
+            FallbackOn::default(),
+            CancellationToken::new(),
+            None,
+        ));
+        assert!(upgraded_file.result.is_ok());
+        assert!(upgraded_file.dropped_attachments.is_empty());
+        let file_reqs = file_completer.take_requests();
+        assert_eq!(file_reqs[0].image_paths.len(), 1);
+        assert!(file_reqs[0].user.contains("<attached_images>"));
+
+        // 2. Downgrade from Data to None reports ModelUnsupportedImage and omits <attached_images>.
+        let openai_a = Profile::from_preset("openai-a", "openai");
+        let openai_b = Profile::from_preset("openai-b", "openai");
+        let prepared_data = rt
+            .block_on(prepare_ab_job(
+                make_ab_job_with_image(backend, openai_a, openai_b, &png_path),
+                CancellationToken::new(),
+            ))
+            .unwrap_or_else(|_| panic!("prepare_ab_job (data) should succeed"));
+        let downgrade_completer = CaptureAbCompleter::new();
+        let none_chain = vec![ChainProfile {
+            profile: Profile::from_preset("cc-downgrade", "claude-code"),
+            key: None,
+        }];
+        let downgraded = rt.block_on(run_ab_slot_with_completer(
+            &prepared_data,
+            false,
+            &none_chain,
+            &downgrade_completer,
+            None,
+            15,
+            FallbackOn::default(),
+            CancellationToken::new(),
+            None,
+        ));
+        assert!(downgraded.result.is_ok());
+        assert_eq!(downgraded.dropped_attachments.len(), 1);
+        assert_eq!(
+            downgraded.dropped_attachments[0].reason,
+            DroppedAttachmentReason::ModelUnsupportedImage
+        );
+        let downgrade_reqs = downgrade_completer.take_requests();
+        assert!(downgrade_reqs[0].images.is_empty());
+        assert!(!downgrade_reqs[0].user.contains("<attached_images>"));
+
+        // 3. Missing file during on-demand load records DroppedAttachmentReason::NotFound without panicking.
+        std::fs::remove_file(&png_path).unwrap();
+        let missing_completer = CaptureAbCompleter::new();
+        let missing_outcome = rt.block_on(run_ab_slot_with_completer(
+            &prepared_none,
+            false,
+            &data_chain,
+            &missing_completer,
+            None,
+            15,
+            FallbackOn::default(),
+            CancellationToken::new(),
+            None,
+        ));
+        assert!(missing_outcome.result.is_ok());
+        assert_eq!(missing_outcome.dropped_attachments.len(), 1);
+        assert_eq!(
+            missing_outcome.dropped_attachments[0].reason,
+            DroppedAttachmentReason::NotFound
+        );
+        let missing_reqs = missing_completer.take_requests();
+        assert!(missing_reqs[0].images.is_empty());
+        assert!(!missing_reqs[0].user.contains("<attached_images>"));
+
+        // 4. Pre-cancelled token aborts on-demand retry with ErrorCode::Cancelled.
+        let cancelled_token = CancellationToken::new();
+        cancelled_token.cancel();
+        let cancelled = rt.block_on(run_ab_slot_with_chain(
+            &prepared_none,
+            false,
+            &data_chain,
+            None,
+            15,
+            FallbackOn::default(),
+            cancelled_token,
+            None,
+        ));
+        assert_eq!(
+            cancelled.result.unwrap_err().error.code,
+            ErrorCode::Cancelled
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

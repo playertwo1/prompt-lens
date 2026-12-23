@@ -25,6 +25,8 @@ import io.github.playertwo1.promptlens.codex.CodexEndpoints
 import io.github.playertwo1.promptlens.codex.CodexTokens
 import io.github.playertwo1.promptlens.codex.CodexVault
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
 import java.net.URL
@@ -1230,6 +1232,172 @@ class OAuthFallbackCoordinatorTest {
     }
 
     @Test
+    fun `loopback cancel returns Cancelled without invoking loopback fallback`() = runBlocking {
+        val port = findFreePort()
+        val logs = mutableListOf<LogEntry>()
+        val logger = OAuthStrategyLogger { p, s, e, d -> logs += LogEntry(p, s, e, d) }
+        val platformFlow = object : PlatformPKCEFlow {
+            override fun startSignIn(
+                signInUrl: String,
+                redirectUrl: String,
+                completionHandler: (String?, String?) -> Unit,
+            ) {
+                thread(isDaemon = true) {
+                    val conn = URL("http://127.0.0.1:$port/cancel").openConnection() as HttpURLConnection
+                    conn.responseCode
+                    conn.disconnect()
+                }
+            }
+        }
+        val authenticator = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = ClaudeAdapter.PROVIDER_ID,
+                clientId = ClaudeAdapter.CLIENT_ID,
+                oauthBaseUrl = "https://claude.ai/",
+                redirectUrl = "http://localhost:$port/callback",
+                authorizeUrl = "https://claude.ai/oauth/authorize",
+                timeoutMs = 5_000L,
+            ),
+            platformPKCEFlow = platformFlow,
+            oauthService = object : OAuthService {
+                override val clientId: String = ClaudeAdapter.CLIENT_ID
+                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
+                    error("should not exchange on cancel")
+                override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+            },
+            onTokenExchanged = { _, _ -> error("should not save tokens on cancel") },
+            externalScope = this,
+            ioDispatcher = Dispatchers.Unconfined,
+            useLoopbackListener = true,
+        )
+        val coordinator = OAuthFallbackCoordinator(
+            providerId = ClaudeAdapter.PROVIDER_ID,
+            primary = authenticator,
+            logger = logger,
+        )
+
+        var loopbackCalled = false
+        val result = coordinator.authenticate {
+            loopbackCalled = true
+            ConnectResult.Connected(account(ClaudeAdapter.PROVIDER_ID, "unexpected-fallback"))
+        }
+
+        assertEquals(ConnectResult.Cancelled, result)
+        assertFalse(loopbackCalled)
+        assertTrue(logs.any { it.strategy == OAuthAuthStrategy.OAUTH_KMP && it.event == "AUTH_CANCELLED" })
+        assertFalse(logs.any { it.event == "AUTH_FAILED_FALLBACK" })
+    }
+
+    @Test
+    fun `cancelling oauth-kmp coroutine propagates CancellationException without loopback fallback`() = runBlocking {
+        val port = findFreePort()
+        val started = CountDownLatch(1)
+        val logs = mutableListOf<LogEntry>()
+        val logger = OAuthStrategyLogger { p, s, e, d -> logs += LogEntry(p, s, e, d) }
+        val platformFlow = object : PlatformPKCEFlow {
+            override fun startSignIn(
+                signInUrl: String,
+                redirectUrl: String,
+                completionHandler: (String?, String?) -> Unit,
+            ) {
+                started.countDown()
+            }
+        }
+        val authenticator = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = CodexAdapter.PROVIDER_ID,
+                clientId = "test-client",
+                oauthBaseUrl = "https://auth.example.com/",
+                redirectUrl = "http://localhost:$port/auth/callback",
+                timeoutMs = 30_000L,
+            ),
+            platformPKCEFlow = platformFlow,
+            oauthService = object : OAuthService {
+                override val clientId: String = "test-client"
+                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
+                    error("should not exchange when cancelled")
+                override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+            },
+            onTokenExchanged = { _, _ -> error("should not save tokens when cancelled") },
+            externalScope = this,
+            ioDispatcher = Dispatchers.Unconfined,
+            useLoopbackListener = true,
+        )
+        val coordinator = OAuthFallbackCoordinator(
+            providerId = CodexAdapter.PROVIDER_ID,
+            primary = authenticator,
+            logger = logger,
+        )
+
+        var loopbackCalled = false
+        var caughtCancellation: CancellationException? = null
+        val job = launch(Dispatchers.Default) {
+            try {
+                coordinator.authenticate {
+                    loopbackCalled = true
+                    ConnectResult.Connected(account(CodexAdapter.PROVIDER_ID, "unexpected-fallback"))
+                }
+            } catch (cancelled: CancellationException) {
+                caughtCancellation = cancelled
+                throw cancelled
+            }
+        }
+
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        job.cancel()
+        job.join()
+
+        assertNotNull(caughtCancellation)
+        assertFalse(loopbackCalled)
+        assertFalse(logs.any { it.event == "AUTH_FAILED_FALLBACK" })
+        // Loopback socket must be closed by finally block on cancellation.
+        ServerSocket().use { socket ->
+            socket.reuseAddress = true
+            socket.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port))
+        }
+    }
+
+    @Test
+    fun `oauth-kmp inner timeout maps to LoginTimedOut`() = runBlocking {
+        val platformFlow = object : PlatformPKCEFlow {
+            override fun startSignIn(
+                signInUrl: String,
+                redirectUrl: String,
+                completionHandler: (String?, String?) -> Unit,
+            ) {
+                // Intentionally never completes to trigger inner timeout.
+            }
+        }
+        val authenticator = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = CodexAdapter.PROVIDER_ID,
+                clientId = "test-client",
+                oauthBaseUrl = "https://auth.example.com/",
+                redirectUrl = OAuthKmpProviderConfig.CODEX_REDIRECT_URL,
+                timeoutMs = 50L,
+            ),
+            platformPKCEFlow = platformFlow,
+            oauthService = object : OAuthService {
+                override val clientId: String = "test-client"
+                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
+                    error("should not exchange on timeout")
+                override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+            },
+            onTokenExchanged = { _, _ -> error("should not save tokens on timeout") },
+            externalScope = this,
+            ioDispatcher = Dispatchers.Unconfined,
+            useLoopbackListener = false,
+        )
+
+        val result = authenticator.authenticate(reauth = null)
+
+        assertTrue(result is OAuthAttemptResult.Failed)
+        val failed = result as OAuthAttemptResult.Failed
+        assertEquals(AgentFailure.LoginTimedOut, failed.failure)
+        assertEquals("oauth_kmp_timeout", failed.sanitizedReason)
+    }
+
+    @Test
     fun `oauth kmp authenticator returns Cancelled on loopback cancel and skips loopback fallback`() = runBlocking {
         val port = findFreePort()
         var fallbackCalled = false
@@ -1433,10 +1601,12 @@ class OAuthFallbackCoordinatorTest {
             loadAllCalls++
             return store.values.toList()
         }
-        override suspend fun accountSnapshots(): List<ClaudeAccountSnapshot> =
-            loadAll().map { (account, tokens) ->
+        override suspend fun accountSnapshots(): List<ClaudeAccountSnapshot> {
+            loadAllCalls++
+            return store.values.map { (account, tokens) ->
                 ClaudeAccountSnapshot(account = account, hasTokens = tokens != null)
             }
+        }
         override suspend fun save(account: ClaudeAccount, tokens: ClaudeTokens) {
             store[account.id] = account to tokens
         }
