@@ -351,4 +351,28 @@
     <string name="ime_password_blocked">Protected field: AI actions blocked.</string>
     <string name="ime_ready_hint">PromptLens ready: select text and confirm before replacing.</string>
     <string name="ime_switch_keyboard">Switch to default keyboard</string>
+
+    <!-- GitHub integration -->
+    <string name="github_title">GitHub (separate account)</string>
+    <string name="github_sign_in_browser">Sign in with GitHub</string>
+    <string name="github_use_pat_fallback">Use a personal access token</string>
+    <string name="github_device_code_instructions">Copy the code below and authorize in your browser to connect your GitHub account.</string>
+    <string name="github_device_code_waiting">Waiting for browser authorization…</string>
+    <string name="github_device_copy_code">Copy code</string>
+    <string name="github_device_code_copied">Code copied</string>
+    <string name="github_device_open_browser">Open browser</string>
+    <string name="github_device_cancel">Cancel sign-in</string>
+    <string name="github_device_expired">The code expired. Tap Sign in with GitHub to generate a new code.</string>
+    <string name="github_device_denied">GitHub authorization was denied. Try again if you want to connect.</string>
+    <string name="github_device_invalid_url">The verification URL returned by GitHub is not secure (HTTPS required).</string>
+    <string name="github_connect_pat">Connect with personal token</string>
+    <string name="github_disconnect">Disconnect</string>
+    <string name="github_account_label">Account: %1$s</string>
+    <string name="github_scopes_label">Scopes: %1$s</string>
+    <string name="github_origin_label">Origin: %1$s</string>
+    <string name="github_proposal_title">Local commit proposal</string>
+    <string name="github_proposal_approve_push">Approve push and publish</string>
+    <string name="github_proposal_cancel">Cancel push</string>
+    <string name="github_pr_create_title">Create Pull Request</string>
+    <string name="github_pr_confirmed">PR #%1$d confirmed: %2$s</string>
 </resources>

@@ -784,6 +784,142 @@ class GitHubFlowTest {
         }
     }
 
+    @Test
+    fun `15_multi_file_publish_timeout_on_second_file_retries_instead_of_skipping`() = runTest {
+        connectAndSelectRepo()
+
+        val firstOld = "fun first() {}"
+        val firstNew = "fun first() { println(1) }"
+        val secondOld = "fun second() {}"
+        val secondNew = "fun second() { println(2) }"
+        val multiChangeset = ProjectChangeset(
+            id = "cs-multi",
+            projectId = "octocat/demo",
+            sessionId = "sess-multi",
+            changes = listOf(
+                FileChange(
+                    relativePath = "src/First.kt",
+                    originalContent = firstOld,
+                    newContent = firstNew,
+                    originalHash = sha256Hex(firstOld),
+                    rationale = "First file",
+                    selected = true,
+                    rejected = false,
+                ),
+                FileChange(
+                    relativePath = "src/Second.kt",
+                    originalContent = secondOld,
+                    newContent = secondNew,
+                    originalHash = sha256Hex(secondOld),
+                    rationale = "Second file",
+                    selected = true,
+                    rejected = false,
+                ),
+            ),
+        )
+
+        val proposal = repo.prepareCommitProposal(
+            changeset = multiChangeset,
+            workingBranch = "promptlens/multi-timeout",
+            commitMessage = "Multi-file commit",
+        )
+
+        // 1. Revalidate base branch HEAD
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"base_sha_123"}}"""))
+        // 2. Create working branch
+        server.enqueue(MockResponse().setResponseCode(201).setBody("""{"ref":"refs/heads/promptlens/multi-timeout"}"""))
+        // 3. File 1: getFileSha + commitFile succeeds -> commit_sha_file1
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setBody("""{"commit":{"sha":"commit_sha_file1"}}"""))
+        // 4. File 2: getFileSha + commitFile times out (no response body delay > readTimeout)
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        // 5. Recovery checks workingBranch HEAD -> still at commit_sha_file1 (NOT advanced!)
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"commit_sha_file1"}}"""))
+        // 6. Retry commitFile for File 2 -> succeeds with commit_sha_file2
+        server.enqueue(MockResponse().setBody("""{"commit":{"sha":"commit_sha_file2"}}"""))
+
+        val result = repo.approveAndPublishProposal(approvedPushHash = proposal.pushApprovalBindingHash)
+        assertEquals("commit_sha_file2", result.commitSha)
+    }
+
+    @Test
+    fun `16_account_store_restores_persisted_account_on_restart_and_clears_on_disconnect`() = runTest {
+        val sharedStorage = InMemoryGitHubTokenStorage()
+        val firstStore = GitHubAccountStore(sharedStorage)
+        val account = GitHubAccount(
+            login = "octocat",
+            name = "The Octocat",
+            scopes = listOf("repo", "read:user"),
+            authMethod = GitHubAuthMethod.PERSONAL_ACCESS_TOKEN,
+        )
+        firstStore.setConnected(account, "ghp_persisted_token")
+
+        val restoredStore = GitHubAccountStore(sharedStorage)
+        assertTrue(restoredStore.state.value.isConnected)
+        assertEquals("octocat", restoredStore.state.value.account?.login)
+        assertEquals("ghp_persisted_token", restoredStore.currentToken())
+
+        restoredStore.disconnect()
+        val afterDisconnectStore = GitHubAccountStore(sharedStorage)
+        assertFalse(afterDisconnectStore.state.value.isConnected)
+        assertNull(afterDisconnectStore.currentToken())
+    }
+
+    @Test
+    fun `17_pat_signin_disconnect_race_cancels_job_and_does_not_reconnect`() = runTest {
+        val fetchStarted = CountDownLatch(1)
+        val releaseResponse = CountDownLatch(1)
+        val localServer = MockWebServer()
+        localServer.start()
+        try {
+            localServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    fetchStarted.countDown()
+                    releaseResponse.await(2, TimeUnit.SECONDS)
+                    return MockResponse().setBody("""{"login":"octocat"}""")
+                }
+            }
+            val localClient = OkHttpClient.Builder()
+                .readTimeout(2, TimeUnit.SECONDS)
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .build()
+            val baseUrl = localServer.url("/").toString().trimEnd('/')
+            val localApi = OkHttpGitHubApiClient(client = localClient, apiBaseUrl = baseUrl, oauthBaseUrl = baseUrl)
+            val localStore = GitHubAccountStore(InMemoryGitHubTokenStorage())
+            val localCache = GitHubProjectCache(tempFolder.newFolder("github_cache_pat_cancel"))
+            val localRepo = GitHubRepository(localStore, localApi, localCache)
+
+            val job = launch(Dispatchers.Default) {
+                localRepo.connectWithPersonalToken("ghp_secret_pat_value")
+            }
+            assertTrue(fetchStarted.await(2, TimeUnit.SECONDS))
+            localRepo.disconnect()
+            releaseResponse.countDown()
+            job.join()
+
+            assertTrue("In-flight PAT job must be cancelled", job.isCancelled)
+            assertFalse("Disconnected store must remain disconnected", localStore.state.value.isConnected)
+            assertNull(localStore.currentToken())
+        } finally {
+            releaseResponse.countDown()
+            localServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `18_download_bytes_rejects_untrusted_host_and_insecure_http_scheme`() = runTest {
+        val untrustedErr = runCatching {
+            api.downloadBytes("ghp_secret_token", "https://evil.example.com/artifact.zip")
+        }.exceptionOrNull()
+        assertTrue("Expected PolicyViolation for untrusted host, got $untrustedErr", untrustedErr is GitHubError.PolicyViolation)
+
+        val insecureErr = runCatching {
+            api.downloadBytes("ghp_secret_token", "http://github.com/octocat/demo/releases/download/v1/app.apk")
+        }.exceptionOrNull()
+        assertTrue("Expected PolicyViolation for HTTP scheme, got $insecureErr", insecureErr is GitHubError.PolicyViolation)
+    }
+
     private suspend fun connectAndSelectRepo() {
         server.enqueue(MockResponse().setBody("""{"login":"octocat"}"""))
         server.enqueue(MockResponse().setBody("""[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]"""))

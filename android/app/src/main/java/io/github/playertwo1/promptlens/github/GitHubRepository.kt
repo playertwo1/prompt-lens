@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 data class GitHubWorkspaceState(
     val selectedRepo: GitHubRepoSummary? = null,
@@ -56,15 +57,35 @@ class GitHubRepository(
     suspend fun connectWithPersonalToken(token: String): GitHubAccount {
         val trimmed = token.trim()
         require(trimmed.isNotEmpty()) { "Token cannot be empty" }
+        val epoch = accountStore.currentEpoch()
+        val opJob = Job(currentCoroutineContext()[Job])
+        accountStore.registerPendingJob(opJob)
         accountStore.setConnecting(true)
         return try {
-            val user = api.fetchUser(trimmed).copy(authMethod = GitHubAuthMethod.PERSONAL_ACCESS_TOKEN)
-            val repos = api.fetchRepositories(trimmed)
-            accountStore.setConnected(user, trimmed, repos)
-            user
-        } catch (e: Exception) {
-            accountStore.setError(e.message ?: "Failed to connect GitHub account")
+            withContext(opJob) {
+                val user = api.fetchUser(trimmed).copy(authMethod = GitHubAuthMethod.PERSONAL_ACCESS_TOKEN)
+                if (!accountStore.isOperationEpochCurrent(epoch)) {
+                    throw CancellationException("GitHub personal token sign-in cancelled")
+                }
+                val repos = api.fetchRepositories(trimmed)
+                if (!accountStore.isOperationEpochCurrent(epoch)) {
+                    throw CancellationException("GitHub personal token sign-in cancelled")
+                }
+                accountStore.setConnected(user, trimmed, repos)
+                user
+            }
+        } catch (e: CancellationException) {
             throw e
+        } catch (e: Exception) {
+            if (accountStore.isOperationEpochCurrent(epoch)) {
+                accountStore.setError(
+                    sanitizeErrorMessage(e.message, "Failed to connect GitHub account", trimmed),
+                )
+            }
+            throw e
+        } finally {
+            accountStore.unregisterPendingJob(opJob)
+            opJob.complete()
         }
     }
 

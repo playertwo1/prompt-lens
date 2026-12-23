@@ -62,6 +62,7 @@ fun SettingsScreen(
     onOpenBubble: () -> Unit = {},
     agents: AgentUseCases? = null,
     onOpenAccounts: () -> Unit = {},
+    onOpenGitHub: () -> Unit = {},
 ) {
     val readyCount by (agents?.readyAccounts() ?: kotlinx.coroutines.flow.flowOf(emptyList()))
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -106,6 +107,13 @@ fun SettingsScreen(
             leading = { LensTile(icon = R.drawable.ic_user) },
             trailing = { ChevronIcon() },
             onClick = onOpenAccounts,
+        )
+        LensListRow(
+            headline = stringResource(R.string.github_title),
+            supporting = stringResource(R.string.github_sign_in_browser),
+            leading = { LensTile(icon = R.drawable.ic_nav_folder) },
+            trailing = { ChevronIcon() },
+            onClick = onOpenGitHub,
         )
         Spacer(Modifier.height(4.dp))
         LensCaption(stringResource(R.string.settings_accounts_note))
