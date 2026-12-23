@@ -749,6 +749,11 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.agent_title", "Agente V3", "Agent V3"),
     ("ui.agent_private_mode", "Modo Privado", "Private Mode"),
     ("ui.agent_private_badge", "Privado", "Private"),
+    (
+        "ui.agent_private_mode_active_note",
+        "Modo Privado ativo: histórico local e turnos de sessão não estão sendo salvos.",
+        "Private Mode active: local history and session turns are not being saved.",
+    ),
     ("ui.agent_tab_session", "Sessão", "Session"),
     (
         "ui.agent_tab_accounts",

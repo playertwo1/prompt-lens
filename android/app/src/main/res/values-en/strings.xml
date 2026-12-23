@@ -5,7 +5,6 @@
     <string name="action_apply_context">Apply context</string>
     <string name="action_back">Back</string>
     <string name="action_cancel">Cancel</string>
-    <string name="action_capture_unavailable">Capture: not available in this version</string>
     <string name="action_connect_account">Connect an account</string>
     <string name="action_copy_and_back">Copy and go back</string>
     <string name="action_use_result">Use</string>
@@ -16,7 +15,6 @@
     <string name="action_modes">Improvement modes</string>
     <string name="action_open_settings">Open settings</string>
     <string name="action_send_to_agent">Send to agent</string>
-    <string name="action_skills_unavailable">Skills: not available in this version</string>
     <string name="agents_empty_title">No conversation yet</string>
     <string name="app_name">PromptLens</string>
     <string name="appearance_title">Appearance</string>
@@ -92,11 +90,6 @@
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_theme">Theme</string>
     <string name="settings_title">Settings</string>
-    <string name="shortcut_capture">Capture</string>
-    <string name="shortcut_skills">Skills</string>
-    <string name="shortcut_swarm">Swarm</string>
-    <string name="shortcut_unavailable_note">Capture, Skills and Swarm arrive in later releases.</string>
-    <string name="shortcut_unavailable_reason">not available in this version</string>
     <string name="start_balloon">Turn on bubble</string>
     <string name="start_balloon_detail">Shows the lens over other apps to open the editor</string>
     <string name="start_select_project">Select project</string>
@@ -375,5 +368,19 @@
     <string name="github_proposal_approve_push">Approve push and publish</string>
     <string name="github_proposal_cancel">Cancel push</string>
     <string name="github_pr_create_title">Create Pull Request</string>
+    <string name="github_pr_body_label">Pull Request description</string>
     <string name="github_pr_confirmed">PR #%1$d confirmed: %2$s</string>
+    <string name="github_commit_confirmed">Commit %1$s (%2$s)</string>
+    <string name="github_disconnect_title">Disconnect %1$s?</string>
+    <string name="github_disconnect_body">Your GitHub token will be removed from this device and any pending operations will be cancelled.</string>
+    <string name="github_disconnect_confirm">Disconnect</string>
+    <string name="github_repos_section_title">Authorized repositories</string>
+    <string name="github_repos_empty_title">No authorized repositories</string>
+    <string name="github_repos_empty_body">Grant access to at least one repository on your GitHub account to select it here.</string>
+    <string name="github_repo_selected_cd">Active repository</string>
+    <string name="github_token_show_cd">Show token</string>
+    <string name="github_token_hide_cd">Hide token</string>
+    <string name="github_device_url_label">URL: %1$s</string>
+    <string name="github_projects_entry">GitHub repositories</string>
+    <string name="github_projects_entry_supporting">Connect account, pick a repository, and publish Pull Requests</string>
 </resources>

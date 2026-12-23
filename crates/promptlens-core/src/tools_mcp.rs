@@ -16,6 +16,7 @@ use crate::context::secrets::redact_secrets;
 use crate::storage::{
     SecretGuardTarget, StorageError, backup_corrupt_file, read_json_optional, write_json_atomic,
 };
+use crate::stream::Utf8Decoder;
 
 /// Protocol version advertised during MCP Streamable HTTP `initialize`.
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
@@ -31,6 +32,12 @@ pub const MAX_MCP_TOOLS_LIST_PAGES: usize = 20;
 
 /// Maximum buffered byte size for an MCP Streamable HTTP SSE response or event payload.
 pub const MAX_MCP_SSE_BUFFER_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum allowed byte length for a single SSE line in MCP Streamable HTTP responses.
+pub const MAX_MCP_SSE_LINE_BYTES: usize = 512 * 1024;
+
+/// Maximum allowed byte size for an MCP Streamable HTTP JSON response body or SSE event payload.
+pub const MAX_MCP_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 const MCP_CLIENT_NAME: &str = "PromptLens";
 const MCP_CLIENT_VERSION: &str = "0.3.0";
@@ -1866,7 +1873,7 @@ impl McpHttpClient {
                 let lock = self.init_lock_for(&server.id);
                 let _guard = lock.lock().await;
                 let current_session_id = self.session_id(&server.id);
-                let already_recovered = self.is_initialized(&server.id)
+                let already_recovered = self.is_initialized(&server.id, &server.endpoint)
                     && current_session_id.is_some()
                     && current_session_id != attempted_session_id;
                 if !already_recovered {
@@ -1886,12 +1893,12 @@ impl McpHttpClient {
         timeout: Duration,
         force_reinit: bool,
     ) -> Result<(), McpClientError> {
-        if !force_reinit && self.is_initialized(&server.id) {
+        if !force_reinit && self.is_initialized(&server.id, &server.endpoint) {
             return Ok(());
         }
         let lock = self.init_lock_for(&server.id);
         let _guard = lock.lock().await;
-        if !force_reinit && self.is_initialized(&server.id) {
+        if !force_reinit && self.is_initialized(&server.id, &server.endpoint) {
             return Ok(());
         }
         self.initialize_session_locked(server, timeout).await
@@ -2014,12 +2021,7 @@ impl McpHttpClient {
         let rpc_obj = if content_type.contains("text/event-stream") {
             read_sse_json_rpc_response(&mut resp, req_id, &mut cancel_rx, deadline).await?
         } else {
-            let body = tokio::select! {
-                biased;
-                _ = cancel_rx.changed() => return Err(McpClientError::Cancelled),
-                () = tokio::time::sleep_until(deadline) => return Err(McpClientError::Timeout),
-                res = resp.text() => res.map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?,
-            };
+            let body = read_bounded_json_body(&mut resp, &mut cancel_rx, deadline).await?;
             parse_json_rpc_body(&body, req_id)?
         };
 
@@ -2109,12 +2111,14 @@ impl McpHttpClient {
         creds.get(server_id).cloned()
     }
 
-    fn is_initialized(&self, server_id: &str) -> bool {
+    fn is_initialized(&self, server_id: &str, endpoint: &str) -> bool {
         let sessions = self
             .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sessions.get(server_id).is_some_and(|s| s.initialized)
+        sessions
+            .get(server_id)
+            .is_some_and(|s| s.initialized && s.endpoint == endpoint)
     }
 
     fn clear_session_state(&self, server_id: &str) {
@@ -2281,13 +2285,50 @@ fn parse_json_rpc_body(body: &str, request_id: u64) -> Result<Value, McpClientEr
     }
 }
 
+async fn read_bounded_json_body(
+    resp: &mut reqwest::Response,
+    cancel_rx: &mut watch::Receiver<bool>,
+    deadline: Instant,
+) -> Result<String, McpClientError> {
+    if let Some(len) = resp.content_length()
+        && len > MAX_MCP_BODY_BYTES as u64
+    {
+        return Err(McpClientError::Protocol(format!(
+            "JSON-RPC response exceeded limit of {MAX_MCP_BODY_BYTES} bytes"
+        )));
+    }
+
+    let mut raw = Vec::new();
+    loop {
+        let chunk = tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => return Err(McpClientError::Cancelled),
+            () = tokio::time::sleep_until(deadline) => return Err(McpClientError::Timeout),
+            res = resp.chunk() => res.map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?,
+        };
+        let Some(bytes) = chunk else {
+            break;
+        };
+        if raw.len().saturating_add(bytes.len()) > MAX_MCP_BODY_BYTES {
+            return Err(McpClientError::Protocol(format!(
+                "JSON-RPC response exceeded limit of {MAX_MCP_BODY_BYTES} bytes"
+            )));
+        }
+        raw.extend_from_slice(&bytes);
+    }
+
+    Ok(String::from_utf8(raw)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
+}
+
 async fn read_sse_json_rpc_response(
     resp: &mut reqwest::Response,
     request_id: u64,
     cancel_rx: &mut watch::Receiver<bool>,
     deadline: Instant,
 ) -> Result<Value, McpClientError> {
-    let mut raw_buf: Vec<u8> = Vec::new();
+    let mut decoder = Utf8Decoder::new();
+    let mut line_buf = String::new();
     let mut data_lines: Vec<String> = Vec::new();
     let mut data_bytes: usize = 0;
 
@@ -2302,34 +2343,36 @@ async fn read_sse_json_rpc_response(
         let Some(bytes) = chunk else {
             break;
         };
-        if raw_buf.len().saturating_add(bytes.len()) > MAX_MCP_SSE_BUFFER_BYTES {
-            return Err(McpClientError::Protocol(format!(
-                "SSE buffer exceeded limit of {MAX_MCP_SSE_BUFFER_BYTES} bytes"
-            )));
-        }
-        raw_buf.extend_from_slice(&bytes);
 
-        while let Some(pos) = raw_buf.iter().position(|&b| b == b'\n') {
-            let mut line_bytes: Vec<u8> = raw_buf.drain(..=pos).collect();
-            line_bytes.pop(); // remove '\n'
-            if line_bytes.last() == Some(&b'\r') {
-                line_bytes.pop();
-            }
-            let line = String::from_utf8_lossy(&line_bytes);
-            if let Some(found) =
-                process_sse_line(&line, &mut data_lines, &mut data_bytes, request_id)?
-            {
-                return Ok(found);
-            }
+        let decoded = decoder.push(&bytes);
+        if let Some(found) = process_sse_chunk(
+            &decoded,
+            &mut line_buf,
+            &mut data_lines,
+            &mut data_bytes,
+            request_id,
+        )? {
+            return Ok(found);
         }
     }
 
-    if !raw_buf.is_empty() {
-        if raw_buf.last() == Some(&b'\r') {
-            raw_buf.pop();
-        }
-        let line = String::from_utf8_lossy(&raw_buf);
-        if let Some(found) = process_sse_line(&line, &mut data_lines, &mut data_bytes, request_id)?
+    let tail = decoder.finish();
+    if !tail.is_empty()
+        && let Some(found) = process_sse_chunk(
+            &tail,
+            &mut line_buf,
+            &mut data_lines,
+            &mut data_bytes,
+            request_id,
+        )?
+    {
+        return Ok(found);
+    }
+
+    if !line_buf.is_empty() {
+        let trimmed = line_buf.strip_suffix('\r').unwrap_or(&line_buf);
+        if let Some(found) =
+            process_sse_line(trimmed, &mut data_lines, &mut data_bytes, request_id)?
         {
             return Ok(found);
         }
@@ -2341,6 +2384,33 @@ async fn read_sse_json_rpc_response(
     Err(McpClientError::Protocol(format!(
         "SSE stream ended without JSON-RPC response for id={request_id}"
     )))
+}
+
+fn process_sse_chunk(
+    text: &str,
+    line_buf: &mut String,
+    data_lines: &mut Vec<String>,
+    data_bytes: &mut usize,
+    request_id: u64,
+) -> Result<Option<Value>, McpClientError> {
+    for piece in text.split_inclusive('\n') {
+        if line_buf.len().saturating_add(piece.len()) > MAX_MCP_SSE_LINE_BYTES {
+            return Err(McpClientError::Protocol(format!(
+                "SSE buffer exceeded limit of {MAX_MCP_SSE_LINE_BYTES} bytes"
+            )));
+        }
+        line_buf.push_str(piece);
+        if line_buf.ends_with('\n') {
+            line_buf.pop();
+            let line = line_buf.strip_suffix('\r').unwrap_or(line_buf);
+            let found = process_sse_line(line, data_lines, data_bytes, request_id)?;
+            line_buf.clear();
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn process_sse_line(
@@ -2358,9 +2428,9 @@ fn process_sse_line(
     if let Some(rest) = line.strip_prefix("data:") {
         let payload = rest.strip_prefix(' ').unwrap_or(rest);
         let next_bytes = data_bytes.saturating_add(payload.len());
-        if next_bytes > MAX_MCP_SSE_BUFFER_BYTES {
+        if next_bytes > MAX_MCP_BODY_BYTES {
             return Err(McpClientError::Protocol(format!(
-                "SSE event payload exceeded limit of {MAX_MCP_SSE_BUFFER_BYTES} bytes"
+                "SSE event payload exceeded limit of {MAX_MCP_BODY_BYTES} bytes"
             )));
         }
         *data_bytes = next_bytes;
@@ -3881,6 +3951,231 @@ mod tests {
             init_count.load(Ordering::SeqCst),
             1,
             "concurrent callers must share a single initialize handshake"
+        );
+        let _ = server_task.await;
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_sse_preserves_split_multibyte_utf8_across_chunks() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let (_headers, body) = read_http_request_raw(&mut stream).await;
+                if body.contains("\"initialize\"") {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = parsed["id"].as_u64().unwrap_or(1);
+                    let payload = format!(
+                        "data: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"note\":\"olá 🚀\"}}}}\r\n\r\n"
+                    );
+                    let raw = payload.as_bytes();
+                    // Split right inside the 4-byte UTF-8 sequence of '🚀'
+                    let rocket_pos = payload.find('🚀').unwrap();
+                    let split_at = rocket_pos + 2;
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nMcp-Session-Id: sess-utf8\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&raw[..split_at]).await;
+                    let _ = stream.flush().await;
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                    let _ = stream.write_all(&raw[split_at..]).await;
+                    let _ = stream.flush().await;
+                } else {
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                }
+            }
+        });
+
+        let cfg = McpServerConfig::new(
+            "srv-utf8",
+            "UTF8 SSE",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+        let client = McpHttpClient::new();
+        let result = client
+            .send_json_rpc_request(&cfg, "initialize", json!({}), Duration::from_secs(5), true)
+            .await
+            .expect("split UTF-8 SSE should decode cleanly");
+        assert_eq!(result["result"]["note"], "olá 🚀");
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_rejects_oversized_json_response() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let _ = read_http_request_raw(&mut stream).await;
+            let oversized_len = MAX_MCP_BODY_BYTES + 64;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {oversized_len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.flush().await;
+        });
+
+        let cfg = McpServerConfig::new(
+            "srv-json-big",
+            "JSON Big",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+        let client = McpHttpClient::new();
+        let err = client
+            .initialize(&cfg, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        let _ = server_task.await;
+
+        assert!(
+            matches!(err, McpClientError::Protocol(ref msg) if msg.contains("JSON-RPC response exceeded limit")),
+            "expected oversized JSON protocol error, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_sse_rejects_oversized_event_payload() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let _ = read_http_request_raw(&mut stream).await;
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes()).await;
+            // Send multiple 64 KiB `data:` lines without a blank line until exceeding 4 MiB
+            let line = format!("data: {}\n", "x".repeat(64 * 1024));
+            let count = (MAX_MCP_BODY_BYTES / (64 * 1024)) + 2;
+            for _ in 0..count {
+                if stream.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let cfg = McpServerConfig::new(
+            "srv-sse-event-big",
+            "SSE Event Big",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+        let client = McpHttpClient::new();
+        let err = client
+            .initialize(&cfg, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        let _ = server_task.await;
+
+        assert!(
+            matches!(err, McpClientError::Protocol(ref msg) if msg.contains("SSE event payload exceeded limit")),
+            "expected SSE event payload limit error, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_reinitializes_when_endpoint_url_changes() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let init_count = Arc::new(AtomicUsize::new(0));
+        let init_count_srv = Arc::clone(&init_count);
+
+        let server_task = tokio::spawn(async move {
+            for _ in 0..6 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let (_headers, body) = read_http_request_raw(&mut stream).await;
+                let resp = if body.contains("\"initialize\"") {
+                    let n = init_count_srv.fetch_add(1, Ordering::SeqCst) + 1;
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = parsed["id"].as_u64().unwrap_or(1);
+                    let resp_body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": MCP_PROTOCOL_VERSION }
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-{n}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    )
+                } else if body.contains("\"notifications/initialized\"") {
+                    "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                } else {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = parsed["id"].as_u64().unwrap_or(2);
+                    let resp_body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "tools": [{ "name": "ping", "description": "ok" }] }
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    )
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let cfg_v1 = McpServerConfig::new(
+            "srv-reinit",
+            "Reinit Server",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/v1"),
+        );
+        let cfg_v2 = McpServerConfig::new(
+            "srv-reinit",
+            "Reinit Server",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/v2"),
+        );
+        let client = McpHttpClient::new();
+        let tools_1 = client
+            .list_tools(&cfg_v1, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(tools_1.len(), 1);
+        assert_eq!(client.session_id("srv-reinit").as_deref(), Some("sess-1"));
+
+        let tools_2 = client
+            .list_tools(&cfg_v2, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(tools_2.len(), 1);
+        assert_eq!(client.session_id("srv-reinit").as_deref(), Some("sess-2"));
+        assert_eq!(
+            init_count.load(Ordering::SeqCst),
+            2,
+            "changing endpoint URL for the same server ID must re-initialize the session"
         );
         let _ = server_task.await;
     }

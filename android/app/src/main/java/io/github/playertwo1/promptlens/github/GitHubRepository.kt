@@ -309,27 +309,48 @@ class GitHubRepository(
 
     suspend fun selectRepository(repo: GitHubRepoSummary) {
         val token = accountStore.currentToken() ?: throw GitHubError.AccessRevoked("Not connected")
+        val epoch = accountStore.currentEpoch()
+        val opJob = Job(currentCoroutineContext()[Job])
+        accountStore.registerPendingJob(opJob)
         _workspace.update { it.copy(selectedRepo = repo, isLoading = true, lastError = null) }
         try {
-            val branches = api.fetchBranches(token, repo.owner, repo.name)
-            val defaultBr = branches.firstOrNull { it.name == repo.defaultBranch } ?: branches.firstOrNull()
-            _workspace.update {
-                it.copy(
-                    branches = branches,
-                    selectedBranch = defaultBr,
-                    treeEntries = emptyList(),
-                    activeContext = null,
-                    pendingProposal = null,
-                    publishResult = null,
-                    isLoading = false,
-                )
+            val defaultBr = withContext(opJob) {
+                val branches = api.fetchBranches(token, repo.owner, repo.name)
+                if (!accountStore.isEpochValid(epoch)) {
+                    throw CancellationException("GitHub repository selection cancelled")
+                }
+                val selected = branches.firstOrNull { it.name == repo.defaultBranch } ?: branches.firstOrNull()
+                _workspace.update {
+                    it.copy(
+                        branches = branches,
+                        selectedBranch = selected,
+                        treeEntries = emptyList(),
+                        activeContext = null,
+                        pendingProposal = null,
+                        publishResult = null,
+                        isLoading = false,
+                    )
+                }
+                selected
             }
-            if (defaultBr != null) {
+            if (defaultBr != null && accountStore.isEpochValid(epoch)) {
                 loadBranchTree(repo, defaultBr)
             }
-        } catch (e: Exception) {
-            _workspace.update { it.copy(isLoading = false, lastError = e.message) }
+        } catch (e: CancellationException) {
+            if (accountStore.isEpochValid(epoch)) {
+                _workspace.update { it.copy(isLoading = false) }
+            }
             throw e
+        } catch (e: Exception) {
+            if (accountStore.isEpochValid(epoch)) {
+                _workspace.update { it.copy(isLoading = false, lastError = e.message) }
+            } else {
+                _workspace.update { it.copy(isLoading = false) }
+            }
+            throw e
+        } finally {
+            accountStore.unregisterPendingJob(opJob)
+            opJob.complete()
         }
     }
 
@@ -337,27 +358,47 @@ class GitHubRepository(
         val token = accountStore.currentToken() ?: throw GitHubError.AccessRevoked("Not connected")
         val login = accountStore.state.value.account?.login
             ?: throw GitHubError.AccessRevoked("Not connected")
+        val epoch = accountStore.currentEpoch()
+        val opJob = Job(currentCoroutineContext()[Job])
+        accountStore.registerPendingJob(opJob)
         _workspace.update { it.copy(selectedBranch = branch, isLoading = true, lastError = null) }
         try {
-            val entries = api.fetchTree(token, repo.owner, repo.name, branch.headSha)
-            val context = GitHubProjectContext(
-                accountLogin = login,
-                owner = repo.owner,
-                repo = repo.name,
-                defaultBranch = repo.defaultBranch,
-                branch = branch.name,
-                headSha = branch.headSha,
-            )
-            _workspace.update {
-                it.copy(
-                    treeEntries = entries,
-                    activeContext = context,
-                    isLoading = false,
+            withContext(opJob) {
+                val entries = api.fetchTree(token, repo.owner, repo.name, branch.headSha)
+                if (!accountStore.isEpochValid(epoch)) {
+                    throw CancellationException("GitHub branch tree load cancelled")
+                }
+                val context = GitHubProjectContext(
+                    accountLogin = login,
+                    owner = repo.owner,
+                    repo = repo.name,
+                    defaultBranch = repo.defaultBranch,
+                    branch = branch.name,
+                    headSha = branch.headSha,
                 )
+                _workspace.update {
+                    it.copy(
+                        treeEntries = entries,
+                        activeContext = context,
+                        isLoading = false,
+                    )
+                }
             }
-        } catch (e: Exception) {
-            _workspace.update { it.copy(isLoading = false, lastError = e.message) }
+        } catch (e: CancellationException) {
+            if (accountStore.isEpochValid(epoch)) {
+                _workspace.update { it.copy(isLoading = false) }
+            }
             throw e
+        } catch (e: Exception) {
+            if (accountStore.isEpochValid(epoch)) {
+                _workspace.update { it.copy(isLoading = false, lastError = e.message) }
+            } else {
+                _workspace.update { it.copy(isLoading = false) }
+            }
+            throw e
+        } finally {
+            accountStore.unregisterPendingJob(opJob)
+            opJob.complete()
         }
     }
 
@@ -438,29 +479,48 @@ class GitHubRepository(
         val proposal = _workspace.value.pendingProposal
             ?: throw GitHubError.PolicyViolation("No pending commit proposal")
         val epoch = accountStore.currentEpoch()
+        val opJob = Job(currentCoroutineContext()[Job])
+        accountStore.registerPendingJob(opJob)
         _workspace.update { it.copy(isLoading = true, lastError = null) }
         return try {
-            val result = publishService.publishProposal(
-                proposal = proposal,
-                approvedPushHash = approvedPushHash,
-                operationEpoch = epoch,
-                force = false,
-                createPrTitle = createPrTitle,
-                createPrBody = createPrBody,
-                createPrBaseBranch = createPrBaseBranch,
-            )
-            _workspace.update {
-                it.copy(
-                    publishResult = result,
-                    pendingProposal = null,
-                    isLoading = false,
+            withContext(opJob) {
+                val result = publishService.publishProposal(
+                    proposal = proposal,
+                    approvedPushHash = approvedPushHash,
+                    operationEpoch = epoch,
+                    force = false,
+                    createPrTitle = createPrTitle,
+                    createPrBody = createPrBody,
+                    createPrBaseBranch = createPrBaseBranch,
                 )
+                if (!accountStore.isEpochValid(epoch)) {
+                    throw GitHubError.AccessRevoked("Operation invalidated because GitHub account disconnected")
+                }
+                _workspace.update {
+                    it.copy(
+                        publishResult = result,
+                        pendingProposal = null,
+                        isLoading = false,
+                    )
+                }
+                result
             }
-            result
+        } catch (e: CancellationException) {
+            if (accountStore.isEpochValid(epoch)) {
+                _workspace.update { it.copy(isLoading = false) }
+            }
+            throw e
         } catch (e: Exception) {
             // Preserva a proposta local em qualquer falha (A8b.5)
-            _workspace.update { it.copy(isLoading = false, lastError = e.message) }
+            if (accountStore.isEpochValid(epoch)) {
+                _workspace.update { it.copy(isLoading = false, lastError = e.message) }
+            } else {
+                _workspace.update { it.copy(isLoading = false) }
+            }
             throw e
+        } finally {
+            accountStore.unregisterPendingJob(opJob)
+            opJob.complete()
         }
     }
 

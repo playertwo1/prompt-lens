@@ -442,6 +442,21 @@ fn render_session(
         .flex()
         .flex_col()
         .gap(px(12.))
+        .when(agent.private_mode, |el| {
+            el.child(
+                div()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(RADIUS_SM))
+                    .bg(p.surface())
+                    .border_1()
+                    .border_color(p.border())
+                    .child(
+                        ui.body_sm(ui.l.t("ui.agent_private_mode_active_note"))
+                            .text_color(p.text2()),
+                    ),
+            )
+        })
         .child(
             ui.card()
                 .p(px(14.))
@@ -545,6 +560,12 @@ fn render_memory(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
             ))
             .text_color(p.text2()),
         )
+        .when(agent.private_mode, |el| {
+            el.child(
+                ui.body_sm(ui.l.t("ui.agent_private_mode_active_note"))
+                    .text_color(p.muted()),
+            )
+        })
         .child(
             div()
                 .p(px(10.))

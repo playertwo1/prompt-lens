@@ -909,7 +909,7 @@ impl AppState {
         style: String,
         cx: &mut Context<Self>,
     ) {
-        if !self.prefs.save_history || out.bypassed {
+        if !self.prefs.save_history || out.bypassed || self.agent.private_mode {
             return;
         }
         if let Some(task) = self.flush_pending_history_clear_async(cx) {

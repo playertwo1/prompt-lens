@@ -37,23 +37,43 @@ fn session_id_for_project(project_key: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentSubTab {
     Session,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "unwired Accounts sub-tab hidden from AgentSubTab::ALL until backend actions are implemented"
+        )
+    )]
     Accounts,
     Memory,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "unwired Workspace sub-tab hidden from AgentSubTab::ALL until backend actions are implemented"
+        )
+    )]
     Workspace,
     Tools,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "unwired Swarm sub-tab hidden from AgentSubTab::ALL until backend actions are implemented"
+        )
+    )]
     Swarm,
 }
 
 impl AgentSubTab {
-    /// Lista ordenada de todas as sub-abas do Hub de Agentes.
-    pub const ALL: [Self; 6] = [
-        Self::Session,
-        Self::Accounts,
-        Self::Memory,
-        Self::Workspace,
-        Self::Tools,
-        Self::Swarm,
-    ];
+    /// Lista ordenada das sub-abas visíveis no Hub de Agentes.
+    pub const ALL: [Self; 3] = [Self::Session, Self::Memory, Self::Tools];
+
+    /// Indica se a sub-aba está ativa e visível no Hub de Agentes.
+    #[must_use]
+    pub const fn is_visible(self) -> bool {
+        matches!(self, Self::Session | Self::Memory | Self::Tools)
+    }
 }
 
 /// Modo de roteamento ativo do Hub de Agentes.
@@ -239,9 +259,13 @@ impl AgentHubState {
         }
     }
 
-    /// Seleciona a sub-aba ativa do Hub de Agentes.
+    /// Seleciona a sub-aba ativa do Hub de Agentes (normaliza abas ocultas para `Session`).
     pub fn set_sub_tab(&mut self, tab: AgentSubTab) {
-        self.sub_tab = tab;
+        self.sub_tab = if tab.is_visible() {
+            tab
+        } else {
+            AgentSubTab::Session
+        };
     }
 
     /// Define explicitamente o modo de autonomia da sessão.
@@ -693,18 +717,28 @@ impl AgentHubState {
             .flatten()
     }
 
-    /// Registra um turno do usuário na sessão compartilhada.
+    /// Registra um turno do usuário na sessão compartilhada (ignorado em Modo Privado).
     pub fn record_user_turn(&mut self, prompt: &str) {
+        if self.private_mode {
+            return;
+        }
         self.record_turn(TurnRole::User, prompt);
     }
 
-    /// Registra um turno do assistente na sessão compartilhada.
+    /// Registra um turno do assistente na sessão compartilhada (ignorado em Modo Privado).
     pub fn record_assistant_turn(&mut self, reply: &str) {
+        if self.private_mode {
+            return;
+        }
         self.record_turn(TurnRole::Assistant, reply);
     }
 
     /// Inicia um turno ativo do assistente na sessão atual e retorna seu handle versionado.
+    /// Retorna `None` quando o Modo Privado está ativo.
     pub fn begin_assistant_turn(&mut self, initial_content: &str) -> Option<ActiveTurnHandle> {
+        if self.private_mode {
+            return None;
+        }
         let session_id = self.session_id.clone();
         let sid = AgentSessionId::new(&session_id);
         let (turn_id, revision) =
@@ -1839,5 +1873,58 @@ mod tests {
         assert_eq!(view.state, McpServerState::Disabled);
         assert!(view.last_error.is_none());
         assert!(view.tools.is_empty());
+    }
+
+    #[test]
+    fn visible_sub_tabs_exclude_unwired_tabs() {
+        assert_eq!(
+            AgentSubTab::ALL,
+            [
+                AgentSubTab::Session,
+                AgentSubTab::Memory,
+                AgentSubTab::Tools
+            ]
+        );
+        let mut state = AgentHubState::new();
+        state.set_sub_tab(AgentSubTab::Memory);
+        assert_eq!(state.sub_tab, AgentSubTab::Memory);
+        state.set_sub_tab(AgentSubTab::Tools);
+        assert_eq!(state.sub_tab, AgentSubTab::Tools);
+        // Hidden/unwired tabs normalize back to Session.
+        state.set_sub_tab(AgentSubTab::Accounts);
+        assert_eq!(state.sub_tab, AgentSubTab::Session);
+        state.set_sub_tab(AgentSubTab::Workspace);
+        assert_eq!(state.sub_tab, AgentSubTab::Session);
+        state.set_sub_tab(AgentSubTab::Swarm);
+        assert_eq!(state.sub_tab, AgentSubTab::Session);
+    }
+
+    #[test]
+    fn private_mode_blocks_turn_recording_and_preserves_prior_turns() {
+        let mut state = AgentHubState::new();
+        state.record_user_turn("Non-private prompt before toggle");
+        state.record_assistant_turn("Non-private reply before toggle");
+        assert_eq!(state.turn_count(), 2);
+
+        assert!(state.toggle_private_mode());
+        state.record_user_turn("Sensitive private prompt");
+        state.record_assistant_turn("Sensitive private reply");
+        assert!(state.begin_assistant_turn("streaming private").is_none());
+        assert_eq!(
+            state.turn_count(),
+            2,
+            "private_mode must not add user/assistant turns and must keep prior turns"
+        );
+
+        let handoff = state.build_sanitized_handoff(Lang::En);
+        assert!(handoff.contains("Non-private prompt before toggle"));
+        assert!(!handoff.contains("Sensitive private prompt"));
+        assert!(!handoff.contains("Sensitive private reply"));
+
+        // Toggling private_mode off resumes recording.
+        assert!(!state.toggle_private_mode());
+        state.record_user_turn("Prompt after private mode off");
+        assert!(state.begin_assistant_turn("ok").is_some());
+        assert_eq!(state.turn_count(), 4);
     }
 }

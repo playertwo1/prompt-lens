@@ -1,26 +1,20 @@
 package io.github.playertwo1.promptlens.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -29,14 +23,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
@@ -48,7 +36,6 @@ import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.editor.ReceivedChoice
 import io.github.playertwo1.promptlens.ui.components.LensBrandHeader
 import io.github.playertwo1.promptlens.ui.components.LensCaption
-import io.github.playertwo1.promptlens.ui.components.LARGE_FONT_SCALE
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
 import io.github.playertwo1.promptlens.ui.components.LensNote
@@ -221,8 +208,6 @@ private fun InicioEditorColumn(
     }
     if (firstAccess) {
         FirstAccessRows(onOpenProjects = onOpenProjects, onOpenBalloon = onOpenBalloon)
-    } else {
-        ShortcutsRow()
     }
 }
 
@@ -311,75 +296,6 @@ private fun ActionRow(icon: Int, title: String, supporting: String, onClick: () 
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = LensTheme.type.action, color = colors.text)
             LensCaption(supporting)
-        }
-    }
-}
-
-/** Capturar, Skills e Enxame ainda não existem: desabilitados, com o motivo no nome acessível. */
-@Composable
-private fun ShortcutsRow() {
-    val colors = LensTheme.colors
-    val reason = stringResource(R.string.shortcut_unavailable_reason)
-    Column {
-        Spacer(Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
-            ShortcutButton(stringResource(R.string.shortcut_capture), R.drawable.ic_scan, reason)
-            ShortcutButton(stringResource(R.string.shortcut_skills), R.drawable.ic_bolt, reason)
-            ShortcutButton(stringResource(R.string.shortcut_swarm), R.drawable.ic_grid, reason)
-        }
-        Spacer(Modifier.height(8.dp))
-        LensCaption(stringResource(R.string.shortcut_unavailable_note), color = colors.textSecondary)
-    }
-}
-
-@Composable
-private fun RowScope.ShortcutButton(label: String, icon: Int, reason: String) {
-    val colors = LensTheme.colors
-    val largeFont = LocalConfiguration.current.fontScale >= LARGE_FONT_SCALE
-    val modifier = Modifier
-        .weight(1f)
-        .heightIn(min = 49.dp)
-        .clip(RoundedCornerShape(14.dp))
-        .background(colors.surface)
-        .padding(horizontal = 8.dp, vertical = 6.dp)
-        .semantics { contentDescription = "$label. $reason"; disabled() }
-    val iconView: @Composable () -> Unit = {
-        Icon(
-            painter = painterResource(icon),
-            contentDescription = null,
-            tint = colors.control,
-            modifier = Modifier.size(18.dp),
-        )
-    }
-    // Com fonte grande o rótulo empilha sob o ícone e pode quebrar em duas linhas, sem cortar palavras.
-    if (largeFont) {
-        Column(
-            modifier = modifier,
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            iconView()
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = label,
-                style = LensTheme.type.caption,
-                color = colors.control,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-            )
-        }
-    } else {
-        Row(
-            modifier = modifier.height(49.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            iconView()
-            Spacer(Modifier.width(6.dp))
-            Text(text = label, style = LensTheme.type.caption, color = colors.control, maxLines = 1)
         }
     }
 }
