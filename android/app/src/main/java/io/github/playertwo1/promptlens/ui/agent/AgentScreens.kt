@@ -1,5 +1,6 @@
 package io.github.playertwo1.promptlens.ui.agent
 
+import io.github.playertwo1.promptlens.ui.components.announces
 import io.github.playertwo1.promptlens.ui.skills.SkillView
 import io.github.playertwo1.promptlens.ui.skills.SkillPicker
 import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
@@ -46,6 +47,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -194,6 +197,7 @@ fun ConversaContent(
                 SendOutcome.EmptyText -> notice = R.string.conversa_empty_send
                 SendOutcome.TooLarge -> notice = R.string.conversa_too_large
                 SendOutcome.AccountUnavailable -> notice = R.string.conversa_account_unavailable
+                SendOutcome.ModelRetired -> notice = R.string.contas_model_removed
                 SendOutcome.RedactionFailed -> notice = R.string.send_dialog_redaction
                 SendOutcome.AttachNotSupported -> notice = R.string.conversa_attach_unsupported
                 SendOutcome.Busy, SendOutcome.SessionMissing, SendOutcome.NothingToResend, SendOutcome.PreviewInvalidated, SendOutcome.AttachmentsNeedReattach, SendOutcome.LocalOnly,
@@ -214,6 +218,7 @@ fun ConversaContent(
                     PrepareOutcome.EmptyText -> notice = R.string.conversa_empty_send
                     PrepareOutcome.TooLarge -> notice = R.string.conversa_too_large
                     PrepareOutcome.AccountUnavailable -> notice = R.string.conversa_account_unavailable
+                    PrepareOutcome.ModelRetired -> notice = R.string.contas_model_removed
                     PrepareOutcome.RedactionFailed -> notice = R.string.send_dialog_redaction
                     PrepareOutcome.Stale -> notice = R.string.conversa_preview_stale
                     PrepareOutcome.AttachNotSupported -> notice = R.string.conversa_attach_unsupported
@@ -236,7 +241,16 @@ fun ConversaContent(
         skillView != SkillView.Messages && !retired
 
     val swarmHost = LocalSwarmHost.current
-    Column(modifier = Modifier.fillMaxSize()) {
+    // Só o que muda com a conversa aberta é anunciado; a entrevista tem o próprio aviso.
+    var asked by remember(sessionId) { mutableStateOf(false) }
+    LaunchedEffect(busy) { if (busy) asked = true }
+    val progress = when {
+        interviewOpen || !asked -> null
+        busy -> stringResource(R.string.conversa_state_streaming)
+        session.messages.lastOrNull()?.state == MessageState.Completed -> stringResource(R.string.conversa_state_completed)
+        else -> null
+    }
+    Column(modifier = Modifier.fillMaxSize().announces(progress)) {
         ConversationHeader(
             session = session,
             onSwarm = swarmHost?.takeIf { session.loaded }?.let { host -> { host.openFromConversation(session) } },
@@ -282,7 +296,7 @@ fun ConversaContent(
                 },
             )
         }
-        val activePreview = pendingPreview
+        val activePreview = pendingPreview.takeUnless { retired }
         if (showAutonomy) {
             // Ocupa o espaço da conversa: o conteúdo rola e "Usar nesta sessão" fica fixo na base.
             AutonomyPanel(
@@ -320,7 +334,7 @@ fun ConversaContent(
                 },
                 modifier = Modifier.weight(1f),
             )
-        } else if (showSkills && skillHost != null) {
+        } else if (showSkills && skillHost != null && !retired) {
             SkillPicker(
                 session = session,
                 host = skillHost,
@@ -419,7 +433,8 @@ fun ConversaContent(
             LensSecondaryButton(text = stringResource(R.string.contas_title), onClick = onOpenAccounts)
             Spacer(Modifier.height(8.dp))
         }
-        if (retired && !showSwitch) {
+        // A recusa já traz o mesmo aviso na última mensagem.
+        if (retired && !refusedForModel && !showSwitch) {
             LensNote(text = stringResource(R.string.contas_model_removed), borderColor = LensTheme.colors.approval)
             Spacer(Modifier.height(8.dp))
         }
@@ -435,7 +450,7 @@ fun ConversaContent(
             Spacer(Modifier.height(8.dp))
         }
         // Com a escolha de autonomia ou prévia abertas o campo some da tela, mas o rascunho fica guardado.
-        if (!showAutonomy && !showSwitch && !showSkills && !interviewOpen && activePreview == null) {
+        if (!showAutonomy && !showSwitch && (!showSkills || retired) && !interviewOpen && activePreview == null) {
             val attachSupported = account == null || Capability.AttachText in account.capabilities
             AgentComposer(
                 value = draft,
@@ -460,7 +475,7 @@ fun ConversaContent(
                 attachEnabled = attachSupported,
                 attachDisabledReason = if (!attachSupported) stringResource(R.string.conversa_attach_unsupported) else null,
                 onRemoveAttachment = { attachmentId -> store.removeDraftAttachment(sessionId, attachmentId) },
-                onSkills = if (skillHost != null) ({ showSkills = true }) else null,
+                onSkills = if (skillHost != null && !retired) ({ showSkills = true }) else null,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
         }
@@ -596,7 +611,7 @@ private fun ProviderSection(
             headline = title,
             supporting = stringResource(R.string.contas_status_disconnected),
             leading = { LensTile(icon = R.drawable.ic_user) },
-            trailing = if (loginBusy || enteringKey) null else ({ SmallAction(stringResource(R.string.contas_connect)) { connect(null) } }),
+            trailing = if (loginBusy || enteringKey) null else ({ SmallAction(stringResource(R.string.contas_connect), subject = title) { connect(null) } }),
         )
     }
     if (keyAdapter != null && enteringKey) {
@@ -612,7 +627,7 @@ private fun ProviderSection(
     if (waiting) {
         LensNote(text = stringResource(R.string.contas_login_waiting))
         Row(modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)) {
-            SmallAction(stringResource(R.string.contas_login_cancel), onCancelLogin)
+            SmallAction(stringResource(R.string.contas_login_cancel), onClick = onCancelLogin)
         }
     }
     failed?.let {
@@ -643,18 +658,18 @@ private fun ProviderSection(
             modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
         ) {
             if (account.status == AccountStatus.ReauthRequired && !loginBusy) {
-                SmallAction(stringResource(R.string.contas_connect)) { connect(account.ref) }
+                SmallAction(stringResource(R.string.contas_connect), subject = account.displayName) { connect(account.ref) }
             }
             SmallAction(
                 stringResource(if (isPaused) R.string.contas_resume else R.string.contas_pause),
-                { onTogglePause(account) },
-            )
-            SmallAction(stringResource(R.string.contas_disconnect), { onDisconnect(account) })
+                subject = account.displayName,
+            ) { onTogglePause(account) }
+            SmallAction(stringResource(R.string.contas_disconnect), subject = account.displayName) { onDisconnect(account) }
         }
         LensRowDivider()
     }
     if (accounts.isNotEmpty() && !loginBusy && !enteringKey) {
-        SmallAction(stringResource(R.string.contas_add_account)) { connect(null) }
+        SmallAction(stringResource(R.string.contas_add_account), subject = title) { connect(null) }
     }
 }
 
@@ -692,10 +707,13 @@ private fun FunctionChoiceSection(useCases: AgentUseCases) {
         val ref = choice.account
         models = if (ref == null) null else useCases.modelsOf(ref)
     }
-    fun save(next: FunctionChoice) = when {
-        improve -> useCases.setImproveChoice(next)
-        swarm -> useCases.setSwarmChoice(next)
-        else -> useCases.setConversationChoice(next)
+    // Valor, e não função local: o Compose guardava o toque com a aba antiga e gravava na função errada.
+    val save: (FunctionChoice) -> Unit = { next ->
+        when {
+            improve -> useCases.setImproveChoice(next)
+            swarm -> useCases.setSwarmChoice(next)
+            else -> useCases.setConversationChoice(next)
+        }
     }
 
     LensSegmented(
@@ -719,7 +737,7 @@ private fun FunctionChoiceSection(useCases: AgentUseCases) {
             supporting = if (selected) stringResource(R.string.contas_status_ready) else null,
             leading = { LensTile(icon = R.drawable.ic_user) },
             trailing = { if (selected) CheckIcon() },
-            onClick = { selectAccountChoice(choice, account.ref)?.let(::save) },
+            onClick = { selectAccountChoice(choice, account.ref)?.let(save) },
         )
     }
     val saved = choice.account ?: return
@@ -850,11 +868,13 @@ fun SendToAgentConfirm(
 }
 
 @Composable
-private fun SmallAction(label: String, onClick: () -> Unit) {
+private fun SmallAction(label: String, subject: String? = null, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .heightIn(min = 48.dp)
             .clickable(role = Role.Button, onClick = onClick)
+            // Há um botão igual por provedor e por conta: o leitor de tela precisa dizer de qual é.
+            .semantics { if (subject != null) contentDescription = "$label: $subject" }
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
     ) {

@@ -53,6 +53,7 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
+import io.github.playertwo1.promptlens.ui.components.previewLine
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import java.time.LocalDateTime
 
@@ -166,7 +167,7 @@ fun QuickPromptsContent(state: LibraryState, onOpenPrompt: (String?, Int?) -> Un
     others.forEach { prompt ->
         LensListRow(
             headline = prompt.title,
-            supporting = prompt.text.lineSequence().firstOrNull()?.take(80),
+            supporting = previewLine(prompt.text),
             onClick = { onOpenPrompt(prompt.id, null) },
             horizontalPadding = 0.dp,
         )

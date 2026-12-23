@@ -125,6 +125,7 @@
     <string name="swarm_art_old">Old version. There is a newer one or its basis changed.</string>
     <string name="swarm_art_inputs">Versions used as input</string>
     <string name="swarm_art_reviews">Reviews of this version</string>
+    <string name="swarm_review_discarded">Review discarded: it judged another version</string>
     <string name="swarm_art_objections">Objections to this version</string>
     <string name="swarm_art_open">Open</string>
     <string name="swarm_art_resolved">Resolved</string>

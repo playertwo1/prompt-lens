@@ -117,6 +117,33 @@ class SessionAttachmentsTest {
     }
 
     @Test
+    fun retiredModelBlocksEverySendUntilItReturns() = runTest {
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script(listOf(FakeAgent.Step.Emit(AgentEvent.Failed(AgentFailure.Offline)))))
+        }
+        val store = store(fake)
+        val id = store.open()
+        assertIs<SendOutcome.Started>(store.send(id, "um"))
+        advanceUntilIdle()
+        store.addDraftAttachment(id, store.session(id).draftRevision, doc("a1", "a.txt", "dados"))
+        val open = (store.prepareSend(id, "oi") as PrepareOutcome.Ready).prepared
+
+        val session = store.session(id)
+        store.setModelRetired(session.account, session.modelId, true)
+        assertEquals(SendOutcome.ModelRetired, store.send(id, "dois"))
+        assertEquals(SendOutcome.ModelRetired, store.resend(id))
+        assertEquals(SendOutcome.ModelRetired, store.confirmPreparedSend(open))
+        assertEquals(PrepareOutcome.ModelRetired, store.prepareSend(id, "oi"))
+        assertEquals(1, fake.requestCount.get())
+
+        store.setModelRetired(session.account, session.modelId, false)
+        assertIs<SendOutcome.Started>(store.confirmPreparedSend(open))
+        advanceUntilIdle()
+        assertEquals(2, fake.requestCount.get())
+    }
+
+    @Test
     fun redactionFailureBlocksSending() = runTest {
         val fake = FakeAgent()
         val store = store(fake, redactAttachment = { _, _ -> throw RuntimeException("falha") })

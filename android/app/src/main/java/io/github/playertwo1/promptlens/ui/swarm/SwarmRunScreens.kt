@@ -40,6 +40,7 @@ import io.github.playertwo1.promptlens.swarm.ArtifactRef
 import io.github.playertwo1.promptlens.swarm.SwarmMode
 import io.github.playertwo1.promptlens.swarm.SwarmRun
 import io.github.playertwo1.promptlens.swarm.SwarmTaskStatus
+import io.github.playertwo1.promptlens.swarm.Verdict
 import io.github.playertwo1.promptlens.swarm.VerdictParser
 import io.github.playertwo1.promptlens.swarm.canAddRound
 import io.github.playertwo1.promptlens.ui.agent.ChevronIcon
@@ -47,12 +48,14 @@ import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
 import io.github.playertwo1.promptlens.ui.components.LensListRow
+import io.github.playertwo1.promptlens.ui.components.LensMarkdown
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensSubHeader
 import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.components.announces
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
@@ -100,7 +103,10 @@ fun SwarmRunContent(
 ) {
     val state = runState(run)
     val revised = isRevised(run)
-    Screen(onBack, onOpenSettings, modifier.testTag("swarm_run")) {
+    val done = run.plan.tasks.count { taskStatus(run, it.id) == SwarmTaskStatus.Completed }
+    val progress = pluralStringResource(R.plurals.swarm_tasks_done, run.plan.tasks.size, done, run.plan.tasks.size)
+    val announced = "${stringResource(state.label)}. $progress"
+    Screen(onBack, onOpenSettings, modifier.testTag("swarm_run").announces(announced)) {
         Chips(run)
         LensScreenTitle(text = run.plan.goal)
         if (isPrivate) LensCaption(stringResource(R.string.swarm_run_private))
@@ -166,9 +172,18 @@ fun SwarmArtifactContent(
             }
             val verdict = if (artifact.authorRole.answersWithVerdict) VerdictParser.parse(artifact.content) else null
             val text = if (verdict == null) artifact.content else verdict.summary
-            if (verdict != null) LensCaption(stringResource(verdict.verdict.label))
+            if (verdict != null) {
+                LensCard {
+                    Text(text = stringResource(verdict.verdict.label), style = LensTheme.type.action, color = colors.text)
+                    VerdictReasons(
+                        verdict.objections,
+                        verdict.question,
+                        artifact.content.takeIf { verdict.verdict == Verdict.Invalid },
+                    )
+                }
+            }
             if (!text.isNullOrBlank()) {
-                SelectionContainer { Text(text = text, style = LensTheme.type.body, color = colors.text) }
+                SelectionContainer { LensMarkdown(text) }
             }
             if (artifact.inputRefs.isNotEmpty()) {
                 LensSectionTitle(stringResource(R.string.swarm_art_inputs))
@@ -340,7 +355,7 @@ private fun FinalResult(run: SwarmRun, onInsert: (String) -> Unit, onContinue: (
     // No Debate o parecer já está na tela; aqui só entram autoria e botões.
     if (!debate) {
         LensSectionTitle(stringResource(R.string.swarm_run_final))
-        SelectionContainer { Text(text = text, style = LensTheme.type.body, color = LensTheme.colors.text) }
+        SelectionContainer { LensMarkdown(text) }
     }
     if (authors.isNotEmpty()) LensCaption(stringResource(R.string.swarm_run_authors, authors.joinToString(", ")))
     if (!revised) {

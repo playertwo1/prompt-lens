@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -62,12 +63,15 @@ import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensNote
+import io.github.playertwo1.promptlens.ui.components.LensMarkdown
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
+import io.github.playertwo1.promptlens.ui.components.plainMarkdown
+import io.github.playertwo1.promptlens.ui.components.previewLine
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 // Primeiro a lógica pura (o que mostrar a partir da execução), depois o corpo de cada modo.
@@ -326,6 +330,14 @@ internal fun fixedObjections(run: SwarmRun): List<String> = run.reviews.filter {
         run.artifacts.any { "${it.id}@${it.version}" == review.id && target in it.inputRefs }
 }.flatMap { it.objections }.distinct()
 
+/** Parecer do verificador do Paralelo que não aprovou o resultado, se houver. */
+internal fun refusingReview(run: SwarmRun, taskId: String): SwarmReview? =
+    run.reviews.lastOrNull { it.taskId == taskId && it.reviewerRole == SwarmRole.Verifier }
+        ?.takeIf { if (it.invalidated) run.discardedReview(taskId) != null else it.verdict != Verdict.Approve }
+
+private val SwarmReview.outcomeLabel: Int
+    @StringRes get() = if (invalidated) R.string.swarm_review_discarded else verdict.label
+
 internal fun lastReview(run: SwarmRun): SwarmReview? = run.reviews.lastOrNull {
     !it.invalidated && (it.reviewerRole == SwarmRole.Reviewer || it.reviewerRole == SwarmRole.Verifier)
 }
@@ -398,18 +410,22 @@ internal fun Item(headline: String, supporting: String, @DrawableRes icon: Int, 
 @Composable
 internal fun TextCard(title: String, body: String?, onClick: (() -> Unit)? = null) {
     val colors = LensTheme.colors
-    val click = if (onClick != null) Modifier.clip(LensTheme.shapes.panel).clickable(onClick = onClick) else Modifier
+    val click = if (onClick != null) Modifier.clip(LensTheme.shapes.panel).clickable(role = Role.Button, onClick = onClick) else Modifier
     LensCard(modifier = click) {
         Text(text = title, style = LensTheme.type.action, color = colors.text)
         if (!body.isNullOrBlank()) {
             Spacer(Modifier.height(8.dp))
-            Text(
-                text = body,
-                style = LensTheme.type.body,
-                color = colors.text,
-                maxLines = if (onClick != null) PREVIEW_LINES else Int.MAX_VALUE,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (onClick != null) {
+                Text(
+                    text = remember(body) { plainMarkdown(body) },
+                    style = LensTheme.type.body,
+                    color = colors.text,
+                    maxLines = PREVIEW_LINES,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                LensMarkdown(body)
+            }
         }
     }
 }
@@ -429,7 +445,11 @@ internal fun roleName(role: SwarmRole, name: String): String =
 private fun TaskRow(run: SwarmRun, spec: SwarmTaskSpec, onOpen: (ArtifactRef) -> Unit) {
     val status = taskStatus(run, spec.id)
     val seconds = taskSeconds(run, spec.id)
-    val text = if (status == SwarmTaskStatus.Completed && seconds != null) {
+    // O verificador pode terminar bem e reprovar o resultado: a linha mostra o parecer, não só "concluído".
+    val refused = refusingReview(run, spec.id)
+    val text = if (refused != null) {
+        stringResource(refused.outcomeLabel)
+    } else if (status == SwarmTaskStatus.Completed && seconds != null) {
         stringResource(R.string.swarm_task_completed_in, seconds.toInt())
     } else {
         stringResource(status.label)
@@ -438,7 +458,7 @@ private fun TaskRow(run: SwarmRun, spec: SwarmTaskSpec, onOpen: (ArtifactRef) ->
     Item(
         headline = spec.title,
         supporting = "${stringResource(spec.role.label)} · ${spec.model()} · $text",
-        icon = status.icon,
+        icon = if (refused != null) R.drawable.ic_close else status.icon,
         onClick = artifact?.let { { onOpen(it.ref()) } },
     )
 }
@@ -466,6 +486,21 @@ internal fun ParallelBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
     if (remaining > 0 && run.status == SwarmTaskStatus.Running && run.plan.tasks.any { it.role == SwarmRole.Integrator }) {
         LensNote(text = pluralStringResource(R.plurals.swarm_integration_waits, remaining, remaining))
     }
+    run.plan.tasks.mapNotNull { refusingReview(run, it.id) }.forEach { review ->
+        LensCard {
+            Text(text = stringResource(review.outcomeLabel), style = LensTheme.type.action, color = LensTheme.colors.text)
+            VerdictReasons(review.objections, review.question, review.rawText.takeIf { review.verdict == Verdict.Invalid })
+        }
+    }
+}
+
+/** O porquê de um parecer: cada objeção, a pergunta à pessoa e, se não deu para ler, o texto recebido. */
+@Composable
+internal fun VerdictReasons(objections: List<String>, question: String?, unreadable: String?) {
+    (objections + listOfNotNull(question, unreadable)).filter { it.isNotBlank() }.forEach {
+        Spacer(Modifier.height(8.dp))
+        Text(text = it, style = LensTheme.type.body, color = LensTheme.colors.text)
+    }
 }
 
 @Composable
@@ -487,9 +522,11 @@ internal fun BoostBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
                 stage.state == StageState.Active -> stringResource(R.string.swarm_task_running)
                 stage.state == StageState.Skipped -> stringResource(R.string.swarm_stage_skipped)
                 stage.state == StageState.Pending -> stringResource(R.string.swarm_stage_waiting)
+                stage.review != null && run.discardedReview(stage.review.taskId) == stage.review ->
+                    stringResource(R.string.swarm_review_discarded)
                 stage.review != null -> stage.review.objections.firstOrNull()
                     ?: stringResource(R.string.swarm_stage_none_found)
-                else -> stage.artifact?.content?.lineSequence()?.firstOrNull { it.isNotBlank() }?.take(80).orEmpty()
+                else -> stage.artifact?.content?.let { previewLine(it) }.orEmpty()
             }
             Item(
                 headline = stringResource(stage.kind.label),
@@ -548,6 +585,7 @@ internal fun TeamworkBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
                 supporting = when {
                     taskStatus(run, reviewer.id) == SwarmTaskStatus.Running -> stringResource(R.string.swarm_run_review_running)
                     accepted -> stringResource(R.string.swarm_verdict_approve)
+                    run.discardedReview(reviewer.id) != null -> stringResource(R.string.swarm_review_discarded)
                     points > 0 -> pluralStringResource(R.plurals.swarm_points_blocking, points, points)
                     else -> stringResource(R.string.swarm_run_review_waiting)
                 },

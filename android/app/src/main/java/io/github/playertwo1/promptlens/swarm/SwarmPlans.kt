@@ -38,7 +38,8 @@ fun estimateCalls(plan: SwarmPlan): Int {
 
 fun canAddRound(run: SwarmRun): Boolean =
     (run.plan.mode == SwarmMode.Boost || run.plan.mode == SwarmMode.Teamwork) &&
-        run.status == SwarmTaskStatus.Completed && run.outcome == SwarmOutcome.Partial && run.openObjections().isNotEmpty()
+        run.status == SwarmTaskStatus.Completed && run.outcome == SwarmOutcome.Partial &&
+        (run.openObjections().isNotEmpty() || run.plan.tasks.any { run.discardedReview(it.id) != null })
 
 /** Contas que recebem o contexto do plano. */
 fun SwarmPlan.accounts(): Set<AccountRef> = tasks.mapTo(LinkedHashSet()) { it.account }

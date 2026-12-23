@@ -40,7 +40,7 @@ class ContasSelecaoTest {
     /** P1.10: com uma conta conectada, "Adicionar conta" continua visível (não some quando já há conta). */
     @Test
     fun connectedAccountStillOffersAddAccount() {
-        rule.onNode(hasText(str(R.string.area_configuracoes_short)) and hasClickAction()).performClick()
+        rule.openArea(str(R.string.area_configuracoes_short), str(R.string.area_configuracoes))
         rule.onNode(hasText(str(R.string.settings_accounts)) and hasClickAction()).performClick()
 
         rule.onNode(hasText(str(R.string.contas_add_account)) and hasClickAction()).performScrollTo().assertIsDisplayed()
@@ -48,7 +48,7 @@ class ContasSelecaoTest {
 
     @Test
     fun tappingAModelShowsItSelectedRightAway() {
-        rule.onNode(hasText(str(R.string.area_configuracoes_short)) and hasClickAction()).performClick()
+        rule.openArea(str(R.string.area_configuracoes_short), str(R.string.area_configuracoes))
         rule.onNode(hasText(str(R.string.settings_accounts)) and hasClickAction()).performClick()
 
         rule.onNode(hasText("Simulado") and hasClickAction()).performScrollTo().performClick()
@@ -73,7 +73,7 @@ class ContasSelecaoTest {
     @Test
     fun modeSwitcherUpdatesChoiceSectionIndependently() {
         graph.agents.setImproveChoice(FunctionChoice(null, null))
-        rule.onNode(hasText(str(R.string.area_configuracoes_short)) and hasClickAction()).performClick()
+        rule.openArea(str(R.string.area_configuracoes_short), str(R.string.area_configuracoes))
         rule.onNode(hasText(str(R.string.settings_accounts)) and hasClickAction()).performClick()
 
         rule.onNode(hasText(str(R.string.contas_segment_improve)) and hasClickAction()).performScrollTo().performClick()
@@ -85,5 +85,27 @@ class ContasSelecaoTest {
         rule.onNode(
             hasText(str(R.string.contas_choose_account, str(R.string.contas_function_agent))),
         ).performScrollTo().assertIsDisplayed()
+    }
+
+    /** O toque grava na função aberta, sem mexer na escolha das outras. */
+    @Test
+    fun choosingAnAccountSavesOnlyInTheOpenFunction() {
+        val none = FunctionChoice(null, null)
+        graph.agents.setImproveChoice(none)
+        graph.agents.setSwarmChoice(none)
+        rule.openArea(str(R.string.area_configuracoes_short), str(R.string.area_configuracoes))
+        rule.onNode(hasText(str(R.string.settings_accounts)) and hasClickAction()).performClick()
+
+        rule.onNode(hasText(str(R.string.shortcut_swarm)) and hasClickAction()).performScrollTo().performClick()
+        rule.onNode(hasText("Simulado") and hasClickAction()).performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals("simulado", graph.agents.swarmChoice().account?.providerId)
+        assertEquals(none, graph.agents.conversationChoice())
+
+        rule.onNode(hasText(str(R.string.contas_segment_improve)) and hasClickAction()).performScrollTo().performClick()
+        rule.onNode(hasText("Simulado") and hasClickAction()).performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals("simulado", graph.agents.improveChoice().account?.providerId)
+        assertEquals(none, graph.agents.conversationChoice())
     }
 }

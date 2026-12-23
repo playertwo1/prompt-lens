@@ -59,6 +59,7 @@ import io.github.playertwo1.promptlens.sources.GitHubStep
 import io.github.playertwo1.promptlens.sources.ProjectSources
 import io.github.playertwo1.promptlens.sources.SourceRef
 import io.github.playertwo1.promptlens.sources.SourceUpdate
+import io.github.playertwo1.promptlens.ui.agent.CheckIcon
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
@@ -234,7 +235,7 @@ private fun Repositories(gitHub: GitHubLinker, state: GitHubLinkState) {
                 repo.defaultBranch,
             ).joinToString(" · "),
             leading = { LensTile(R.drawable.ic_branch, tint = if (chosen) LensTheme.colors.accent else LensTheme.colors.text) },
-            trailing = { RowArrow() },
+            trailing = { if (chosen) CheckIcon() else RowArrow() },
             modifier = Modifier.selectable(selected = chosen, role = Role.RadioButton) { gitHub.select(repo) },
             horizontalPadding = 0.dp,
         )

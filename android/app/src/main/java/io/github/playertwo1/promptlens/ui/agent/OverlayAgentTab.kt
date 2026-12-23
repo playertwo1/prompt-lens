@@ -76,8 +76,8 @@ fun OverlayAgentTab(
     var showAutonomy by rememberSaveable(currentId) { mutableStateOf(false) }
     // Guarda para qual conversa a escolha foi aberta: ela pode acabar de ser criada.
     var skillsFor by rememberSaveable { mutableStateOf<String?>(null) }
-    val showSkills = session != null && skillsFor == session.id
     val retired = rememberModelRetired(useCases, session, connected = ready.any { it.ref == session?.account })
+    val showSkills = session != null && skillsFor == session.id && !retired
     var skillView by rememberSaveable(currentId) { mutableStateOf(SkillView.Interview) }
     val skillHost = LocalSkillHost.current
     val interviewOpen = skillHost != null && session?.loaded == true && session.interview != null &&
@@ -108,7 +108,7 @@ fun OverlayAgentTab(
         }
     }
 
-    val activePreview = pendingPreview
+    val activePreview = pendingPreview.takeUnless { retired }
     val scrollMax = (maxHeight - OVERLAY_AUTONOMY_CHROME).coerceAtLeast(OVERLAY_AUTONOMY_MIN_SCROLL)
     if (session == null) {
         LensCaption(
@@ -306,6 +306,7 @@ fun OverlayAgentTab(
                             }
                             PrepareOutcome.RedactionFailed -> notice = R.string.send_dialog_redaction
                             PrepareOutcome.AccountUnavailable -> notice = R.string.conversa_account_unavailable
+                            PrepareOutcome.ModelRetired -> notice = R.string.contas_model_removed
                             PrepareOutcome.EmptyText -> notice = R.string.conversa_empty_send
                             PrepareOutcome.TooLarge -> notice = R.string.conversa_too_large
                             PrepareOutcome.Stale -> notice = R.string.conversa_preview_stale
@@ -369,7 +370,7 @@ fun OverlayAgentTab(
             attachEnabled = attachSupported,
             attachDisabledReason = if (!attachSupported) stringResource(R.string.conversa_attach_unsupported) else null,
             onRemoveAttachment = { attachmentId -> session?.let { store.removeDraftAttachment(it.id, attachmentId) } },
-            onSkills = if (skillHost != null) ::openSkills else null,
+            onSkills = if (skillHost != null && !retired) ::openSkills else null,
             modifier = Modifier,
         )
     }

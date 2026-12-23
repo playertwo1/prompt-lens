@@ -38,7 +38,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
@@ -466,7 +470,15 @@ private fun Stepper(@StringRes labelRes: Int, value: Int, max: Int, onChange: (I
             onClick = { onChange(value - 1) },
             enabled = value > 1,
         )
-        Text("$value", style = LensTheme.type.action, color = LensTheme.colors.text)
+        Text(
+            text = "$value",
+            style = LensTheme.type.action,
+            color = LensTheme.colors.text,
+            modifier = Modifier.semantics {
+                contentDescription = "$label: $value"
+                liveRegion = LiveRegionMode.Polite
+            },
+        )
         LensIconButton(
             painter = painterResource(R.drawable.ic_plus),
             contentDescription = stringResource(R.string.swarm_plan_increase, label),

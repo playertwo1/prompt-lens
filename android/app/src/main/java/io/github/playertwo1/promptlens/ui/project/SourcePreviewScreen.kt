@@ -3,6 +3,7 @@ package io.github.playertwo1.promptlens.ui.project
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -182,7 +183,11 @@ internal fun SourcePreviewContent(
                 item { LensCaption(stringResource(R.string.source_empty), Modifier.padding(vertical = 10.dp)) }
             } else {
                 item {
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
                         LensCaption(stringResource(R.string.source_excerpts))
                         val all = selected.size == current.excerpts.size
                         TextButton(onClick = { selected = if (all) emptyList() else current.excerpts.indices.toList() }) {

@@ -13,11 +13,11 @@ Entregar continuidade de conversas, skills, fontes vinculadas e colaboração. A
 | E4 | Projetos e GitHub no Android | CPE4 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E4.md) | [E4 — Selecionar arquivos de uma revisão identificável](evolucao-v1/E4-GITHUB.md) |
 | E5 | Catálogo Claude por conta | CPE5 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E5.md) | [E5 — Selecionar apenas modelos compatíveis com o destino](evolucao-v1/E5-MODELOS.md) |
 | E6 | Orquestração Android | CPE6 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E6.md) | [E6 — Executar quatro modos com passagem explícita de resultados](evolucao-v1/E6-ENXAME.md) |
-| E7 | Aceite integrado Android | CPE7 | Condicional a CPE6 | [E7 — Liberar a etapa Windows somente após validar Android](evolucao-v1/E7-ACEITE-ANDROID.md) |
-| E8 | Paridade Windows em Rust e GPUI | CPE8 | Condicional a CPE7 | [E8 — Reproduzir as jornadas aprovadas no desktop](evolucao-v1/E8-WINDOWS.md) |
+| E7 | Aceite integrado Android | CPE7 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E7.md) | [E7 — Liberar a etapa Windows somente após validar Android](evolucao-v1/E7-ACEITE-ANDROID.md) |
+| E8 | Paridade Windows em Rust e GPUI | CPE8 | Em andamento, liberada pelo dono | [E8 — Reproduzir as jornadas aprovadas no desktop](evolucao-v1/E8-WINDOWS.md) |
 | E9 | Regressão e aceite final | CPE9 | Condicional a CPE8 | [E9 — Documentar equivalência funcional e limites conhecidos](evolucao-v1/E9-PARIDADE.md) |
 
 - Ler a fase atual e a base. Exigir evidência de cada checkpoint antes de avançar.
-- Android primeiro. Implementação Windows somente depois de CPE7.
+- Android primeiro. Em 22/12/2026 o dono liberou o Windows com o CPE7 aberto.
 - Preservar dados, permissões e modos privados. Parar se houver risco de perda ou divulgação.
 - Planejamento não autoriza implementação, consumo pago, publicação ou alteração de serviços compartilhados.

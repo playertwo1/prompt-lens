@@ -12,14 +12,16 @@
 | E4 | CPE4 | BLOCKED no aceite real, código pronto · [Evidências](E4.md) |
 | E5 | CPE5 | BLOCKED no aceite real, código pronto · [Evidências](E5.md) |
 | E6 | CPE6 | BLOCKED no aceite real, código pronto · [Evidências](E6.md) |
-| E7 | CPE7 | Em andamento, só o que não depende de credencial |
-| E8 e E9 | — | Aguardam o CPE7 |
+| E7 | CPE7 | BLOCKED no aceite real, código pronto · [Evidências](E7.md) |
+| E8 | CPE8 | Em andamento, liberada pelo dono com o CPE7 aberto |
+| E9 | CPE9 | Aguarda a E8 |
 
 ## Decisões
 
 - Conversas em SQLite nativo, com o registro em JSON versionado e colunas de índice. Sem dependência nova.
 - Módulos removidos da `main` só voltam se ligados a uma ação real.
 - O adaptador Claude que imitava o cliente oficial foi removido. O app usa a API oficial com a chave da pessoa.
+- Em 22/12/2026 o dono liberou a E8 antes do CPE7 e vai resolver as credenciais depois. CPE3 a CPE7 continuam BLOCKED até o aceite real.
 
 ## Dependências externas
 

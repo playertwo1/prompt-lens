@@ -74,6 +74,7 @@ import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
+import io.github.playertwo1.promptlens.ui.components.announces
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 /** O que ocupa a conversa quando há uma skill com registro de decisões. */
@@ -99,7 +100,12 @@ fun InterviewPanel(
     val interview = session.interview ?: return
     var notice by remember(session.id) { mutableIntStateOf(0) }
     val report: (SendOutcome) -> Unit = { notice = skillNotice(it) }
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val now = when {
+        session.activeRequestId != null -> stringResource(R.string.interview_asking)
+        interview.status == InterviewStatus.Paused -> stringResource(R.string.interview_paused)
+        else -> interview.current?.question ?: interviewTitle(interview, host)
+    }
+    Column(modifier = modifier.fillMaxWidth().announces(now), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (notice != 0) LensNote(text = stringResource(notice), borderColor = LensTheme.colors.error)
         val current = interview.current
         when {

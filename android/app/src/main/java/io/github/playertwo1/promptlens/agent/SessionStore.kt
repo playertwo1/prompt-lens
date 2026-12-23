@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -181,6 +182,7 @@ sealed interface PrepareOutcome {
     data object SessionMissing : PrepareOutcome
     data object Busy : PrepareOutcome
     data object AccountUnavailable : PrepareOutcome
+    data object ModelRetired : PrepareOutcome
     data object RedactionFailed : PrepareOutcome
     data object Stale : PrepareOutcome
     data object AttachNotSupported : PrepareOutcome
@@ -201,6 +203,9 @@ sealed interface SendOutcome {
 
     /** Conta desconectada ou pausada, ou sem adaptador. Nada foi enviado. */
     data object AccountUnavailable : SendOutcome
+
+    /** O provedor confirmou que o modelo da conversa saiu da lista. Nada foi enviado. */
+    data object ModelRetired : SendOutcome
     data object RedactionFailed : SendOutcome
     data object NothingToResend : SendOutcome
     data object PreviewInvalidated : SendOutcome
@@ -341,6 +346,14 @@ class SessionStore(
         return adapter.accounts.value.any { it.ref == ref && it.status == AccountStatus.Ready } &&
             ref !in pausedAccounts.value
     }
+
+    private val retiredModels = MutableStateFlow<Set<Pair<AccountRef, String>>>(emptySet())
+
+    /** Guarda o que a lista do provedor disse. Vale para todo envio, seja qual for a tela. */
+    fun setModelRetired(ref: AccountRef, modelId: String, retired: Boolean) =
+        retiredModels.update { if (retired) it + (ref to modelId) else it - (ref to modelId) }
+
+    fun isModelRetired(ref: AccountRef, modelId: String): Boolean = ref to modelId in retiredModels.value
 
     /** Verdadeiro se a conta conectada declara suporte a [Capability.AttachText]. */
     fun canAttachText(ref: AccountRef): Boolean {
@@ -616,6 +629,7 @@ class SessionStore(
             if (text.length > MAX_USER_CHARS) return PrepareOutcome.TooLarge
             adapterFor(session.account.providerId) ?: return PrepareOutcome.AccountUnavailable
             if (!isUsable(session.account)) return PrepareOutcome.AccountUnavailable
+            if (isModelRetired(session.account, session.modelId)) return PrepareOutcome.ModelRetired
             if (session.draftAttachments.isNotEmpty() && !canAttachText(session.account)) {
                 return PrepareOutcome.AttachNotSupported
             }
@@ -765,6 +779,7 @@ class SessionStore(
             }
             val adapter = adapterFor(session.account.providerId) ?: return SendOutcome.AccountUnavailable
             if (!isUsable(session.account)) return SendOutcome.AccountUnavailable
+            if (isModelRetired(session.account, session.modelId)) return SendOutcome.ModelRetired
             skills.refusal(session)?.let { return it }
             if (prepared.attachments.isNotEmpty() && !canAttachText(session.account)) {
                 return SendOutcome.AttachNotSupported
@@ -828,6 +843,7 @@ class SessionStore(
             if (text.length > MAX_USER_CHARS) return SendOutcome.TooLarge
             val adapter = adapterFor(session.account.providerId) ?: return SendOutcome.AccountUnavailable
             if (!isUsable(session.account)) return SendOutcome.AccountUnavailable
+            if (isModelRetired(session.account, session.modelId)) return SendOutcome.ModelRetired
             skills.refusal(session)?.let { return it }
             val masked = try {
                 redact(text)
@@ -869,6 +885,7 @@ class SessionStore(
             if (index < 1) return SendOutcome.NothingToResend
             val adapter = adapterFor(session.account.providerId) ?: return SendOutcome.AccountUnavailable
             if (!isUsable(session.account)) return SendOutcome.AccountUnavailable
+            if (isModelRetired(session.account, session.modelId)) return SendOutcome.ModelRetired
             skills.refusal(session)?.let { return it }
             val userMessage = session.messages[index - 1]
             val storedPayload = sentPayloads[userMessage.id]

@@ -34,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
@@ -46,23 +48,49 @@ import io.github.playertwo1.promptlens.ui.agent.SendToAgentConfirm
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
+import io.github.playertwo1.promptlens.ui.components.MarkdownBlocks
+import io.github.playertwo1.promptlens.ui.components.MdBlock
+import io.github.playertwo1.promptlens.ui.components.inlineMarkdown
+import io.github.playertwo1.promptlens.ui.components.parseMarkdown
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
-/** Seção de resultado: título numerado quando o texto tem "Título" seguido de corpo. */
-internal data class ResultSection(val heading: String?, val body: String)
+/** Seção de resultado. [title] é o título do documento inteiro, que não recebe número. */
+internal data class ResultSection(val heading: String?, val blocks: List<MdBlock>, val title: Boolean = false)
 
-internal fun parseResultSections(text: String): List<ResultSection> =
-    text.split(Regex("\n\\s*\n"))
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .map { block ->
-            val lines = block.lines()
-            if (lines.size >= 2 && lines.first().trim().length <= MAX_HEADING_LENGTH) {
-                ResultSection(lines.first().trim(), lines.drop(1).joinToString("\n").trim())
-            } else {
-                ResultSection(null, block)
-            }
+/** Divide pelos títulos do Markdown. Sem eles, vale "Título" seguido de corpo em cada parágrafo. */
+internal fun parseResultSections(text: String): List<ResultSection> {
+    val blocks = parseMarkdown(text)
+    val headings = blocks.filterIsInstance<MdBlock.Heading>()
+    if (headings.isEmpty()) return plainSections(blocks)
+    val first = headings.first()
+    val hasTitle = blocks.first() == first && headings.size > 1 && headings.drop(1).all { it.level > first.level }
+    val level = if (hasTitle) headings.drop(1).minOf { it.level } else headings.minOf { it.level }
+    val sections = mutableListOf<ResultSection>()
+    blocks.forEachIndexed { index, block ->
+        when {
+            index == 0 && hasTitle -> sections += ResultSection(first.text, emptyList(), title = true)
+            block is MdBlock.Heading && block.level <= level -> sections += ResultSection(block.text, emptyList())
+            sections.isEmpty() -> sections += ResultSection(null, listOf(block))
+            else -> sections[sections.lastIndex] = sections.last().let { it.copy(blocks = it.blocks + block) }
         }
+    }
+    return sections
+}
+
+private fun plainSections(blocks: List<MdBlock>): List<ResultSection> {
+    val sections = mutableListOf<ResultSection>()
+    blocks.forEach { block ->
+        val lines = (block as? MdBlock.Paragraph)?.text?.lines().orEmpty()
+        when {
+            lines.size >= 2 && lines.first().length <= MAX_HEADING_LENGTH ->
+                sections += ResultSection(lines.first(), listOf(MdBlock.Paragraph(lines.drop(1).joinToString("\n"))))
+            block is MdBlock.Paragraph || sections.isEmpty() -> sections += ResultSection(null, listOf(block))
+            // Lista, código e tabela pertencem ao parágrafo que os apresenta.
+            else -> sections[sections.lastIndex] = sections.last().let { it.copy(blocks = it.blocks + block) }
+        }
+    }
+    return sections
+}
 
 private const val MAX_HEADING_LENGTH = 60
 
@@ -222,16 +250,16 @@ internal fun clipFor(label: String, text: String, sensitive: Boolean): ClipData 
 @Composable
 internal fun ResultSections(text: String) {
     val colors = LensTheme.colors
-    val sections = parseResultSections(text)
+    val sections = remember(text) { parseResultSections(text) }
     var numbered = 0
-    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+    Column {
         sections.forEachIndexed { index, section ->
             if (index > 0) LensRowDivider()
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
                 verticalAlignment = Alignment.Top,
             ) {
-                if (section.heading != null) {
+                if (section.heading != null && !section.title) {
                     numbered += 1
                     Text(
                         text = stringResource(R.string.result_section_index, numbered),
@@ -243,15 +271,15 @@ internal fun ResultSections(text: String) {
                 Column(modifier = Modifier.weight(1f)) {
                     if (section.heading != null) {
                         Text(
-                            text = section.heading.trimStart('#', ' '),
-                            style = LensTheme.type.action,
+                            text = remember(section.heading) { inlineMarkdown(section.heading) },
+                            style = if (section.title) LensTheme.type.appName else LensTheme.type.action,
                             color = colors.text,
+                            modifier = Modifier.semantics { heading() },
                         )
-                        Spacer(Modifier.size(4.dp))
+                        if (section.blocks.isNotEmpty()) Spacer(Modifier.size(4.dp))
                     }
-                    Text(
-                        text = section.body,
-                        style = LensTheme.type.body,
+                    MarkdownBlocks(
+                        blocks = section.blocks,
                         color = if (section.heading != null) colors.textSecondary else colors.text,
                     )
                 }

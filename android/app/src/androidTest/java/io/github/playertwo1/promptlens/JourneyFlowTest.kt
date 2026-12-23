@@ -13,7 +13,6 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
@@ -39,6 +38,7 @@ import io.github.playertwo1.promptlens.github.GitHubProjectCache
 import io.github.playertwo1.promptlens.github.GitHubRepository
 import io.github.playertwo1.promptlens.github.KeystoreGitHubTokenStorage
 import io.github.playertwo1.promptlens.github.OkHttpGitHubApiClient
+import io.github.playertwo1.promptlens.agent.history.HistoryStatus
 import io.github.playertwo1.promptlens.project.ProjectRef
 import io.github.playertwo1.promptlens.skills.InterviewStatus
 import io.github.playertwo1.promptlens.sources.ConsentPrompt
@@ -430,7 +430,7 @@ class JourneyFlowTest {
     private fun build(adapter: AgentAdapter, authorizer: DriveAuthorizer): AppGraph {
         val created = AppGraph(context, listOf(adapter), driveAuthorizer = { authorizer })
         runBlocking { created.agents.awaitRestored() }
-        rule.waitUntil(WAIT) { created.swarm.loaded.value }
+        rule.waitUntil(WAIT) { created.swarm.loaded.value && created.sessions.historyStatus.value != HistoryStatus.Loading }
         return created
     }
 
@@ -614,8 +614,7 @@ class JourneyFlowTest {
 
     /** Item da barra de baixo. */
     private fun area(id: Int) {
-        rule.onNode(hasText(str(id)) and isSelectable()).performClick()
-        rule.waitForIdle()
+        rule.openArea(str(id))
     }
 
     private fun openConversation(title: String) {

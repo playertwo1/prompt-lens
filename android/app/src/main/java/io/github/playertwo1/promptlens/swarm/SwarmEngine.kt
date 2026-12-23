@@ -1436,14 +1436,19 @@ class SwarmEngine(
     }
 
     private fun buildSystemPrompt(plan: SwarmPlan, spec: SwarmTaskSpec): String = buildString {
-        appendLine("Modo: ${plan.mode.wireName} | Papel: ${spec.role.wireName} | Tarefa: ${spec.title}")
+        appendLine(ROLE_BRIEF.getValue(spec.role))
+        appendLine("Tarefa: ${spec.title}")
         appendLine(DATA_BOUNDARY_RULE)
         when (spec.role) {
             SwarmRole.Verifier, SwarmRole.Challenger, SwarmRole.Reviewer ->
-                appendLine("""Responda só com JSON: {"verdict":"approve|reject|needs_input","artifactVersion":<versao avaliada>,"objections":[],"question":null}""")
+                appendLine("""Responda só com JSON: {"verdict":"approve|reject","artifactVersion":<versao avaliada>,"objections":[]}""")
             SwarmRole.Arbiter ->
                 appendLine("""Responda só com JSON: {"verdict":"approve|reject|tie|needs_input","summary":"<decisao e razoes>","question":null,"minority":[]}""")
-            else -> Unit
+            else -> appendLine("Responda só com o resultado, no idioma do objetivo, sem introdução nem comentário sobre o seu papel.")
+        }
+        // Só o Debate tem onde a pessoa responder; os outros pareceres viram objeção para quem corrige.
+        if (spec.role == SwarmRole.Verifier || spec.role == SwarmRole.Challenger || spec.role == SwarmRole.Reviewer) {
+            appendLine("approve: atende a todos os critérios. reject: há problema concreto; descreva cada um em uma frase em objections, sem propor tarefa nova. Se faltar uma decisão que só a pessoa pode tomar, use reject e diga em objections qual é. Use o idioma do objetivo.")
         }
     }
 
@@ -1556,6 +1561,12 @@ class SwarmEngine(
         if (plan.criteria.isNotEmpty()) appendLine("Critérios: ${plan.criteria.joinToString("; ")}")
         if (debater.instructions.isNotBlank()) appendLine("Posição/Instruções: ${debater.instructions}")
         appendLine("Apresente uma hipótese independente com evidências e incertezas.")
+        // Os pedidos saem iguais e às cegas: sem o número, todos tendem a defender a mesma resposta.
+        val debaters = plan.tasks.filter { it.role == debater.role }
+        if (debater.instructions.isBlank() && debaters.size > 1) {
+            val number = debaters.indexOfFirst { it.id == debater.id } + 1
+            appendLine("São ${debaters.size} hipóteses, escritas em separado; a sua é a número $number. Se houver mais de uma resposta defensável, ordene-as da mais forte para a mais fraca e defenda a de número $number, sem citar essa ordem.")
+        }
     }
 
     private fun buildDebateCritiquePrompt(
@@ -1564,6 +1575,7 @@ class SwarmEngine(
         targets: List<SwarmArtifact>,
     ): String = buildString {
         appendLine("Objetivo da decisão: ${plan.goal}")
+        if (plan.criteria.isNotEmpty()) appendLine("Critérios: ${plan.criteria.joinToString("; ")}")
         if (critic.instructions.isNotBlank()) appendLine("Instruções: ${critic.instructions}")
         appendLine("Critique as hipóteses abaixo apontando riscos, lacunas de evidência e incertezas:")
         targets.forEach { art ->
@@ -1581,7 +1593,7 @@ class SwarmEngine(
         appendLine("Objetivo da decisão: ${plan.goal}")
         if (plan.criteria.isNotEmpty()) appendLine("Critérios: ${plan.criteria.joinToString("; ")}")
         if (arbiter.instructions.isNotBlank()) appendLine("Instruções: ${arbiter.instructions}")
-        appendLine("Compare evidência e incerteza. Em caso de empate ou falta de dados use verdict tie ou needs_input com question e preserve argumentos minoritários em minority.")
+        appendLine("Compare evidência e incerteza. approve: há decisão; diga em summary qual hipótese vence e por quê. reject: nenhuma hipótese atende aos critérios. tie: empate. needs_input: falta um dado. Em tie e needs_input, escreva em question a pergunta que a pessoa precisa responder. Preserve argumentos minoritários em minority.")
         appendLine("Hipóteses:")
         hypotheses.forEach { appendLine(wrapAsData(it.id, it.version, it.authorRole, it.content)) }
         if (critiques.isNotEmpty()) {
@@ -1595,6 +1607,19 @@ class SwarmEngine(
     }
 
     private companion object {
+        /** O modelo só vê a própria chamada: sem isto ele não sabe o que os outros fazem nem o que entregar. */
+        val ROLE_BRIEF = mapOf(
+            SwarmRole.Worker to "Você faz uma das partes de um trabalho dividido entre agentes. Entregue só a sua parte, completa.",
+            SwarmRole.Integrator to "Você junta as partes feitas por outros agentes em um único resultado final. Tire repetições, resolva contradições e não cite as partes nem os agentes.",
+            SwarmRole.Verifier to "Você confere o resultado final, feito por outro agente, contra o objetivo e cada critério.",
+            SwarmRole.Candidate to "Você escreve a proposta, que outro agente vai contestar. Se receber objeções, resolva cada uma e entregue o texto inteiro corrigido, não só o que mudou.",
+            SwarmRole.Challenger to "Você contesta a proposta de outro agente. Procure situações reais em que ela falha nos critérios.",
+            SwarmRole.Executor to "Você executa um marco de um trabalho em etapas. Entregue o marco completo, coerente com os marcos já aceitos. Se receber objeções, resolva cada uma e entregue o texto inteiro.",
+            SwarmRole.Reviewer to "Você revisa o marco entregue por outro agente contra o objetivo e cada item da rubrica.",
+            SwarmRole.Debater to "Você participa de um debate para uma decisão. Defenda sua posição com argumentos verificáveis e admita o que é incerto.",
+            SwarmRole.Critic to "Você critica as hipóteses de um debate. Aponte riscos e lacunas concretas, sem escolher a vencedora.",
+            SwarmRole.Arbiter to "Você decide um debate comparando as hipóteses e as críticas pelos critérios, não pela quantidade de argumentos.",
+        )
         val NEEDS_RETRY = setOf(SwarmTaskStatus.Failed, SwarmTaskStatus.Uncertain)
         val STOPPED = setOf(SwarmTaskStatus.Interrupted, SwarmTaskStatus.Cancelled)
         /** Trecho novo antes de mascarar e mostrar a parcial outra vez: mascarar tudo a cada pedaço pesa na tela. */

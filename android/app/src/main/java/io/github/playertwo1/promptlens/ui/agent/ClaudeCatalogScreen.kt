@@ -23,6 +23,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -256,7 +257,7 @@ internal fun ClaudeKeyCard(
     LensCard(modifier = Modifier.padding(vertical = 8.dp)) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.claude_key_body), style = LensTheme.type.body, color = LensTheme.colors.text)
-            TextButton(contentPadding = PaddingValues(0.dp), onClick = {
+            TextButton(shape = RectangleShape, contentPadding = PaddingValues(0.dp), onClick = {
                 if (!LoginFlow.openBrowser(context, ANTHROPIC_KEYS_URL)) failure = AgentFailure.BrowserUnavailable
             }) { Text(stringResource(R.string.claude_key_open)) }
             LineField(key, { key = it }, stringResource(R.string.claude_key_label), secret = true)

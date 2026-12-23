@@ -20,12 +20,15 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentEvent
 import io.github.playertwo1.promptlens.agent.AgentFailure
 import io.github.playertwo1.promptlens.agent.AgentRole
 import io.github.playertwo1.promptlens.agent.DraftAttachOutcome
 import io.github.playertwo1.promptlens.agent.FakeAgent
+import io.github.playertwo1.promptlens.agent.FunctionChoice
 import io.github.playertwo1.promptlens.agent.MessageState
+import io.github.playertwo1.promptlens.agent.ProviderRegistry
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.editor.AttachmentKind
 import io.github.playertwo1.promptlens.editor.AttachmentReader
@@ -72,6 +75,10 @@ class A8AttachmentsTest {
         graph.sessions.sessions.value.forEach { graph.sessions.deleteSession(it.id) }
         graph.agentPreferences.paused.value.forEach { graph.agentPreferences.setPaused(it, paused = false) }
         runBlocking { agent.connect { } }
+        // Destino fixo: outra classe pode ter deixado outro modelo escolhido.
+        graph.agentPreferences.setConversation(
+            FunctionChoice(AccountRef(ProviderRegistry.SIMULATED_PROVIDER_ID, FakeAgent.ACCOUNT_ID), "simulado-padrao"),
+        )
     }
 
     @After

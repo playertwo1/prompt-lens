@@ -1,6 +1,6 @@
 # E7 — Aceite integrado Android
 
-**Estado** · Condicional a CPE6 · **Checkpoint** CPE7 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
+**Estado** · Código pronto, [aceite real BLOCKED](../../qa/evolucao-v1/E7.md) · **Checkpoint** CPE7 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
 
 **Resultado esperado** — Liberar a etapa Windows somente após validar Android.
 

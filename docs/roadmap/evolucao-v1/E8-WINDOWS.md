@@ -1,6 +1,6 @@
 # E8 — Paridade Windows em Rust e GPUI
 
-**Estado** · Condicional a CPE7 · **Checkpoint** CPE8 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
+**Estado** · Em andamento, liberada pelo dono com o CPE7 aberto · **Checkpoint** CPE8 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
 
 **Resultado esperado** — Reproduzir as jornadas aprovadas no desktop.
 

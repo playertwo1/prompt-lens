@@ -245,6 +245,7 @@ private fun LensNavHost(
     ) {
         navigation(startDestination = LensDestination.Inicio.id, route = LensDestination.Inicio.graphRoute) {
             composable(LensDestination.Inicio.id) {
+                val projects by graph.projects.state.collectAsStateWithLifecycle()
                 InicioScreen(
                     session = editor,
                     expanded = expanded,
@@ -261,6 +262,7 @@ private fun LensNavHost(
                     },
                     agents = graph.agents,
                     onSentToAgent = onSentToAgent,
+                    projectName = projects.activeProject?.name,
                 )
             }
             composable(LensRoutes.RESULT) {

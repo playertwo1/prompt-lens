@@ -156,6 +156,11 @@ data class SwarmRun(
     /** Devolve todas as objeções abertas e não invalidadas. */
     fun openObjections(): List<SwarmObjection> =
         objections.filter { !it.resolved && !it.invalidated }
+
+    /** Último parecer de [taskId] quando ele avaliou outra versão que não a recebida: não aprova nem reprova. */
+    fun discardedReview(taskId: String): SwarmReview? = reviews.lastOrNull { it.taskId == taskId }?.takeIf { review ->
+        review.invalidated && artifacts.any { "${it.id}@${it.version}" == review.id && !it.invalidated }
+    }
 }
 
 /** Resultado da interpretação de um parecer JSON devolvido por revisor, verificador ou árbitro. */

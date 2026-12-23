@@ -84,6 +84,7 @@ fun InicioScreen(
     onOpenBalloon: () -> Unit = onOpenSettings,
     agents: AgentUseCases? = null,
     onSentToAgent: (String) -> Unit = {},
+    projectName: String? = null,
 ) {
     val state by session.state.collectAsStateWithLifecycle()
     val done = state.operation is ImproveState.Done
@@ -114,6 +115,7 @@ fun InicioScreen(
                         notice = state.notice,
                         draftText = state.draft.text,
                         level = state.draft.level,
+                        projectName = projectName,
                         onOpenContext = onOpenContext,
                         onOpenModes = onOpenModes,
                         onOpenAccounts = onOpenAccounts,
@@ -153,6 +155,7 @@ fun InicioScreen(
                     notice = state.notice,
                     draftText = state.draft.text,
                     level = state.draft.level,
+                    projectName = projectName,
                     onOpenContext = onOpenContext,
                     onOpenModes = onOpenModes,
                     onOpenAccounts = onOpenAccounts,
@@ -173,6 +176,7 @@ private fun InicioEditorColumn(
     notice: EditorNotice?,
     draftText: String,
     level: Int,
+    projectName: String?,
     onOpenContext: () -> Unit,
     onOpenModes: () -> Unit,
     onOpenAccounts: () -> Unit,
@@ -181,7 +185,7 @@ private fun InicioEditorColumn(
     onOpenProjects: () -> Unit,
     onOpenBalloon: () -> Unit,
 ) {
-    LensContextStrip(level = level, onOpenContext = onOpenContext)
+    LensContextStrip(level = level, onOpenContext = onOpenContext, projectName = projectName)
     if (operation is ImproveState.Running) {
         RunningSection(draftText = draftText, onCancel = session::cancel)
         return

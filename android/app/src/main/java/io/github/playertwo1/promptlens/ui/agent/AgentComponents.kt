@@ -56,6 +56,7 @@ import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
 import io.github.playertwo1.promptlens.ui.components.LensListRow
+import io.github.playertwo1.promptlens.ui.components.LensMarkdown
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
@@ -127,7 +128,7 @@ fun MessageBubble(
     }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (answer.isNotEmpty()) {
-            Text(text = answer, style = LensTheme.type.body, color = colors.text)
+            LensMarkdown(answer)
         }
         when (val state = message.state) {
             MessageState.Sending -> LensCaption(stringResource(R.string.conversa_state_sending))
@@ -212,6 +213,7 @@ fun agentFailureMessage(failure: AgentFailure): Int = when (failure) {
 /** Texto do motivo de um envio que não foi iniciado. Nada foi enviado em nenhum desses casos. */
 fun sendFailureNotice(outcome: SendOutcome): Int = when (outcome) {
     SendOutcome.AccountUnavailable -> R.string.conversa_account_unavailable
+    SendOutcome.ModelRetired -> R.string.contas_model_removed
     SendOutcome.RedactionFailed -> R.string.send_dialog_redaction
     SendOutcome.EmptyText -> R.string.conversa_empty_send
     SendOutcome.TooLarge -> R.string.conversa_too_large

@@ -164,6 +164,36 @@ class SwarmMotorTest {
     }
 
     @Test
+    fun parecerDescartadoAindaPermiteOutraRodada() = runTest {
+        val scope = engineScope()
+        try {
+            listOf(SwarmMode.Teamwork, SwarmMode.Boost).forEach { mode ->
+                val plan = crew(mode)
+                val producers = plan.tasks.filter { it.role.produces }.map { it.id }
+                var stale = true
+                var text = 0
+                val engine = engine(scope, mutableListOf()) { id ->
+                    val verdict = if (stale) """{"verdict":"approve","artifactVersion":99}""" else """{"verdict":"approve"}"""
+                    flowOf(AgentEvent.Completed(if (id in producers) "texto ${text++}" else verdict))
+                }
+                engine.start(plan)
+                advanceUntilIdle()
+                val run = engine.run()
+                assertEquals(SwarmOutcome.Partial, run.outcome)
+                assertTrue(run.openObjections().isEmpty())
+                assertTrue(plan.tasks.any { run.discardedReview(it.id) != null })
+                stale = false
+                assertTrue(engine.addRound())
+                advanceUntilIdle()
+                assertEquals(SwarmOutcome.Complete, engine.run().outcome)
+                assertFalse(canAddRound(engine.run()))
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun parcialDoParaleloJuntaAsEntregasNaOrdemDoPlano() = runTest {
         val scope = engineScope()
         try {

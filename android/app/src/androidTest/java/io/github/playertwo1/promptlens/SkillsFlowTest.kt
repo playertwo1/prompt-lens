@@ -114,7 +114,7 @@ class SkillsFlowTest {
 
     @Test
     fun conversationPathUsesTheTypedTextAndNeverShowsJson() {
-        rule.onNode(hasText(str(R.string.area_agentes)) and hasClickAction()).performClick()
+        rule.openArea(str(R.string.area_agentes))
         rule.onNode(hasText(str(R.string.agents_new_conversation)) and hasClickAction()).performClick()
         rule.waitUntil(5_000) { rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
         rule.onNode(hasSetTextAction()).performTextReplacement(GOAL)
@@ -134,7 +134,7 @@ class SkillsFlowTest {
         val preview = graph.skillCatalog.preview(text, "teste.md") as SkillImportResult.Preview
         try {
             assertTrue(runBlocking { graph.skillCatalog.install(preview.preview) })
-            rule.onNode(hasText(str(R.string.area_biblioteca)) and hasClickAction()).performClick()
+            rule.openArea(str(R.string.area_biblioteca))
             tap(str(R.string.library_skills_title))
             tap(str(R.string.skills_filter_mine))
             tap("Skill de teste")

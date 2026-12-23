@@ -207,8 +207,6 @@ internal fun SwitchTargetPanel(
                             text = turn.text,
                             style = LensTheme.type.body,
                             color = LensTheme.colors.text,
-                            maxLines = 6,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

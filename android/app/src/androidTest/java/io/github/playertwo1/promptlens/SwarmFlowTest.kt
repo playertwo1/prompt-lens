@@ -16,7 +16,6 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
@@ -128,7 +127,7 @@ class SwarmFlowTest {
     }
 
     /** Item da barra de baixo. */
-    private fun area(id: Int) = rule.onNode(hasText(str(id)) and isSelectable()).performClick()
+    private fun area(id: Int) = rule.openArea(str(id))
 
     private fun openFromList(goal: String) {
         area(R.string.area_agentes)

@@ -228,6 +228,7 @@
     <string name="conversa_uncertain">Could not confirm whether the reply was generated. Resending may create a second reply.</string>
     <string name="conversa_state_sending">Sending…</string>
     <string name="conversa_state_streaming">Streaming…</string>
+    <string name="conversa_state_completed">Answer complete</string>
     <string name="conversa_state_cancelled">Cancelled</string>
     <string name="conversa_state_cancelled_disconnect">Cancelled: the account was disconnected. The late reply was discarded.</string>
     <string name="conversa_state_truncated">Reply cut at the device memory limit.</string>

@@ -67,6 +67,7 @@ class SkillSessions(private val store: SessionStore, val catalog: SkillCatalog) 
         val masked = store.maskedPreview(goal) ?: return SendOutcome.RedactionFailed
         if (masked.length > SessionStore.MAX_USER_CHARS) return SendOutcome.TooLarge
         if (!store.isUsable(current.account)) return SendOutcome.AccountUnavailable
+        if (store.isModelRetired(current.account, current.modelId)) return SendOutcome.ModelRetired
         val changed = store.updateInterview(sessionId) { old ->
             old?.copy(skill = skill.ref, status = InterviewStatus.Active, currentId = null, exhausted = false)
                 ?: Interview(skill = skill.ref, goal = masked)

@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.editor.ResultSource
@@ -52,6 +53,7 @@ fun LensContextStrip(
     level: Int,
     onOpenContext: () -> Unit,
     modifier: Modifier = Modifier,
+    projectName: String? = null,
 ) {
     val colors = LensTheme.colors
     Row(
@@ -66,11 +68,13 @@ fun LensContextStrip(
         )
         Spacer(Modifier.width(7.dp))
         Text(
-            text = stringResource(R.string.context_no_project),
+            text = projectName ?: stringResource(R.string.context_no_project),
             style = LensTheme.type.caption,
             color = colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.weight(1f))
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))

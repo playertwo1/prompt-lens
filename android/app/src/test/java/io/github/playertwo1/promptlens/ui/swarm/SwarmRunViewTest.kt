@@ -87,6 +87,27 @@ class SwarmRunViewTest {
     }
 
     @Test
+    fun verificadorQueNaoAprovaApareceComOMotivo() {
+        val tasks = listOf(task("i", SwarmRole.Integrator), task("v", SwarmRole.Verifier))
+        val final = artifact("i", 1, "")
+        fun refusing(verdict: Verdict, invalidated: Boolean = false) = refusingReview(
+            run(
+                SwarmMode.Parallel, tasks, artifacts = listOf(final),
+                reviews = listOf(
+                    review(artifact("v", 1, ""), final, verdict, listOf("falta o motivo"))
+                        .copy(reviewerRole = SwarmRole.Verifier, invalidated = invalidated),
+                ),
+            ),
+            "v",
+        )
+
+        assertEquals(listOf("falta o motivo"), refusing(Verdict.Reject)?.objections)
+        assertEquals(Verdict.Invalid, refusing(Verdict.Invalid)?.verdict)
+        assertEquals(null, refusing(Verdict.Approve))
+        assertEquals(null, refusing(Verdict.Reject, invalidated = true))
+    }
+
+    @Test
     fun repetirSoFalhaOuIncertoComEnxameParado() {
         val tasks = listOf(task("a", SwarmRole.Worker), task("b", SwarmRole.Worker), task("c", SwarmRole.Integrator))
         val states = mapOf("a" to SwarmTaskStatus.Failed, "b" to SwarmTaskStatus.Uncertain, "c" to SwarmTaskStatus.Blocked)

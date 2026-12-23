@@ -125,6 +125,7 @@
     <string name="swarm_art_old">Versão antiga. Existe uma mais nova ou a base dela mudou.</string>
     <string name="swarm_art_inputs">Versões usadas como entrada</string>
     <string name="swarm_art_reviews">Pareceres desta versão</string>
+    <string name="swarm_review_discarded">Parecer descartado: avaliou outra versão</string>
     <string name="swarm_art_objections">Objeções desta versão</string>
     <string name="swarm_art_open">Aberta</string>
     <string name="swarm_art_resolved">Resolvida</string>

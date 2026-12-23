@@ -228,6 +228,7 @@
     <string name="conversa_uncertain">Não foi possível confirmar se a resposta foi gerada. Reenviar pode criar uma segunda resposta.</string>
     <string name="conversa_state_sending">Enviando…</string>
     <string name="conversa_state_streaming">Transmitindo…</string>
+    <string name="conversa_state_completed">Resposta concluída</string>
     <string name="conversa_state_cancelled">Cancelada</string>
     <string name="conversa_state_cancelled_disconnect">Cancelada: a conta foi desconectada. A resposta tardia foi descartada.</string>
     <string name="conversa_state_truncated">Resposta cortada no limite de memória do aparelho.</string>

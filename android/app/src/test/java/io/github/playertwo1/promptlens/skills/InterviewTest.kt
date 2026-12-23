@@ -79,13 +79,14 @@ class InterviewTest {
         val text = """
             Claro! Segue:
             ```json
-            {"gaps":[{"id":"Prazo Final","question":"Qual o prazo? {em dias}"}],"next":{"id":"triagem","question":"Como \"triar\"?","recommendation":"Regras","options":[{"title":"Regras","detail":"barato"},{"title":"Regras"},{"title":""}],"dependsOn":["Prazo"]},"done":false}
+            {"gaps":[{"id":"Prazo Final","question":"Qual o prazo? {em dias}"}],"next":{"id":"triagem","question":"Como \"triar\"?","recommendation":"Regras","options":[{"title":"Regras","detail":"barato"},{"title":"Regras"},{"title":""}],"dependsOn":["Prazo Final","??"]},"done":false}
             ```
         """.trimIndent()
         val reply = SkillProtocol.parseReply(text)!!
         assertEquals("prazo-final", reply.gaps.single().id)
         assertEquals("Como \"triar\"?", reply.next!!.question)
         assertEquals(listOf(DecisionOption("Regras", "barato")), reply.next.options)
+        assertEquals(listOf("prazo-final"), reply.next.dependsOn)
         assertNull(SkillProtocol.parseReply("Não sei responder em JSON."))
         assertNull(SkillProtocol.parseReply("{\"next\":null,\"done\":false}"))
         assertNull(SkillProtocol.parseReply("{\"next\": {\"id\": \"x\", \"question\": \"cortad"))
@@ -96,6 +97,14 @@ class InterviewTest {
         val interview = empty.merge(reply(q("a"), q("prazo"))).answer("a", "x")
         assertEquals("# Plano\n\n## Em aberto\n- prazo?", SkillProtocol.withOpenItems("# Plano\n", interview, "Em aberto"))
         assertEquals("Falta: prazo?", SkillProtocol.withOpenItems("Falta: prazo?", interview, "Em aberto"))
+    }
+
+    @Test
+    fun aGuidanceSkillGetsTheRecordWithoutAnOutputFormat() {
+        val plan = BuiltInSkills.all.first { it.id == BuiltInSkills.PLAN }
+        val prompt = SkillProtocol.systemPrompt(plan.copy(capability = SkillCapability.GuidesChat), empty, "m")
+        assertTrue("<<<REGISTRO_m" in prompt)
+        assertFalse("Responda somente com" in prompt)
     }
 
     @Test

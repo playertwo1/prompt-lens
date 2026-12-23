@@ -122,7 +122,12 @@ class AgentUseCases(
         return loadModels(adapter, ref)
     }
 
-    suspend fun isModelRetired(ref: AccountRef, modelId: String): Boolean = modelsOf(ref).confirmsRetired(modelId)
+    suspend fun isModelRetired(ref: AccountRef, modelId: String): Boolean {
+        val models = modelsOf(ref)
+        // Sem lista nova, vale o que já foi confirmado antes.
+        if (models is ModelsResult.Loaded) store.setModelRetired(ref, modelId, models.confirmsRetired(modelId))
+        return store.isModelRetired(ref, modelId)
+    }
 
     /** "Usar nesta sessão": troca só o modo desta sessão. */
     fun setSessionAutonomy(sessionId: String, mode: AutonomyMode) = store.setAutonomy(sessionId, mode)

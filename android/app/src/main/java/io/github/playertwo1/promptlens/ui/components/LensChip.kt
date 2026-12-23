@@ -49,7 +49,9 @@ fun LensChip(
             .clip(shape)
             .background(colors.surface)
             .border(1.dp, colors.divider, shape)
-            .padding(start = 12.dp, end = if (onRemove != null) 0.dp else 12.dp),
+            .padding(start = 12.dp, end = if (onRemove != null) 0.dp else 12.dp)
+            // O botão de remover já tem 48 dp de altura.
+            .padding(vertical = if (onRemove != null) 0.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {

@@ -448,7 +448,13 @@ class AnthropicApiAdapter(
         ref = account.ref,
         displayName = "API ····${account.keySuffix}",
         detail = null,
-        capabilities = setOf(Capability.Login, Capability.Improve, Capability.Conversation, Capability.Cancel),
+        capabilities = setOf(
+            Capability.Login,
+            Capability.Improve,
+            Capability.Conversation,
+            Capability.AttachText,
+            Capability.Cancel,
+        ),
         status = if (account.id in rejected) AccountStatus.ReauthRequired else AccountStatus.Ready,
     )
 
