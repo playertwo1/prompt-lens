@@ -576,14 +576,41 @@ fn detail(this: &PromptLens, ui: &Ui, hub: &Arc<AgentHub>, cx: &Context<PromptLe
                 ),
             );
     }
-    // As skills do aplicativo têm quebras de linha do código-fonte; o painel já quebra sozinho.
     let instructions = if skill.origin == SkillOrigin::Imported {
         skill.instructions
     } else {
-        skill.instructions.replace('\n', " ")
+        join_wrapped_lines(&skill.instructions)
     };
     out.child(ui.label(ui.l.t("ui.skills_instructions")))
         .child(area::panel(ui).child(ui.mono(instructions, TEXT_SMALL)))
+}
+
+/// As skills do aplicativo têm quebras de linha do código-fonte e o painel já quebra sozinho.
+/// Junta só as linhas do mesmo parágrafo: linhas em branco, títulos e listas ficam onde estão.
+fn join_wrapped_lines(text: &str) -> String {
+    let is_heading = |line: &str| line.starts_with('#');
+    let is_item = |line: &str| {
+        let line = line.trim_start();
+        let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        line.starts_with("- ")
+            || line.starts_with("* ")
+            || (digits.len() < line.len() && digits.starts_with(". "))
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut previous = "";
+    for (i, line) in text.lines().enumerate() {
+        if i > 0 {
+            let keep = line.trim().is_empty()
+                || previous.trim().is_empty()
+                || is_heading(line)
+                || is_heading(previous)
+                || is_item(line);
+            out.push(if keep { '\n' } else { ' ' });
+        }
+        out.push_str(line);
+        previous = line;
+    }
+    out
 }
 
 pub fn render(
@@ -612,6 +639,16 @@ pub fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn built_in_instructions_keep_headings_and_lists() {
+        assert_eq!(
+            join_wrapped_lines(
+                "Um texto\nquebrado.\n\n## Saída\nSeções:\n- a\n- b\ncontinua\n1. c"
+            ),
+            "Um texto quebrado.\n\n## Saída\nSeções:\n- a\n- b continua\n1. c"
+        );
+    }
 
     #[test]
     fn only_small_text_files_are_read() {

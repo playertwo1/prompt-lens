@@ -555,7 +555,8 @@ fun routinePlan(
     inputValues: Map<String, JsonElement> = emptyMap(),
     isolatedStepId: String? = null,
     variantConflict: Boolean = false,
-    title: (CompiledRoutineStep) -> String = { it.qualifiedId },
+    // O nome da rotina é igual em todas as etapas e ocuparia a tela sem distinguir uma da outra.
+    title: (CompiledRoutineStep) -> String = { it.qualifiedId.removePrefix("${spec.id}/") },
 ): SwarmPlan {
     val compiled = compileRoutine(spec, subroutines, isolatedStepId = isolatedStepId)
     val tasks = compiled.steps.map { step ->

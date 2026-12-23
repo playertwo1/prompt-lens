@@ -59,6 +59,15 @@ pub fn mode_label(mode: SwarmMode) -> &'static str {
     }
 }
 
+/// Nome do plano na tela: a rotina usa o motor paralelo, mas roda em sequência.
+pub fn plan_label(plan: &SwarmPlan) -> &'static str {
+    if plan.routine.is_some() {
+        "ui.swarm_routine_pilot_title"
+    } else {
+        mode_label(plan.mode)
+    }
+}
+
 pub fn mode_description(mode: SwarmMode) -> &'static str {
     match mode {
         SwarmMode::Parallel => "ui.swarm_desc_parallel",
@@ -559,7 +568,7 @@ pub fn markdown(l: L, run: &SwarmRun) -> Option<String> {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" "),
-        l.t(mode_label(run.plan.mode)),
+        l.t(plan_label(&run.plan)),
         l.t(run_state(run).label()),
         l.t("ui.swarm_final"),
         l.t("ui.swarm_team"),
@@ -1231,6 +1240,10 @@ mod tests {
             None,
         );
         assert_eq!(estimate_calls(&full), 3);
+        assert_eq!(plan_label(&base), "ui.swarm_mode_parallel");
+        assert_eq!(plan_label(&full), "ui.swarm_routine_pilot_title");
+        let titles: Vec<_> = full.tasks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, ["esclarecer", "planejar", "revisar"]);
         assert!(!can_add_delivery(&full));
         let isolated = full
             .clone()

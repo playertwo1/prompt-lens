@@ -4,6 +4,7 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.swarm.SwarmMode
+import io.github.playertwo1.promptlens.swarm.SwarmPlan
 import io.github.playertwo1.promptlens.swarm.SwarmRole
 
 @get:StringRes
@@ -14,6 +15,11 @@ val SwarmMode.label: Int
         SwarmMode.Teamwork -> R.string.swarm_mode_teamwork
         SwarmMode.Debate -> R.string.swarm_mode_debate
     }
+
+/** Nome do plano na tela: a rotina usa o motor paralelo, mas roda em sequência. */
+@get:StringRes
+val SwarmPlan.label: Int
+    get() = if (routine != null) R.string.swarm_routine_pilot_title else mode.label
 
 @get:DrawableRes
 val SwarmMode.icon: Int

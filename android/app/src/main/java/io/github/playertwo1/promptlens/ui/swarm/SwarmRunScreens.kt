@@ -82,7 +82,7 @@ internal val Gap = 12.dp
 fun SwarmRunRow(run: SwarmRun, onClick: () -> Unit, modifier: Modifier = Modifier) {
     LensListRow(
         headline = run.plan.goal,
-        supporting = "${stringResource(run.plan.mode.label)} · ${stringResource(runState(run).label)}",
+        supporting = "${stringResource(run.plan.label)} · ${stringResource(runState(run).label)}",
         leading = { LensTile(icon = run.plan.mode.icon) },
         trailing = { ChevronIcon() },
         onClick = onClick,
@@ -272,6 +272,8 @@ private fun Chips(run: SwarmRun) {
     // As referências A16 e A18 não têm chips; Paralelo mostra o modo e Teamwork, o marco.
     val total = milestones(run).size
     val side = when {
+        // O nome da rotina não cabe ao lado do projeto.
+        run.plan.routine != null -> stringResource(R.string.swarm_routine_section)
         run.plan.mode == SwarmMode.Parallel -> stringResource(run.plan.mode.label)
         run.plan.mode == SwarmMode.Teamwork && total > 0 ->
             stringResource(R.string.swarm_run_milestone, currentMilestone(run) + 1, total)

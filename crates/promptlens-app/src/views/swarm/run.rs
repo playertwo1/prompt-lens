@@ -341,7 +341,7 @@ fn follow(
     }
 
     let mut main = div()
-        .child(area::main_title(ui, l.t(logic::mode_label(plan.mode))))
+        .child(area::main_title(ui, l.t(logic::plan_label(plan))))
         .child(tags)
         .child(ui.text(short(&plan.goal, 240)))
         .child(ui.title_md(format!("{} {}", state.glyph(), l.t(state.label()))));

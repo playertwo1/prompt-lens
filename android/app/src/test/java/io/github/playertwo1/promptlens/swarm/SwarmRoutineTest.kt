@@ -191,6 +191,7 @@ class SwarmRoutineTest {
     fun saidaComTipoInvalidoFalhaEtapaENaoRepassaTexto() = runTest {
         val (pilot, subs) = decodeSpecFromFixture("pilot")
         val plan = routinePlan(basePlan(), pilot, seat, subroutines = subs)
+        assertEquals(listOf("esclarecer", "planejar", "revisar"), plan.tasks.map { it.title })
         val calls = AtomicInteger(0)
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
         var seq = 0

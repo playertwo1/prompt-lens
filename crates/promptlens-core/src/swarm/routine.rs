@@ -907,10 +907,17 @@ pub fn routine_plan(
     isolated_step_id: Option<String>,
 ) -> SwarmPlan {
     let compiled = compile_routine(&spec, &subroutines, None, isolated_step_id.as_deref());
+    // O nome da rotina é igual em todas as etapas e ocuparia a tela sem distinguir uma da outra.
+    let prefix = format!("{}/", spec.id);
     let tasks = compiled
         .steps
         .into_iter()
         .map(|step| {
+            let title = step
+                .qualified_id
+                .strip_prefix(&prefix)
+                .unwrap_or(&step.qualified_id)
+                .to_string();
             let role = if step
                 .outputs
                 .values()
@@ -921,8 +928,8 @@ pub fn routine_plan(
                 SwarmRole::Worker
             };
             SwarmTaskSpec {
-                id: step.qualified_id.clone(),
-                title: step.qualified_id,
+                id: step.qualified_id,
+                title,
                 role,
                 instructions: String::new(),
                 account: seat.account.clone(),
