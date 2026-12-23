@@ -42,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,7 +96,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.ui.project.ProjectSelectorSection
+import io.github.playertwo1.promptlens.ui.github.GitHubOriginBadge
+import io.github.playertwo1.promptlens.ui.github.GitHubPanel
 import io.github.playertwo1.promptlens.ui.library.libraryRoutes
+import kotlinx.coroutines.launch
 import io.github.playertwo1.promptlens.ui.overlay.BUBBLE_ROUTE
 import io.github.playertwo1.promptlens.ui.overlay.BubbleSettingsScreen
 import io.github.playertwo1.promptlens.ui.screens.AppearanceScreen
@@ -335,6 +339,59 @@ private fun LensNavHost(
                         settings = graph.settings,
                         agents = graph.agents,
                         onOpenAccounts = { navController.navigate(LensRoutes.CONTAS) },
+                        onOpenGitHub = { navController.navigate(LensRoutes.GITHUB) },
+                    )
+                }
+            }
+            composable(LensRoutes.GITHUB) {
+                val githubRepo = graph.github
+                val accountState by githubRepo.accountStore.state.collectAsStateWithLifecycle()
+                val workspaceState by githubRepo.workspace.collectAsStateWithLifecycle()
+                val scope = rememberCoroutineScope()
+                DetailFrame(
+                    title = stringResource(R.string.github_title),
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = openSettings,
+                ) {
+                    workspaceState.activeContext?.let { activeContext ->
+                        GitHubOriginBadge(
+                            context = activeContext,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+                    GitHubPanel(
+                        accountState = accountState,
+                        workspaceState = workspaceState,
+                        deviceFlowEnabled = githubRepo.isDeviceFlowConfigured,
+                        onStartDeviceFlow = {
+                            scope.launch {
+                                runCatching { githubRepo.signInWithDeviceFlow() }
+                            }
+                        },
+                        onConnectToken = { token ->
+                            scope.launch {
+                                runCatching { githubRepo.connectWithPersonalToken(token) }
+                            }
+                        },
+                        onDisconnect = { githubRepo.disconnect() },
+                        onSelectRepo = { repoSummary ->
+                            scope.launch {
+                                runCatching { githubRepo.selectRepository(repoSummary) }
+                            }
+                        },
+                        onApproveAndPublish = { pushHash, prTitle, prBody, prBase ->
+                            scope.launch {
+                                runCatching {
+                                    githubRepo.approveAndPublishProposal(
+                                        approvedPushHash = pushHash,
+                                        createPrTitle = prTitle,
+                                        createPrBody = prBody,
+                                        createPrBaseBranch = prBase,
+                                    )
+                                }
+                            }
+                        },
+                        onCancelProposal = { githubRepo.cancelProposal() },
                     )
                 }
             }

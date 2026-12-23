@@ -139,6 +139,7 @@ class GitHubPublishService(
         ensureWorkingBranch(token, proposal)
 
         // 3. Enviar somente as alterações aprovadas
+        var expectedParentSha = proposal.baseSha
         var lastCommitSha = ""
         for (change in proposal.changeset.selectedChanges) {
             val existingSha = api.getFileSha(
@@ -154,7 +155,9 @@ class GitHubPublishService(
                 path = change.relativePath,
                 content = change.newContent,
                 existingSha = existingSha,
+                expectedParentSha = expectedParentSha,
             )
+            expectedParentSha = lastCommitSha
         }
 
         // 4. Criar PR se solicitado (sem merge automático; consulta PR existente em timeout)
@@ -209,6 +212,7 @@ class GitHubPublishService(
         path: String,
         content: String,
         existingSha: String?,
+        expectedParentSha: String,
     ): String {
         return try {
             api.commitFile(
@@ -225,7 +229,7 @@ class GitHubPublishService(
             val remoteHead = runCatching {
                 api.fetchBranchHeadSha(token, proposal.owner, proposal.repo, proposal.workingBranch)
             }.getOrNull()
-            if (remoteHead != null && remoteHead != proposal.baseSha) {
+            if (remoteHead != null && remoteHead != expectedParentSha) {
                 remoteHead
             } else {
                 api.commitFile(

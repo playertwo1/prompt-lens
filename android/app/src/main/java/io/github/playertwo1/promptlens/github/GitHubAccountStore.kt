@@ -31,7 +31,7 @@ data class GitHubAccountState(
 class GitHubAccountStore(
     private val tokenStorage: GitHubTokenStorage,
 ) {
-    private val _state = MutableStateFlow(GitHubAccountState())
+    private val _state = MutableStateFlow(restoreInitialState(tokenStorage))
     val state: StateFlow<GitHubAccountState> = _state.asStateFlow()
 
     private val epochCounter = AtomicLong(0L)
@@ -51,6 +51,12 @@ class GitHubAccountStore(
         }
     }
 
+    fun unregisterPendingJob(job: Job) {
+        synchronized(pendingJobs) {
+            pendingJobs.remove(job)
+        }
+    }
+
     fun setConnecting(connecting: Boolean) {
         _state.update { it.copy(isConnecting = connecting, lastError = null, deviceFlowError = null) }
     }
@@ -65,6 +71,7 @@ class GitHubAccountStore(
         repos: List<GitHubRepoSummary> = emptyList(),
     ) {
         tokenStorage.saveToken(account.login, token)
+        tokenStorage.saveAccount(account)
         _state.update {
             it.copy(
                 account = account,
@@ -104,6 +111,7 @@ class GitHubAccountStore(
         if (currentLogin != null) {
             tokenStorage.clearToken(currentLogin)
         }
+        tokenStorage.clearAccount()
         tokenStorage.clearAll()
 
         val newEpoch = epochCounter.incrementAndGet()
@@ -118,4 +126,17 @@ class GitHubAccountStore(
     fun isOperationEpochCurrent(epoch: Long): Boolean = epoch == epochCounter.get()
 
     fun isEpochValid(epoch: Long): Boolean = epoch == epochCounter.get() && _state.value.isConnected
+
+    private companion object {
+        fun restoreInitialState(tokenStorage: GitHubTokenStorage): GitHubAccountState {
+            val savedAccount = tokenStorage.loadAccount() ?: return GitHubAccountState()
+            val token = tokenStorage.loadToken(savedAccount.login)
+            return if (!token.isNullOrBlank()) {
+                GitHubAccountState(account = savedAccount)
+            } else {
+                tokenStorage.clearAccount()
+                GitHubAccountState()
+            }
+        }
+    }
 }

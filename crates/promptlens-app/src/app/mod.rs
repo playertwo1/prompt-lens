@@ -15,6 +15,7 @@ mod window;
 
 #[cfg(test)]
 use composer::inline_triggers_allowed;
+pub(crate) use composer::match_mention_triggers_at;
 #[cfg(test)]
 use confirm_lock::{
     invalidate_custom_style_edit, invalidate_eval_case_edit, invalidate_folder_edit,
