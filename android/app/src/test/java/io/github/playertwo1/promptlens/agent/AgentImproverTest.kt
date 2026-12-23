@@ -11,7 +11,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 
@@ -203,5 +206,86 @@ class AgentImproverTest {
 
         assertEquals(codexRef, choice.account)
         assertEquals(ResultSource.Synthetic, result.source)
+    }
+
+    /** Adaptador controlável para verificar reatividade de [AgentImprover.sourceFlow]. */
+    private class MutableAdapter(
+        override val providerId: String,
+        override val displayName: String,
+        initial: List<AgentAccount> = emptyList(),
+    ) : AgentAdapter {
+        private val _accounts = MutableStateFlow(initial)
+        override val accounts: StateFlow<List<AgentAccount>> = _accounts.asStateFlow()
+        fun setAccounts(next: List<AgentAccount>) { _accounts.value = next }
+        override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult = ConnectResult.Cancelled
+        override suspend fun disconnect(ref: AccountRef): DisconnectResult = DisconnectResult.NotConnected
+        override suspend fun models(ref: AccountRef): List<AgentModel> = emptyList()
+        override fun send(request: AgentRequest): Flow<AgentEvent> = flow {}
+    }
+
+    @Test
+    fun sourceFlowEmitsUpdatesWhenAccountsChoiceOrPausedChange() = runTest {
+        val codexRef = AccountRef("codex", "c1")
+        val claudeRef = AccountRef("claude", "a1")
+        val codexAccount = AgentAccount(codexRef, "Codex 1", null, setOf(Capability.Conversation), AccountStatus.Ready)
+        val claudeAccount = AgentAccount(claudeRef, "Claude 1", null, setOf(Capability.Conversation), AccountStatus.Ready)
+
+        val codex = MutableAdapter("codex", "Codex")
+        val claude = MutableAdapter("claude", "Claude")
+        val choiceFlow = MutableStateFlow(FunctionChoice(null, null))
+        val pausedFlow = MutableStateFlow<Set<AccountRef>>(emptySet())
+
+        val improver = AgentImprover(
+            adapters = listOf(codex, claude),
+            choice = { choiceFlow.value },
+            paused = { pausedFlow.value },
+            choiceFlow = choiceFlow,
+            pausedFlow = pausedFlow,
+        )
+
+        val emissions = mutableListOf<ResultSource>()
+        val collectJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            improver.sourceFlow.collect { emissions += it }
+        }
+
+        // Inicialmente sem contas.
+        assertEquals(listOf(ResultSource.Provider("")), emissions)
+
+        // Conectar Codex atualiza para Provider("Codex").
+        codex.setAccounts(listOf(codexAccount))
+        assertEquals(ResultSource.Provider("Codex"), emissions.last())
+
+        // Conectar Claude e escolher Claude atualiza para Provider("Claude").
+        claude.setAccounts(listOf(claudeAccount))
+        choiceFlow.value = FunctionChoice(claudeRef, null)
+        assertEquals(ResultSource.Provider("Claude"), emissions.last())
+
+        // Limpar escolha explícita volta para o primeiro pronto (Codex).
+        choiceFlow.value = FunctionChoice(null, null)
+        assertEquals(ResultSource.Provider("Codex"), emissions.last())
+
+        // Pausar Codex faz cair para a próxima pronta (Claude).
+        pausedFlow.value = setOf(codexRef)
+        assertEquals(ResultSource.Provider("Claude"), emissions.last())
+
+        // Pausar ambas deixa sem conta disponível.
+        pausedFlow.value = setOf(codexRef, claudeRef)
+        assertEquals(ResultSource.Provider(""), emissions.last())
+
+        // Despausar Codex restaura Provider("Codex").
+        pausedFlow.value = setOf(claudeRef)
+        assertEquals(ResultSource.Provider("Codex"), emissions.last())
+
+        // Desconectar Codex deixa sem conta (Claude ainda pausada).
+        codex.setAccounts(emptyList())
+        assertEquals(ResultSource.Provider(""), emissions.last())
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun sourceFlowEmitsEmptyProviderWhenNoAdaptersExist() = runTest {
+        val improver = AgentImprover(emptyList(), choice = { FunctionChoice(null, null) })
+        assertEquals(ResultSource.Provider(""), improver.sourceFlow.first())
     }
 }

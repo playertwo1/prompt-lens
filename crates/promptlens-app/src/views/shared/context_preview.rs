@@ -767,6 +767,7 @@ pub fn omitted_kind_label(l: L, kind: &str) -> SharedString {
         "file" => l.t("ui.omitted_kind_file"),
         "git" => l.t("ui.omitted_kind_git"),
         "tree" => l.t("ui.omitted_kind_tree"),
+        "mention" => l.t("ui.omitted_kind_mention"),
         _ => l.t("ui.omitted_kind_other"),
     }
 }

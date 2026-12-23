@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
-import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -350,7 +350,7 @@ class OAuthKmpAuthenticator(
                 OAuthAttemptResult.Success(account, OAuthAuthStrategy.OAUTH_KMP)
             } else {
                 val rawError = finishedState.errorMessage.orEmpty()
-                if (rawError.trim().equals("oauth_cancelled", ignoreCase = true)) {
+                if (isCancellationError(rawError)) {
                     OAuthAttemptResult.Cancelled
                 } else {
                     val sanitized = OAuthStrategyLogger.sanitizeReason(rawError.ifBlank { "oauth_kmp_empty_response" })
@@ -613,6 +613,24 @@ class OAuthKmpAuthenticator(
                 AgentFailure.BrowserUnavailable
             else -> AgentFailure.Unexpected
         }
+    }
+
+    private fun isCancellationError(rawError: String): Boolean {
+        val normalized = rawError.trim().lowercase()
+        if (normalized.isEmpty()) return false
+        return normalized == "oauth_cancelled" ||
+            normalized == "oauth_canceled" ||
+            normalized == "cancelled" ||
+            normalized == "canceled" ||
+            normalized == "user_cancelled" ||
+            normalized == "user_canceled" ||
+            normalized == "login_cancelled" ||
+            normalized == "login_canceled" ||
+            "user cancel" in normalized ||
+            "auth cancelled" in normalized ||
+            "auth canceled" in normalized ||
+            "authentication cancelled" in normalized ||
+            "authentication canceled" in normalized
     }
 
     private data class CallbackValidation(

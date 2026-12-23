@@ -10,7 +10,7 @@ pub fn priority(kind: &str) -> u8 {
     match kind {
         "workspace" | "agent" => 0,
         "skill" | "rules" => 1,
-        "spec" | "stack" => 2,
+        "spec" | "stack" | "mention" => 2,
         "skills" | "file" => 3,
         "git" => 4,
         "tree" => 5,

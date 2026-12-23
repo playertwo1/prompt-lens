@@ -10,8 +10,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -59,6 +61,15 @@ class EditorSession(
     val state: StateFlow<EditorUiState> = _state.asStateFlow()
 
     val source: ResultSource get() = improver.source
+
+    /** Origem reativa para a UI atualizar automaticamente quando contas, pausas ou escolhas mudam. */
+    val sourceFlow: StateFlow<ResultSource> by lazy {
+        improver.sourceFlow.stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(),
+            initialValue = improver.source,
+        )
+    }
 
     fun updateText(text: String) = changeDraft { d -> if (d.text == text) null else d.copy(text = text) }
 

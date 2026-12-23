@@ -15,6 +15,7 @@ mod window;
 
 #[cfg(test)]
 use composer::inline_triggers_allowed;
+pub(crate) use composer::match_mention_triggers_at;
 #[cfg(test)]
 use confirm_lock::{
     invalidate_custom_style_edit, invalidate_eval_case_edit, invalidate_folder_edit,
@@ -29,7 +30,7 @@ pub use window::*;
 
 use crate::i18n::{L, Lang, trx, tx};
 use crate::markdown::{self, IncrementalMarkdown, ParsedMarkdown};
-use crate::prefs::{MiniAnchor, MiniCorner};
+use crate::prefs::MiniAnchor;
 use crate::state::{
     AppState, CompareBase, Enhanced, Mode, PasteFailureReason, Phase, QuickSel, RulesTab,
     StateEvent, Tab, UndoEntry,

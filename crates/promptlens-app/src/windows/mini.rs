@@ -4,7 +4,6 @@
 //! mouse passa por cima ou ao clicar.
 
 use crate::app::{Pop, PromptLens, clipboard_image};
-use crate::prefs::{MiniAnchor, MiniCorner};
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
@@ -23,8 +22,7 @@ use gpui_component::input::Textarea;
 const MINI_HEADER_H: f32 = 34.0;
 const MINI_HEADER_GAP: f32 = 6.0;
 const MINI_HEADER_PL: f32 = 10.0;
-const MINI_CORNER_BTN_SIZE: f32 = 22.0;
-const MINI_CORNER_GROUP_GAP: f32 = 2.0;
+const MINI_ANCHOR_BTN_SIZE: f32 = 22.0;
 const MINI_AUTO_HIDE_SIZE: f32 = 22.0;
 const MINI_TO_FLOATING_SIZE: f32 = 26.0;
 
@@ -164,32 +162,8 @@ fn peek(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> A
 fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
     let p = ui.p;
     let effective_anchor = s.prefs.effective_mini_anchor();
-    let corner_buttons = MiniCorner::ALL.into_iter().enumerate().map(|(i, corner)| {
-        let active = effective_anchor == MiniAnchor::from_corner(corner);
-        let tip = ui.l.t(corner.label_key());
-        div()
-            .id(("mini-corner", i))
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(MINI_CORNER_BTN_SIZE))
-            .rounded(px(RADIUS_SM))
-            .cursor_pointer()
-            .text_size(px(TEXT_SMALL))
-            .when(active, |d| d.bg(p.primary_tint()).text_color(p.primary()))
-            .when(!active, |d| {
-                d.text_color(p.text2())
-                    .hover(|h| h.bg(p.hover()).text_color(p.text()))
-            })
-            .focusable_ring(this.focus.get(format!("mini-corner:{i}"), cx), p)
-            .child(corner.glyph())
-            .tooltip(move |window, cx| {
-                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-            })
-            .on_activate(cx, move |this, window, cx| {
-                this.set_mini_corner(corner, window, cx)
-            })
-    });
+    let anchor_open = this.pop == Some(Pop::MiniAnchor);
+    let anchor_tip = ui.l.t(effective_anchor.label_key());
     let auto_hide = s.prefs.mini_auto_hide;
     let pin_label = if auto_hide {
         ui.l.t("ui.mini_auto_hide")
@@ -208,28 +182,36 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
         .child(
             div()
                 .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(3.))
                 .text_size(px(16.))
                 .text_color(p.primary())
-                .child("◎")
-                .when(effective_anchor.is_edge(), |d| {
-                    d.child(
-                        div()
-                            .text_size(px(TEXT_MICRO))
-                            .text_color(p.primary())
-                            .child(effective_anchor.glyph()),
-                    )
-                }),
+                .child("◎"),
         )
         .child(
             div()
+                .id("mini-anchor")
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(MINI_CORNER_GROUP_GAP))
-                .children(corner_buttons),
+                .justify_center()
+                .size(px(MINI_ANCHOR_BTN_SIZE))
+                .rounded(px(RADIUS_SM))
+                .cursor_pointer()
+                .text_size(px(TEXT_SMALL))
+                .when(anchor_open, |d| {
+                    d.bg(p.primary_tint()).text_color(p.primary())
+                })
+                .when(!anchor_open, |d| {
+                    d.text_color(p.text2())
+                        .hover(|h| h.bg(p.hover()).text_color(p.text()))
+                })
+                .focusable_ring(this.focus.get("mini-anchor", cx), p)
+                .child(effective_anchor.glyph())
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(anchor_tip.clone()).build(window, cx)
+                })
+                .on_activate(cx, |this, window, cx| {
+                    this.open_pop(Pop::MiniAnchor, window, cx)
+                }),
         )
         .child(
             div()
@@ -934,14 +916,13 @@ fn footer(
 #[cfg(test)]
 mod tests {
     use super::{
-        MINI_AUTO_HIDE_SIZE, MINI_BANNERS_MAX_H, MINI_BODY_GAP, MINI_BODY_PY,
-        MINI_COMPOSER_COMPACT_MAX_H, MINI_CONTEXT_BAR_H, MINI_CORNER_BTN_SIZE,
-        MINI_CORNER_GROUP_GAP, MINI_DELIVERY_FOOTER_H, MINI_FAILURE_FOOTER_MAX_H,
-        MINI_HEADER_BORDER_B, MINI_HEADER_GAP, MINI_HEADER_H, MINI_HEADER_PL,
-        MINI_MODEL_INDICATOR_H, MINI_OUTER_BORDER_PX, MINI_RESULT_MIN_H, MINI_STATUS_MIN_H,
-        MINI_TO_FLOATING_SIZE, MINI_TRIGGER_POPOVER_COMPACT_MAX_H, MINI_TRIGGER_POPOVER_MAX_H,
+        MINI_ANCHOR_BTN_SIZE, MINI_AUTO_HIDE_SIZE, MINI_BANNERS_MAX_H, MINI_BODY_GAP, MINI_BODY_PY,
+        MINI_COMPOSER_COMPACT_MAX_H, MINI_CONTEXT_BAR_H, MINI_DELIVERY_FOOTER_H,
+        MINI_FAILURE_FOOTER_MAX_H, MINI_HEADER_BORDER_B, MINI_HEADER_GAP, MINI_HEADER_H,
+        MINI_HEADER_PL, MINI_MODEL_INDICATOR_H, MINI_OUTER_BORDER_PX, MINI_RESULT_MIN_H,
+        MINI_STATUS_MIN_H, MINI_TO_FLOATING_SIZE, MINI_TRIGGER_POPOVER_COMPACT_MAX_H,
+        MINI_TRIGGER_POPOVER_MAX_H,
     };
-    use crate::prefs::MiniCorner;
     use crate::theme::MINI_SIZE;
 
     #[test]
@@ -984,20 +965,19 @@ mod tests {
 
     #[test]
     fn mini_header_horizontal_budget_fits_380px_width() {
-        // 7 header children (logo, corner group, auto-hide, drag_region, quick-prompts,
+        // 7 header children (logo, anchor button, auto-hide, drag_region, quick-prompts,
         // to-floating, window_close) -> 6 gaps.
-        let corner_count = MiniCorner::ALL.len() as f32;
-        let corner_group_w =
-            corner_count * MINI_CORNER_BTN_SIZE + (corner_count - 1.0) * MINI_CORNER_GROUP_GAP;
+        // Replacing four 22px corner buttons + 3×2px gaps (94px) with one 22px anchor button
+        // reclaims 72px for `drag_region` (24px -> 96px minimum budget).
         let logo_w = 16.0;
-        let drag_region_min_w = 24.0;
+        let drag_region_min_w = 96.0;
         let quick_prompts_w = 72.0;
         let window_close_w = 34.0;
         let header_gaps = MINI_HEADER_GAP * 6.0;
 
         let total_header_w = MINI_HEADER_PL
             + logo_w
-            + corner_group_w
+            + MINI_ANCHOR_BTN_SIZE
             + MINI_AUTO_HIDE_SIZE
             + drag_region_min_w
             + quick_prompts_w

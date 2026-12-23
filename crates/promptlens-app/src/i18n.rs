@@ -648,6 +648,7 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.omitted_kind_skills", "Skills", "Skills"),
     ("ui.omitted_kind_file", "Arquivo", "File"),
     ("ui.omitted_kind_git", "Git", "Git"),
+    ("ui.omitted_kind_mention", "Menção @", "@ Mention"),
     ("ui.omitted_kind_tree", "Árvore", "Tree"),
     ("ui.omitted_kind_other", "Outro", "Other"),
     ("ui.omitted_pin_action", "Fixar", "Pin"),
@@ -880,6 +881,16 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Force-push/main guard",
     ),
     (
+        "ui.agent_mcp_connected_label",
+        "Servidores conectados",
+        "Connected servers",
+    ),
+    (
+        "ui.agent_mcp_tools_label",
+        "Ferramentas descobertas",
+        "Discovered tools",
+    ),
+    (
         "ui.agent_mcp_denied_label",
         "Chamadas bloqueadas",
         "Blocked calls",
@@ -890,7 +901,15 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Recarregar workspace",
         "Reload workspace",
     ),
+    (
+        "ui.agent_mcp_reload_no_project_tip",
+        "Selecione um projeto para recarregar os servidores MCP do workspace",
+        "Select a project first to reload workspace MCP servers",
+    ),
     ("ui.agent_mcp_remove", "Remover", "Remove"),
+    ("ui.agent_mcp_disable", "Desativar", "Disable"),
+    ("ui.agent_mcp_enable", "Ativar", "Enable"),
+    ("ui.agent_mcp_disabled_badge", "Desativado", "Disabled"),
     (
         "ui.agent_mcp_empty",
         "Nenhum servidor MCP registrado. Importe um arquivo JSON ou abra um projeto com .mcp.json.",
@@ -916,6 +935,33 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Nenhum servidor MCP válido importado. Verifique os avisos.",
         "No valid MCP servers imported. Check the warnings.",
     ),
+    ("ui.agent_mcp_connect", "Conectar", "Connect"),
+    ("ui.agent_mcp_reconnect", "Reconectar", "Reconnect"),
+    ("ui.agent_mcp_disconnect", "Desconectar", "Disconnect"),
+    ("ui.agent_mcp_status_connected", "Conectado", "Connected"),
+    (
+        "ui.agent_mcp_status_connecting",
+        "Conectando…",
+        "Connecting…",
+    ),
+    ("ui.agent_mcp_status_error", "Erro", "Error"),
+    (
+        "ui.agent_mcp_status_disconnected",
+        "Desconectado",
+        "Disconnected",
+    ),
+    (
+        "ui.agent_mcp_stdio_unsupported_tip",
+        "Servidores stdio locais ainda não suportam conexão HTTP ao vivo",
+        "Local stdio servers do not support live HTTP connection yet",
+    ),
+    (
+        "ui.agent_mcp_tools_toggle",
+        "Ferramentas ({count})",
+        "Tools ({count})",
+    ),
+    ("ui.agent_mcp_tool_read", "leitura", "read"),
+    ("ui.agent_mcp_tool_write", "escrita", "write"),
     ("ui.agent_swarm_idle", "Ocioso", "Idle"),
     ("ui.agent_swarm_running", "Ativo", "Running"),
     ("ui.agent_swarm_paused", "Pausado", "Paused"),
@@ -1779,6 +1825,12 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("ui.trigger_pop_title", "Triggers", "Triggers"),
     ("ui.trigger_pop_expand", "expandir", "expand"),
     ("ui.trigger_pop_close", "fechar", "close"),
+    ("ui.mention_pop_title", "Contexto @", "@ Context"),
+    ("ui.mention_pop_add", "anexar", "attach"),
+    ("ui.mention_kind_file", "Arquivo", "File"),
+    ("ui.mention_kind_folder", "Pasta", "Folder"),
+    ("ui.mention_kind_git", "Git", "Git"),
+    ("ui.remove_mention", "Remover menção", "Remove mention"),
     (
         "ui.quick_insert_placeholder",
         "Inserir marcador",
@@ -2012,6 +2064,7 @@ fn format_secret_guard_target(lang: Lang, target: SecretGuardTarget) -> &'static
         SecretGuardTarget::Prefs => pick(lang, "preferências", "preferences"),
         SecretGuardTarget::SyncFile => pick(lang, "arquivo de sync", "sync file"),
         SecretGuardTarget::SessionDraft => pick(lang, "rascunho da sessão", "session draft"),
+        SecretGuardTarget::McpServers => pick(lang, "servidores MCP", "MCP servers"),
     }
 }
 
@@ -2027,6 +2080,7 @@ fn format_storage_domain(lang: Lang, domain: StorageDomain) -> &'static str {
         StorageDomain::Quick => pick(lang, "Quick Prompts", "Quick Prompts"),
         StorageDomain::Telemetry => pick(lang, "Estatísticas locais", "Local telemetry"),
         StorageDomain::History => pick(lang, "Histórico em SQLite", "SQLite history"),
+        StorageDomain::McpServers => pick(lang, "Servidores MCP", "MCP servers"),
     }
 }
 
@@ -2866,6 +2920,7 @@ mod tests {
             StorageError::SecretDetected(SecretGuardTarget::Prefs),
             StorageError::SecretDetected(SecretGuardTarget::SyncFile),
             StorageError::SecretDetected(SecretGuardTarget::SessionDraft),
+            StorageError::SecretDetected(SecretGuardTarget::McpServers),
             StorageError::InvalidProfile("RAW_OS_ERR_SENTINEL".into()),
             StorageError::NotFound,
             StorageError::UnsupportedSyncVersion(99),
@@ -2915,6 +2970,7 @@ mod tests {
             StorageDomain::Quick,
             StorageDomain::Telemetry,
             StorageDomain::History,
+            StorageDomain::McpServers,
         ] {
             for kind in [
                 StorageWarningKind::Io,

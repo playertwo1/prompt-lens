@@ -887,4 +887,55 @@ fn flat_popover_scroll_child_index_skips_sticky_footers_and_respects_bounds() {
         assert_eq!(flat_popover_scroll_child_index(pop, 3, 3), None);
         assert_eq!(flat_popover_scroll_child_index(pop, 0, 0), None);
     }
+
+    // Non-scrolling 3x3 grid popover has no scroll child index.
+    assert_eq!(flat_popover_scroll_child_index(Pop::MiniAnchor, 0, 8), None);
+    assert_eq!(flat_popover_scroll_child_index(Pop::MiniAnchor, 7, 8), None);
+}
+
+#[test]
+fn mini_anchor_popover_focus_order_covers_all_eight_anchors_and_fits_mini_viewport() {
+    use crate::prefs::MiniAnchor;
+    use crate::theme::MINI_SIZE;
+
+    let ui = test_ui();
+    let s = AppState::new();
+
+    assert_eq!(
+        popover_focus_items(Pop::MiniAnchor, &ui, &s, PopoverFocusQueries::default()),
+        (0..MiniAnchor::ALL.len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-mini-anchor:{i}")))
+            .collect::<Vec<_>>()
+    );
+
+    let placement = clamp_overlay(
+        MINI_SIZE.0,
+        MINI_SIZE.1,
+        MINI_ANCHOR_POP_WIDTH,
+        MINI_ANCHOR_POP_MAX_HEIGHT,
+        OverlayAnchor {
+            left: Some(MINI_ANCHOR_POP_LEFT),
+            top: Some(MINI_ANCHOR_POP_TOP),
+            right: None,
+            bottom: None,
+        },
+        OVERLAY_MARGIN,
+    );
+    assert_eq!(placement.width, MINI_ANCHOR_POP_WIDTH);
+    assert!(placement.left >= OVERLAY_MARGIN);
+    assert!(placement.left + placement.width <= MINI_SIZE.0 - OVERLAY_MARGIN);
+    match placement.vertical {
+        VerticalEdge::Top(top) => {
+            assert!(
+                top >= MINI_ANCHOR_POP_TOP,
+                "popover top {top}px must stay below the Mini header"
+            );
+            assert!(
+                top + placement.max_height <= MINI_SIZE.1 - OVERLAY_MARGIN,
+                "popover bottom {}px exceeds Mini viewport",
+                top + placement.max_height
+            );
+        }
+        VerticalEdge::Bottom(_) => panic!("Pop::MiniAnchor should stay top-anchored below header"),
+    }
 }
