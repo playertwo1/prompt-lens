@@ -363,6 +363,7 @@
     <string name="github_disconnect_body">O token do GitHub será removido deste aparelho e as operações pendentes serão canceladas.</string>
     <string name="github_disconnect_confirm">Desconectar</string>
     <string name="github_repos_section_title">Repositórios autorizados</string>
+    <string name="github_repos_refresh">Atualizar</string>
     <string name="github_repos_empty_title">Nenhum repositório autorizado</string>
     <string name="github_repos_empty_body">Conceda acesso a pelo menos um repositório na sua conta GitHub para selecioná-lo aqui.</string>
     <string name="github_repo_selected_cd">Repositório ativo</string>

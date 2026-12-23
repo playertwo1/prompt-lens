@@ -10,11 +10,16 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -1108,6 +1113,202 @@ class GitHubFlowTest {
         } finally {
             neverReleased.countDown()
         }
+    }
+
+    @Test
+    fun `23_controller_hydrates_authorized_repos_on_restored_session_startup`() = runTest {
+        val sharedStorage = InMemoryGitHubTokenStorage()
+        val firstStore = GitHubAccountStore(sharedStorage)
+        val account = GitHubAccount(
+            login = "octocat",
+            name = "The Octocat",
+            scopes = listOf("repo", "read:user"),
+            authMethod = GitHubAuthMethod.PERSONAL_ACCESS_TOKEN,
+        )
+        firstStore.setConnected(account, "ghp_persisted_token")
+
+        server.enqueue(
+            MockResponse().setBody(
+                """[{"id":42,"name":"restored-demo","full_name":"octocat/restored-demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]""",
+            ),
+        )
+
+        val restoredStore = GitHubAccountStore(sharedStorage)
+        assertTrue(restoredStore.state.value.isConnected)
+        assertTrue(restoredStore.state.value.authorizedRepos.isEmpty())
+
+        val restoredRepo = GitHubRepository(restoredStore, api, cache)
+        val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val controller = GitHubController(restoredRepo, controllerScope)
+            val hydratedState = withContext(Dispatchers.Default) {
+                withTimeout(5_000) {
+                    controller.accountState.first { it.authorizedRepos.isNotEmpty() && !it.isRefreshingRepos }
+                }
+            }
+            assertEquals(listOf("octocat/restored-demo"), hydratedState.authorizedRepos.map { it.fullName })
+            assertFalse(hydratedState.isRefreshingRepos)
+            assertNull(hydratedState.lastError)
+        } finally {
+            controllerScope.cancel()
+        }
+    }
+
+    @Test
+    fun `24_disconnect_during_repo_refresh_cancels_request_and_discards_late_response`() = runTest {
+        val sharedStorage = InMemoryGitHubTokenStorage()
+        val firstStore = GitHubAccountStore(sharedStorage)
+        firstStore.setConnected(
+            GitHubAccount(login = "octocat", scopes = listOf("repo")),
+            "ghp_refresh_cancel_token",
+        )
+
+        val fetchStarted = CountDownLatch(1)
+        val releaseResponse = CountDownLatch(1)
+        val localServer = MockWebServer()
+        localServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                fetchStarted.countDown()
+                releaseResponse.await(2, TimeUnit.SECONDS)
+                return MockResponse().setBody(
+                    """[{"id":7,"name":"late-repo","full_name":"octocat/late-repo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]""",
+                )
+            }
+        }
+        localServer.start()
+        val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val localClient = OkHttpClient.Builder()
+                .readTimeout(2, TimeUnit.SECONDS)
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .build()
+            val baseUrl = localServer.url("/").toString().trimEnd('/')
+            val localApi = OkHttpGitHubApiClient(client = localClient, apiBaseUrl = baseUrl, oauthBaseUrl = baseUrl)
+            val restoredStore = GitHubAccountStore(sharedStorage)
+            val localCache = GitHubProjectCache(tempFolder.newFolder("github_cache_refresh_cancel"))
+            val restoredRepo = GitHubRepository(restoredStore, localApi, localCache)
+
+            val controller = GitHubController(restoredRepo, controllerScope)
+            assertTrue("Expected repository refresh request to start", fetchStarted.await(2, TimeUnit.SECONDS))
+
+            controller.disconnect()
+            releaseResponse.countDown()
+
+            val finalState = restoredStore.state.value
+            assertFalse("Account must remain disconnected", finalState.isConnected)
+            assertTrue("Late response must not populate authorizedRepos", finalState.authorizedRepos.isEmpty())
+            assertFalse("isRefreshingRepos must be false after disconnect", finalState.isRefreshingRepos)
+            assertNull("Cancellation must not leave an error", finalState.lastError)
+            assertNull("Token must be cleared on disconnect", restoredStore.currentToken())
+        } finally {
+            releaseResponse.countDown()
+            controllerScope.cancel()
+            localServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `25_controller_deduplicates_concurrent_refresh_repositories_calls`() = runTest {
+        val sharedStorage = InMemoryGitHubTokenStorage()
+        val firstStore = GitHubAccountStore(sharedStorage)
+        firstStore.setConnected(
+            GitHubAccount(login = "octocat", scopes = listOf("repo")),
+            "ghp_dedup_token",
+        )
+
+        val requestCount = AtomicInteger(0)
+        val firstRequestStarted = CountDownLatch(1)
+        val releaseFirstRequest = CountDownLatch(1)
+        val localServer = MockWebServer()
+        localServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val count = requestCount.incrementAndGet()
+                if (count == 1) {
+                    firstRequestStarted.countDown()
+                    releaseFirstRequest.await(2, TimeUnit.SECONDS)
+                    return MockResponse().setBody(
+                        """[{"id":1,"name":"first-load","full_name":"octocat/first-load","default_branch":"main","private":false,"owner":{"login":"octocat"}}]""",
+                    )
+                }
+                return MockResponse().setBody(
+                    """[{"id":2,"name":"second-load","full_name":"octocat/second-load","default_branch":"main","private":false,"owner":{"login":"octocat"}}]""",
+                )
+            }
+        }
+        localServer.start()
+        val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val localClient = OkHttpClient.Builder()
+                .readTimeout(2, TimeUnit.SECONDS)
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .build()
+            val baseUrl = localServer.url("/").toString().trimEnd('/')
+            val localApi = OkHttpGitHubApiClient(client = localClient, apiBaseUrl = baseUrl, oauthBaseUrl = baseUrl)
+            val restoredStore = GitHubAccountStore(sharedStorage)
+            val localCache = GitHubProjectCache(tempFolder.newFolder("github_cache_refresh_dedup"))
+            val restoredRepo = GitHubRepository(restoredStore, localApi, localCache)
+
+            val controller = GitHubController(restoredRepo, controllerScope)
+            assertTrue(firstRequestStarted.await(2, TimeUnit.SECONDS))
+
+            // Concurrent manual refresh calls while initial hydration is in-flight must be deduplicated
+            controller.refreshRepositories()
+            controller.refreshRepositories()
+            controller.refreshRepositories()
+            releaseFirstRequest.countDown()
+
+            val firstState = withContext(Dispatchers.Default) {
+                withTimeout(5_000) {
+                    controller.accountState.first { it.authorizedRepos.any { repo -> repo.name == "first-load" } && !it.isRefreshingRepos }
+                }
+            }
+            assertEquals(1, requestCount.get())
+            assertEquals(listOf("octocat/first-load"), firstState.authorizedRepos.map { it.fullName })
+
+            // Allow the completed job's finally block to finish before issuing a fresh manual refresh
+            withContext(Dispatchers.Default) { kotlinx.coroutines.delay(50) }
+
+            // Subsequent manual refresh after completion must run a fresh request
+            controller.refreshRepositories()
+            val secondState = withContext(Dispatchers.Default) {
+                withTimeout(5_000) {
+                    controller.accountState.first { it.authorizedRepos.any { repo -> repo.name == "second-load" } && !it.isRefreshingRepos }
+                }
+            }
+            assertEquals(2, requestCount.get())
+            assertEquals(listOf("octocat/second-load"), secondState.authorizedRepos.map { it.fullName })
+        } finally {
+            releaseFirstRequest.countDown()
+            controllerScope.cancel()
+            localServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `26_refresh_repositories_publishes_sanitized_error_without_leaking_token`() = runTest {
+        val secretToken = "ghp_super_secret_refresh_token_123"
+        val disconnectedErr = runCatching { repo.refreshRepositories() }.exceptionOrNull()
+        assertTrue("Expected AccessRevoked when disconnected, got $disconnectedErr", disconnectedErr is GitHubError.AccessRevoked)
+
+        accountStore.setConnected(
+            GitHubAccount(login = "octocat", scopes = listOf("repo")),
+            secretToken,
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(500)
+                .setBody("""{"message":"upstream failure for $secretToken"}"""),
+        )
+
+        val err = runCatching { repo.refreshRepositories() }.exceptionOrNull()
+        assertNotNull("Expected refreshRepositories to throw on server error", err)
+        val state = accountStore.state.value
+        assertFalse("isRefreshingRepos must be cleared on failure", state.isRefreshingRepos)
+        assertNotNull("Sanitized error must be published to accountState", state.lastError)
+        assertFalse(
+            "Error message must not leak the GitHub token",
+            state.lastError!!.contains(secretToken),
+        )
     }
 
     private suspend fun connectAndSelectRepo() {

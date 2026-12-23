@@ -307,6 +307,39 @@ class GitHubRepository(
         _workspace.value = GitHubWorkspaceState()
     }
 
+    suspend fun refreshRepositories(): List<GitHubRepoSummary> {
+        val token = accountStore.currentToken() ?: throw GitHubError.AccessRevoked("Not connected")
+        val epoch = accountStore.currentEpoch()
+        val opJob = Job(currentCoroutineContext()[Job])
+        accountStore.registerPendingJob(opJob)
+        accountStore.setRefreshingRepos(true)
+        return try {
+            withContext(opJob) {
+                val repos = api.fetchRepositories(token)
+                if (!accountStore.isEpochValid(epoch)) {
+                    throw CancellationException("GitHub repository refresh cancelled")
+                }
+                accountStore.updateAuthorizedRepos(repos)
+                repos
+            }
+        } catch (e: CancellationException) {
+            if (accountStore.isEpochValid(epoch)) {
+                accountStore.setRefreshingRepos(false)
+            }
+            throw e
+        } catch (e: Exception) {
+            if (accountStore.isEpochValid(epoch)) {
+                accountStore.setError(
+                    sanitizeErrorMessage(e.message, "Failed to load GitHub repositories", token),
+                )
+            }
+            throw e
+        } finally {
+            accountStore.unregisterPendingJob(opJob)
+            opJob.complete()
+        }
+    }
+
     suspend fun selectRepository(repo: GitHubRepoSummary) {
         val token = accountStore.currentToken() ?: throw GitHubError.AccessRevoked("Not connected")
         val epoch = accountStore.currentEpoch()
