@@ -14,7 +14,7 @@ Entregar continuidade de conversas, skills, fontes vinculadas e colaboração. A
 | E5 | Catálogo Claude por conta | CPE5 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E5.md) | [E5 — Selecionar apenas modelos compatíveis com o destino](evolucao-v1/E5-MODELOS.md) |
 | E6 | Orquestração Android | CPE6 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E6.md) | [E6 — Executar quatro modos com passagem explícita de resultados](evolucao-v1/E6-ENXAME.md) |
 | E7 | Aceite integrado Android | CPE7 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E7.md) | [E7 — Liberar a etapa Windows somente após validar Android](evolucao-v1/E7-ACEITE-ANDROID.md) |
-| E8 | Paridade Windows em Rust e GPUI | CPE8 | Em andamento, liberada pelo dono | [E8 — Reproduzir as jornadas aprovadas no desktop](evolucao-v1/E8-WINDOWS.md) |
+| E8 | Paridade Windows em Rust e GPUI | CPE8 | [Código pronto, aceite real BLOCKED](../qa/evolucao-v1/E8.md) | [E8 — Reproduzir as jornadas aprovadas no desktop](evolucao-v1/E8-WINDOWS.md) |
 | E9 | Regressão e aceite final | CPE9 | Condicional a CPE8 | [E9 — Documentar equivalência funcional e limites conhecidos](evolucao-v1/E9-PARIDADE.md) |
 
 - Ler a fase atual e a base. Exigir evidência de cada checkpoint antes de avançar.

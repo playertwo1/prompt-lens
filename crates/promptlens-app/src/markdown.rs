@@ -709,7 +709,6 @@ pub fn render_block(p: &Palette, fonts: &Fonts, idx: usize, block: &ParsedBlock)
 }
 
 /// Desenha o markdown já parseado aplicando a paleta atual ao vivo.
-#[cfg(test)]
 pub fn render_parsed(p: &Palette, fonts: &Fonts, parsed: &ParsedMarkdown) -> AnyElement {
     let mut col = div().flex().flex_col().gap(px(4.)).w_full().min_w_0();
     for (idx, block) in parsed.blocks.iter().enumerate() {

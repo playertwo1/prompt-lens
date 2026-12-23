@@ -13,8 +13,8 @@
 | E5 | CPE5 | BLOCKED no aceite real, código pronto · [Evidências](E5.md) |
 | E6 | CPE6 | BLOCKED no aceite real, código pronto · [Evidências](E6.md) |
 | E7 | CPE7 | BLOCKED no aceite real, código pronto · [Evidências](E7.md) |
-| E8 | CPE8 | Em andamento, liberada pelo dono com o CPE7 aberto |
-| E9 | CPE9 | Aguarda a E8 |
+| E8 | CPE8 | BLOCKED no aceite real, código pronto · [Evidências](E8.md) |
+| E9 | CPE9 | Em andamento, só com o que não depende de credencial |
 
 ## Decisões
 
@@ -29,4 +29,5 @@
 |---|---|
 | CPE3 | Projeto no Google Cloud com Drive API e Picker, cliente OAuth Android (pacote e SHA-1 do certificado) e uma conta Google de teste para o consentimento |
 | CPE4 | `GITHUB_OAUTH_CLIENT_ID` público com device flow habilitado, ou token refinado de leitura, e um repositório privado de teste |
+| CPE8 | Cliente OAuth do Google para computador, client ID do GitHub com device flow e a mesma chave da Anthropic. Detalhes em [E8](E8.md) |
 | CPE5, CPE6 | Chave da API Anthropic e autorização para uma mensagem mínima por modelo |

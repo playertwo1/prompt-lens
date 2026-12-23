@@ -139,17 +139,18 @@ pub(super) fn mini_button(
     .on_activate(cx, |this, window, cx| this.set_mode(Mode::Mini, window, cx))
 }
 
-/// Botão compacto `⚙ Configurações` do Modo Flutuante: expande já na aba Configurações.
+/// Botão compacto `⚙` do Modo Flutuante: expande já na aba Configurações. O nome fica na dica
+/// para sobrar largura para o nome do projeto.
 pub fn settings_button(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> impl IntoElement {
-    ui.btn_secondary(
-        "open-settings",
-        format!("⚙  {}", ui.l.t("ui.nav_settings")),
-        this.focus.get("open-settings", cx),
-    )
-    .flex_none()
-    .on_activate(cx, |this, window, cx| {
-        this.open_workbench_at(Tab::Settings, window, cx)
-    })
+    let tip = ui.l.t("ui.nav_settings");
+    ui.btn_secondary("open-settings", "⚙", this.focus.get("open-settings", cx))
+        .flex_none()
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
+        .on_activate(cx, |this, window, cx| {
+            this.open_workbench_at(Tab::Settings, window, cx)
+        })
 }
 
 /// Área vazia do cabeçalho que arrasta a janela (`Drag`). Fica entre os grupos da esquerda e da

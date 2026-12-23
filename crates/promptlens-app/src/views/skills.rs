@@ -1,18 +1,46 @@
 //! Área **Skills**: catálogo, importação e uso na conversa.
 
-use super::area;
+use super::{area, chat};
 use crate::app::PromptLens;
 use crate::i18n::L;
 use crate::state::AppState;
+use crate::theme::TEXT_SMALL;
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{AnyElement, Context, ParentElement, Styled, Subscription, Window, div, px};
+use gpui::{
+    AnyElement, Context, Div, ElementId, ParentElement, PathPromptOptions, Styled, Subscription,
+    Window, div, prelude::*, px,
+};
+use promptlens_core::agent_hub::AgentHub;
+use promptlens_core::skills::catalog::{
+    CatalogStatus, ImportError, QUESTIONNAIRE, Skill, SkillBlock, SkillCapability, SkillGroup,
+    SkillOrigin, SkillPreview,
+};
+use std::io::Read as _;
+use std::path::Path;
+use std::sync::Arc;
+
+/// Maior arquivo aceito na importação.
+const MAX_FILE_BYTES: u64 = 256 * 1024;
 
 /// Campos e escolhas de tela.
-pub struct View {}
+pub struct View {
+    selected: String,
+    /// Mostra as importadas em vez das do app.
+    mine: bool,
+    preview: Option<SkillPreview>,
+    problem: Option<&'static str>,
+    working: bool,
+}
 
 impl View {
     pub fn new(_window: &mut Window, _cx: &mut Context<PromptLens>, _l: L) -> Self {
-        Self {}
+        Self {
+            selected: QUESTIONNAIRE.to_string(),
+            mine: false,
+            preview: None,
+            problem: None,
+            working: false,
+        }
     }
 
     pub fn subscribe(
@@ -26,16 +54,537 @@ impl View {
     pub fn set_placeholders(&self, _l: L, _window: &mut Window, _cx: &mut Context<PromptLens>) {}
 }
 
+/// Começa a skill na conversa aberta, ou em uma nova, e mostra a conversa. A pessoa ainda
+/// confirma lá: nada é enviado aqui.
+pub fn use_skill(
+    this: &mut PromptLens,
+    skill_id: &str,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let Some(hub) = this.agents(cx) else { return };
+    let current = hub.chat().current_id();
+    let Some(id) = current.or_else(|| this.new_chat(false, window, cx)) else {
+        return;
+    };
+    this.open_chat(&id, window, cx);
+    chat::start_skill(this, skill_id, window, cx);
+}
+
 /// Ação principal da tela (`Ctrl+Enter`).
-pub fn confirm(_this: &mut PromptLens, _window: &mut Window, _cx: &mut Context<PromptLens>) {}
+pub fn confirm(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
+    if this.areas.skills.preview.is_some() {
+        install(this, window, cx);
+    } else {
+        let selected = this.areas.skills.selected.clone();
+        let ready = this
+            .agents(cx)
+            .is_some_and(|hub| hub.catalog(|c| c.find(&selected).is_some_and(Skill::compatible)));
+        if ready {
+            use_skill(this, &selected, window, cx);
+        }
+    }
+}
 
 /// `Esc`: verdadeiro se voltou um passo dentro da área.
-pub fn back(_this: &mut PromptLens, _window: &mut Window, _cx: &mut Context<PromptLens>) -> bool {
-    false
+pub fn back(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) -> bool {
+    if this.areas.skills.preview.take().is_none() {
+        return false;
+    }
+    this.focus.get("skills-import", cx).focus(window, cx);
+    cx.notify();
+    true
 }
 
 /// A área acabou de ser aberta.
-pub fn entered(_this: &mut PromptLens, _window: &mut Window, _cx: &mut Context<PromptLens>) {}
+pub fn entered(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
+    let key = if this.areas.skills.preview.is_some() {
+        "skills-install".to_string()
+    } else {
+        format!("skill:{}", this.areas.skills.selected)
+    };
+    this.focus.get(key, cx).focus(window, cx);
+}
+
+/// Lê o arquivo escolhido, com limite de tamanho e só texto.
+fn read_skill_file(path: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    text_of(bytes)
+}
+
+fn text_of(bytes: Vec<u8>) -> Option<String> {
+    if bytes.len() as u64 > MAX_FILE_BYTES || bytes.contains(&0) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn import_problem(error: ImportError) -> &'static str {
+    match error {
+        ImportError::Empty => "ui.skills_import_empty",
+        ImportError::ReservedName => "ui.skills_import_reserved",
+    }
+}
+
+fn choose_file(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
+    let Some(hub) = this.agents(cx) else { return };
+    this.areas.skills.problem = None;
+    let rx = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: None,
+    });
+    cx.spawn_in(window, async move |this, cx| {
+        let Ok(Ok(Some(paths))) = rx.await else {
+            return;
+        };
+        let Some(path) = paths.into_iter().next() else {
+            return;
+        };
+        let read = cx
+            .background_executor()
+            .spawn(async move {
+                let text = read_skill_file(&path).ok_or("ui.skills_import_unreadable")?;
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                hub.catalog(|c| c.preview(&text, name.as_deref()))
+                    .map_err(import_problem)
+            })
+            .await;
+        let _ = this.update_in(cx, |this, window, cx| {
+            match read {
+                Ok(preview) => {
+                    this.areas.skills.preview = Some(preview);
+                    this.focus.get("skills-install", cx).focus(window, cx);
+                }
+                Err(key) => this.areas.skills.problem = Some(key),
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn install(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
+    let Some(preview) = this.areas.skills.preview.clone() else {
+        return;
+    };
+    if this.areas.skills.working || preview.unchanged() {
+        return;
+    }
+    this.areas.skills.working = true;
+    let id = preview.skill.id.clone();
+    this.run_agent(
+        window,
+        cx,
+        |hub| async move {
+            promptlens_core::runtime::shared()
+                .spawn_blocking(move || {
+                    let saved = hub.catalog(|c| c.install(&preview));
+                    hub.ring();
+                    saved
+                })
+                .await
+                .unwrap_or(false)
+        },
+        move |this, saved, window, cx| {
+            let v = &mut this.areas.skills;
+            v.working = false;
+            if saved {
+                v.preview = None;
+                v.problem = None;
+                v.mine = true;
+                v.selected.clone_from(&id);
+                this.focus.get(format!("skill:{id}"), cx).focus(window, cx);
+            } else {
+                v.problem = Some("ui.skills_save_failed");
+            }
+            cx.notify();
+        },
+    );
+}
+
+fn remove(this: &mut PromptLens, id: String, window: &mut Window, cx: &mut Context<PromptLens>) {
+    if this.areas.skills.working {
+        return;
+    }
+    this.areas.skills.working = true;
+    this.run_agent(
+        window,
+        cx,
+        |hub| async move {
+            promptlens_core::runtime::shared()
+                .spawn_blocking(move || {
+                    let removed = hub.catalog(|c| c.remove(&id));
+                    hub.ring();
+                    removed
+                })
+                .await
+                .unwrap_or(false)
+        },
+        |this, removed, _, cx| {
+            let v = &mut this.areas.skills;
+            v.working = false;
+            if removed {
+                v.selected = QUESTIONNAIRE.to_string();
+                v.problem = None;
+            } else {
+                v.problem = Some("ui.skills_save_failed");
+            }
+            cx.notify();
+        },
+    );
+}
+
+fn status_key(status: CatalogStatus) -> Option<&'static str> {
+    match status {
+        CatalogStatus::Ready => None,
+        CatalogStatus::Recovered => Some("ui.skills_recovered"),
+        CatalogStatus::NewerVersion => Some("ui.skills_newer"),
+        CatalogStatus::ReadFailed => Some("ui.skills_read_failed"),
+        CatalogStatus::SaveFailed => Some("ui.skills_save_failed"),
+    }
+}
+
+fn capability_key(capability: SkillCapability) -> &'static str {
+    match capability {
+        SkillCapability::AsksQuestions => "ui.skills_capability_asks",
+        SkillCapability::WritesDocument => "ui.skills_capability_writes",
+        SkillCapability::GuidesChat => "ui.skills_capability_guides",
+    }
+}
+
+fn block_key(block: SkillBlock) -> &'static str {
+    match block {
+        SkillBlock::NeedsTools => "ui.skills_block_tools",
+        SkillBlock::HasScripts => "ui.skills_block_scripts",
+        SkillBlock::TooLarge => "ui.skills_block_large",
+    }
+}
+
+/// O botão da prévia diz o que vai acontecer.
+fn import_label(preview: &SkillPreview) -> &'static str {
+    if !preview.skill.compatible() {
+        "ui.skills_import_inactive"
+    } else if preview.installed.is_some() {
+        "ui.skills_import_replace"
+    } else {
+        "ui.skills_import_action"
+    }
+}
+
+fn element(text: String) -> ElementId {
+    ElementId::Name(text.into())
+}
+
+/// Origem, versão, licença, idioma e o que a skill faz.
+fn facts(ui: &Ui, skill: &Skill) -> Div {
+    let built_in = skill.origin == SkillOrigin::BuiltIn;
+    let unknown = ui.l.t("ui.skills_unknown").to_string();
+    let origin = if built_in {
+        ui.l.t("ui.skills_origin_app").to_string()
+    } else {
+        skill.source.clone().map_or_else(
+            || ui.l.t("ui.skills_origin_file").to_string(),
+            |name| format!("{} · {name}", ui.l.t("ui.skills_origin_file")),
+        )
+    };
+    let license = skill.license.clone().unwrap_or_else(|| {
+        if built_in {
+            ui.l.t("ui.skills_license_app").to_string()
+        } else {
+            unknown.clone()
+        }
+    });
+    let language = skill.language.clone().unwrap_or_else(|| {
+        if built_in {
+            ui.l.t("ui.skills_language_request").to_string()
+        } else {
+            unknown
+        }
+    });
+    let mut out = area::panel(ui);
+    for (label, value) in [
+        ("ui.skills_fact_origin", origin),
+        ("ui.skills_fact_version", skill.version.to_string()),
+        ("ui.skills_fact_license", license),
+        ("ui.skills_fact_language", language),
+        (
+            "ui.skills_fact_capability",
+            ui.l.t(capability_key(skill.capability)).to_string(),
+        ),
+    ] {
+        out = out.child(
+            div()
+                .flex()
+                .gap(px(10.))
+                .child(
+                    ui.label(ui.l.t(label))
+                        .w(px(110.))
+                        .flex_none()
+                        .text_color(ui.p.muted()),
+                )
+                .child(ui.body_sm(value).flex_1().min_w_0()),
+        );
+    }
+    out
+}
+
+fn side(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    hub: &Arc<AgentHub>,
+    cx: &Context<PromptLens>,
+) -> Div {
+    let v = &this.areas.skills;
+    let lang = ui.l.lang();
+    let (skills, status, writable) = hub.catalog(|c| {
+        let list: Vec<&Skill> = if v.mine {
+            c.imported().iter().collect()
+        } else {
+            promptlens_core::skills::catalog::built_in()
+                .iter()
+                .collect()
+        };
+        let list: Vec<(String, String, SkillGroup, bool)> = list
+            .into_iter()
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    s.title(lang).to_string(),
+                    s.group,
+                    s.compatible(),
+                )
+            })
+            .collect();
+        (list, c.status(), c.writable())
+    });
+    let mut filters = div().flex().flex_wrap().gap(px(6.));
+    for (mine, key, label) in [
+        (false, "skills-filter-app", "ui.skills_filter_app"),
+        (true, "skills-filter-mine", "ui.skills_filter_mine"),
+    ] {
+        filters = filters.child(
+            area::chip(
+                ui,
+                key,
+                if v.mine == mine { "◉" } else { "○" },
+                ui.l.t(label),
+                v.mine == mine,
+                this.focus.get(key, cx),
+            )
+            .on_activate(cx, move |this, _, cx| {
+                this.areas.skills.mine = mine;
+                cx.notify();
+            }),
+        );
+    }
+    let mut out = div()
+        .child(area::side_header(
+            ui,
+            ui.l.t("ui.nav_skills"),
+            ui.l.t("ui.skills_subtitle"),
+        ))
+        .child(filters);
+    if let Some(key) = status_key(status) {
+        out = out.child(area::notice(ui, ui.l.t(key)));
+    }
+    if v.mine && skills.is_empty() {
+        out = out
+            .child(ui.label(ui.l.t("ui.skills_mine_empty_title")))
+            .child(ui.body_sm(ui.l.t("ui.skills_mine_empty_body")));
+    }
+    let mut group = None;
+    for (id, title, of, compatible) in skills {
+        if group != Some(of) {
+            group = Some(of);
+            let label = match of {
+                SkillGroup::Discovery => Some("ui.skills_group_discovery"),
+                SkillGroup::Production => Some("ui.skills_group_production"),
+                SkillGroup::Imported => None,
+            };
+            if let Some(label) = label {
+                out = out.child(ui.micro(ui.l.t(label)).pt(px(8.)).text_color(ui.p.muted()));
+            }
+        }
+        let active = v.preview.is_none() && v.selected == id;
+        let key = format!("skill:{id}");
+        out = out.child(
+            area::side_item(
+                ui,
+                element(key.clone()),
+                if compatible { "⚡" } else { "⊘" },
+                title,
+                active,
+                this.focus.get(key, cx),
+            )
+            .on_activate(cx, move |this, _, cx| {
+                let v = &mut this.areas.skills;
+                v.selected.clone_from(&id);
+                v.preview = None;
+                v.problem = None;
+                cx.notify();
+            }),
+        );
+    }
+    let can_import = writable && !v.working;
+    out.child(
+        div().flex().pt(px(8.)).child(
+            ui.btn_secondary_state(
+                "skills-import",
+                ui.l.t("ui.skills_import"),
+                can_import,
+                this.focus.get("skills-import", cx),
+            )
+            .when(can_import, |b| b.on_activate(cx, choose_file)),
+        ),
+    )
+    .child(area::project_context(ui, s))
+}
+
+fn preview_view(
+    this: &PromptLens,
+    ui: &Ui,
+    preview: &SkillPreview,
+    cx: &Context<PromptLens>,
+) -> Div {
+    let skill = &preview.skill;
+    let lang = ui.l.lang();
+    let mut out = div()
+        .child(area::main_title(ui, ui.l.t("ui.skills_import_title")))
+        .child(ui.title_md(skill.title(lang).to_string()))
+        .child(ui.body_sm(skill.summary(lang).to_string()));
+    if preview.unchanged() {
+        out = out.child(area::notice(ui, ui.l.t("ui.skills_import_unchanged")));
+    } else if let Some(old) = &preview.installed {
+        out = out.child(area::notice(
+            ui,
+            ui.l.f(
+                "ui.skills_import_conflict",
+                &[
+                    ("old", &old.version.to_string()),
+                    ("new", &skill.version.to_string()),
+                ],
+            ),
+        ));
+    }
+    for block in &skill.blocks {
+        out = out.child(area::notice(ui, ui.l.t(block_key(*block))));
+    }
+    out = out
+        .child(facts(ui, skill))
+        .child(ui.label(ui.l.t("ui.skills_instructions")))
+        .child(area::panel(ui).child(ui.mono(skill.instructions.clone(), TEXT_SMALL)));
+    let ready = !preview.unchanged() && !this.areas.skills.working;
+    out.child(
+        area::cta(
+            ui,
+            "skills-install",
+            ui.l.t(import_label(preview)),
+            ready,
+            this.focus.get("skills-install", cx),
+        )
+        .when(ready, |b| b.on_activate(cx, install)),
+    )
+    .child(
+        div().flex().child(
+            ui.btn_ghost(
+                "skills-cancel",
+                ui.l.t("ui.skills_cancel"),
+                this.focus.get("skills-cancel", cx),
+            )
+            .on_activate(cx, |this, window, cx| {
+                back(this, window, cx);
+            }),
+        ),
+    )
+}
+
+fn detail(this: &PromptLens, ui: &Ui, hub: &Arc<AgentHub>, cx: &Context<PromptLens>) -> Div {
+    let v = &this.areas.skills;
+    let skill = hub.catalog(|c| c.find(&v.selected).cloned());
+    let Some(skill) = skill else {
+        return div().child(area::notice(ui, ui.l.t("ui.skills_missing")));
+    };
+    let lang = ui.l.lang();
+    let mut out = div()
+        .child(area::main_title(ui, skill.title(lang).to_string()))
+        .child(ui.text(skill.summary(lang).to_string()));
+    if !skill.compatible() {
+        out = out.child(area::notice(ui, ui.l.t("ui.skills_inactive")));
+    }
+    for block in &skill.blocks {
+        out = out.child(area::notice(ui, ui.l.t(block_key(*block))));
+    }
+    out = out.child(facts(ui, &skill));
+    if skill.compatible() {
+        let current = hub.chat().current_id();
+        let id = skill.id.clone();
+        out = out.child(
+            area::cta(
+                ui,
+                "skills-use",
+                ui.l.t("ui.skills_use"),
+                true,
+                this.focus.get("skills-use", cx),
+            )
+            .on_activate(cx, move |this, window, cx| use_skill(this, &id, window, cx)),
+        );
+        if current.is_some() {
+            let id = skill.id.clone();
+            out = out.child(
+                div().flex().child(
+                    ui.btn_secondary(
+                        "skills-use-new",
+                        ui.l.t("ui.skills_use_new"),
+                        this.focus.get("skills-use-new", cx),
+                    )
+                    .on_activate(cx, move |this, window, cx| {
+                        if this.new_chat(false, window, cx).is_some() {
+                            use_skill(this, &id, window, cx);
+                        }
+                    }),
+                ),
+            );
+        }
+    }
+    if skill.origin == SkillOrigin::Imported {
+        let key = format!("skills-remove:{}", skill.id);
+        let armed = this.is_armed(&key);
+        let id = skill.id.clone();
+        out = out
+            .child(ui.body_sm(ui.l.t("ui.skills_remove_note")))
+            .child(
+                div().flex().child(
+                    ui.btn_confirm(
+                        "skills-remove",
+                        ui.l.t("ui.skills_remove"),
+                        armed,
+                        this.focus.get("skills-remove", cx),
+                    )
+                    .on_activate(cx, move |this, window, cx| {
+                        if this.confirm_click(&key, cx) {
+                            remove(this, id.clone(), window, cx);
+                        }
+                    }),
+                ),
+            );
+    }
+    // As skills do aplicativo têm quebras de linha do código-fonte; o painel já quebra sozinho.
+    let instructions = if skill.origin == SkillOrigin::Imported {
+        skill.instructions
+    } else {
+        skill.instructions.replace('\n', " ")
+    };
+    out.child(ui.label(ui.l.t("ui.skills_instructions")))
+        .child(area::panel(ui).child(ui.mono(instructions, TEXT_SMALL)))
+}
 
 pub fn render(
     this: &PromptLens,
@@ -44,33 +593,44 @@ pub fn render(
     width: f32,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
-    let Some(_hub) = s.agents() else {
+    let Some(hub) = s.agents() else {
         return area::frame("skills", ui, width, div(), area::unavailable(ui, s));
     };
-    let lang = ui.l.lang();
-    let side = div()
-        .child(area::side_header(
-            ui,
-            ui.l.t("ui.nav_skills"),
-            ui.l.t("ui.skills_subtitle"),
-        ))
-        .child(area::project_context(ui, s));
-    let main = div()
-        .child(area::main_title(ui, ui.l.t("ui.nav_skills")))
-        .children(
-            promptlens_core::skills::catalog::built_in()
-                .iter()
-                .map(|skill| {
-                    area::row(
-                        ui,
-                        gpui::ElementId::Name(format!("skill:{}", skill.id).into()),
-                        "⚡",
-                        skill.title(lang).to_owned(),
-                        skill.summary(lang).to_owned(),
-                        this.focus.get(format!("skill:{}", skill.id), cx),
-                    )
-                    .on_activate(cx, |_, _, _| {})
-                }),
+    let v = &this.areas.skills;
+    let mut main = div().flex().flex_col().gap(px(14.));
+    if let Some(key) = v.problem {
+        main = main.child(area::notice(ui, ui.l.t(key)));
+    }
+    let body = match &v.preview {
+        Some(preview) => preview_view(this, ui, preview, cx),
+        None => detail(this, ui, hub, cx),
+    };
+    main = main.child(body.flex().flex_col().gap(px(14.)));
+    area::frame("skills", ui, width, side(this, ui, s, hub, cx), main)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_small_text_files_are_read() {
+        assert_eq!(text_of(b"oi".to_vec()).as_deref(), Some("oi"));
+        assert_eq!(text_of(b"a\0b".to_vec()), None);
+        assert_eq!(text_of(vec![0xff, 0xfe]), None);
+        assert_eq!(text_of(vec![b'a'; MAX_FILE_BYTES as usize + 1]), None);
+    }
+
+    #[test]
+    fn every_status_but_ready_is_explained() {
+        assert_eq!(status_key(CatalogStatus::Ready), None);
+        assert_eq!(
+            status_key(CatalogStatus::NewerVersion),
+            Some("ui.skills_newer")
         );
-    area::frame("skills", ui, width, side, main.gap(px(4.)))
+        assert_eq!(
+            import_problem(ImportError::ReservedName),
+            "ui.skills_import_reserved"
+        );
+    }
 }

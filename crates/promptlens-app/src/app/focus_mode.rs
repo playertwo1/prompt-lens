@@ -251,7 +251,14 @@ impl PromptLens {
         if tab == Tab::Settings {
             self.fill_settings_inputs(window, cx);
         }
-        self.set_mode(Mode::Workbench, window, cx);
+        if previous == Mode::Workbench {
+            // Já está aqui: trocar de área não mexe no tamanho que a pessoa deu à janela.
+            self.pop = None;
+            self.refocus(window, cx);
+            cx.notify();
+        } else {
+            self.set_mode(Mode::Workbench, window, cx);
+        }
         self.area_entered(tab, window, cx);
     }
 

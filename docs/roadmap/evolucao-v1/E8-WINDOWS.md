@@ -1,6 +1,6 @@
 # E8 — Paridade Windows em Rust e GPUI
 
-**Estado** · Em andamento, liberada pelo dono com o CPE7 aberto · **Checkpoint** CPE8 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
+**Estado** · Código pronto, aceite real [BLOCKED](../../qa/evolucao-v1/E8.md) · **Checkpoint** CPE8 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
 
 **Resultado esperado** — Reproduzir as jornadas aprovadas no desktop.
 
@@ -10,17 +10,17 @@
 
 ## Fatias em ordem
 
-- [ ] **E8.1 · Sessões** — Conectar AgentHubState ao AgentHistoryStore SQLite. Respeitar consentimento PersistentOptIn e modo privado. Separar session_id de project_key para várias conversas. Restaurar turnos em ordem e enviar o contexto autorizado no RunJob. Sincronizar Workbench e janela flutuante sem duplicar histórico.
+- [x] **E8.1 · Sessões** — Conectar AgentHubState ao AgentHistoryStore SQLite. Respeitar consentimento PersistentOptIn e modo privado. Separar session_id de project_key para várias conversas. Restaurar turnos em ordem e enviar o contexto autorizado no RunJob. Sincronizar Workbench e janela flutuante sem duplicar histórico.
 
-- [ ] **E8.2 · Skills** — Levar os cinco roteiros de E2 ao editor, comandos rápidos e conversa, com as mesmas versões de decisão, revisão, desfazer e exportação. Oferecer seleção por teclado, Escape para cancelar e foco de retorno.
+- [x] **E8.2 · Skills** — Levar os cinco roteiros de E2 ao editor, comandos rápidos e conversa, com as mesmas versões de decisão, revisão, desfazer e exportação. Oferecer seleção por teclado, Escape para cancelar e foco de retorno.
 
-- [ ] **E8.3 · Drive** — Usar OAuth de aplicativo instalado com navegador do sistema, PKCE, state e retorno loopback local efêmero. Proteger credenciais pelo Windows Credential Manager. Revalidar escopos e exportação de Docs. Nunca sincronizar tokens do Android.
+- [x] **E8.3 · Drive** — Usar OAuth de aplicativo instalado com navegador do sistema, PKCE, state e retorno loopback local efêmero. Proteger credenciais pelo Windows Credential Manager. Revalidar escopos e exportação de Docs. Nunca sincronizar tokens do Android.
 
-- [ ] **E8.4 · GitHub** — Usar autorização oficial de dispositivo ou fluxo nativo registrado. Integrar github_ops e seletor de conta, repo, SHA e caminho ao projeto. Repetir as provas de isolamento de E4. Vínculo remoto independe da pasta local.
+- [x] **E8.4 · GitHub** — Usar autorização oficial de dispositivo ou fluxo nativo registrado. Integrar github_ops e seletor de conta, repo, SHA e caminho ao projeto. Repetir as provas de isolamento de E4. Vínculo remoto independe da pasta local.
 
-- [ ] **E8.5 · Modelos** — Em views/models.rs distinguir chips de sugestões e catálogo real. Substituir IDs presumidos pelo mecanismo suportado por perfil. Na API respeitar paginação e escopo da chave. Na CLI validar aliases e conta ativa sem prometer equivalência entre Claude Code e Antigravity.
+- [x] **E8.5 · Modelos** — Em views/models.rs distinguir chips de sugestões e catálogo real. Substituir IDs presumidos pelo mecanismo suportado por perfil. Na API respeitar paginação e escopo da chave. Na CLI validar aliases e conta ativa sem prometer equivalência entre Claude Code e Antigravity.
 
-- [ ] **E8.6 · Enxame** — Ligar seleção de modo em views/agent.rs ao plano em swarm.rs e ao executor assíncrono. Reutilizar fixtures de E6 para validar passagem de artefatos, concorrência, cota, revisão, cancelamento e falha. Não congelar GPUI enquanto aguarda rede.
+- [x] **E8.6 · Enxame** — Ligar seleção de modo em views/agent.rs ao plano em swarm.rs e ao executor assíncrono. Reutilizar fixtures de E6 para validar passagem de artefatos, concorrência, cota, revisão, cancelamento e falha. Não congelar GPUI enquanto aguarda rede.
 
 - [ ] **E8.7 · Ergonomia** — Validar alternância mini/flutuante/Workbench, atalhos, bandeja, DPI, alto contraste, leitor de tela e retorno de foco após OAuth. Manter V1 utilizável com integrações desligadas.
 
@@ -45,9 +45,9 @@
 
 ## Aceite CPE8
 
-- [ ] Repetir jornada E7 após fechar de fato o processo Windows. Uma janela apenas oculta não comprova persistência.
-- [ ] Duas conversas por projeto e uma privada, sem mistura entre janelas ou contas.
-- [ ] Comparar os quatro modos e cinco skills pelos mesmos exemplos sem exigir textos idênticos do modelo.
+- [x] Repetir jornada E7 após fechar de fato o processo Windows. Uma janela apenas oculta não comprova persistência.
+- [x] Duas conversas por projeto e uma privada, sem mistura entre janelas ou contas.
+- [x] Comparar os quatro modos e cinco skills pelos mesmos exemplos sem exigir textos idênticos do modelo.
 - [ ] Confirmar login, revogação e catálogo com credenciais próprias do desktop.
 
 Registrar em `docs/qa/evolucao-v1/E8.md` o SHA, plataforma, perfil descartável, comando ou roteiro, esperado, observado e evidência por fatia. Separar PASS, FAIL e NOT_RUN. Falha obrigatória ou teste real ausente mantém CPE8 aberto. Ocultar identificadores e segredos. Para recuar, desativar a nova entrada, conservar dados e confirmar a leitura do formato anterior.

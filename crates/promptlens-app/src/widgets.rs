@@ -12,32 +12,34 @@ use gpui::{
 };
 use std::rc::Rc;
 
-/// Anel de foco tangerina (`p.primary()`) sem deslocar o layout.
+/// Anel de foco tangerina (`p.primary()`) sem deslocar o layout. Fica por dentro porque a sombra
+/// externa é preenchida: atrás de um fundo translúcido ela cobriria o texto do item selecionado.
 pub fn focus_ring(p: &'static Palette) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: p.primary().into(),
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.),
         spread_radius: px(1.5),
-        inset: false,
+        inset: true,
     }]
 }
 
 /// Anel de foco para botões primários (fundo `p.primary()`): separador + anel tangerina externo.
 pub fn focus_ring_primary(p: &'static Palette) -> Vec<BoxShadow> {
+    // A primeira sombra fica embaixo.
     vec![
-        BoxShadow {
-            color: p.surface().into(),
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(1.),
-            inset: false,
-        },
         BoxShadow {
             color: p.primary().into(),
             offset: point(px(0.), px(0.)),
             blur_radius: px(0.),
             spread_radius: px(2.5),
+            inset: false,
+        },
+        BoxShadow {
+            color: p.surface().into(),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(1.),
             inset: false,
         },
     ]
@@ -659,7 +661,7 @@ impl Ui {
                     .border_color(p.border_control())
                     .justify_start()
             })
-            .focusable_ring(focus, p)
+            .focusable_primary_ring(focus, p)
             .child(div().size(px(14.)).rounded(px(RADIUS_FULL)).bg(if on {
                 p.on_primary()
             } else {
