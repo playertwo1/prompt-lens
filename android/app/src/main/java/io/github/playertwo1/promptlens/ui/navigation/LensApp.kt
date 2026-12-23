@@ -42,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,7 +96,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.ui.project.ProjectSelectorSection
+import io.github.playertwo1.promptlens.ui.github.GitHubOriginBadge
+import io.github.playertwo1.promptlens.ui.github.GitHubPanel
 import io.github.playertwo1.promptlens.ui.library.libraryRoutes
+import kotlinx.coroutines.launch
 import io.github.playertwo1.promptlens.ui.overlay.BUBBLE_ROUTE
 import io.github.playertwo1.promptlens.ui.overlay.BubbleSettingsScreen
 import io.github.playertwo1.promptlens.ui.screens.AppearanceScreen
@@ -131,22 +135,11 @@ fun LensApp(
 
     LaunchedEffect(pendingRoute) {
         val route = pendingRoute ?: return@LaunchedEffect
-        when {
-            // "Expandir" do balão com resultado: a mesma tela de resultado do app, sobre a área Início.
-            route == LensRoutes.RESULT -> {
-                navigateToArea(navController, LensDestination.Inicio)
-                navController.navigate(LensRoutes.RESULT) { launchSingleTop = true }
+        resolvePendingRoute(route)?.let { target ->
+            navigateToArea(navController, target.area)
+            target.detailRoute?.let { detail ->
+                navController.navigate(detail) { launchSingleTop = true }
             }
-            // "Expandir" do balão na aba Agente: abre a conversa certa (sessão do processo).
-            route.startsWith(LensRoutes.CONVERSA_PREFIX) -> {
-                navigateToArea(navController, LensDestination.Agentes)
-                navController.navigate(route) { launchSingleTop = true }
-            }
-            route == LensRoutes.CONTAS -> {
-                navigateToArea(navController, LensDestination.Configuracoes)
-                navController.navigate(LensRoutes.CONTAS) { launchSingleTop = true }
-            }
-            else -> LensDestination.fromId(route)?.let { navigateToArea(navController, it) }
         }
         onRouteConsumed()
     }
@@ -346,6 +339,59 @@ private fun LensNavHost(
                         settings = graph.settings,
                         agents = graph.agents,
                         onOpenAccounts = { navController.navigate(LensRoutes.CONTAS) },
+                        onOpenGitHub = { navController.navigate(LensRoutes.GITHUB) },
+                    )
+                }
+            }
+            composable(LensRoutes.GITHUB) {
+                val githubRepo = graph.github
+                val accountState by githubRepo.accountStore.state.collectAsStateWithLifecycle()
+                val workspaceState by githubRepo.workspace.collectAsStateWithLifecycle()
+                val scope = rememberCoroutineScope()
+                DetailFrame(
+                    title = stringResource(R.string.github_title),
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = openSettings,
+                ) {
+                    workspaceState.activeContext?.let { activeContext ->
+                        GitHubOriginBadge(
+                            context = activeContext,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+                    GitHubPanel(
+                        accountState = accountState,
+                        workspaceState = workspaceState,
+                        deviceFlowEnabled = githubRepo.isDeviceFlowConfigured,
+                        onStartDeviceFlow = {
+                            scope.launch {
+                                runCatching { githubRepo.signInWithDeviceFlow() }
+                            }
+                        },
+                        onConnectToken = { token ->
+                            scope.launch {
+                                runCatching { githubRepo.connectWithPersonalToken(token) }
+                            }
+                        },
+                        onDisconnect = { githubRepo.disconnect() },
+                        onSelectRepo = { repoSummary ->
+                            scope.launch {
+                                runCatching { githubRepo.selectRepository(repoSummary) }
+                            }
+                        },
+                        onApproveAndPublish = { pushHash, prTitle, prBody, prBase ->
+                            scope.launch {
+                                runCatching {
+                                    githubRepo.approveAndPublishProposal(
+                                        approvedPushHash = pushHash,
+                                        createPrTitle = prTitle,
+                                        createPrBody = prBody,
+                                        createPrBaseBranch = prBase,
+                                    )
+                                }
+                            }
+                        },
+                        onCancelProposal = { githubRepo.cancelProposal() },
                     )
                 }
             }
@@ -626,6 +672,24 @@ private fun AreaPill(dest: LensDestination, selected: Boolean) {
 private fun LensDestination.shortLabelRes(): Int = when (this) {
     LensDestination.Configuracoes -> R.string.area_configuracoes_short
     else -> labelRes
+}
+
+/** Destino resolvido para uma rota recebida por Intent extra ([LensDestination.EXTRA_ROUTE]). */
+internal data class PendingRouteTarget(
+    val area: LensDestination,
+    val detailRoute: String? = null,
+)
+
+/** Mapeia rotas internas do balão e deep links para a área base e tela empilhada opcional. */
+internal fun resolvePendingRoute(route: String): PendingRouteTarget? = when {
+    // "Expandir" do balão com resultado: a mesma tela de resultado do app, sobre a área Início.
+    route == LensRoutes.RESULT -> PendingRouteTarget(LensDestination.Inicio, LensRoutes.RESULT)
+    // "Modos" do balão: abre a tela de modos sobre a área Início.
+    route == LensRoutes.MODES -> PendingRouteTarget(LensDestination.Inicio, LensRoutes.MODES)
+    // "Expandir" do balão na aba Agente: abre a conversa certa (sessão do processo).
+    route.startsWith(LensRoutes.CONVERSA_PREFIX) -> PendingRouteTarget(LensDestination.Agentes, route)
+    route == LensRoutes.CONTAS -> PendingRouteTarget(LensDestination.Configuracoes, LensRoutes.CONTAS)
+    else -> LensDestination.fromId(route)?.let { PendingRouteTarget(it) }
 }
 
 /** Navegação entre áreas: cada uma guarda sua pilha ao sair e a restaura ao voltar. */

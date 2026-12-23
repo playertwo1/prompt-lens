@@ -57,6 +57,7 @@ cargo clippy -p promptlens-core -p promptlens-platform --all-targets --locked --
 cargo test --locked -p promptlens-core -p promptlens-platform
 cargo test --locked -p promptlens-core --examples
 cargo run --locked -p promptlens-core --example avaliar
+python3 -B -m unittest discover -s scripts -p "test_*.py" -v
 ```
 
 ### Windows — Workspace Checks (`windows-test`)
@@ -68,6 +69,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo test --locked -p promptlens-core --examples
 cargo run --locked -p promptlens-core --example avaliar
+python -B -m unittest discover -s scripts -p "test_*.py" -v
 ```
 
 ### Windows — Release Build (`windows-release-build`)
