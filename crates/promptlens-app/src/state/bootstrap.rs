@@ -408,6 +408,7 @@ impl AppState {
 
     pub(super) fn apply_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
         let snap_warnings = self.apply_snapshot_fields(snap);
+        self.connect_global_remote_mcp_servers(cx);
         crate::app::update_tray_labels(self.lang);
         set_capture_selection(self.prefs.capture_selection);
         let mut warnings: Vec<String> = crate::app::take_startup_warnings()

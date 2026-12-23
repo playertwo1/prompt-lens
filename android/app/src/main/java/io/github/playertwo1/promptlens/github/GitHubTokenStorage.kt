@@ -9,6 +9,14 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 /**
  * Armazenamento seguro de token GitHub (separado das contas de IA).
@@ -18,6 +26,9 @@ interface GitHubTokenStorage {
     fun loadToken(accountLogin: String): String?
     fun clearToken(accountLogin: String)
     fun clearAll()
+    fun saveAccount(account: GitHubAccount) {}
+    fun loadAccount(): GitHubAccount? = null
+    fun clearAccount() {}
 }
 
 /**
@@ -25,6 +36,7 @@ interface GitHubTokenStorage {
  */
 class InMemoryGitHubTokenStorage : GitHubTokenStorage {
     private val tokens = mutableMapOf<String, String>()
+    private var activeAccount: GitHubAccount? = null
 
     override fun saveToken(accountLogin: String, token: String) {
         tokens[accountLogin] = token
@@ -38,6 +50,17 @@ class InMemoryGitHubTokenStorage : GitHubTokenStorage {
 
     override fun clearAll() {
         tokens.clear()
+        activeAccount = null
+    }
+
+    override fun saveAccount(account: GitHubAccount) {
+        activeAccount = account
+    }
+
+    override fun loadAccount(): GitHubAccount? = activeAccount
+
+    override fun clearAccount() {
+        activeAccount = null
     }
 }
 
@@ -81,6 +104,45 @@ class KeystoreGitHubTokenStorage(
         prefs.edit().clear().apply()
     }
 
+    override fun saveAccount(account: GitHubAccount) {
+        val payload = buildJsonObject {
+            put("login", account.login)
+            account.name?.let { put("name", it) }
+            account.avatarUrl?.let { put("avatarUrl", it) }
+            put("scopes", JsonArray(account.scopes.map { JsonPrimitive(it) }))
+            put("authMethod", account.authMethod.name)
+        }
+        prefs.edit().putString(ACTIVE_ACCOUNT_KEY, payload.toString()).apply()
+    }
+
+    override fun loadAccount(): GitHubAccount? {
+        val raw = prefs.getString(ACTIVE_ACCOUNT_KEY, null) ?: return null
+        return runCatching {
+            val obj = Json.parseToJsonElement(raw).jsonObject
+            val login = obj["login"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                ?: return null
+            val name = obj["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
+            val avatarUrl = obj["avatarUrl"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
+            val scopes = obj["scopes"]?.jsonArray?.mapNotNull { el ->
+                el.jsonPrimitive.content.takeIf { it.isNotBlank() }
+            }.orEmpty()
+            val authMethod = obj["authMethod"]?.jsonPrimitive?.content?.let { method ->
+                GitHubAuthMethod.entries.firstOrNull { it.name == method }
+            } ?: GitHubAuthMethod.PERSONAL_ACCESS_TOKEN
+            GitHubAccount(
+                login = login,
+                name = name,
+                avatarUrl = avatarUrl,
+                scopes = scopes,
+                authMethod = authMethod,
+            )
+        }.getOrNull()
+    }
+
+    override fun clearAccount() {
+        prefs.edit().remove(ACTIVE_ACCOUNT_KEY).apply()
+    }
+
     private fun keyFor(accountLogin: String): String = "gh_token_${accountLogin.lowercase()}"
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -106,5 +168,6 @@ class KeystoreGitHubTokenStorage(
         const val KEY_ALIAS = "promptlens_github_token_aes"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val PREFS_NAME = "promptlens_github_keystore_prefs"
+        const val ACTIVE_ACCOUNT_KEY = "gh_active_account"
     }
 }

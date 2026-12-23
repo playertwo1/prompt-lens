@@ -21,7 +21,7 @@ use promptlens_core::storage::{
     Project, ProjectFilters, Settings, Storage, StorageError, SyncScope, backup_corrupt_file,
     canonical_project_key,
 };
-use promptlens_core::tools_mcp::McpConfigStore;
+use promptlens_core::tools_mcp::{McpConfigStore, McpHttpClient};
 use promptlens_platform::autostart::is_autostart_enabled;
 use promptlens_platform::secrets::WindowsSecretStore;
 use promptlens_platform::traits::SecretStore;
@@ -129,6 +129,7 @@ pub struct Backend {
     pub secrets: WindowsSecretStore,
     pub engine: Arc<ContextEngine>,
     http_client: Mutex<Option<HttpClient>>,
+    mcp_client: Mutex<Option<Arc<McpHttpClient>>>,
 }
 
 /// Domínio de armazenamento local cuja leitura falhou e caiu nos valores padrão.
@@ -249,6 +250,7 @@ impl Backend {
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
+            mcp_client: Mutex::new(None),
         })
     }
 
@@ -261,6 +263,7 @@ impl Backend {
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
+            mcp_client: Mutex::new(None),
         });
         let file_stamps = StorageFileStamps::capture(backend.storage.dir());
         let snapshot = backend.snapshot();
@@ -274,6 +277,7 @@ impl Backend {
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
+            mcp_client: Mutex::new(None),
         })
     }
 
@@ -404,6 +408,28 @@ impl Backend {
         let client = build_client()?;
         *guard = Some(client.clone());
         Ok(client)
+    }
+
+    /// Retorna o cliente MCP Streamable HTTP compartilhado deste `Backend`, reutilizando o
+    /// `reqwest::Client` de [`Backend::http_client`].
+    pub fn mcp_client(&self) -> Result<Arc<McpHttpClient>, LlmError> {
+        let mut guard = self.mcp_client.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(client) = guard.as_ref() {
+            return Ok(Arc::clone(client));
+        }
+        let http = self.http_client()?;
+        let client = Arc::new(McpHttpClient::with_client(http));
+        *guard = Some(Arc::clone(&client));
+        Ok(client)
+    }
+
+    /// Retorna o cliente MCP apenas se já tiver sido inicializado (evita criar cliente ao desconectar).
+    pub fn mcp_client_if_initialized(&self) -> Option<Arc<McpHttpClient>> {
+        self.mcp_client
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(Arc::clone)
     }
 
     /// Sync automático com o arquivo configurado (se houver). Retorna `None` quando o sync não está
@@ -698,6 +724,7 @@ mod tests {
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
+            mcp_client: Mutex::new(None),
         };
         let snap = backend.snapshot();
         assert!(
@@ -745,6 +772,7 @@ mod tests {
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
+            mcp_client: Mutex::new(None),
         };
         let snap = backend.snapshot();
         let domains: Vec<_> = snap.warnings.iter().map(|w| w.domain).collect();
@@ -844,6 +872,7 @@ mod tests {
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
+            mcp_client: Mutex::new(None),
         };
         let initial_settings = Settings::default();
         backend.storage.save_settings(&initial_settings).unwrap();
@@ -897,123 +926,23 @@ mod tests {
         use promptlens_core::fallback::{Completer, CompletionRequest, DefaultCompleter};
         use promptlens_core::presets::ProviderKind;
         use promptlens_core::providers::{ApiConfig, fetch_models};
-        use std::collections::VecDeque;
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use promptlens_core::test_support::{KeepAliveReply, QueueExhaustion, serve_keep_alive};
+        use std::sync::atomic::Ordering;
 
-        struct Reply {
-            status: u16,
-            body: &'static str,
-            location: Option<&'static str>,
-            delay: Duration,
-        }
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let connections = Arc::new(AtomicUsize::new(0));
-        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
-        let queue = Arc::new(Mutex::new(VecDeque::from([
-            Reply {
-                status: 200,
-                body: r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#,
-                location: None,
-                delay: Duration::ZERO,
-            },
-            Reply {
-                status: 200,
-                body: r#"{"data":[{"id":"local-model"}]}"#,
-                location: None,
-                delay: Duration::ZERO,
-            },
-            Reply {
-                status: 302,
-                body: r#"{"error":{"message":"redirect"}}"#,
-                location: Some("http://127.0.0.1:1/never-follow"),
-                delay: Duration::ZERO,
-            },
-            Reply {
-                status: 200,
-                body: r#"{"data":[]}"#,
-                location: None,
-                delay: Duration::from_secs(2),
-            },
-        ])));
-
-        let conn_count = Arc::clone(&connections);
-        let req_log = Arc::clone(&requests);
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { break };
-                conn_count.fetch_add(1, Ordering::SeqCst);
-                let queue = Arc::clone(&queue);
-                let req_log = Arc::clone(&req_log);
-                std::thread::spawn(move || {
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                    let mut acc = Vec::new();
-                    let mut buf = [0u8; 4096];
-                    loop {
-                        let header_end = loop {
-                            if let Some(p) = acc.windows(4).position(|w| w == b"\r\n\r\n") {
-                                break Some(p + 4);
-                            }
-                            match stream.read(&mut buf) {
-                                Ok(0) | Err(_) => break None,
-                                Ok(n) => acc.extend_from_slice(&buf[..n]),
-                            }
-                        };
-                        let Some(end) = header_end else { break };
-                        let head = String::from_utf8_lossy(&acc[..end]).to_string();
-                        let content_len = head
-                            .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                            })
-                            .unwrap_or(0);
-                        while acc.len() < end + content_len {
-                            match stream.read(&mut buf) {
-                                Ok(0) | Err(_) => return,
-                                Ok(n) => acc.extend_from_slice(&buf[..n]),
-                            }
-                        }
-                        let raw_req: Vec<u8> = acc.drain(..end + content_len).collect();
-                        req_log
-                            .lock()
-                            .unwrap()
-                            .push(String::from_utf8_lossy(&raw_req).to_string());
-
-                        let Some(reply) = queue.lock().unwrap().pop_front() else {
-                            break;
-                        };
-                        if !reply.delay.is_zero() {
-                            std::thread::sleep(reply.delay);
-                        }
-                        let reason = match reply.status {
-                            200 => "OK",
-                            302 => "Found",
-                            _ => "Error",
-                        };
-                        let location = reply
-                            .location
-                            .map(|v| format!("location: {v}\r\n"))
-                            .unwrap_or_default();
-                        let raw = format!(
-                            "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\n{}content-length: {}\r\nconnection: keep-alive\r\n\r\n{}",
-                            reply.status,
-                            reason,
-                            location,
-                            reply.body.len(),
-                            reply.body
-                        );
-                        if stream.write_all(raw.as_bytes()).is_err() || stream.flush().is_err() {
-                            break;
-                        }
-                    }
-                });
-            }
-        });
+        let server = serve_keep_alive(
+            vec![
+                KeepAliveReply::ok(
+                    r#"{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"#,
+                ),
+                KeepAliveReply::ok(r#"{"data":[{"id":"local-model"}]}"#),
+                KeepAliveReply::redirect("http://127.0.0.1:1/never-follow".into()),
+                KeepAliveReply::slow(r#"{"data":[]}"#, Duration::from_secs(2)),
+            ],
+            QueueExhaustion::Close,
+        );
+        let base = server.base;
+        let connections = server.connections;
+        let requests = server.requests;
 
         let dir = std::env::temp_dir().join(format!(
             "promptlens-backend-http-client-{}",
@@ -1026,6 +955,7 @@ mod tests {
             secrets: WindowsSecretStore::new(),
             engine: Arc::new(ContextEngine::new()),
             http_client: Mutex::new(None),
+            mcp_client: Mutex::new(None),
         };
         assert!(backend.http_client.lock().unwrap().is_none());
 
