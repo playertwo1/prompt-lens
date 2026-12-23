@@ -373,6 +373,7 @@
     <string name="github_disconnect_body">Your GitHub token will be removed from this device and any pending operations will be cancelled.</string>
     <string name="github_disconnect_confirm">Disconnect</string>
     <string name="github_repos_section_title">Authorized repositories</string>
+    <string name="github_repos_refresh">Refresh</string>
     <string name="github_repos_empty_title">No authorized repositories</string>
     <string name="github_repos_empty_body">Grant access to at least one repository on your GitHub account to select it here.</string>
     <string name="github_repo_selected_cd">Active repository</string>

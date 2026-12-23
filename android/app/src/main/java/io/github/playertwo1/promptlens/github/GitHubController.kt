@@ -19,10 +19,18 @@ class GitHubController(
     private var authJob: Job? = null
     private var selectJob: Job? = null
     private var publishJob: Job? = null
+    private var refreshReposJob: Job? = null
 
     val accountState: StateFlow<GitHubAccountState> get() = repository.accountStore.state
     val workspaceState: StateFlow<GitHubWorkspaceState> get() = repository.workspace
     val isDeviceFlowConfigured: Boolean get() = repository.isDeviceFlowConfigured
+
+    init {
+        val state = accountState.value
+        if (state.isConnected && state.authorizedRepos.isEmpty()) {
+            refreshRepositories()
+        }
+    }
 
     fun startDeviceFlow() {
         synchronized(lock) {
@@ -83,8 +91,32 @@ class GitHubController(
             selectJob = null
             publishJob?.cancel()
             publishJob = null
+            refreshReposJob?.cancel()
+            refreshReposJob = null
         }
         repository.disconnect()
+    }
+
+    fun refreshRepositories() {
+        synchronized(lock) {
+            if (!accountState.value.isConnected) return
+            if (refreshReposJob?.isActive == true) return
+            lateinit var launched: Job
+            launched = scope.launch {
+                try {
+                    repository.refreshRepositories()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Estado de erro já publicado em accountState.
+                } finally {
+                    synchronized(lock) {
+                        if (refreshReposJob === launched) refreshReposJob = null
+                    }
+                }
+            }
+            refreshReposJob = launched
+        }
     }
 
     fun selectRepository(repo: GitHubRepoSummary) {

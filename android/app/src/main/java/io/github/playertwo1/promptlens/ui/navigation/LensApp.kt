@@ -365,6 +365,7 @@ private fun LensNavHost(
                         onCancelDeviceFlow = { githubController.cancelDeviceFlow() },
                         onConnectToken = { token -> githubController.connectWithPersonalToken(token) },
                         onDisconnect = { githubController.disconnect() },
+                        onRefreshRepos = { githubController.refreshRepositories() },
                         onSelectRepo = { repoSummary -> githubController.selectRepository(repoSummary) },
                         onApproveAndPublish = { pushHash, prTitle, prBody, prBase ->
                             githubController.approveAndPublishProposal(
