@@ -37,10 +37,31 @@ fn session_id_for_project(project_key: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentSubTab {
     Session,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "unwired Accounts sub-tab hidden from AgentSubTab::ALL until backend actions are implemented"
+        )
+    )]
     Accounts,
     Memory,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "unwired Workspace sub-tab hidden from AgentSubTab::ALL until backend actions are implemented"
+        )
+    )]
     Workspace,
     Tools,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "unwired Swarm sub-tab hidden from AgentSubTab::ALL until backend actions are implemented"
+        )
+    )]
     Swarm,
 }
 
