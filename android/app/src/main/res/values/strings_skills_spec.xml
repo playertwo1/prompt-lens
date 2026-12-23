@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="skill_version_changed">O roteiro desta skill mudou. Escolha se deseja continuar com a versão anterior ou usar a versão nova antes de enviar.</string>
+    <string name="skill_version_changed_title">Roteiro atualizado</string>
+    <string name="skill_version_changed_body">Esta conversa começou na versão %1$d de %2$s, mas o catálogo agora tem a versão %3$d. Nada foi enviado.</string>
+    <string name="skill_version_unknown_title">Versão desconhecida</string>
+    <string name="skill_version_unknown_body">Esta conversa foi gravada sem o resumo da versão de %1$s. Confirme para continuar com a versão atual (%2$d).</string>
+    <string name="skill_version_keep_previous">Continuar com a versão anterior</string>
+    <string name="skill_version_use_new">Usar a versão nova</string>
+    <string name="skill_version_use_current">Usar a versão atual</string>
+    <string name="skill_version_choose">Escolher a versão do roteiro</string>
+    <string name="skill_version_pinned_badge">Versão anterior fixada (v%1$d)</string>
+
+    <string name="interview_cycle_limit_title">Fim da rodada (%1$d/%2$d)</string>
+    <string name="interview_cycle_limit_body">Você respondeu ao limite desta rodada. Inicie uma nova rodada quando quiser continuar.</string>
+    <string name="interview_new_round">Nova rodada</string>
+    <string name="interview_new_round_turn">Iniciar nova rodada de perguntas</string>
+    <string name="interview_remaining_gaps">O que ainda falta</string>
+    <string name="interview_impact_high">Alto impacto</string>
+    <string name="interview_impact_medium">Impacto médio</string>
+    <string name="interview_impact_low">Baixo impacto</string>
+</resources>

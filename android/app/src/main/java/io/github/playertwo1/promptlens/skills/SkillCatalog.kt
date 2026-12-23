@@ -43,8 +43,25 @@ sealed interface SkillImportResult {
 
 enum class SkillCatalogStatus { Loading, Ready, Recovered, NewerVersion, ReadFailed, SaveFailed }
 
+/** Resultado da comparação entre a referência da conversa e o catálogo atual. */
+sealed interface SkillResolution {
+    /** A referência bate com a skill utilizável (atual ou anterior fixada). */
+    data class Matched(val skill: Skill, val usingPrevious: Boolean = false) : SkillResolution
+
+    /** A skill mudou no catálogo desde que a conversa começou. [previous] só existe se o digest bater. */
+    data class Changed(val current: Skill, val previous: Skill?) : SkillResolution
+
+    /** Registro antigo sem digest: versão desconhecida até confirmar uso da atual. */
+    data class UnknownVersion(val current: Skill) : SkillResolution
+
+    /** A skill saiu do catálogo ou ficou incompatível. Leitura e exportação continuam. */
+    data object Unavailable : SkillResolution
+}
+
 data class SkillCatalogState(
     val imported: List<Skill> = emptyList(),
+    /** Última versão substituída de cada skill importada, no máximo uma por id. */
+    val previous: List<Skill> = emptyList(),
     val status: SkillCatalogStatus = SkillCatalogStatus.Loading,
 ) {
     val writable: Boolean
@@ -83,7 +100,7 @@ class SkillCatalog(
             null
         }
         return when (val decoded = root?.let(SkillFileCodec::decode) ?: Decoded.Invalid) {
-            is Decoded.Ok -> SkillCatalogState(decoded.value, SkillCatalogStatus.Ready)
+            is Decoded.Ok -> SkillCatalogState(decoded.value.imported, decoded.value.previous, SkillCatalogStatus.Ready)
             is Decoded.Future -> SkillCatalogState(status = SkillCatalogStatus.NewerVersion)
             Decoded.Invalid -> SkillCatalogState(
                 status = if (file.quarantine()) SkillCatalogStatus.Recovered else SkillCatalogStatus.ReadFailed,
@@ -94,8 +111,23 @@ class SkillCatalog(
     fun find(id: String): Skill? =
         BuiltInSkills.all.firstOrNull { it.id == id } ?: _state.value.imported.firstOrNull { it.id == id }
 
-    /** Skill pronta para uso, ou nulo se saiu do catálogo ou é incompatível. */
-    fun usable(ref: SkillRef): Skill? = find(ref.id)?.takeIf { it.compatible }
+    fun findPrevious(id: String): Skill? = _state.value.previous.firstOrNull { it.id == id }
+
+    /** Compara a referência da conversa com o catálogo. Com [pinned], aceita a versão anterior se o digest bater. */
+    fun resolve(ref: SkillRef, pinned: Boolean = false): SkillResolution {
+        val current = find(ref.id)?.takeIf { it.compatible } ?: return SkillResolution.Unavailable
+        val digest = ref.digest ?: return SkillResolution.UnknownVersion(current)
+        if (current.version == ref.version && current.digest == digest) {
+            return SkillResolution.Matched(current, usingPrevious = false)
+        }
+        val prev = findPrevious(ref.id)?.takeIf { it.compatible && it.digest == digest }
+        if (pinned && prev != null) return SkillResolution.Matched(prev, usingPrevious = true)
+        return SkillResolution.Changed(current, prev)
+    }
+
+    /** Skill pronta para uso, ou nulo se saiu do catálogo, é incompatível ou mudou de versão. */
+    fun usable(ref: SkillRef, pinned: Boolean = false): Skill? =
+        (resolve(ref, pinned) as? SkillResolution.Matched)?.skill
 
     fun preview(text: String, source: String?): SkillImportResult {
         val skill = SkillFileParser.parse(mask(text), source?.let(mask)) ?: return SkillImportResult.Empty
@@ -111,25 +143,36 @@ class SkillCatalog(
     }
 
     /** Guarda a skill mostrada na prévia. Falso se o arquivo não aceitou; o catálogo anterior continua. */
-    suspend fun install(preview: SkillPreview): Boolean =
-        change { list -> list.filterNot { it.id == preview.skill.id } + preview.skill }
+    suspend fun install(preview: SkillPreview): Boolean = change { imported, previous ->
+        val replaced = imported.firstOrNull { it.id == preview.skill.id }
+        val nextImported = imported.filterNot { it.id == preview.skill.id } + preview.skill
+        val nextPrevious = if (replaced != null && (replaced.version != preview.skill.version || replaced.digest != preview.skill.digest)) {
+            previous.filterNot { it.id == preview.skill.id } + replaced
+        } else {
+            previous
+        }
+        CatalogData(nextImported, nextPrevious)
+    }
 
-    suspend fun remove(id: String): Boolean = change { list -> list.filterNot { it.id == id } }
+    /** Remove a skill importada e também sua versão anterior, se houver. */
+    suspend fun remove(id: String): Boolean = change { imported, previous ->
+        CatalogData(imported.filterNot { it.id == id }, previous.filterNot { it.id == id })
+    }
 
-    private suspend fun change(transform: (List<Skill>) -> List<Skill>): Boolean = writes.withLock {
+    private suspend fun change(transform: (List<Skill>, List<Skill>) -> CatalogData): Boolean = writes.withLock {
         val current = _state.value
         if (!current.writable) return@withLock false
-        val next = transform(current.imported)
+        val next = transform(current.imported, current.previous)
         val saved = withContext(ioDispatcher) {
             try {
-                file.write(SkillFileCodec.encode(next).toString().toByteArray())
+                file.write(SkillFileCodec.encode(next.imported, next.previous).toString().toByteArray())
                 true
             } catch (failed: IOException) {
                 false
             }
         }
         _state.value = if (saved) {
-            SkillCatalogState(next, SkillCatalogStatus.Ready)
+            SkillCatalogState(next.imported, next.previous, SkillCatalogStatus.Ready)
         } else {
             current.copy(status = SkillCatalogStatus.SaveFailed)
         }
@@ -141,47 +184,55 @@ class SkillCatalog(
     }
 }
 
+internal data class CatalogData(val imported: List<Skill>, val previous: List<Skill>)
+
 internal object SkillFileCodec {
     private const val SCHEMA = 1
 
-    fun encode(skills: List<Skill>): JsonObject = buildJsonObject {
+    fun encode(skills: List<Skill>, previous: List<Skill> = emptyList()): JsonObject = buildJsonObject {
         put("schema", SCHEMA)
-        put("skills", buildJsonArray {
-            skills.forEach { s ->
-                add(buildJsonObject {
-                    put("id", s.id)
-                    put("version", s.version)
-                    put("name", s.name)
-                    put("description", s.description)
-                    put("instructions", s.instructions)
-                    put("license", s.license)
-                    put("source", s.source)
-                    put("language", s.language)
-                    put("blocks", buildJsonArray { s.blocks.forEach { add(it.name) } })
-                })
-            }
-        })
-    }
-
-    fun decode(root: JsonObject): Decoded<List<Skill>> = versioned(root, SCHEMA) { obj ->
-        (obj.getValue("skills") as JsonArray).map { item ->
-            val s = item as JsonObject
-            Skill(
-                id = s.str("id"),
-                version = s.long("version").toInt(),
-                name = s.str("name"),
-                description = s.str("description"),
-                group = SkillGroup.Imported,
-                origin = SkillOrigin.Imported,
-                capability = SkillCapability.GuidesChat,
-                instructions = s.str("instructions"),
-                license = s.strOrNull("license"),
-                source = s.strOrNull("source"),
-                language = s.strOrNull("language"),
-                blocks = s.strings("blocks").map(SkillBlock::valueOf),
-            )
+        put("skills", buildJsonArray { skills.forEach { add(encodeSkill(it)) } })
+        if (previous.isNotEmpty()) {
+            put("previous", buildJsonArray { previous.forEach { add(encodeSkill(it)) } })
         }
     }
+
+    private fun encodeSkill(s: Skill): JsonObject = buildJsonObject {
+        put("id", s.id)
+        put("version", s.version)
+        put("name", s.name)
+        put("description", s.description)
+        put("instructions", s.instructions)
+        put("license", s.license)
+        put("source", s.source)
+        put("language", s.language)
+        put("blocks", buildJsonArray { s.blocks.forEach { add(it.name) } })
+    }
+
+    fun decode(root: JsonObject): Decoded<CatalogData> = versioned(root, SCHEMA) { obj ->
+        val imported = (obj.getValue("skills") as JsonArray).map { decodeSkill(it as JsonObject) }
+        val ids = imported.map { it.id }.toSet()
+        val previous = (obj["previous"] as? JsonArray).orEmpty()
+            .map { decodeSkill(it as JsonObject) }
+            .distinctBy { it.id }
+            .filter { it.id in ids }
+        CatalogData(imported, previous)
+    }
+
+    private fun decodeSkill(s: JsonObject) = Skill(
+        id = s.str("id"),
+        version = s.long("version").toInt(),
+        name = s.str("name"),
+        description = s.str("description"),
+        group = SkillGroup.Imported,
+        origin = SkillOrigin.Imported,
+        capability = SkillCapability.GuidesChat,
+        instructions = s.str("instructions"),
+        license = s.strOrNull("license"),
+        source = s.strOrNull("source"),
+        language = s.strOrNull("language"),
+        blocks = s.strings("blocks").map(SkillBlock::valueOf),
+    )
 }
 
 /** Lê um SKILL.md: cabeçalho opcional entre `---` e instruções. Só texto, nada é executado. */

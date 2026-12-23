@@ -17,6 +17,7 @@ import io.github.playertwo1.promptlens.skills.BuiltInSkills
 import io.github.playertwo1.promptlens.skills.DecisionStatus
 import io.github.playertwo1.promptlens.skills.InterviewStatus
 import io.github.playertwo1.promptlens.skills.SkillImportResult
+import io.github.playertwo1.promptlens.skills.SkillRef
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -146,6 +147,45 @@ class SkillsFlowTest {
             runBlocking { graph.skillCatalog.remove("skill-de-teste") }
         }
         assertEquals(5, BuiltInSkills.all.size)
+    }
+
+    @Test
+    fun cps8VersionChangeOffersKeepPreviousUseNewAndCancel() {
+        val v1 = graph.skillCatalog.preview("---\nname: Roteiro Local\nversion: 1\n---\nRoteiro versão um.", "v1.md") as SkillImportResult.Preview
+        try {
+            assertTrue(runBlocking { graph.skillCatalog.install(v1.preview) })
+            val id = runBlocking { graph.agents.newConversation() }!!
+            assertTrue(graph.skills.guide(id, "roteiro-local", once = false))
+            val v2 = graph.skillCatalog.preview("---\nname: Roteiro Local\nversion: 2\n---\nRoteiro versão dois.", "v2.md") as SkillImportResult.Preview
+            assertTrue(runBlocking { graph.skillCatalog.install(v2.preview) })
+
+            val before = simulatedRequests()
+            rule.openArea(str(R.string.area_agentes))
+            rule.onNode(hasText(str(R.string.skill_version_keep_previous))).assertExists()
+            rule.onNode(hasText(str(R.string.skill_version_use_new))).assertExists()
+            assertEquals(before, simulatedRequests())
+
+            // Cancelar não muda nada.
+            tap(str(R.string.action_cancel))
+            assertEquals(1, graph.sessions.sessions.value.first { it.id == id }.skill?.version)
+            assertFalse(graph.sessions.sessions.value.first { it.id == id }.skillPinned)
+            assertEquals(before, simulatedRequests())
+        } finally {
+            runBlocking { graph.skillCatalog.remove("roteiro-local") }
+        }
+    }
+
+    @Test
+    fun cps8LegacySessionWithoutDigestShowsUnknownVersion() {
+        val id = runBlocking { graph.agents.newConversation() }!!
+        assertTrue(graph.sessions.setSkill(id, SkillRef(BuiltInSkills.QUESTIONNAIRE, 1, digest = null)))
+        val before = simulatedRequests()
+        rule.openArea(str(R.string.area_agentes))
+        rule.onNode(hasText(str(R.string.skill_version_unknown_title))).assertExists()
+        assertEquals(before, simulatedRequests())
+        tap(str(R.string.skill_version_use_current))
+        assertEquals(BuiltInSkills.all.first { it.id == BuiltInSkills.QUESTIONNAIRE }.version, graph.sessions.sessions.value.first { it.id == id }.skill?.version)
+        assertEquals(before, simulatedRequests())
     }
 
     private companion object {

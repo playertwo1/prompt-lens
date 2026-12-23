@@ -1,0 +1,144 @@
+{
+ "schema": 1,
+ "cases": [
+  {
+   "contract": "interview",
+   "name": "s8-s12-completo",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "skill": {
+     "id": "questionario",
+     "version": 2,
+     "digest": "0123456789abcdef"
+    },
+    "status": "active",
+    "goal": "Compartilhar resumo semanal de documentos com a equipe",
+    "currentId": "retencao",
+    "exhausted": false,
+    "revision": 2,
+    "scriptRevision": 1,
+    "dimensions": [
+     {
+      "id": "objetivo",
+      "state": "clara",
+      "quote": "Compartilhar resumo semanal de documentos"
+     },
+     {
+      "id": "atores",
+      "state": "clara",
+      "quote": "Somente eu"
+     },
+     {
+      "id": "permissoes",
+      "state": "parcial"
+     }
+    ],
+    "cycle": {
+     "asked": 5,
+     "limit": 5
+    },
+    "decisions": [
+     {
+      "id": "acesso",
+      "question": "Quem pode acessar os documentos?",
+      "context": "Define se haverá compartilhamento externo.",
+      "recommendation": "Somente eu",
+      "why": "Evita exposição indevida antes de definir permissões.",
+      "options": [
+       "Somente eu",
+       "Equipe interna"
+      ],
+      "optionDetails": [
+       "Sem convites externos",
+       "Requer controle de acesso"
+      ],
+      "answer": "Somente eu",
+      "reason": "Uso pessoal",
+      "status": "decided",
+      "skipped": false,
+      "revision": 1,
+      "dependsOn": [],
+      "skillId": "questionario",
+      "impact": 3
+     },
+     {
+      "id": "retencao",
+      "question": "Por quanto tempo manter o histórico?",
+      "context": "",
+      "recommendation": null,
+      "why": null,
+      "options": [],
+      "optionDetails": [],
+      "answer": null,
+      "reason": null,
+      "status": "pending",
+      "skipped": true,
+      "revision": 0,
+      "dependsOn": [
+       "acesso"
+      ],
+      "skillId": "questionario",
+      "impact": 2
+     }
+    ]
+   }
+  },
+  {
+   "contract": "interview",
+   "name": "s8-sem-digest-legado",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "skill": {
+     "id": "questionario",
+     "version": 1
+    },
+    "status": "paused",
+    "goal": "Organizar triagem",
+    "decisions": []
+   }
+  },
+  {
+   "contract": "interview",
+   "name": "s12-pedido-completo-zero-perguntas",
+   "expect": "ok",
+   "value": {
+    "schema": 1,
+    "skill": {
+     "id": "questionario",
+     "version": 2,
+     "digest": "0123456789abcdef"
+    },
+    "status": "active",
+    "goal": "Salvar resumo semanal localmente por 7 dias somente para mim com aviso de falha em disco cheio",
+    "currentId": null,
+    "exhausted": true,
+    "revision": 0,
+    "dimensions": [
+     {
+      "id": "objetivo",
+      "state": "clara",
+      "quote": "Salvar resumo semanal localmente"
+     },
+     {
+      "id": "atores",
+      "state": "clara",
+      "quote": "somente para mim"
+     },
+     {
+      "id": "dados",
+      "state": "clara",
+      "quote": "por 7 dias"
+     },
+     {
+      "id": "falhas",
+      "state": "clara",
+      "quote": "aviso de falha em disco cheio"
+     }
+    ],
+    "decisions": []
+   }
+  }
+ ]
+}

@@ -111,4 +111,48 @@ class SkillCatalogTest {
         assertFalse(catalog.open("Use `python3 -m x` antes.").skill.compatible)
         assertTrue(catalog.open("Escreva em português. Node é um ambiente; git é outro.").skill.compatible)
     }
+
+    @Test
+    fun digestIs16HexOfNormalizedLfAndPreviousKeepsOnlyLastReplacedVersion() = runTest {
+        assertEquals(16, skillDigest("linha 1\nlinha 2").length)
+        assertEquals(skillDigest("linha 1\nlinha 2"), skillDigest("linha 1\r\nlinha 2"))
+        assertTrue(skillDigest("abc").all { it in '0'..'9' || it in 'a'..'f' })
+
+        val file = Memory()
+        val catalog = SkillCatalog(file).apply { load() }
+        val v1 = catalog.open("---\nname: Tom\nversion: 1\n---\nVersão um.")
+        assertTrue(catalog.install(v1))
+        assertNull(catalog.findPrevious("tom"))
+        assertFalse("\"previous\"" in file.bytes!!.decodeToString())
+
+        val v2 = catalog.open("---\nname: Tom\nversion: 2\n---\nVersão dois.")
+        assertTrue(catalog.install(v2))
+        assertEquals(1, catalog.findPrevious("tom")!!.version)
+        assertEquals(v1.skill.digest, catalog.findPrevious("tom")!!.digest)
+        assertTrue("\"previous\"" in file.bytes!!.decodeToString())
+
+        // Recarregar do disco preserva previous e resolve v1 como Changed com previous disponível.
+        val reloaded = SkillCatalog(file).apply { load() }
+        val res = reloaded.resolve(v1.skill.ref, pinned = false)
+        assertTrue(res is SkillResolution.Changed)
+        assertEquals(v1.skill.digest, (res as SkillResolution.Changed).previous!!.digest)
+        val pinned = reloaded.resolve(v1.skill.ref, pinned = true)
+        assertTrue(pinned is SkillResolution.Matched && pinned.usingPrevious && pinned.skill.instructions == "Versão um.")
+
+        // Sem digest -> UnknownVersion.
+        assertTrue(reloaded.resolve(SkillRef("tom", 1, digest = null)) is SkillResolution.UnknownVersion)
+
+        // Instalar v3 substitui previous para v2 (no máximo uma anterior por id).
+        val v3 = reloaded.open("---\nname: Tom\nversion: 3\n---\nVersão três.")
+        assertTrue(reloaded.install(v3))
+        assertEquals(2, reloaded.findPrevious("tom")!!.version)
+        val staleV1 = reloaded.resolve(v1.skill.ref, pinned = true)
+        assertTrue(staleV1 is SkillResolution.Changed && staleV1.previous == null)
+
+        // Remover a skill remove também a anterior.
+        assertTrue(reloaded.remove("tom"))
+        assertNull(reloaded.find("tom"))
+        assertNull(reloaded.findPrevious("tom"))
+        assertEquals(SkillResolution.Unavailable, reloaded.resolve(v3.skill.ref))
+    }
 }

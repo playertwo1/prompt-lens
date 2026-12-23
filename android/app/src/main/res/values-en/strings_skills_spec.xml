@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="skill_version_changed">This skill\'s script changed. Choose whether to continue with the previous version or use the new version before sending.</string>
+    <string name="skill_version_changed_title">Script updated</string>
+    <string name="skill_version_changed_body">This conversation started on version %1$d of %2$s, but the catalog now has version %3$d. Nothing was sent.</string>
+    <string name="skill_version_unknown_title">Unknown version</string>
+    <string name="skill_version_unknown_body">This conversation was saved without a version digest for %1$s. Confirm to continue with the current version (%2$d).</string>
+    <string name="skill_version_keep_previous">Continue with previous version</string>
+    <string name="skill_version_use_new">Use new version</string>
+    <string name="skill_version_use_current">Use current version</string>
+    <string name="skill_version_choose">Choose the script version</string>
+    <string name="skill_version_pinned_badge">Pinned previous version (v%1$d)</string>
+
+    <string name="interview_cycle_limit_title">End of round (%1$d/%2$d)</string>
+    <string name="interview_cycle_limit_body">You reached the limit for this round. Start a new round whenever you are ready to continue.</string>
+    <string name="interview_new_round">New round</string>
+    <string name="interview_new_round_turn">Start a new round of questions</string>
+    <string name="interview_remaining_gaps">What is still open</string>
+    <string name="interview_impact_high">High impact</string>
+    <string name="interview_impact_medium">Medium impact</string>
+    <string name="interview_impact_low">Low impact</string>
+</resources>

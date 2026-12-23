@@ -223,6 +223,7 @@ fun sendFailureNotice(outcome: SendOutcome): Int = when (outcome) {
     SendOutcome.AttachmentsNeedReattach -> R.string.conversa_retry_reattach_required
     SendOutcome.AttachNotSupported -> R.string.conversa_attach_unsupported
     SendOutcome.SkillUnavailable -> R.string.skill_unavailable
+    SendOutcome.SkillVersionChanged -> R.string.skill_version_changed
     SendOutcome.ReviewPending -> R.string.skill_review_pending
     SendOutcome.SourceBlocked -> R.string.source_send_blocked
     SendOutcome.SourceUnconfirmed -> R.string.source_send_unconfirmed

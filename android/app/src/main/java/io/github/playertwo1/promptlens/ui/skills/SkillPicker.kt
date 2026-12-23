@@ -21,6 +21,7 @@ import io.github.playertwo1.promptlens.agent.SendOutcome
 import io.github.playertwo1.promptlens.skills.BuiltInSkills
 import io.github.playertwo1.promptlens.skills.Skill
 import io.github.playertwo1.promptlens.skills.SkillCapability
+import io.github.playertwo1.promptlens.skills.SkillResolution
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensChip
 import io.github.playertwo1.promptlens.ui.components.LensNote
@@ -83,12 +84,19 @@ fun SkillPicker(
 /** Skill em uso, com a opção de seguir sem ela, ou o atalho para retomar a entrevista pausada. */
 @Composable
 fun ActiveSkillBar(session: ChatSession, host: SkillHost, onOpenInterview: () -> Unit) {
+    val catalogState by host.skills.catalog.state.collectAsStateWithLifecycle()
     var removed by remember(session.id) { mutableStateOf<Pair<String, Boolean>?>(null) }
     val ref = session.skill
     val interview = session.interview
     if (ref != null) {
         val skill = host.skills.catalog.find(ref.id)
+        val resolution = remember(ref, session.skillPinned, catalogState) {
+            host.skills.catalog.resolve(ref, session.skillPinned)
+        }
         val name = skill?.let { skillName(it) } ?: ref.id
+        var showVersionChoice by remember(session.id, ref, resolution) {
+            mutableStateOf(interview == null && (resolution is SkillResolution.Changed || resolution is SkillResolution.UnknownVersion))
+        }
         LensChip(
             label = if (session.skillOnce) stringResource(R.string.skill_chip_once, name) else name,
             icon = skill?.let { skillIcon(it) },
@@ -99,7 +107,22 @@ fun ActiveSkillBar(session: ChatSession, host: SkillHost, onOpenInterview: () ->
             },
             removeContentDescription = stringResource(R.string.skill_chip_remove, name),
         )
+        if (session.skillPinned) {
+            LensCaption(stringResource(R.string.skill_version_pinned_badge, ref.version))
+        }
         if (interview != null) QuietButton(R.string.interview_back, onOpenInterview)
+        if (interview == null && (resolution is SkillResolution.Changed || resolution is SkillResolution.UnknownVersion)) {
+            if (showVersionChoice) {
+                SkillVersionChoiceCard(
+                    session = session,
+                    resolution = resolution,
+                    host = host,
+                    onDismiss = { showVersionChoice = false },
+                )
+            } else {
+                QuietButton(R.string.skill_version_choose) { showVersionChoice = true }
+            }
+        }
         return
     }
     val last = removed

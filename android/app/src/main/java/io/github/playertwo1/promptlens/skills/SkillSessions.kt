@@ -16,21 +16,24 @@ class SkillRuntime(
     override fun refusal(session: ChatSession): SendOutcome? {
         val skill = session.skill ?: return null
         val interview = session.interview
-        return when {
-            catalog.usable(skill) == null -> SendOutcome.SkillUnavailable
-            interview != null && interview.decisions.any { it.status == DecisionStatus.Review } -> SendOutcome.ReviewPending
-            else -> null
+        return when (catalog.resolve(skill, session.skillPinned)) {
+            SkillResolution.Unavailable -> SendOutcome.SkillUnavailable
+            is SkillResolution.Changed, is SkillResolution.UnknownVersion -> SendOutcome.SkillVersionChanged
+            is SkillResolution.Matched -> when {
+                interview != null && interview.decisions.any { it.status == DecisionStatus.Review } -> SendOutcome.ReviewPending
+                else -> null
+            }
         }
     }
 
     override fun system(session: ChatSession): String? {
-        val skill = session.skill?.let(catalog::usable) ?: return null
+        val skill = session.skill?.let { catalog.usable(it, session.skillPinned) } ?: return null
         val script = if (skill.origin == SkillOrigin.Imported) skill.copy(instructions = mask(skill.instructions)) else skill
         return SkillProtocol.systemPrompt(script, session.interview, newMark())
     }
 
     override fun onReply(session: ChatSession): ChatSession {
-        val skill = session.skill?.let(catalog::usable) ?: return session
+        val skill = session.skill?.let { catalog.usable(it, session.skillPinned) } ?: return session
         val reply = session.messages.last { it.role == AgentRole.Assistant }
         val interview = session.interview
         val next = when {
@@ -45,6 +48,7 @@ class SkillRuntime(
             interview = next,
             skill = if (session.skillOnce) null else session.skill,
             skillOnce = false,
+            skillPinned = if (session.skillOnce) false else session.skillPinned,
         )
     }
 }
@@ -69,7 +73,7 @@ class SkillSessions(private val store: SessionStore, val catalog: SkillCatalog) 
         if (!store.isUsable(current.account)) return SendOutcome.AccountUnavailable
         if (store.isModelRetired(current.account, current.modelId)) return SendOutcome.ModelRetired
         val changed = store.updateInterview(sessionId) { old ->
-            old?.copy(skill = skill.ref, status = InterviewStatus.Active, currentId = null, exhausted = false)
+            old?.copy(skill = skill.ref, status = InterviewStatus.Active, currentId = null, exhausted = false, cycle = null)
                 ?: Interview(skill = skill.ref, goal = masked)
         } && store.setSkill(sessionId, skill.ref)
         if (!changed) return SendOutcome.Busy
@@ -92,9 +96,39 @@ class SkillSessions(private val store: SessionStore, val catalog: SkillCatalog) 
     fun pause(sessionId: String): Boolean = store.updateInterview(sessionId) { it?.copy(status = InterviewStatus.Paused) }
 
     fun resume(sessionId: String): Boolean {
-        val interview = session(sessionId)?.interview ?: return false
+        val current = session(sessionId) ?: return false
+        val interview = current.interview ?: return false
         return store.updateInterview(sessionId) { it?.copy(status = InterviewStatus.Active) } &&
-            store.setSkill(sessionId, interview.skill)
+            store.setSkill(sessionId, interview.skill, pinned = current.skillPinned)
+    }
+
+    /** Fixa a versão anterior da skill (S8) quando o digest bate com [SkillCatalog.findPrevious]. Nada é enviado. */
+    fun keepPreviousSkill(sessionId: String): Boolean {
+        val current = session(sessionId) ?: return false
+        val ref = current.skill ?: return false
+        val resolution = catalog.resolve(ref, pinned = false)
+        if (resolution !is SkillResolution.Changed || resolution.previous == null) return false
+        return store.setSkill(sessionId, ref, once = current.skillOnce, pinned = true)
+    }
+
+    /**
+     * Adota a versão atual do catálogo (S8), somando 1 na revisão do roteiro sem mexer na revisão das respostas.
+     * Nada é enviado automaticamente.
+     */
+    fun useCurrentSkill(sessionId: String): Boolean {
+        val current = session(sessionId) ?: return false
+        val ref = current.skill ?: return false
+        val target = when (val res = catalog.resolve(ref, pinned = false)) {
+            is SkillResolution.Changed -> res.current
+            is SkillResolution.UnknownVersion -> res.current
+            else -> return false
+        }
+        val interviewOk = if (current.interview != null) {
+            store.updateInterview(sessionId) { it?.useSkill(target.ref) }
+        } else {
+            true
+        }
+        return interviewOk && store.setSkill(sessionId, target.ref, once = current.skillOnce, pinned = false)
     }
 
     /** Grava a resposta. Com [askNext] falso não consulta a IA: a pessoa vai levar a decisão para outra skill. */
@@ -120,6 +154,13 @@ class SkillSessions(private val store: SessionStore, val catalog: SkillCatalog) 
             ?: return SendOutcome.SessionMissing
         if (!store.updateInterview(sessionId) { it?.skip(decisionId) }) return SendOutcome.Busy
         return advance(sessionId, decision.question + "\n" + label)
+    }
+
+    /** Inicia uma nova rodada de perguntas por toque explícito (S12) após atingir o limite do ciclo. */
+    fun newRound(sessionId: String, turn: String): SendOutcome {
+        if (session(sessionId)?.interview == null) return SendOutcome.SessionMissing
+        if (!store.updateInterview(sessionId) { it?.startNewRound() }) return SendOutcome.Busy
+        return advance(sessionId, turn)
     }
 
     fun revisit(sessionId: String, decisionId: String): Boolean =

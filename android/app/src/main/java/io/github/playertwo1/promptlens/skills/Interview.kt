@@ -13,16 +13,55 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 const val INTERVIEW_SCHEMA_VERSION = 1
 
-data class SkillRef(val id: String, val version: Int)
+data class SkillRef(val id: String, val version: Int, val digest: String? = null)
 
 enum class InterviewStatus { Active, Paused, Done }
 
-/** [Review]: já tem resposta, mas uma decisão da qual depende mudou. */
+/** [Review]: já tem resposta, mas uma decisão da qual depende mudou ou ficou incompatível. */
 enum class DecisionStatus { Pending, Decided, Review }
+
+enum class DimensionId(val wire: String) {
+    Objetivo("objetivo"),
+    Atores("atores"),
+    Dados("dados"),
+    Permissoes("permissoes"),
+    Falhas("falhas"),
+    Sucesso("sucesso");
+
+    companion object {
+        fun fromWire(raw: String): DimensionId? = entries.firstOrNull { it.wire == raw.trim().lowercase() }
+    }
+}
+
+enum class DimensionState(val wire: String) {
+    Clara("clara"),
+    Parcial("parcial"),
+    Ausente("ausente");
+
+    companion object {
+        fun fromWire(raw: String): DimensionState? = entries.firstOrNull { it.wire == raw.trim().lowercase() }
+    }
+}
+
+/** Avaliação de uma dimensão do pedido. Citação só vale se existir literalmente no pedido ou em uma resposta. */
+data class DimensionAssessment(
+    val id: DimensionId,
+    val state: DimensionState,
+    val quote: String? = null,
+)
+
+/** Controle de ciclo de perguntas novas (S12). Ao atingir [limit], só uma nova rodada explícita continua. */
+data class InterviewCycle(
+    val asked: Int = 0,
+    val limit: Int = Interview.DEFAULT_CYCLE_LIMIT,
+) {
+    val reachedLimit: Boolean get() = limit > 0 && asked >= limit
+}
 
 data class DecisionOption(val title: String, val detail: String = "")
 
@@ -43,6 +82,8 @@ data class Decision(
     val dependsOn: List<String> = emptyList(),
     /** Skill que levantou a decisão. */
     val skillId: String? = null,
+    /** Impacto da lacuna na solução, de 1 (menor) a 3 (maior). */
+    val impact: Int? = null,
 ) {
     /** Alternativas que o usuário não escolheu. Continuam no registro. */
     val discarded: List<DecisionOption>
@@ -67,12 +108,27 @@ data class Interview(
     val exhausted: Boolean = false,
     /** Cresce a cada resposta do usuário. */
     val revision: Int = 0,
+    /** Cresce quando a pessoa troca a versão do roteiro, independente de [revision]. */
+    val scriptRevision: Int = 0,
     val proposal: Proposal? = null,
+    val dimensions: List<DimensionAssessment> = emptyList(),
+    val cycle: InterviewCycle? = null,
 ) {
     val current: Decision? get() = decisions.firstOrNull { it.id == currentId }
     val decided: List<Decision> get() = decisions.filter { it.status == DecisionStatus.Decided }
     val open: List<Decision> get() = decisions.filter { it.status != DecisionStatus.Decided }
+    val pendingByImpact: List<Decision>
+        get() = decisions.filter { it.status == DecisionStatus.Pending }.sortedByDescending { it.impact ?: 0 }
     val proposalStale: Boolean get() = proposal != null && proposal.basedOn != revision
+
+    /** Atualiza a referência do roteiro (S8) e soma 1 na revisão do roteiro, sem mexer na revisão das respostas. */
+    fun useSkill(ref: SkillRef): Interview = copy(skill = ref, scriptRevision = scriptRevision + 1)
+
+    /** Inicia uma nova rodada de perguntas por toque explícito da pessoa. */
+    fun startNewRound(): Interview = copy(
+        cycle = InterviewCycle(asked = 0, limit = cycle?.limit ?: DEFAULT_CYCLE_LIMIT),
+        exhausted = false,
+    )
 
     /** Registra a resposta. Se ela mudou, o que dependia da anterior volta para revisão. */
     fun answer(id: String, answer: String, reason: String? = null): Interview {
@@ -129,7 +185,27 @@ data class Interview(
     /** Acrescenta o que a IA perguntou. Decisões já respondidas ficam como o usuário deixou. */
     fun merge(reply: SkillReply): Interview {
         val byId = LinkedHashMap(decisions.associateBy { it.id })
-        val round = (reply.gaps + listOfNotNull(reply.next)).filter { byId[it.id]?.status != DecisionStatus.Decided }
+
+        // resolved só retira pergunta pendente e nunca respondida.
+        val removedIds = HashSet<String>()
+        reply.resolved.forEach { id ->
+            val existing = byId[id]
+            if (existing != null && existing.status == DecisionStatus.Pending && existing.answer == null) {
+                byId.remove(id)
+                removedIds += id
+            }
+        }
+        if (removedIds.isNotEmpty()) {
+            byId.keys.toList().forEach { id ->
+                val d = byId.getValue(id)
+                if (d.dependsOn.any(removedIds::contains)) {
+                    byId[id] = d.copy(dependsOn = d.dependsOn.filterNot(removedIds::contains))
+                }
+            }
+        }
+
+        val round = (reply.gaps + listOfNotNull(reply.next))
+            .filter { it.id !in removedIds && byId[it.id]?.status != DecisionStatus.Decided }
         round.forEach { incoming ->
             val known = byId[incoming.id]
             if (known == null && byId.size >= MAX_DECISIONS) return@forEach
@@ -142,6 +218,7 @@ data class Interview(
                     recommendation = incoming.recommendation ?: known.recommendation,
                     why = incoming.why ?: known.why,
                     options = incoming.options.ifEmpty { known.options },
+                    impact = incoming.impact ?: known.impact,
                 )
             }
         }
@@ -154,8 +231,72 @@ data class Interview(
                 }
             }
         }
-        val next = reply.next?.id?.takeIf { byId[it]?.status.let { s -> s != null && s != DecisionStatus.Decided } }
-        return copy(decisions = byId.values.toList(), currentId = next, exhausted = next == null && reply.done)
+
+        // conflicts leva decisão respondida para revisão, sem nunca alterar a resposta da pessoa.
+        var firstConflict: String? = null
+        reply.conflicts.forEach { id ->
+            val d = byId[id]
+            if (d != null && d.status == DecisionStatus.Decided) {
+                byId[id] = d.copy(status = DecisionStatus.Review)
+                if (firstConflict == null) firstConflict = id
+            }
+        }
+
+        val mergedDimensions = mergeDimensions(reply.dimensions)
+        val currentCycle = cycle ?: InterviewCycle()
+        val candidateNext = reply.next?.id?.takeIf { id ->
+            id !in removedIds && byId[id]?.status.let { s -> s != null && s != DecisionStatus.Decided }
+        }
+
+        val nextId: String?
+        val nextCycle: InterviewCycle?
+        val nextExhausted: Boolean
+        when {
+            firstConflict != null -> {
+                nextId = firstConflict
+                nextCycle = cycle
+                nextExhausted = false
+            }
+            // A última resposta da rodada ainda é avaliada, mas a pergunta nova espera a pessoa pedir outra rodada.
+            candidateNext != null && currentCycle.reachedLimit -> {
+                nextId = null
+                nextCycle = currentCycle
+                nextExhausted = false
+            }
+            candidateNext != null -> {
+                nextId = candidateNext
+                val isNewInCycle = candidateNext != currentId
+                nextCycle = if (isNewInCycle) currentCycle.copy(asked = currentCycle.asked + 1) else currentCycle
+                nextExhausted = false
+            }
+            else -> {
+                nextId = null
+                nextCycle = cycle
+                nextExhausted = reply.done && byId.values.none { it.status == DecisionStatus.Review }
+            }
+        }
+        return copy(
+            decisions = byId.values.toList(),
+            currentId = nextId,
+            exhausted = nextExhausted,
+            dimensions = mergedDimensions,
+            cycle = nextCycle,
+        )
+    }
+
+    private fun mergeDimensions(incoming: List<DimensionAssessment>): List<DimensionAssessment> {
+        if (incoming.isEmpty()) return dimensions
+        val sources = buildList {
+            add(goal)
+            decisions.mapNotNullTo(this) { it.answer }
+        }
+        val byId = LinkedHashMap(dimensions.associateBy { it.id })
+        incoming.forEach { item ->
+            val quote = item.quote?.trim()?.takeIf { it.isNotEmpty() && sources.any { src -> src.contains(it) } }
+            val state = if (quote == null && item.state == DimensionState.Clara) DimensionState.Parcial else item.state
+            byId[item.id] = DimensionAssessment(item.id, state, quote)
+        }
+        return DimensionId.entries.mapNotNull { byId[it] }
     }
 
     /** Verdadeiro se [from] já depende de [target]: aceitar a ligação inversa criaria um ciclo. */
@@ -172,6 +313,7 @@ data class Interview(
 
     companion object {
         const val MAX_DECISIONS = 40
+        const val DEFAULT_CYCLE_LIMIT = 5
     }
 }
 
@@ -185,12 +327,30 @@ object InterviewCodec {
         put("currentId", interview.currentId)
         put("exhausted", interview.exhausted)
         put("revision", interview.revision)
+        if (interview.scriptRevision > 0) put("scriptRevision", interview.scriptRevision)
         interview.proposal?.let { p ->
             put("proposal", buildJsonObject {
                 put("messageId", p.messageId)
                 put("skillId", p.skillId)
                 put("basedOn", p.basedOn)
                 put("edited", p.edited)
+            })
+        }
+        if (interview.dimensions.isNotEmpty()) {
+            put("dimensions", buildJsonArray {
+                interview.dimensions.forEach { dim ->
+                    add(buildJsonObject {
+                        put("id", dim.id.wire)
+                        put("state", dim.state.wire)
+                        dim.quote?.let { put("quote", it) }
+                    })
+                }
+            })
+        }
+        interview.cycle?.let { c ->
+            put("cycle", buildJsonObject {
+                put("asked", c.asked)
+                put("limit", c.limit)
             })
         }
         put("decisions", buildJsonArray { interview.decisions.forEach { add(encodeDecision(it)) } })
@@ -211,12 +371,25 @@ object InterviewCodec {
         put("revision", d.revision)
         put("dependsOn", buildJsonArray { d.dependsOn.forEach { add(it) } })
         put("skillId", d.skillId)
+        d.impact?.let { put("impact", it) }
     }
 
     fun decode(root: JsonObject): Decoded<Interview> = versioned(root, INTERVIEW_SCHEMA_VERSION) { obj ->
         val decisions = (obj.getValue("decisions") as JsonArray).map { decodeDecision(it as JsonObject) }
         val ids = decisions.map { it.id }.toSet()
         require(ids.size == decisions.size) { "decisão repetida" }
+        val dimensions = (obj["dimensions"] as? JsonArray).orEmpty().mapNotNull { item ->
+            val d = item as? JsonObject ?: return@mapNotNull null
+            val id = d.strOrNull("id")?.let(DimensionId::fromWire) ?: return@mapNotNull null
+            val state = d.strOrNull("state")?.let(DimensionState::fromWire) ?: return@mapNotNull null
+            DimensionAssessment(id, state, d.strOrNull("quote")?.ifEmpty { null })
+        }
+        val cycle = (obj["cycle"] as? JsonObject)?.let { c ->
+            InterviewCycle(
+                asked = c.long("asked").toInt().coerceAtLeast(0),
+                limit = c.long("limit").toInt().coerceAtLeast(1),
+            )
+        }
         Interview(
             skill = decodeSkill(obj.getValue("skill") as JsonObject),
             goal = obj.str("goal"),
@@ -225,9 +398,12 @@ object InterviewCodec {
             currentId = obj.strOrNull("currentId")?.takeIf(ids::contains),
             exhausted = obj.flag("exhausted"),
             revision = if ("revision" in obj) obj.long("revision").toInt() else decisions.sumOf { it.revision },
+            scriptRevision = if ("scriptRevision" in obj) obj.long("scriptRevision").toInt().coerceAtLeast(0) else 0,
             proposal = (obj["proposal"] as? JsonObject)?.let { p ->
                 Proposal(p.str("messageId"), p.str("skillId"), p.long("basedOn").toInt(), p.strOrNull("edited"))
             },
+            dimensions = dimensions,
+            cycle = cycle,
         )
     }
 
@@ -247,15 +423,21 @@ object InterviewCodec {
             revision = obj.long("revision").toInt(),
             dependsOn = obj.strings("dependsOn"),
             skillId = obj.strOrNull("skillId"),
+            impact = (obj["impact"] as? JsonPrimitive)?.longOrNull?.toInt()?.takeIf { it in 1..3 },
         )
     }
 
     fun encodeSkill(ref: SkillRef): JsonObject = buildJsonObject {
         put("id", ref.id)
         put("version", ref.version)
+        ref.digest?.let { put("digest", it) }
     }
 
-    fun decodeSkill(obj: JsonObject) = SkillRef(obj.str("id"), obj.long("version").toInt())
+    fun decodeSkill(obj: JsonObject) = SkillRef(
+        id = obj.str("id"),
+        version = obj.long("version").toInt(),
+        digest = obj.strOrNull("digest")?.ifEmpty { null },
+    )
 }
 
 internal fun JsonObject.strings(key: String): List<String> =

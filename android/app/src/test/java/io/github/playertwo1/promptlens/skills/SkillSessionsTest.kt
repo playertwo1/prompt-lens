@@ -276,4 +276,169 @@ class SkillSessionsTest {
         assertTrue(disk.meta.isEmpty())
         p.kill()
     }
+
+    /** CPS8: trocar v1 por v2 entre duas perguntas, reiniciar offline, cancelar, continuar com v1 ou usar v2. */
+    @Test
+    fun cps8ReplacingImportedSkillVersionBlocksUntilChoiceAndPinnedPreviousUsesExactV1() = runTest {
+        val disk = Disk()
+        val file = SkillFile()
+        val first = Process(this, disk, file).apply { boot() }
+        val v1Preview = (first.catalog.preview("---\nname: Tom\nversion: 1\n---\nRoteiro V1 exclusivo.", null) as SkillImportResult.Preview).preview
+        assertTrue(first.catalog.install(v1Preview))
+        val id = first.open()
+        assertTrue(first.skills.guide(id, "tom", once = false))
+        first.replies("Primeira resposta")
+        assertTrue(first.store.send(id, "Pergunta 1") is SendOutcome.Started)
+        advanceUntilIdle()
+        assertEquals("Roteiro V1 exclusivo.", first.system())
+
+        // Troca v1 por v2 entre duas perguntas e reinicia offline.
+        val v2Preview = (first.catalog.preview("---\nname: Tom\nversion: 2\n---\nRoteiro V2 atualizado.", null) as SkillImportResult.Preview).preview
+        assertTrue(first.catalog.install(v2Preview))
+        advanceUntilIdle()
+        first.kill()
+
+        val second = Process(this, disk, file).apply { boot() }
+        assertTrue(second.store.load(id))
+        assertEquals(0, second.agent.requestCount.get())
+
+        // Antes de escolher: recusado com SkillVersionChanged, zero chamadas.
+        assertEquals(SendOutcome.SkillVersionChanged, second.store.send(id, "Pergunta 2"))
+        assertEquals(0, second.agent.requestCount.get())
+        assertEquals(2, second.session(id).messages.size)
+
+        // Cancelar (não chamar keep/use) não muda nada.
+        assertEquals(1, second.session(id).skill!!.version)
+        assertFalse(second.session(id).skillPinned)
+
+        // Escolher continuar com a versão anterior: system() usa exatamente o roteiro V1!
+        assertTrue(second.skills.keepPreviousSkill(id))
+        assertEquals(0, second.agent.requestCount.get())
+        second.replies("Segunda resposta com V1")
+        assertTrue(second.store.send(id, "Pergunta 2") is SendOutcome.Started)
+        advanceUntilIdle()
+        assertEquals("Roteiro V1 exclusivo.", second.system())
+        assertEquals(1, second.agent.requestCount.get())
+
+        // Depois, trocar para a versão nova (V2) usa o roteiro V2.
+        assertTrue(second.skills.useCurrentSkill(id))
+        second.replies("Terceira resposta com V2")
+        assertTrue(second.store.send(id, "Pergunta 3") is SendOutcome.Started)
+        advanceUntilIdle()
+        assertEquals("Roteiro V2 atualizado.", second.system())
+        second.kill()
+    }
+
+    /** CPS8: sessão antiga sem digest abre offline; resposta não é perdida nem reenviada; confirmar soma scriptRevision. */
+    @Test
+    fun cps8OldSessionWithoutDigestOpensOfflineAndPreservesAnswerRevision() = runTest {
+        val disk = Disk()
+        val oldMeta = """
+            {"schema":1,"id":"s-old","title":"Antiga","createdAt":100,"updatedAt":200,
+             "account":{"provider":"${ref.providerId}","account":"${ref.accountId}","organization":null},
+             "accountName":"Simulado","modelId":"simulado-padrao","modelName":"Simulado","favorite":false,
+             "skill":{"id":"questionario","version":1},
+             "interview":{"schema":1,"skill":{"id":"questionario","version":1},"status":"active",
+               "goal":"Compartilhar documentos","currentId":"q2","exhausted":false,"revision":1,
+               "decisions":[
+                 {"id":"q1","question":"Q1?","answer":"Resp 1","status":"decided","revision":1,"dependsOn":[]},
+                 {"id":"q2","question":"Q2?","status":"pending","revision":0,"dependsOn":[]}
+               ]}}
+        """.trimIndent()
+        disk.meta["s-old"] = oldMeta
+
+        val p = Process(this, disk).apply { boot() }
+        assertTrue(p.store.load("s-old"))
+        assertEquals(0, p.agent.requestCount.get())
+        assertNull(p.session("s-old").skill!!.digest)
+
+        // Responder q2 grava localmente e recusa envio com SkillVersionChanged (resposta não é perdida nem enviada).
+        assertEquals(SendOutcome.SkillVersionChanged, p.skills.answer("s-old", "q2", "Resp 2"))
+        assertEquals(0, p.agent.requestCount.get())
+        assertEquals("Resp 2", p.interview("s-old").decisions.first { it.id == "q2" }.answer)
+        val revBefore = p.interview("s-old").revision
+
+        // Confirmar versão atual atualiza digest e soma 1 na revisão do roteiro, sem mexer na revisão das respostas.
+        assertTrue(p.skills.useCurrentSkill("s-old"))
+        assertEquals(revBefore, p.interview("s-old").revision)
+        assertEquals(1, p.interview("s-old").scriptRevision)
+        assertNotNull(p.session("s-old").skill!!.digest)
+
+        p.replies("""{"next":null,"done":true,"summary":"Tudo certo"}""")
+        assertTrue(p.skills.askNext("s-old", "Continuar") is SendOutcome.Started)
+        advanceUntilIdle()
+        assertTrue(p.interview("s-old").exhausted)
+        p.kill()
+    }
+
+    /** CPS12: acesso antes do formato, "Somente eu" elimina convite via resolved, adiar retenção fica no resumo, ciclo de 5. */
+    @Test
+    fun cps12PrioritizesImpactResolvesInviteKeepsSkippedInSummaryAndStopsAtCycleLimit() = runTest {
+        val p = Process(this, Disk()).apply { boot() }
+        val id = p.open()
+        p.replies(
+            """{"dimensions":[{"id":"objetivo","state":"clara","quote":"Compartilhar documentos"}],"gaps":[{"id":"convite","question":"Como convidar leitores?","impact":2},{"id":"formato","question":"Qual formato?","impact":1}],"next":{"id":"acesso","question":"Quem acessa os documentos?","impact":3},"done":false}""",
+            """{"resolved":["convite"],"next":{"id":"retencao","question":"Por quanto tempo reter?","impact":2},"done":false}""",
+            ask("q3"),
+            ask("q4"),
+            ask("q5"),
+            ask("q6"),
+            ask("q6"),
+        )
+        p.skills.start(id, BuiltInSkills.QUESTIONNAIRE, "Compartilhar documentos", "")
+        advanceUntilIdle()
+        assertEquals("acesso", p.interview(id).currentId)
+
+        // Responder "Somente eu" elimina a pergunta de convite via resolved.
+        p.skills.answer(id, "acesso", "Somente eu")
+        advanceUntilIdle()
+        assertFalse(p.interview(id).decisions.any { it.id == "convite" })
+        assertEquals("retencao", p.interview(id).currentId)
+
+        // Adiar retenção preserva pendência no resumo exportado.
+        p.skills.skip(id, "retencao", "Adiar")
+        advanceUntilIdle()
+        val labels = InterviewExportLabels("Decisões", "Pedido", "Decididas", "Em aberto", "Motivo", "Descartadas", "antes")
+        assertTrue(p.interview(id).toMarkdown(labels).contains("Por quanto tempo reter?"))
+
+        // Perguntas 3, 4 e 5 completam o ciclo de 5.
+        p.skills.answer(id, "q3", "r3")
+        advanceUntilIdle()
+        p.skills.answer(id, "q4", "r4")
+        advanceUntilIdle()
+        assertEquals(5, p.interview(id).cycle!!.asked)
+
+        // A 5ª resposta é avaliada, mas a 6ª pergunta fica pendente e não aparece sozinha.
+        assertTrue(p.skills.answer(id, "q5", "r5") is SendOutcome.Started)
+        advanceUntilIdle()
+        val callsAtFive = p.agent.requestCount.get()
+        assertTrue(p.interview(id).cycle!!.reachedLimit)
+        assertNull(p.interview(id).currentId)
+        assertFalse(p.interview(id).exhausted)
+        assertTrue(p.interview(id).pendingByImpact.any { it.id == "q6" })
+
+        // Só Nova rodada por toque explícito inicia a 6ª pergunta.
+        assertTrue(p.skills.newRound(id, "Nova rodada") is SendOutcome.Started)
+        advanceUntilIdle()
+        assertEquals(callsAtFive + 1, p.agent.requestCount.get())
+        assertEquals("q6", p.interview(id).currentId)
+        assertEquals(1, p.interview(id).cycle!!.asked)
+        p.kill()
+    }
+
+    /** Sem lacuna depois da 5ª resposta, a entrevista termina em vez de oferecer outra rodada. */
+    @Test
+    fun cps12FifthAnswerEndsTheInterviewWhenNothingIsMissing() = runTest {
+        val p = Process(this, Disk()).apply { boot() }
+        val id = p.open()
+        p.replies(ask("q1"), ask("q2"), ask("q3"), ask("q4"), ask("q5"), """{"next":null,"done":true}""")
+        p.skills.start(id, BuiltInSkills.QUESTIONNAIRE, "Compartilhar documentos", "")
+        advanceUntilIdle()
+        (1..5).forEach {
+            p.skills.answer(id, "q$it", "r$it")
+            advanceUntilIdle()
+        }
+        assertTrue(p.interview(id).exhausted)
+        p.kill()
+    }
 }

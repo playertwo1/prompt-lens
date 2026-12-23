@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AgentRole
 import io.github.playertwo1.promptlens.agent.ChatSession
@@ -63,6 +64,7 @@ import io.github.playertwo1.promptlens.skills.Interview
 import io.github.playertwo1.promptlens.skills.InterviewExportLabels
 import io.github.playertwo1.promptlens.skills.InterviewStatus
 import io.github.playertwo1.promptlens.skills.SkillProtocol
+import io.github.playertwo1.promptlens.skills.SkillResolution
 import io.github.playertwo1.promptlens.skills.toMarkdown
 import io.github.playertwo1.promptlens.ui.agent.MessageBubble
 import io.github.playertwo1.promptlens.ui.agent.sendFailureNotice
@@ -98,8 +100,21 @@ fun InterviewPanel(
     modifier: Modifier = Modifier,
 ) {
     val interview = session.interview ?: return
+    val catalogState by host.skills.catalog.state.collectAsStateWithLifecycle()
+    val resolution = remember(session.skill, session.skillPinned, catalogState) {
+        session.skill?.let { host.skills.catalog.resolve(it, session.skillPinned) }
+    }
+    val needsVersionChoice = resolution is SkillResolution.Changed || resolution is SkillResolution.UnknownVersion
+    var showVersionChoice by remember(session.id, session.skill, resolution) { mutableStateOf(needsVersionChoice) }
     var notice by remember(session.id) { mutableIntStateOf(0) }
-    val report: (SendOutcome) -> Unit = { notice = skillNotice(it) }
+    val report: (SendOutcome) -> Unit = { outcome ->
+        if (outcome == SendOutcome.SkillVersionChanged) {
+            showVersionChoice = true
+            notice = 0
+        } else {
+            notice = skillNotice(outcome)
+        }
+    }
     val now = when {
         session.activeRequestId != null -> stringResource(R.string.interview_asking)
         interview.status == InterviewStatus.Paused -> stringResource(R.string.interview_paused)
@@ -107,6 +122,18 @@ fun InterviewPanel(
     }
     Column(modifier = modifier.fillMaxWidth().announces(now), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (notice != 0) LensNote(text = stringResource(notice), borderColor = LensTheme.colors.error)
+        if (needsVersionChoice && view != SkillView.Decisions && session.activeRequestId == null) {
+            if (showVersionChoice) {
+                SkillVersionChoiceCard(
+                    session = session,
+                    resolution = resolution!!,
+                    host = host,
+                    onDismiss = { showVersionChoice = false },
+                )
+            } else {
+                QuietButton(R.string.skill_version_choose) { showVersionChoice = true }
+            }
+        }
         val current = interview.current
         when {
             view == SkillView.Decisions -> DecisionsList(session, interview, host, onView)
@@ -114,15 +141,87 @@ fun InterviewPanel(
             interview.status == InterviewStatus.Paused || session.skill == null -> PausedStep(session, interview, host, onView)
             current != null -> QuestionStep(session, interview, current, host, onView, report)
             showsProposal(session, interview, host) -> ProposalStep(session, interview, store, host, onView, report)
-            else -> NextStep(session, interview, store, host, onView, report)
+            else -> NextStep(session, interview, store, host, resolution, onView, report)
         }
     }
 }
 
 private fun showsProposal(session: ChatSession, interview: Interview, host: SkillHost): Boolean {
-    val skill = session.skill?.let(host.skills.catalog::usable) ?: return false
+    val skill = session.skill?.let { host.skills.catalog.usable(it, session.skillPinned) } ?: return false
     val last = session.messages.lastOrNull { it.role == AgentRole.Assistant } ?: return false
     return skill.writesDocument && interview.proposal != null && last.state == MessageState.Completed
+}
+
+/** Escolha de versão quando o roteiro mudou ou a sessão antiga não tem digest (S8). Nada é enviado sozinho. */
+@Composable
+internal fun SkillVersionChoiceCard(
+    session: ChatSession,
+    resolution: SkillResolution,
+    host: SkillHost,
+    onDismiss: () -> Unit,
+) {
+    val ref = session.skill ?: return
+    LensCard {
+        when (resolution) {
+            is SkillResolution.Changed -> {
+                Text(
+                    text = stringResource(R.string.skill_version_changed_title),
+                    style = LensTheme.type.appName,
+                    color = LensTheme.colors.text,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = stringResource(
+                        R.string.skill_version_changed_body,
+                        ref.version,
+                        skillName(resolution.current),
+                        resolution.current.version,
+                    ),
+                    style = LensTheme.type.body,
+                    color = LensTheme.colors.textSecondary,
+                )
+                if (resolution.previous != null) {
+                    LensPrimaryButton(
+                        text = stringResource(R.string.skill_version_keep_previous),
+                        onClick = { host.skills.keepPreviousSkill(session.id) },
+                    )
+                    LensSecondaryButton(
+                        text = stringResource(R.string.skill_version_use_new),
+                        onClick = { host.skills.useCurrentSkill(session.id) },
+                    )
+                } else {
+                    LensPrimaryButton(
+                        text = stringResource(R.string.skill_version_use_new),
+                        onClick = { host.skills.useCurrentSkill(session.id) },
+                    )
+                }
+                LensSecondaryButton(text = stringResource(R.string.action_cancel), onClick = onDismiss)
+            }
+            is SkillResolution.UnknownVersion -> {
+                Text(
+                    text = stringResource(R.string.skill_version_unknown_title),
+                    style = LensTheme.type.appName,
+                    color = LensTheme.colors.text,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    text = stringResource(
+                        R.string.skill_version_unknown_body,
+                        skillName(resolution.current),
+                        resolution.current.version,
+                    ),
+                    style = LensTheme.type.body,
+                    color = LensTheme.colors.textSecondary,
+                )
+                LensPrimaryButton(
+                    text = stringResource(R.string.skill_version_use_current),
+                    onClick = { host.skills.useCurrentSkill(session.id) },
+                )
+                LensSecondaryButton(text = stringResource(R.string.action_cancel), onClick = onDismiss)
+            }
+            else -> Unit
+        }
+    }
 }
 
 /** Anel com a parte já decidida e a contagem por extenso. Abre a lista de decisões. */
@@ -199,7 +298,7 @@ private fun WorkingStep(
     host: SkillHost,
     onView: (SkillView) -> Unit,
 ) {
-    val writes = session.skill?.let(host.skills.catalog::usable)?.writesDocument == true
+    val writes = session.skill?.let { host.skills.catalog.usable(it, session.skillPinned) }?.writesDocument == true
     InterviewProgress(interviewTitle(interview, host), interview) { onView(SkillView.Decisions) }
     LensCaption(stringResource(if (writes) R.string.interview_writing else R.string.interview_asking))
     LensProgress(fraction = null)
@@ -264,6 +363,14 @@ private fun QuestionStep(
             fontWeight = FontWeight.SemiBold,
             color = LensTheme.colors.accent,
         )
+    }
+    decision.impact?.let { impact ->
+        val impactLabel = when (impact) {
+            3 -> R.string.interview_impact_high
+            2 -> R.string.interview_impact_medium
+            else -> R.string.interview_impact_low
+        }
+        LensCaption(stringResource(impactLabel))
     }
     QuestionText(decision.question)
     if (decision.status == DecisionStatus.Review) {
@@ -400,29 +507,32 @@ private fun OptionCard(
     }
 }
 
-/** Sem pergunta na tela: falha, escolha registrada ou fim das lacunas. A pessoa decide o próximo passo. */
+/** Sem pergunta na tela: falha, fim de rodada, escolha registrada ou fim das lacunas. A pessoa decide o próximo passo. */
 @Composable
 private fun NextStep(
     session: ChatSession,
     interview: Interview,
     store: SessionStore,
     host: SkillHost,
+    resolution: SkillResolution?,
     onView: (SkillView) -> Unit,
     report: (SendOutcome) -> Unit,
 ) {
-    val skill = session.skill?.let(host.skills.catalog::usable)
+    val skill = (resolution as? SkillResolution.Matched)?.skill
     val last = session.messages.lastOrNull { it.role == AgentRole.Assistant }
     val failed = last != null && last.state.canResend()
     val unreadable = skill?.asksQuestions == true && last?.state == MessageState.Completed &&
         SkillProtocol.parseReply(last.text) == null
+    val cycle = interview.cycle
+    val atCycleLimit = cycle != null && cycle.reachedLimit && !interview.exhausted
     InterviewProgress(interviewTitle(interview, host), interview) { onView(SkillView.Decisions) }
     when {
-        skill == null -> LensNote(text = stringResource(R.string.skill_unavailable), borderColor = LensTheme.colors.approval)
+        resolution == SkillResolution.Unavailable -> LensNote(text = stringResource(R.string.skill_unavailable), borderColor = LensTheme.colors.approval)
         failed -> MessageBubble(
             message = last,
             request = session.messages.getOrNull(session.messages.indexOf(last) - 1),
             onRetry = { report(store.resend(session.id)) },
-            structured = skill.asksQuestions,
+            structured = skill?.asksQuestions == true,
         )
         unreadable -> {
             LensNote(text = stringResource(R.string.interview_unreadable), borderColor = LensTheme.colors.approval)
@@ -434,11 +544,32 @@ private fun NextStep(
                 Text(text = it, style = LensTheme.type.body, color = LensTheme.colors.textSecondary)
             }
         }
+        atCycleLimit -> {
+            QuestionText(stringResource(R.string.interview_cycle_limit_title, cycle!!.asked, cycle.limit))
+            LensCaption(stringResource(R.string.interview_cycle_limit_body))
+            val remaining = interview.pendingByImpact
+            if (remaining.isNotEmpty()) {
+                LensSectionTitle(text = stringResource(R.string.interview_remaining_gaps))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    remaining.forEach { gap ->
+                        Text(text = "• ${gap.question}", style = LensTheme.type.body, color = LensTheme.colors.textSecondary)
+                    }
+                }
+            }
+        }
         else -> QuestionText(stringResource(R.string.interview_registered))
     }
     if (!failed && skill != null && !interview.exhausted) {
-        val turn = stringResource(if (skill.writesDocument) R.string.proposal_regenerate else R.string.interview_next)
-        LensPrimaryButton(text = turn, onClick = { report(host.skills.askNext(session.id, turn)) })
+        if (atCycleLimit) {
+            val newRoundTurn = stringResource(R.string.interview_new_round_turn)
+            LensPrimaryButton(
+                text = stringResource(R.string.interview_new_round),
+                onClick = { report(host.skills.newRound(session.id, newRoundTurn)) },
+            )
+        } else {
+            val turn = stringResource(if (skill.writesDocument) R.string.proposal_regenerate else R.string.interview_next)
+            LensPrimaryButton(text = turn, onClick = { report(host.skills.askNext(session.id, turn)) })
+        }
     }
     HandoffRows(session, host, report, except = if (interview.exhausted || skill == null) null else skill.id)
     QuietButton(R.string.interview_show_messages) { onView(SkillView.Messages) }

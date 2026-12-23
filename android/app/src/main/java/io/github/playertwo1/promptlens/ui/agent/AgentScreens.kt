@@ -204,6 +204,7 @@ fun ConversaContent(
                 SendOutcome.Busy, SendOutcome.SessionMissing, SendOutcome.NothingToResend, SendOutcome.PreviewInvalidated, SendOutcome.AttachmentsNeedReattach, SendOutcome.LocalOnly,
                 SendOutcome.SourceBlocked, SendOutcome.SourceUnconfirmed -> Unit
                 SendOutcome.SkillUnavailable -> notice = R.string.skill_unavailable
+                SendOutcome.SkillVersionChanged -> notice = R.string.skill_version_changed
                 SendOutcome.ReviewPending -> notice = R.string.skill_review_pending
             }
             return

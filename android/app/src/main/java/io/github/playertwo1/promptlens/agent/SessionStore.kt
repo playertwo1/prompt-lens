@@ -134,6 +134,8 @@ data class ChatSession(
     val skill: SkillRef? = null,
     /** A skill vale só até a próxima resposta completa. */
     val skillOnce: Boolean = false,
+    /** A pessoa escolheu continuar com a versão anterior fixada (S8). */
+    val skillPinned: Boolean = false,
     /** Perguntas, respostas e proposta da skill, gravadas com a conversa. */
     val interview: Interview? = null,
 ) {
@@ -214,6 +216,9 @@ sealed interface SendOutcome {
 
     /** A skill da conversa não está mais disponível. Nada foi enviado. */
     data object SkillUnavailable : SendOutcome
+
+    /** A versão da skill mudou no catálogo ou é desconhecida. Nada foi enviado até a pessoa escolher. */
+    data object SkillVersionChanged : SendOutcome
 
     /** Uma decisão mudou e as que dependem dela ainda esperam a pessoa. Nada foi enviado. */
     data object ReviewPending : SendOutcome
@@ -453,8 +458,14 @@ class SessionStore(
     fun setFavorite(sessionId: String, favorite: Boolean) = editMeta(sessionId) { it.copy(favorite = favorite) }
 
     /** Escolhe ou remove a skill. Falso com pedido em andamento ou conversa ainda não lida. */
-    fun setSkill(sessionId: String, skill: SkillRef?, once: Boolean = false): Boolean =
-        editIdle(sessionId) { it.copy(skill = skill, skillOnce = skill != null && once) }
+    fun setSkill(sessionId: String, skill: SkillRef?, once: Boolean = false, pinned: Boolean = false): Boolean =
+        editIdle(sessionId) {
+            it.copy(
+                skill = skill,
+                skillOnce = skill != null && once,
+                skillPinned = skill != null && pinned,
+            )
+        }
 
     /** Muda o registro de decisões. Fica gravado antes de qualquer envio seguinte. */
     fun updateInterview(sessionId: String, transform: (Interview?) -> Interview?): Boolean =

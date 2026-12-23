@@ -54,6 +54,7 @@ object SessionCodec {
         put("favorite", session.favorite)
         session.skill?.let { put("skill", InterviewCodec.encodeSkill(it)) }
         if (session.skillOnce) put("skillOnce", true)
+        if (session.skillPinned) put("skillPinned", true)
         session.interview?.let { put("interview", InterviewCodec.encode(it)) }
     }.toString()
 
@@ -91,6 +92,7 @@ object SessionCodec {
             loaded = false,
             skill = (obj["skill"] as? JsonObject)?.let(InterviewCodec::decodeSkill),
             skillOnce = obj.flag("skillOnce"),
+            skillPinned = obj.flag("skillPinned"),
             // Registro de decisões ilegível invalida a conversa inteira: ela fica guardada, sem ser regravada sem ele.
             interview = (obj["interview"] as? JsonObject)?.let { (InterviewCodec.decode(it) as Decoded.Ok).value },
         )
