@@ -82,6 +82,44 @@ class GitHubScreenTest {
     }
 
     @Test
+    fun openBrowserStaysEnabledWhileWaitingForDeviceAuthorization() {
+        var openedUrl: String? = null
+        val accountState = GitHubAccountState(
+            isConnecting = true,
+            deviceCodePrompt = GitHubDeviceCodePrompt(
+                deviceCode = "dev-code",
+                userCode = "ABCD-1234",
+                verificationUri = "https://github.com/login/device",
+                expiresInSeconds = 900,
+                intervalSeconds = 5,
+            ),
+        )
+
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                GitHubPanel(
+                    accountState = accountState,
+                    workspaceState = GitHubWorkspaceState(),
+                    onConnectToken = {},
+                    onDisconnect = {},
+                    onSelectRepo = {},
+                    onApproveAndPublish = { _, _, _, _ -> },
+                    onCancelProposal = {},
+                    deviceFlowEnabled = true,
+                    onStartDeviceFlow = {},
+                    onOpenBrowser = { url ->
+                        openedUrl = url
+                        true
+                    },
+                )
+            }
+        }
+
+        rule.onNode(hasText(str(R.string.github_device_open_browser))).assertIsEnabled().performClick()
+        assertEquals("https://github.com/login/device", openedUrl)
+    }
+
+    @Test
     fun patInputMasksByDefaultTogglesVisibilityAndClearsOnSubmit() {
         var submittedToken: String? = null
         val testToken = "pat_" + "sample_secret_value"

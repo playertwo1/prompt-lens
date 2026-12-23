@@ -180,7 +180,8 @@ fun GitHubPanel(
                                         browserErrorRes = if (opened) null else R.string.failure_browser
                                     }
                                 },
-                                enabled = isSafeVerificationUrl && !isBusy,
+                                // isConnecting stays true while waiting for the authorization made in the browser.
+                                enabled = isSafeVerificationUrl,
                                 fillMaxWidth = false,
                                 modifier = Modifier.weight(1f),
                             )
