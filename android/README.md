@@ -13,7 +13,7 @@ Projeto Android do PromptLens V2 (`io.github.playertwo1.promptlens`), independen
 | compileSdk / targetSdk | 37 (platforma `android-37.0`, build-tools 37.0.0) |
 | minSdk | 26 |
 | Compose BOM | 2026.12.00 |
-| activity-compose / lifecycle / navigation-compose / savedstate-compose | 1.12.4 / 2.10.0 / 2.9.8 / 1.5.0 |
+| activity-compose / lifecycle / navigation-compose / savedstate | 1.12.4 / 2.10.0 / 2.9.8 / 1.5.0 |
 | kotlinx-serialization-json / kotlinx-coroutines | 1.9.0 / 1.10.2 |
 | Testes | junit 4.13.2, kotlinx-coroutines-test 1.10.2, androidx.test runner 1.7.0, ext junit 1.3.0, compose ui-test-junit4 (BOM) |
 

@@ -14,6 +14,7 @@ impl AppState {
             quick: self.quick_lib.clone(),
             clis: self.clis.clone(),
             telemetry: self.telemetry.clone(),
+            mcp_config: self.agent.export_mcp_config_store(),
             project_filters: self
                 .project_filters
                 .iter()
@@ -186,6 +187,7 @@ impl AppState {
             profiles: self.profiles_gen,
             synced: self.synced_gen,
             eval_cases: self.eval_cases_gen,
+            mcp_config: self.mcp_config_gen,
         }
     }
 
@@ -342,6 +344,13 @@ impl AppState {
             self.telemetry = telemetry;
             effects.changed = true;
         }
+        if let Some(mcp_config) = delta.mcp_config
+            && self.mcp_config_gen == gens.mcp_config
+            && mcp_config != self.agent.export_mcp_config_store()
+        {
+            self.agent.hydrate_mcp_config(mcp_config);
+            effects.changed = true;
+        }
         if delta.clis != self.clis {
             self.clis = delta.clis;
             effects.clis_changed = true;
@@ -387,6 +396,7 @@ impl AppState {
         self.detected_env_vars = snap.detected_env_vars;
         self.clis = snap.clis;
         self.telemetry = snap.telemetry;
+        self.agent.hydrate_mcp_config(snap.mcp_config);
         self.rules = snap.rules;
         self.structures = snap.structures;
         self.eval_cases = snap.eval_cases;
@@ -398,6 +408,7 @@ impl AppState {
 
     pub(super) fn apply_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
         let snap_warnings = self.apply_snapshot_fields(snap);
+        self.connect_global_remote_mcp_servers(cx);
         crate::app::update_tray_labels(self.lang);
         set_capture_selection(self.prefs.capture_selection);
         let mut warnings: Vec<String> = crate::app::take_startup_warnings()

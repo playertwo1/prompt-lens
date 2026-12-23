@@ -35,11 +35,15 @@ fun LensPrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     @DrawableRes icon: Int? = null,
+    fillMaxWidth: Boolean = true,
 ) {
     val colors = LensTheme.colors
+    val buttonModifier = modifier
+        .defaultMinSize(minHeight = 52.dp)
+        .let { if (fillMaxWidth) it.fillMaxWidth() else it }
     Button(
         onClick = onClick,
-        modifier = modifier.defaultMinSize(minHeight = 52.dp).fillMaxWidth(),
+        modifier = buttonModifier,
         enabled = enabled,
         shape = LensTheme.shapes.control,
         contentPadding = ButtonPadding,
@@ -61,11 +65,15 @@ fun LensSecondaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     @DrawableRes icon: Int? = null,
+    fillMaxWidth: Boolean = true,
 ) {
     val colors = LensTheme.colors
+    val buttonModifier = modifier
+        .defaultMinSize(minHeight = 52.dp)
+        .let { if (fillMaxWidth) it.fillMaxWidth() else it }
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.defaultMinSize(minHeight = 52.dp).fillMaxWidth(),
+        modifier = buttonModifier,
         enabled = enabled,
         shape = LensTheme.shapes.control,
         contentPadding = ButtonPadding,

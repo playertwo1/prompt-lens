@@ -44,6 +44,7 @@ impl PromptLens {
             s.result = None;
             s.phase = Phase::Idle;
             s.mini_review_pending = false;
+            s.ephemeral_mentions.clear();
             s.captured_selection = (!text.is_empty()).then(|| text.to_string());
         });
         self.set_composer(text, window, cx);
@@ -277,6 +278,7 @@ impl PromptLens {
 
     pub fn sync_inline_triggers(&mut self, cx: &mut Context<Self>) {
         let prev = (
+            self.inline_triggers.kind,
             self.inline_triggers.token.clone(),
             self.inline_triggers.range.clone(),
             self.inline_triggers.selected,
@@ -292,7 +294,7 @@ impl PromptLens {
             self.quick_form.is_some(),
         ) {
             self.clear_inline_triggers();
-            if prev != (None, None, 0) {
+            if prev != (InlineTriggerKind::QuickPrompt, None, None, 0) {
                 cx.notify();
             }
             return;
@@ -300,7 +302,7 @@ impl PromptLens {
         let Some(cursor) = self.composer_caret_offset(cx) else {
             self.inline_triggers.dismissed = None;
             self.clear_inline_triggers();
-            if prev != (None, None, 0) {
+            if prev != (InlineTriggerKind::QuickPrompt, None, None, 0) {
                 cx.notify();
             }
             return;
@@ -308,25 +310,56 @@ impl PromptLens {
         let text = self.composer_text(cx);
         if self.inline_triggers.is_dismissed(&text, cursor) {
             self.clear_inline_triggers();
-            if prev != (None, None, 0) {
+            if prev != (InlineTriggerKind::QuickPrompt, None, None, 0) {
                 cx.notify();
             }
             return;
         }
         self.inline_triggers.dismissed = None;
-        let matched = {
+        let (matched, need_project_files) = {
             let s = self.st.read(cx);
-            match_inline_triggers_at(
+            if let Some(lookup) = match_inline_triggers_at(
                 &s.quick_lib.prompts,
                 s.project_key().as_deref(),
                 &text,
                 cursor,
-            )
-            .map(|lookup| (lookup.token.to_string(), lookup.range, lookup.matches.len()))
+            ) {
+                (
+                    Some((
+                        InlineTriggerKind::QuickPrompt,
+                        lookup.token.to_string(),
+                        lookup.range,
+                        lookup.matches.len(),
+                    )),
+                    false,
+                )
+            } else {
+                let has_project = s.project.is_some();
+                let should_load = has_project
+                    && s.project_files.is_empty()
+                    && extract_mention_token(&text, cursor).is_some();
+                let mention =
+                    match_mention_triggers_at(&s.project_files, has_project, &text, cursor).map(
+                        |lookup| {
+                            (
+                                InlineTriggerKind::Mention,
+                                lookup.token,
+                                lookup.range,
+                                lookup.matches.len(),
+                            )
+                        },
+                    );
+                (mention, should_load)
+            }
         };
+        if need_project_files {
+            self.st
+                .update(cx, |s, cx| s.load_project_files_if_needed(cx));
+        }
         match matched {
-            Some((token, range, count)) => {
-                if self.inline_triggers.token.as_deref() != Some(token.as_str())
+            Some((kind, token, range, count)) => {
+                if self.inline_triggers.kind != kind
+                    || self.inline_triggers.token.as_deref() != Some(token.as_str())
                     || self.inline_triggers.range.as_ref() != Some(&range)
                     || self.inline_triggers.selected >= count
                 {
@@ -334,6 +367,7 @@ impl PromptLens {
                     self.inline_trigger_scroll.set_offset(Point::default());
                     self.inline_trigger_scroll.scroll_to_item(0);
                 }
+                self.inline_triggers.kind = kind;
                 self.inline_triggers.token = Some(token);
                 self.inline_triggers.range = Some(range);
             }
@@ -342,10 +376,11 @@ impl PromptLens {
             }
         }
         if (
+            self.inline_triggers.kind,
             self.inline_triggers.token.as_ref(),
             self.inline_triggers.range.as_ref(),
             self.inline_triggers.selected,
-        ) != (prev.0.as_ref(), prev.1.as_ref(), prev.2)
+        ) != (prev.0, prev.1.as_ref(), prev.2.as_ref(), prev.3)
         {
             cx.notify();
         }
@@ -371,13 +406,16 @@ impl PromptLens {
         if self.inline_triggers.is_dismissed(&text, cursor) {
             return 0;
         }
-        match_inline_triggers_at(
+        if let Some(lookup) = match_inline_triggers_at(
             &s.quick_lib.prompts,
             s.project_key().as_deref(),
             &text,
             cursor,
-        )
-        .map_or(0, |lookup| lookup.matches.len())
+        ) {
+            return lookup.matches.len();
+        }
+        match_mention_triggers_at(&s.project_files, s.project.is_some(), &text, cursor)
+            .map_or(0, |lookup| lookup.matches.len())
     }
 
     pub fn has_active_inline_triggers(&self, cx: &App) -> bool {
@@ -394,6 +432,7 @@ impl PromptLens {
     }
 
     pub fn clear_inline_triggers(&mut self) {
+        self.inline_triggers.kind = InlineTriggerKind::QuickPrompt;
         self.inline_triggers.token = None;
         self.inline_triggers.range = None;
         self.inline_triggers.selected = 0;
@@ -438,7 +477,7 @@ impl PromptLens {
             return;
         };
         let text = self.composer_text(cx);
-        let picked = {
+        let picked_quick = {
             let s = self.st.read(cx);
             match_inline_triggers_at(
                 &s.quick_lib.prompts,
@@ -451,12 +490,37 @@ impl PromptLens {
                 Some((chosen.prompt.id.clone(), lookup.range))
             })
         };
-        let Some((id, range)) = picked else {
+        if let Some((id, range)) = picked_quick {
+            self.run_quick_inline_trigger(&id, range, window, cx);
+            return;
+        }
+
+        let picked_mention = {
+            let s = self.st.read(cx);
+            match_mention_triggers_at(&s.project_files, s.project.is_some(), &text, cursor)
+                .and_then(|lookup| {
+                    let chosen = lookup.matches.get(index)?;
+                    Some((chosen.mention.clone(), lookup.range))
+                })
+        };
+        let Some((mention, range)) = picked_mention else {
             self.clear_inline_triggers();
             cx.notify();
             return;
         };
-        self.run_quick_inline_trigger(&id, range, window, cx);
+
+        let mut next_text = String::with_capacity(text.len());
+        next_text.push_str(&text[..range.start]);
+        next_text.push_str(&text[range.end..]);
+        let next_for_state = next_text.clone();
+        self.inp.composer.update(cx, |input, cx| {
+            input.set_value(next_text, window, cx);
+        });
+        self.st.update(cx, |s, cx| {
+            s.add_ephemeral_mention(mention, next_for_state, cx);
+        });
+        self.clear_inline_triggers();
+        cx.notify();
     }
 
     pub fn dismiss_paste_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -479,4 +543,146 @@ pub(super) fn inline_triggers_allowed(
     quick_form_open: bool,
 ) -> bool {
     !(mode == Mode::Mini && mini_collapsed) && !pop_open && !quick_form_open
+}
+
+/// Candidato de contexto exibido no popover inline de `@`-menções.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MentionCandidate {
+    pub mention: promptlens_core::context::EphemeralMention,
+    pub label: String,
+    pub kind_key: &'static str,
+}
+
+/// Resultado da detecção de um token `@query` na posição atual do cursor no composer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MentionLookup {
+    pub token: String,
+    pub range: std::ops::Range<usize>,
+    pub matches: Vec<MentionCandidate>,
+}
+
+fn extract_mention_token(text: &str, cursor: usize) -> Option<(&str, std::ops::Range<usize>)> {
+    if cursor > text.len() || !text.is_char_boundary(cursor) {
+        return None;
+    }
+    let before = &text[..cursor];
+    let start = before.rfind(char::is_whitespace).map_or(0, |idx| {
+        idx + before[idx..].chars().next().map_or(0, char::len_utf8)
+    });
+    let token = &text[start..cursor];
+    if !token.starts_with('@') {
+        return None;
+    }
+    Some((token, start..cursor))
+}
+
+/// Detecta um token `@query` no cursor e devolve provedores de contexto (`@git-diff`, pastas e
+/// arquivos do workspace). Retorna `None` quando não há projeto selecionado.
+pub(crate) fn match_mention_triggers_at(
+    files: &[String],
+    has_project: bool,
+    text: &str,
+    cursor: usize,
+) -> Option<MentionLookup> {
+    const MAX_MENTION_RESULTS: usize = 12;
+
+    if !has_project {
+        return None;
+    }
+    let (token, range) = extract_mention_token(text, cursor)?;
+    let query = token[1..].to_ascii_lowercase();
+
+    let mut matches = Vec::new();
+    if query.is_empty() || "git-diff".contains(&query) || "diff".contains(&query) {
+        matches.push(MentionCandidate {
+            mention: promptlens_core::context::EphemeralMention::GitDiff,
+            label: "git-diff".to_owned(),
+            kind_key: "ui.mention_kind_git",
+        });
+    }
+
+    // Deriva prefixos de diretórios únicos a partir dos arquivos do projeto.
+    let mut folders = std::collections::BTreeSet::new();
+    for file in files {
+        let mut rest = file.as_str();
+        while let Some((dir, _)) = rest.rsplit_once('/') {
+            if !dir.is_empty() {
+                folders.insert(dir.to_owned());
+            }
+            rest = dir;
+        }
+    }
+
+    let mut scored_folders: Vec<(u8, String)> = folders
+        .into_iter()
+        .filter_map(|dir| {
+            let lower = dir.to_ascii_lowercase();
+            let rank = if query.is_empty() {
+                1
+            } else if lower.starts_with(&query) {
+                0
+            } else if lower.contains(&query) {
+                2
+            } else {
+                return None;
+            };
+            Some((rank, dir))
+        })
+        .collect();
+    scored_folders.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut scored_files: Vec<(u8, &String)> = files
+        .iter()
+        .filter_map(|file| {
+            let lower = file.to_ascii_lowercase();
+            let name = lower.rsplit('/').next().unwrap_or(&lower);
+            let rank = if query.is_empty() {
+                2
+            } else if name.starts_with(&query) || lower.starts_with(&query) {
+                0
+            } else if name.contains(&query) {
+                1
+            } else if lower.contains(&query) {
+                2
+            } else {
+                return None;
+            };
+            Some((rank, file))
+        })
+        .collect();
+    scored_files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+
+    let folder_quota = if query.ends_with('/') { 6 } else { 3 };
+    for (_, dir) in scored_folders.into_iter().take(folder_quota) {
+        if matches.len() >= MAX_MENTION_RESULTS {
+            break;
+        }
+        let label = format!("{dir}/");
+        matches.push(MentionCandidate {
+            mention: promptlens_core::context::EphemeralMention::Folder(dir),
+            label,
+            kind_key: "ui.mention_kind_folder",
+        });
+    }
+
+    for (_, file) in scored_files {
+        if matches.len() >= MAX_MENTION_RESULTS {
+            break;
+        }
+        matches.push(MentionCandidate {
+            mention: promptlens_core::context::EphemeralMention::File(file.clone()),
+            label: file.clone(),
+            kind_key: "ui.mention_kind_file",
+        });
+    }
+
+    if matches.is_empty() {
+        return None;
+    }
+
+    Some(MentionLookup {
+        token: token.to_owned(),
+        range,
+        matches,
+    })
 }

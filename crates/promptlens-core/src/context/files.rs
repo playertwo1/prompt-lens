@@ -181,9 +181,10 @@ pub(super) fn sensitive_pathspecs() -> Vec<String> {
     specs
 }
 const BINARY_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "pdf", "zip", "gz", "tgz", "7z", "rar",
-    "jar", "exe", "dll", "so", "dylib", "wasm", "woff", "woff2", "ttf", "otf", "mp3", "mp4", "mov",
-    "avi", "bin", "dat", "db", "sqlite",
+    "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "icns", "avif", "pdf", "zip", "gz", "tgz",
+    "tar", "xz", "zst", "7z", "rar", "jar", "apk", "dex", "class", "rlib", "exe", "dll", "so",
+    "dylib", "wasm", "woff", "woff2", "ttf", "otf", "mp3", "mp4", "mov", "avi", "wav", "flac",
+    "ogg", "bin", "dat", "db", "sqlite", "sqlite3", "pb", "onnx", "parquet",
 ];
 
 /// Credenciais, chaves e afins: nunca listadas, lidas nem citadas.

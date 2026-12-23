@@ -1,13 +1,22 @@
 package io.github.playertwo1.promptlens.project
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.File
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,208 +26,274 @@ data class ProjectRepositoryState(
     val accessRevokedWarning: String? = null,
 )
 
+internal interface ProjectStateStorage {
+    fun load(): ProjectRepositoryState
+    fun save(state: ProjectRepositoryState)
+}
+
 /**
  * Gerencia o projeto ativo, projetos recentes, permissões persistentes SAF e verificação de acesso na retomada.
  */
-class ProjectRepository(
-    private val context: Context,
-    private val backupStorage: ProjectBackupStorage = FileProjectBackupStorage(
-        File(context.filesDir, "project_backups"),
-    ),
-    private val backendFactory: (Uri) -> ProjectTreeBackend = { uri ->
-        SafProjectTreeBackend(context.contentResolver, uri)
-    },
+class ProjectRepository internal constructor(
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val stateStorage: ProjectStateStorage,
+    private val backupStorage: ProjectBackupStorage,
+    private val backendFactory: (String) -> ProjectTreeBackend,
+    private val takePersistentPermissions: (String) -> Unit,
+    private val releasePersistentPermissions: (String) -> Unit,
+    private val resolveDisplayName: (String) -> String,
+    private val fallbackDisplayName: (String) -> String,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    constructor(
+        context: Context,
+        scope: CoroutineScope,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        backupStorage: ProjectBackupStorage = FileProjectBackupStorage(
+            File(context.filesDir, "project_backups"),
+        ),
+        backendFactory: (Uri) -> ProjectTreeBackend = { uri ->
+            SafProjectTreeBackend(context.contentResolver, uri)
+        },
+    ) : this(
+        scope = scope,
+        ioDispatcher = ioDispatcher,
+        stateStorage = SharedPreferencesProjectStateStorage(
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        ),
+        backupStorage = backupStorage,
+        backendFactory = { uriString -> backendFactory(Uri.parse(uriString)) },
+        takePersistentPermissions = { uriString ->
+            SafProjectTreeBackend.takePersistentPermissions(
+                context.contentResolver,
+                Uri.parse(uriString),
+            )
+        },
+        releasePersistentPermissions = { uriString ->
+            SafProjectTreeBackend.releasePersistentPermissions(
+                context.contentResolver,
+                Uri.parse(uriString),
+            )
+        },
+        resolveDisplayName = { uriString ->
+            resolveTreeDisplayName(context, Uri.parse(uriString))
+        },
+        fallbackDisplayName = { uriString ->
+            fallbackTreeDisplayName(Uri.parse(uriString))
+        },
+    )
 
-    private val _state = MutableStateFlow(loadInitialState())
+    private val mutex = Mutex()
+
+    private val _state = MutableStateFlow(stateStorage.load())
     val state: StateFlow<ProjectRepositoryState> = _state.asStateFlow()
 
+    @Volatile
     private var currentStore: ProjectStore? = null
 
     init {
         _state.value.activeProject?.let { active ->
-            currentStore = createStore(Uri.parse(active.treeUri))
+            currentStore = createStore(active.treeUri)
         }
     }
 
     fun activeStore(): ProjectStore? = currentStore
 
-    fun openProject(treeUri: Uri, displayName: String? = null): ProjectRef {
-        SafProjectTreeBackend.takePersistentPermissions(context.contentResolver, treeUri)
-        val name = displayName?.takeIf { it.isNotBlank() } ?: resolveTreeDisplayName(treeUri)
-        val now = System.currentTimeMillis()
-        val id = treeUri.toString()
-        val store = createStore(treeUri)
-        val accessible = store.isAccessible()
-        val ref = ProjectRef(
-            id = id,
-            name = name,
-            treeUri = id,
-            lastAccessedAt = now,
-            accessible = accessible,
-        )
-        currentStore = if (accessible) store else null
-        _state.update { prev ->
-            val updatedRecents = (listOf(ref) + prev.recentProjects.filterNot { it.id == id })
-                .take(MAX_RECENTS)
-            prev.copy(
-                activeProject = ref,
-                recentProjects = updatedRecents,
-                accessRevokedWarning = if (accessible) null else "Acesso à pasta $name indisponível.",
-            )
-        }
-        persistState()
-        return ref
+    fun openProject(treeUri: Uri, displayName: String? = null) {
+        openProjectUri(treeUri.toString(), displayName)
     }
 
-    fun selectRecentProject(projectId: String): ProjectRef? {
-        val target = _state.value.recentProjects.firstOrNull { it.id == projectId } ?: return null
-        val uri = Uri.parse(target.treeUri)
-        val store = createStore(uri)
-        val accessible = store.isAccessible()
-        val updated = target.copy(
-            lastAccessedAt = System.currentTimeMillis(),
-            accessible = accessible,
-        )
-        currentStore = if (accessible) store else null
-        _state.update { prev ->
-            val updatedRecents = listOf(updated) + prev.recentProjects.filterNot { it.id == projectId }
-            prev.copy(
-                activeProject = updated,
-                recentProjects = updatedRecents,
-                accessRevokedWarning = if (accessible) null else "Permissão da pasta ${updated.name} foi revogada.",
+    internal fun openProjectUri(treeUriString: String, displayName: String? = null) {
+        enqueue {
+            takePersistentPermissions(treeUriString)
+            val backend = backendFactory(treeUriString)
+            val store = ProjectStore(backend = backend, backupStorage = backupStorage)
+            val (accessible, name) = if (backend is RootProbingBackend) {
+                val probe = backend.probeRoot()
+                val resolvedName = displayName?.takeIf { it.isNotBlank() }
+                    ?: probe.displayName?.takeIf { it.isNotBlank() }
+                    ?: fallbackDisplayName(treeUriString)
+                probe.accessible to resolvedName
+            } else {
+                val resolvedName = displayName?.takeIf { it.isNotBlank() }
+                    ?: resolveDisplayName(treeUriString)
+                store.isAccessible() to resolvedName
+            }
+            val now = clock()
+            val ref = ProjectRef(
+                id = treeUriString,
+                name = name,
+                treeUri = treeUriString,
+                lastAccessedAt = now,
+                accessible = accessible,
             )
+            currentStore = if (accessible) store else null
+            _state.update { prev ->
+                val updatedRecents = (listOf(ref) + prev.recentProjects.filterNot { it.id == treeUriString })
+                    .take(MAX_RECENTS)
+                prev.copy(
+                    activeProject = ref,
+                    recentProjects = updatedRecents,
+                    accessRevokedWarning = if (accessible) null else "Acesso à pasta $name indisponível.",
+                )
+            }
+            persistState()
         }
-        persistState()
-        return updated
+    }
+
+    fun selectRecentProject(projectId: String) {
+        enqueue {
+            val target = _state.value.recentProjects.firstOrNull { it.id == projectId } ?: return@enqueue
+            val store = createStore(target.treeUri)
+            val accessible = store.isAccessible()
+            val updated = target.copy(
+                lastAccessedAt = clock(),
+                accessible = accessible,
+            )
+            currentStore = if (accessible) store else null
+            _state.update { prev ->
+                val updatedRecents = listOf(updated) + prev.recentProjects.filterNot { it.id == projectId }
+                prev.copy(
+                    activeProject = updated,
+                    recentProjects = updatedRecents,
+                    accessRevokedWarning = if (accessible) null else "Permissão da pasta ${updated.name} foi revogada.",
+                )
+            }
+            persistState()
+        }
     }
 
     fun clearActiveProject() {
-        currentStore = null
-        _state.update { it.copy(activeProject = null, accessRevokedWarning = null) }
-        persistState()
+        enqueue {
+            currentStore = null
+            _state.update { it.copy(activeProject = null, accessRevokedWarning = null) }
+            persistState()
+        }
     }
 
     fun forgetProject(projectId: String) {
-        val target = _state.value.recentProjects.firstOrNull { it.id == projectId }
-            ?: _state.value.activeProject?.takeIf { it.id == projectId }
-        if (target != null) {
-            SafProjectTreeBackend.releasePersistentPermissions(
-                context.contentResolver,
-                Uri.parse(target.treeUri),
-            )
-        }
-        if (_state.value.activeProject?.id == projectId) {
-            currentStore = null
-        }
-        _state.update { prev ->
-            prev.copy(
-                activeProject = prev.activeProject?.takeUnless { it.id == projectId },
-                recentProjects = prev.recentProjects.filterNot { it.id == projectId },
-                accessRevokedWarning = null,
-            )
-        }
-        persistState()
-    }
-
-    fun verifyAccessOnResume() {
-        val active = _state.value.activeProject ?: return
-        val store = currentStore ?: createStore(Uri.parse(active.treeUri))
-        val accessible = store.isAccessible()
-        if (!accessible) {
-            currentStore = null
-            _state.update { prev ->
-                prev.copy(
-                    activeProject = active.copy(accessible = false),
-                    recentProjects = prev.recentProjects.map {
-                        if (it.id == active.id) it.copy(accessible = false) else it
-                    },
-                    accessRevokedWarning = "Acesso à pasta ${active.name} foi revogado.",
-                )
+        enqueue {
+            val target = _state.value.recentProjects.firstOrNull { it.id == projectId }
+                ?: _state.value.activeProject?.takeIf { it.id == projectId }
+            if (target != null) {
+                releasePersistentPermissions(target.treeUri)
             }
-        } else if (!active.accessible || _state.value.accessRevokedWarning != null) {
-            currentStore = store
+            if (_state.value.activeProject?.id == projectId) {
+                currentStore = null
+            }
             _state.update { prev ->
                 prev.copy(
-                    activeProject = active.copy(accessible = true),
-                    recentProjects = prev.recentProjects.map {
-                        if (it.id == active.id) it.copy(accessible = true) else it
-                    },
+                    activeProject = prev.activeProject?.takeUnless { it.id == projectId },
+                    recentProjects = prev.recentProjects.filterNot { it.id == projectId },
                     accessRevokedWarning = null,
                 )
             }
+            persistState()
         }
     }
 
-    private fun createStore(uri: Uri): ProjectStore =
-        ProjectStore(backend = backendFactory(uri), backupStorage = backupStorage)
-
-    private fun resolveTreeDisplayName(treeUri: Uri): String {
-        return try {
-            val docId = DocumentsContract.getTreeDocumentId(treeUri)
-            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-            context.contentResolver.query(
-                docUri,
-                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            } ?: docId.substringAfterLast(':').ifBlank { "Projeto" }
-        } catch (_: Exception) {
-            treeUri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "Projeto" } ?: "Projeto"
-        }
-    }
-
-    private fun loadInitialState(): ProjectRepositoryState {
-        val activeId = prefs.getString(KEY_ACTIVE_ID, null)
-        val recentsJson = prefs.getString(KEY_RECENTS, null)
-        val recents = if (recentsJson.isNullOrBlank()) {
-            emptyList()
-        } else {
-            try {
-                val arr = JSONArray(recentsJson)
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.getJSONObject(i)
-                        add(
-                            ProjectRef(
-                                id = obj.getString("id"),
-                                name = obj.getString("name"),
-                                treeUri = obj.getString("treeUri"),
-                                lastAccessedAt = obj.getLong("lastAccessedAt"),
-                                accessible = true,
-                            ),
-                        )
-                    }
+    fun verifyAccessOnResume() {
+        enqueue {
+            val active = _state.value.activeProject ?: return@enqueue
+            val store = currentStore?.takeIf { it.projectId == active.id }
+                ?: createStore(active.treeUri)
+            val accessible = store.isAccessible()
+            if (!accessible) {
+                currentStore = null
+                _state.update { prev ->
+                    if (prev.activeProject?.id != active.id) return@update prev
+                    prev.copy(
+                        activeProject = active.copy(accessible = false),
+                        recentProjects = prev.recentProjects.map {
+                            if (it.id == active.id) it.copy(accessible = false) else it
+                        },
+                        accessRevokedWarning = "Acesso à pasta ${active.name} foi revogado.",
+                    )
                 }
-            } catch (_: Exception) {
-                emptyList()
+            } else if (!active.accessible || _state.value.accessRevokedWarning != null) {
+                currentStore = store
+                _state.update { prev ->
+                    if (prev.activeProject?.id != active.id) return@update prev
+                    prev.copy(
+                        activeProject = active.copy(accessible = true),
+                        recentProjects = prev.recentProjects.map {
+                            if (it.id == active.id) it.copy(accessible = true) else it
+                        },
+                        accessRevokedWarning = null,
+                    )
+                }
             }
         }
-        val active = recents.firstOrNull { it.id == activeId }
-        return ProjectRepositoryState(activeProject = active, recentProjects = recents)
     }
 
-    private fun persistState() {
-        val current = _state.value
-        val arr = JSONArray()
-        for (p in current.recentProjects) {
-            arr.put(
-                JSONObject().apply {
-                    put("id", p.id)
-                    put("name", p.name)
-                    put("treeUri", p.treeUri)
-                    put("lastAccessedAt", p.lastAccessedAt)
-                },
-            )
+    private fun enqueue(block: suspend () -> Unit) {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            mutex.withLock {
+                withContext(ioDispatcher) {
+                    block()
+                }
+            }
         }
-        prefs.edit()
-            .putString(KEY_ACTIVE_ID, current.activeProject?.id)
-            .putString(KEY_RECENTS, arr.toString())
-            .apply()
+    }
+
+    private fun createStore(uriString: String): ProjectStore =
+        ProjectStore(backend = backendFactory(uriString), backupStorage = backupStorage)
+
+    private fun persistState() {
+        stateStorage.save(_state.value)
+    }
+
+    private class SharedPreferencesProjectStateStorage(
+        private val prefs: SharedPreferences,
+    ) : ProjectStateStorage {
+        override fun load(): ProjectRepositoryState {
+            val activeId = prefs.getString(KEY_ACTIVE_ID, null)
+            val recentsJson = prefs.getString(KEY_RECENTS, null)
+            val recents = if (recentsJson.isNullOrBlank()) {
+                emptyList()
+            } else {
+                try {
+                    val arr = JSONArray(recentsJson)
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.getJSONObject(i)
+                            add(
+                                ProjectRef(
+                                    id = obj.getString("id"),
+                                    name = obj.getString("name"),
+                                    treeUri = obj.getString("treeUri"),
+                                    lastAccessedAt = obj.getLong("lastAccessedAt"),
+                                    accessible = true,
+                                ),
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+            val active = recents.firstOrNull { it.id == activeId }
+            return ProjectRepositoryState(activeProject = active, recentProjects = recents)
+        }
+
+        override fun save(state: ProjectRepositoryState) {
+            val arr = JSONArray()
+            for (p in state.recentProjects) {
+                arr.put(
+                    JSONObject().apply {
+                        put("id", p.id)
+                        put("name", p.name)
+                        put("treeUri", p.treeUri)
+                        put("lastAccessedAt", p.lastAccessedAt)
+                    },
+                )
+            }
+            prefs.edit()
+                .putString(KEY_ACTIVE_ID, state.activeProject?.id)
+                .putString(KEY_RECENTS, arr.toString())
+                .apply()
+        }
     }
 
     companion object {
@@ -226,5 +301,36 @@ class ProjectRepository(
         private const val KEY_ACTIVE_ID = "active_project_id"
         private const val KEY_RECENTS = "recent_projects"
         private const val MAX_RECENTS = 8
+
+        private fun resolveTreeDisplayName(context: Context, treeUri: Uri): String {
+            return try {
+                val docId = DocumentsContract.getTreeDocumentId(treeUri)
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                context.contentResolver.query(
+                    docUri,
+                    arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                } ?: docId.substringAfterLast(':').ifBlank { "Projeto" }
+            } catch (_: Exception) {
+                treeUri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "Projeto" } ?: "Projeto"
+            }
+        }
+
+        private fun fallbackTreeDisplayName(treeUri: Uri): String {
+            return try {
+                val docId = DocumentsContract.getTreeDocumentId(treeUri)
+                docId.substringAfterLast(':').ifBlank { "Projeto" }
+            } catch (_: Exception) {
+                try {
+                    treeUri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "Projeto" } ?: "Projeto"
+                } catch (_: Exception) {
+                    "Projeto"
+                }
+            }
+        }
     }
 }

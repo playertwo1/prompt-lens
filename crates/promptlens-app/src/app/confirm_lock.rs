@@ -111,6 +111,15 @@ impl PromptLens {
         true
     }
 
+    pub fn remove_mcp_server_confirmed(&mut self, server_id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.confirm_click(&format!("mcp-del:{server_id}"), cx) {
+            return false;
+        }
+        self.st
+            .update(cx, |s, cx| s.remove_mcp_server(server_id, cx));
+        true
+    }
+
     pub(super) fn visible_inline_edit(&self, cx: &App) -> Option<VisibleInlineEdit> {
         let s = self.st.read(cx);
         visible_inline_edit(

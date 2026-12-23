@@ -3847,15 +3847,21 @@ fn select_project_isolates_agent_sessions_and_clears_transient_state() {
     state.apply_select_project_state(Some(proj_a.clone()));
     let session_a = state.agent.session_id.clone();
     state.agent.record_user_turn("Prompt secreto do Projeto A");
-    state
+    let active_a = state
         .agent
-        .record_assistant_turn("Resposta exclusiva do Projeto A");
-    state.agent.set_active_turn_id_for_test(Some(2));
+        .begin_assistant_turn("")
+        .expect("begin active assistant turn in proj-a");
+    assert!(
+        state
+            .agent
+            .append_active_turn_chunk(&active_a, "Resposta exclusiva do Projeto A")
+    );
     let handoff_a = state.agent.build_sanitized_handoff(Lang::PtBr);
     assert!(handoff_a.contains("Prompt secreto do Projeto A"));
     assert_eq!(state.agent.turn_count(), 2);
     assert!(state.agent.last_handoff_preview.is_some());
-    assert_eq!(state.agent.active_turn_id(), Some(2));
+    assert_eq!(state.agent.active_turn_id(), Some(active_a.turn_id));
+    assert!(state.agent.has_active_turn());
 
     // Switching to Project B must isolate session ID, turns, active_turn_id, and handoff preview.
     state.apply_select_project_state(Some(proj_b));
@@ -3863,6 +3869,7 @@ fn select_project_isolates_agent_sessions_and_clears_transient_state() {
     assert_eq!(state.agent.project_key, "proj-b");
     assert_eq!(state.agent.turn_count(), 0);
     assert_eq!(state.agent.active_turn_id(), None);
+    assert!(!state.agent.has_active_turn());
     assert_eq!(state.agent.last_handoff_preview, None);
 
     let handoff_b_empty = state.agent.build_sanitized_handoff(Lang::PtBr);
@@ -3873,11 +3880,19 @@ fn select_project_isolates_agent_sessions_and_clears_transient_state() {
     assert!(handoff_b.contains("Prompt do Projeto B"));
     assert!(!handoff_b.contains("Projeto A"));
 
+    // Completing Project A's active turn while Project B is selected updates only Project A.
+    assert!(
+        state
+            .agent
+            .complete_active_turn(&active_a, "Resposta exclusiva do Projeto A")
+    );
+
     // Switching back to Project A restores Project A's turns without Project B's turns.
     state.apply_select_project_state(Some(proj_a));
     assert_eq!(state.agent.session_id, session_a);
     assert_eq!(state.agent.turn_count(), 2);
     assert_eq!(state.agent.active_turn_id(), None);
+    assert!(!state.agent.has_active_turn());
     assert_eq!(state.agent.last_handoff_preview, None);
     let restored_a: Vec<String> = state
         .agent
@@ -3889,6 +3904,384 @@ fn select_project_isolates_agent_sessions_and_clears_transient_state() {
             "Prompt secreto do Projeto A".to_owned(),
             "Resposta exclusiva do Projeto A".to_owned(),
         ]
+    );
+}
+
+#[test]
+fn enhance_lifecycle_opens_streams_and_completes_active_agent_turn() {
+    use promptlens_core::agent_session::TurnState;
+
+    let mut state = AppState::new();
+    state.agent.record_user_turn("Melhorar este prompt");
+    let (generation, _cancel) = state.begin_enhance_state("Melhorar este prompt".into());
+    assert!(state.agent.has_active_turn());
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Pending, String::new()))
+    );
+
+    assert!(state.advance_gathered_for_gen(generation, &ContextBlock::default()));
+    assert!(state.apply_stream_events(
+        generation,
+        &[
+            StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            },
+            StreamEvent::Delta("Primeira ".into()),
+            StreamEvent::Delta("parte".into()),
+        ],
+    ));
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Streaming, "Primeira parte".to_owned()))
+    );
+
+    // Simulate fallback reset: active turn content must clear immediately before retry chunks.
+    assert!(state.apply_stream_events(generation, &[StreamEvent::Reset]));
+    assert!(state.agent.has_active_turn());
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Pending, String::new()))
+    );
+    assert!(state.apply_stream_events(
+        generation,
+        &[
+            StreamEvent::Started {
+                profile_id: "p2".into(),
+                model: "m2".into(),
+            },
+            StreamEvent::Delta("Tentativa 2".into()),
+        ],
+    ));
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Streaming, "Tentativa 2".to_owned()))
+    );
+    let outcome = RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: "Texto final consolidado".into(),
+            truncated: false,
+            profile_id: Some("p2".into()),
+            model: Some("m2".into()),
+            ms: 42,
+            bypassed: false,
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: "Melhorar este prompt".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    assert!(
+        state
+            .apply_enhance_outcome(
+                generation,
+                &outcome,
+                &ContextBlock::default(),
+                "Melhorar este prompt".into(),
+                QuickSel::Auto,
+                Lang::PtBr,
+            )
+            .is_some()
+    );
+    assert!(!state.agent.has_active_turn());
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Completed, "Texto final consolidado".to_owned()))
+    );
+}
+
+#[test]
+fn stream_reset_clears_aborted_chunks_before_failure_and_cancellation() {
+    use promptlens_core::agent_session::TurnState;
+    use promptlens_core::error::{ErrorCode, LlmError};
+    use promptlens_core::pipeline::EnhanceError;
+
+    // Case 1: Failure immediately after StreamEvent::Reset must not retain aborted attempt chunks.
+    let mut state = AppState::new();
+    let (generation, _cancel) = state.begin_enhance_state("Prompt falha apos reset".into());
+    assert!(state.advance_gathered_for_gen(generation, &ContextBlock::default()));
+    assert!(state.apply_stream_events(
+        generation,
+        &[
+            StreamEvent::Started {
+                profile_id: "p1".into(),
+                model: "m1".into(),
+            },
+            StreamEvent::Delta("Trecho abortado".into()),
+        ],
+    ));
+    assert!(state.apply_stream_events(generation, &[StreamEvent::Reset]));
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Pending, String::new()))
+    );
+
+    let failed_outcome = RunOutcome {
+        result: Err(EnhanceError {
+            error: LlmError::new(ErrorCode::ActionFailed, "error.network"),
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: "Prompt falha apos reset".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    assert!(
+        state
+            .apply_enhance_outcome(
+                generation,
+                &failed_outcome,
+                &ContextBlock::default(),
+                "Prompt falha apos reset".into(),
+                QuickSel::Auto,
+                Lang::PtBr,
+            )
+            .is_none()
+    );
+    assert!(!state.agent.has_active_turn());
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Failed, String::new()))
+    );
+
+    // Case 2: Cancellation after StreamEvent::Reset (even with self.stream == None) keeps turn empty.
+    let (gen2, _cancel2) = state.begin_enhance_state("Prompt cancelado apos reset".into());
+    assert!(state.advance_gathered_for_gen(gen2, &ContextBlock::default()));
+    assert!(
+        state.apply_stream_events(gen2, &[StreamEvent::Delta("Saida parcial abortada".into())],)
+    );
+    state.stream = None;
+    assert!(state.apply_stream_events(gen2, &[StreamEvent::Reset]));
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Pending, String::new()))
+    );
+
+    state.begin_cancel_enhance();
+    assert!(!state.agent.has_active_turn());
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Cancelled, String::new()))
+    );
+}
+
+#[test]
+fn begin_cancel_enhance_cancels_active_turn_and_ignores_late_events() {
+    use promptlens_core::agent_session::TurnState;
+
+    let mut state = AppState::new();
+    state.agent.record_user_turn("Prompt cancelado");
+    let (generation, cancel) = state.begin_enhance_state("Prompt cancelado".into());
+    assert!(state.agent.has_active_turn());
+    assert!(state.advance_gathered_for_gen(generation, &ContextBlock::default()));
+    assert!(state.apply_stream_events(generation, &[StreamEvent::Delta("Parcial...".into())]));
+
+    state.begin_cancel_enhance();
+    assert!(cancel.is_cancelled());
+    assert_eq!(state.phase, Phase::Cancelled);
+    assert!(!state.agent.has_active_turn());
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Cancelled, "Parcial...".to_owned()))
+    );
+
+    // Late stream deltas and completion outcomes for the cancelled generation are ignored.
+    assert!(!state.apply_stream_events(generation, &[StreamEvent::Delta(" tardio".into())]));
+    let late_outcome = RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: "Resposta tardia".into(),
+            truncated: false,
+            profile_id: Some("p1".into()),
+            model: Some("m1".into()),
+            ms: 10,
+            bypassed: false,
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: "Prompt cancelado".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    assert!(
+        state
+            .apply_enhance_outcome(
+                generation,
+                &late_outcome,
+                &ContextBlock::default(),
+                "Prompt cancelado".into(),
+                QuickSel::Auto,
+                Lang::PtBr,
+            )
+            .is_none()
+    );
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Cancelled, "Parcial...".to_owned()))
+    );
+}
+
+#[test]
+fn enhance_error_and_join_error_fail_active_turn() {
+    use promptlens_core::agent_session::TurnState;
+    use promptlens_core::error::{ErrorCode, LlmError};
+    use promptlens_core::pipeline::EnhanceError;
+
+    let mut state = AppState::new();
+    let (gen1, _cancel1) = state.begin_enhance_state("Prompt com erro".into());
+    assert!(state.agent.has_active_turn());
+    assert!(state.advance_gathered_for_gen(gen1, &ContextBlock::default()));
+    assert!(state.apply_stream_events(gen1, &[StreamEvent::Delta("Antes do erro".into())]));
+
+    let failed_outcome = RunOutcome {
+        result: Err(EnhanceError {
+            error: LlmError::new(ErrorCode::Timeout, "timed out"),
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: "Prompt com erro".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+    };
+    assert!(
+        state
+            .apply_enhance_outcome(
+                gen1,
+                &failed_outcome,
+                &ContextBlock::default(),
+                "Prompt com erro".into(),
+                QuickSel::Auto,
+                Lang::PtBr,
+            )
+            .is_none()
+    );
+    assert!(!state.agent.has_active_turn());
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Failed, "Antes do erro".to_owned()))
+    );
+
+    // Join errors also mark the active turn as Failed and clear active_turn_id.
+    let (gen2, _cancel2) = state.begin_enhance_state("Prompt panic".into());
+    assert!(state.agent.has_active_turn());
+    assert!(state.apply_join_error_for_gen(gen2, "worker panicked".into()));
+    assert!(!state.agent.has_active_turn());
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| t.state))
+            .flatten(),
+        Some(TurnState::Failed)
+    );
+}
+
+#[test]
+fn project_switch_during_active_enhance_tracks_and_cancels_originating_session() {
+    use promptlens_core::agent_session::TurnState;
+
+    let mut state = AppState::new();
+    let proj_a = Project {
+        key: "proj-a".into(),
+        path: "C:/Work/ProjA".into(),
+        name: "ProjA".into(),
+        pinned: false,
+        last_used_ms: 1,
+    };
+    let proj_b = Project {
+        key: "proj-b".into(),
+        path: "C:/Work/ProjB".into(),
+        name: "ProjB".into(),
+        pinned: false,
+        last_used_ms: 2,
+    };
+
+    state.apply_select_project_state(Some(proj_a.clone()));
+    state.agent.record_user_turn("Prompt A");
+    let (generation, _cancel) = state.begin_enhance_state("Prompt A".into());
+    assert!(state.agent.has_active_turn());
+    assert!(state.advance_gathered_for_gen(generation, &ContextBlock::default()));
+
+    // Switch to Project B while Project A's enhancement is streaming.
+    state.apply_select_project_state(Some(proj_b.clone()));
+    assert!(!state.agent.has_active_turn());
+    assert_eq!(state.agent.turn_count(), 0);
+    assert!(state.apply_stream_events(generation, &[StreamEvent::Delta("Chunk de A".into())]));
+    assert_eq!(state.agent.turn_count(), 0);
+
+    // Switching back to Project A while still in flight restores has_active_turn().
+    state.apply_select_project_state(Some(proj_a.clone()));
+    assert!(state.agent.has_active_turn());
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Streaming, "Chunk de A".to_owned()))
+    );
+
+    // Switch to Project B again and cancel the enhancement; only Project A's turn is cancelled.
+    state.apply_select_project_state(Some(proj_b));
+    assert!(!state.agent.has_active_turn());
+    state.begin_cancel_enhance();
+    assert_eq!(state.agent.turn_count(), 0);
+
+    state.apply_select_project_state(Some(proj_a));
+    assert!(!state.agent.has_active_turn());
+    assert_eq!(
+        state
+            .agent
+            .with_turns(|turns| turns.back().map(|t| (t.state, t.content.clone())))
+            .flatten(),
+        Some((TurnState::Cancelled, "Chunk de A".to_owned()))
     );
 }
 
@@ -5270,4 +5663,216 @@ fn quick_import_warnings_lifecycle_tracks_fixes_deletes_clean_imports_and_dismis
     state.apply_quick_import_warnings(&existing_ids, &report, &merge);
     assert!(state.clear_quick_import_warnings());
     assert!(state.quick_import_warnings.is_none());
+}
+
+#[test]
+fn mcp_import_removal_and_workspace_disable_persist_across_reload_and_restart() {
+    let data_dir = std::env::temp_dir().join(format!(
+        "promptlens-mcp-persist-data-{}",
+        std::process::id()
+    ));
+    let proj_dir = std::env::temp_dir().join(format!(
+        "promptlens-mcp-persist-proj-{}",
+        std::process::id()
+    ));
+    let import_file =
+        std::env::temp_dir().join(format!("promptlens-mcp-import-{}.json", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data_dir);
+    let _ = std::fs::remove_dir_all(&proj_dir);
+    let _ = std::fs::remove_file(&import_file);
+    std::fs::create_dir_all(&proj_dir).unwrap();
+
+    std::fs::write(
+        &import_file,
+        r#"{
+            "mcpServers": {
+                "global-docs": {
+                    "url": "https://docs.example.com/mcp",
+                    "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        proj_dir.join(".mcp.json"),
+        r#"{
+            "mcpServers": {
+                "repo-fs": {
+                    "command": "npx",
+                    "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let storage = Storage::open(&data_dir).unwrap();
+    let project = storage.touch_project(&proj_dir).unwrap();
+    let project_key = project.key.clone();
+    let prefs = crate::prefs::Prefs {
+        last_project: Some(project.path.clone()),
+        ..Default::default()
+    };
+    prefs.save(storage.dir()).unwrap();
+    let backend = Backend::for_test(storage);
+    let initial_snap = backend.snapshot();
+
+    let import_path_for_test = import_file.clone();
+    let data_dir_for_test = data_dir.clone();
+    let project_key_for_test = project_key.clone();
+
+    run_headless_gpui_test(move |mut cx| async move {
+        let entity = cx.new(|_| AppState::new());
+        cx.update(|cx| {
+            entity.update(cx, |state, cx| {
+                state.hydrate_loaded(backend.clone(), initial_snap, String::new(), cx);
+            });
+        });
+
+        // Wait for initial workspace MCP discovery to complete.
+        let workspace_id = format!("project:{project_key_for_test}:repo-fs");
+        for _ in 0..200 {
+            let discovered = cx.update(|cx| {
+                entity
+                    .read(cx)
+                    .agent
+                    .mcp_catalog()
+                    .get(&workspace_id)
+                    .is_some()
+            });
+            if discovered {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        assert!(cx.update(|cx| {
+            entity
+                .read(cx)
+                .agent
+                .mcp_catalog()
+                .get(&workspace_id)
+                .is_some()
+        }));
+
+        // Import global MCP JSON -> persists to mcp-servers.json.
+        cx.update(|cx| {
+            entity.update(cx, |state, cx| {
+                state.import_mcp_json_paths(vec![import_path_for_test.clone()], cx);
+            });
+        });
+
+        for _ in 0..200 {
+            let saved = McpConfigStore::load(&data_dir_for_test)
+                .ok()
+                .is_some_and(|s| {
+                    s.global_servers
+                        .iter()
+                        .any(|g| g.id == "global:global-docs")
+                });
+            if saved {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        let persisted = McpConfigStore::load(&data_dir_for_test).unwrap();
+        assert_eq!(persisted.global_servers.len(), 1);
+        assert_eq!(persisted.global_servers[0].id, "global:global-docs");
+
+        // Disable workspace server -> persists override and survives refresh_workspace_mcp.
+        cx.update(|cx| {
+            entity.update(cx, |state, cx| {
+                state.toggle_workspace_mcp_server(&workspace_id, cx);
+            });
+        });
+        for _ in 0..200 {
+            let saved = McpConfigStore::load(&data_dir_for_test)
+                .ok()
+                .is_some_and(|s| {
+                    s.is_workspace_server_disabled(&project_key_for_test, &workspace_id)
+                });
+            if saved {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+
+        // Trigger Reload workspace -> disabled workspace server stays disabled.
+        cx.update(|cx| {
+            entity.update(cx, |state, cx| {
+                state.refresh_workspace_mcp(cx);
+            });
+        });
+        cx.background_executor()
+            .timer(Duration::from_millis(80))
+            .await;
+        assert!(cx.update(|cx| {
+            entity
+                .read(cx)
+                .agent
+                .is_workspace_server_disabled(&project_key_for_test, &workspace_id)
+        }));
+
+        // Cold restart into a new AppState -> restores global server and keeps workspace server disabled.
+        let restarted_snap = backend.snapshot();
+        let restarted = cx.new(|_| AppState::new());
+        cx.update(|cx| {
+            restarted.update(cx, |state, cx| {
+                state.hydrate_loaded(backend.clone(), restarted_snap, String::new(), cx);
+            });
+        });
+        for _ in 0..200 {
+            let ready = cx.update(|cx| {
+                let s = restarted.read(cx);
+                s.agent.mcp_catalog().get("global:global-docs").is_some()
+                    && s.agent.mcp_catalog().get(&workspace_id).is_some()
+            });
+            if ready {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        cx.update(|cx| {
+            let s = restarted.read(cx);
+            assert!(s.agent.mcp_catalog().get("global:global-docs").is_some());
+            assert!(
+                s.agent
+                    .is_workspace_server_disabled(&project_key_for_test, &workspace_id)
+            );
+            assert_eq!(s.agent.mcp_server_count(), 1);
+        });
+
+        // Removing global server persists removal to disk.
+        cx.update(|cx| {
+            restarted.update(cx, |state, cx| {
+                state.remove_mcp_server("global:global-docs", cx);
+            });
+        });
+        for _ in 0..200 {
+            let removed = McpConfigStore::load(&data_dir_for_test)
+                .ok()
+                .is_some_and(|s| s.global_servers.is_empty());
+            if removed {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        let after_delete = McpConfigStore::load(&data_dir_for_test).unwrap();
+        assert!(after_delete.global_servers.is_empty());
+        assert!(after_delete.is_workspace_server_disabled(&project_key_for_test, &workspace_id));
+    });
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+    let _ = std::fs::remove_dir_all(&proj_dir);
+    let _ = std::fs::remove_file(&import_file);
 }

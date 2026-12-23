@@ -23,7 +23,7 @@ mod sync;
 mod types;
 
 pub use ab_compare::{AbCompareMode, AbCompareState, AbSlot, AbSlotId, AbSlotPhase, CompareBase};
-pub use agent::{AgentHubState, AgentSubTab, SwarmStatus};
+pub use agent::{ActiveTurnHandle, AgentHubState, AgentSubTab, SwarmStatus};
 use models::attempt_reason;
 #[cfg(test)]
 use models::model_line;
@@ -56,7 +56,8 @@ use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::context::secrets::RedactionEntry;
 use promptlens_core::context::{
     CancellationToken, Capability, ContextBlock, ContextFormat, ContextFormatOptions,
-    DEFAULT_EXCLUDES, IgnoreFilesInfo, Level, OmittedItem, Request, discover_workspace_mcp_configs,
+    DEFAULT_EXCLUDES, EphemeralMention, IgnoreFilesInfo, Level, OmittedItem, Request,
+    discover_workspace_mcp_configs,
 };
 use promptlens_core::eval_structure::{
     EvalCase, EvalContext, StructureEvalReport, compare_structures, default_eval_cases,
@@ -89,13 +90,13 @@ use promptlens_core::storage::{
     write_text_atomic,
 };
 use promptlens_core::stream::stream_channel;
-use promptlens_core::tools_mcp::{McpImportWarning, McpServerScope};
+use promptlens_core::tools_mcp::{McpConfigStore, McpImportWarning, McpServerScope, McpTransport};
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
 use promptlens_platform::autostart::{AutostartError, is_autostart_enabled, set_autostart};
 use promptlens_platform::opener::OpenRequest;
 use promptlens_platform::traits::{FileOpener as _, PasteError, SecretError, SecretStore};
 use promptlens_platform::windows::{RegistryRunKey, WindowsFileOpener};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -304,6 +305,8 @@ pub struct AppState {
     pub level: Level,
     pub quick: QuickSel,
     pub attachments: Vec<SavedAttachment>,
+    /// Menções `@` efêmeras anexadas apenas ao prompt atual (nunca persistidas em `always_include`).
+    pub ephemeral_mentions: Vec<EphemeralMention>,
     pub context: Vec<CtxEntry>,
     pub omitted_context: Vec<OmittedItem>,
     pub excluded: HashSet<String>,
@@ -323,7 +326,7 @@ pub struct AppState {
     pub result: Option<Enhanced>,
     pub undo: VecDeque<UndoEntry>,
     pub(crate) enhance_gen: u64,
-    enhance_agent_session_id: Option<String>,
+    enhance_active_turn: Option<ActiveTurnHandle>,
     cancel: Option<CancellationToken>,
 
     pub history: Vec<EntrySummary>,
@@ -371,6 +374,8 @@ pub struct AppState {
     pub live_vars: Variables,
     live_vars_gen: u64,
     mcp_discovery_gen: u64,
+    mcp_config_gen: u64,
+    mcp_connect_gens: BTreeMap<String, u64>,
     /// Última seleção capturada de outra janela para expandir `{{selection}}`.
     pub captured_selection: Option<String>,
     /// Marca quando a sessão em memória já restaurou projeto/nível/modo rápido antes do `load()` terminar.
@@ -558,6 +563,7 @@ struct RevalidationGens {
     profiles: u64,
     synced: u64,
     eval_cases: u64,
+    mcp_config: u64,
 }
 
 impl EventEmitter<StateEvent> for AppState {}
@@ -603,6 +609,7 @@ impl AppState {
             level: Level::Standard,
             quick: QuickSel::Auto,
             attachments: Vec::new(),
+            ephemeral_mentions: Vec::new(),
             context: Vec::new(),
             omitted_context: Vec::new(),
             excluded: HashSet::new(),
@@ -621,7 +628,7 @@ impl AppState {
             result: None,
             undo: VecDeque::new(),
             enhance_gen: 0,
-            enhance_agent_session_id: None,
+            enhance_active_turn: None,
             cancel: None,
             history: Vec::new(),
             history_rows: Vec::new(),
@@ -665,6 +672,8 @@ impl AppState {
             live_vars: Variables::default(),
             live_vars_gen: 0,
             mcp_discovery_gen: 0,
+            mcp_config_gen: 0,
+            mcp_connect_gens: BTreeMap::new(),
             captured_selection: None,
             session_hydrated: false,
             paste_recovery: None,

@@ -1,5 +1,8 @@
 package io.github.playertwo1.promptlens.editor
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+
 /** Modos de melhoria. Os rótulos ficam em res/values, nunca no código. */
 enum class EditorMode { Auto, BugFix, FeatureSpec, Refactor }
 
@@ -118,6 +121,10 @@ data class DraftSnapshot(
 interface PromptImprover {
     /** Origem que um envio feito agora usaria (escolha resolvida agora). Para rótulo antes de enviar. */
     val source: ResultSource
+
+    /** Fluxo reativo da origem resolvida para que a UI atualize quando contas ou escolhas mudam. */
+    val sourceFlow: Flow<ResultSource>
+        get() = flowOf(source)
 
     /** Texto bruto do modelo e a origem da conta que de fato respondeu. Pode lançar [NoProviderException]. */
     suspend fun improve(payload: PreparedPayload): ImprovedText

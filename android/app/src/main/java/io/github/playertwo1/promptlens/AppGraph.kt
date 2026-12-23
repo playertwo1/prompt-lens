@@ -18,6 +18,11 @@ import io.github.playertwo1.promptlens.editor.AttachmentReader
 import io.github.playertwo1.promptlens.editor.ContentResolverAttachmentSource
 import io.github.playertwo1.promptlens.editor.EditorSession
 import io.github.playertwo1.promptlens.editor.PayloadBuilder
+import io.github.playertwo1.promptlens.github.GitHubAccountStore
+import io.github.playertwo1.promptlens.github.GitHubProjectCache
+import io.github.playertwo1.promptlens.github.GitHubRepository
+import io.github.playertwo1.promptlens.github.KeystoreGitHubTokenStorage
+import io.github.playertwo1.promptlens.github.OkHttpGitHubApiClient
 import io.github.playertwo1.promptlens.library.AndroidLibraryFile
 import io.github.playertwo1.promptlens.library.LibraryRepository
 import io.github.playertwo1.promptlens.library.LibraryStore
@@ -40,7 +45,15 @@ class AppGraph(
     appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
     val settings: SettingsStore = SettingsStore(context)
-    val projects: ProjectRepository = ProjectRepository(context)
+    val projects: ProjectRepository = ProjectRepository(context, scope = appScope)
+    val github: GitHubRepository by lazy {
+        GitHubRepository(
+            accountStore = GitHubAccountStore(KeystoreGitHubTokenStorage(context)),
+            api = OkHttpGitHubApiClient(),
+            cache = GitHubProjectCache(File(context.filesDir, "github_cache")),
+            oauthClientId = BuildConfig.GITHUB_OAUTH_CLIENT_ID,
+        )
+    }
     val library: LibraryRepository = LibraryRepository(
         store = LibraryStore(AndroidLibraryFile(File(context.filesDir, AndroidLibraryFile.FILE_NAME))),
         scope = appScope,
@@ -69,10 +82,12 @@ class AppGraph(
     val editor: EditorSession = EditorSession(
         scope = appScope,
         improver = AgentImprover(
-            adapters,
+            adapters = adapters,
             choice = { agentPreferences.improve.value },
             paused = { agentPreferences.paused.value },
             awaitRestored = { agents.awaitRestored() },
+            choiceFlow = agentPreferences.improve,
+            pausedFlow = agentPreferences.paused,
         ),
         payloadBuilder = PayloadBuilder(rules = { library.state.value.rules }),
     )
