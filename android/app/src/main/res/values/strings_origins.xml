@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="origins_view_action">Ver origem</string>
+    <string name="origins_hide_action">Ocultar origem</string>
+    <string name="origins_section_title">Origem das instruções</string>
+    <string name="origins_empty">Nenhuma instrução adicional ativa neste envio.</string>
+    <string name="origins_kind_instrucao_interna">Instrução interna</string>
+    <string name="origins_kind_skill_embutida">Skill embutida</string>
+    <string name="origins_kind_skill_importada">Skill importada</string>
+    <string name="origins_kind_regra_projeto">Regra do projeto</string>
+    <string name="origins_kind_alteracao_usuario">Alteração do usuário</string>
+    <string name="origins_source_embutida">Embutida</string>
+    <string name="origins_source_importada">Importada</string>
+    <string name="origins_source_projeto">Projeto</string>
+    <string name="origins_source_usuario">Usuário</string>
+    <string name="origins_source_indisponivel">Indisponível</string>
+    <string name="origins_revision">Revisão: %1$s</string>
+    <string name="origins_project">Projeto: %1$s</string>
+    <string name="origins_discarded_title">Alternativas descartadas</string>
+    <string name="origins_discarded_item">%1$s (%2$s) — %3$s</string>
+    <string name="origins_unavailable_title">Fontes indisponíveis (fora do envio)</string>
+    <string name="origins_unavailable_item">%1$s — %2$s (%3$s)</string>
+    <string name="origins_changed_review">Projeto, regra ou skill mudou depois da prévia. Revise as origens antes de enviar.</string>
+    <string name="origins_reason_padrao_embutido">Instrução padrão do aplicativo</string>
+    <string name="origins_reason_estrutura_selecionada">Estrutura escolhida no editor</string>
+    <string name="origins_reason_skill_ativa">Skill selecionada na conversa</string>
+    <string name="origins_reason_versao_fixada">Versão anterior fixada</string>
+    <string name="origins_reason_regra_projeto">Regra ativa deste projeto</string>
+    <string name="origins_reason_regra_global">Regra global do usuário</string>
+    <string name="origins_reason_alteracao_usuario">Personalização local do usuário</string>
+    <string name="origins_reason_fonte_indisponivel">Fonte não confirmada ou removida</string>
+    <string name="origins_reason_arquivo_removido">Arquivo removido ou inacessível</string>
+    <string name="origins_reason_versao_anterior">Versão anterior substituída</string>
+    <string name="origins_reason_versao_mais_nova_ignorada">Versão mais nova ignorada por fixação</string>
+    <string name="origins_reason_desativada">Regra desativada</string>
+    <string name="origins_reason_outro_projeto">Regra de outro projeto</string>
+    <string name="origins_reason_incompativel">Skill incompatível</string>
+    <string name="origins_reason_outro">Motivo registrado: %1$s</string>
+</resources>

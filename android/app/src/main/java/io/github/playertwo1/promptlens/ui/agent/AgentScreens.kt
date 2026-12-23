@@ -6,6 +6,7 @@ import io.github.playertwo1.promptlens.ui.skills.SkillPicker
 import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import io.github.playertwo1.promptlens.ui.skills.InterviewPanel
 import io.github.playertwo1.promptlens.ui.skills.ActiveSkillBar
+import io.github.playertwo1.promptlens.ui.skills.InstructionOriginsSection
 import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -206,6 +207,7 @@ fun ConversaContent(
                 SendOutcome.SkillUnavailable -> notice = R.string.skill_unavailable
                 SendOutcome.SkillVersionChanged -> notice = R.string.skill_version_changed
                 SendOutcome.ReviewPending -> notice = R.string.skill_review_pending
+                SendOutcome.OriginsChanged -> notice = R.string.origins_changed_review
             }
             return
         }
@@ -808,6 +810,11 @@ fun SendToAgentConfirm(
         value = useCases.targetFor(useCases.conversationChoice())
     }
     val masked = remember(text) { useCases.store.maskedPreview(text) }
+    val previewProjectId = remember(attempt) { useCases.activeProjectId() }
+    val previewProjectName = remember(attempt) { useCases.activeProjectName() }
+    val previewOrigins = remember(previewProjectId, previewProjectName, attempt) {
+        useCases.store.previewOriginsFor(previewProjectId, previewProjectName)
+    }
     val ready = target as? ChatTarget.Ready
     val destination = when (val t = target) {
         is ChatTarget.Ready -> "${t.accountName} · ${t.model.name}"
@@ -824,7 +831,7 @@ fun SendToAgentConfirm(
             Text(text = destination, style = LensTheme.type.action, color = LensTheme.colors.text)
             Spacer(Modifier.height(8.dp))
             LensCaption(stringResource(R.string.send_dialog_project))
-            Text(text = useCases.activeProjectName() ?: stringResource(R.string.send_dialog_project_none), style = LensTheme.type.action, color = LensTheme.colors.text)
+            Text(text = previewProjectName ?: stringResource(R.string.send_dialog_project_none), style = LensTheme.type.action, color = LensTheme.colors.text)
         }
         LensCard {
             LensCaption(stringResource(R.string.send_dialog_content))
@@ -836,6 +843,7 @@ fun SendToAgentConfirm(
                 )
             }
         }
+        InstructionOriginsSection(origins = previewOrigins)
         LensCaption(stringResource(R.string.send_dialog_hint))
         if (masked == null) {
             LensNote(text = stringResource(R.string.send_dialog_redaction))
@@ -852,12 +860,20 @@ fun SendToAgentConfirm(
             enabled = ready != null && masked != null,
             onClick = {
                 val chosen = ready ?: return@LensPrimaryButton
+                val currentProjectId = useCases.activeProjectId()
+                val currentProjectName = useCases.activeProjectName()
+                val currentOrigins = useCases.store.previewOriginsFor(currentProjectId, currentProjectName)
+                if (currentProjectId != previewProjectId || currentOrigins != previewOrigins) {
+                    notice = R.string.origins_changed_review
+                    attempt++
+                    return@LensPrimaryButton
+                }
                 val id = useCases.createIn(chosen)
                 if (id == null) {
                     notice = R.string.contas_new_conversation_failed
                     return@LensPrimaryButton
                 }
-                when (val outcome = useCases.store.send(id, text)) {
+                when (val outcome = useCases.store.send(id, text, expectedOrigins = previewOrigins)) {
                     is SendOutcome.Started -> onSent(id)
                     else -> {
                         useCases.store.deleteSession(id)

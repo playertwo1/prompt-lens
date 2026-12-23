@@ -1,0 +1,121 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "contract": "session_meta",
+      "name": "s15-conversa-com-origens-completas",
+      "expect": "ok",
+      "value": {
+        "schema": 1,
+        "id": "sess-s15-alpha",
+        "title": "Revisar entrega do projeto Alpha",
+        "createdAt": 1700000000000,
+        "updatedAt": 1700000005000,
+        "projectId": "local:alpha",
+        "projectName": "Alpha",
+        "account": {
+          "provider": "simulado",
+          "account": "simulado-1",
+          "organization": null
+        },
+        "accountName": "Simulado",
+        "modelId": "simulado-padrao",
+        "modelName": "Simulado padrão",
+        "favorite": false,
+        "skill": {
+          "id": "revisao-local",
+          "version": 2,
+          "digest": "0123456789abcdef"
+        },
+        "origins": [
+          {
+            "id": "revisao-local",
+            "kind": "skill",
+            "source": "importada",
+            "revision": "0123456789abcdef",
+            "project": "Alpha",
+            "reason": "skill_ativa",
+            "discarded": [
+              {
+                "id": "revisao-local",
+                "source": "importada",
+                "reason": "versao_anterior"
+              }
+            ]
+          },
+          {
+            "id": "regra-alpha",
+            "kind": "regra_projeto",
+            "source": "projeto",
+            "revision": "fedcba9876543210",
+            "project": "Alpha",
+            "reason": "regra_projeto",
+            "discarded": [
+              {
+                "id": "regra-beta",
+                "source": "projeto",
+                "reason": "outro_projeto"
+              }
+            ]
+          },
+          {
+            "id": "regra-global-1",
+            "kind": "alteracao_usuario",
+            "source": "usuario",
+            "revision": "1122334455667788",
+            "reason": "regra_global",
+            "discarded": []
+          }
+        ]
+      }
+    },
+    {
+      "contract": "origins",
+      "name": "s15-arquivo-removido-indisponivel",
+      "expect": "ok",
+      "value": [
+        {
+          "id": "editor:auto",
+          "kind": "instrucao_interna",
+          "source": "embutida",
+          "revision": "aaaaaaaaaaaaaaaa",
+          "project": "Alpha",
+          "reason": "padrao_embutido",
+          "discarded": []
+        },
+        {
+          "id": "regras.md",
+          "kind": "regra_projeto",
+          "source": "indisponivel",
+          "revision": "",
+          "project": "Alpha",
+          "reason": "arquivo_removido",
+          "discarded": []
+        }
+      ]
+    },
+    {
+      "contract": "session_meta",
+      "name": "s15-sessao-antiga-sem-origins",
+      "expect": "ok",
+      "value": {
+        "schema": 1,
+        "id": "sess-legado",
+        "title": "Conversa antiga",
+        "createdAt": 1700000000000,
+        "updatedAt": 1700000001000,
+        "projectId": null,
+        "projectName": null,
+        "account": {
+          "provider": "simulado",
+          "account": "simulado-1",
+          "organization": null
+        },
+        "accountName": "Simulado",
+        "modelId": "simulado-padrao",
+        "modelName": "Simulado padrão",
+        "favorite": false
+      }
+    }
+  ]
+}

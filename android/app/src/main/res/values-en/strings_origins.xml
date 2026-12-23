@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="origins_view_action">View origin</string>
+    <string name="origins_hide_action">Hide origin</string>
+    <string name="origins_section_title">Instruction origins</string>
+    <string name="origins_empty">No additional instructions active for this send.</string>
+    <string name="origins_kind_instrucao_interna">Built-in instruction</string>
+    <string name="origins_kind_skill_embutida">Built-in skill</string>
+    <string name="origins_kind_skill_importada">Imported skill</string>
+    <string name="origins_kind_regra_projeto">Project rule</string>
+    <string name="origins_kind_alteracao_usuario">User customization</string>
+    <string name="origins_source_embutida">Built-in</string>
+    <string name="origins_source_importada">Imported</string>
+    <string name="origins_source_projeto">Project</string>
+    <string name="origins_source_usuario">User</string>
+    <string name="origins_source_indisponivel">Unavailable</string>
+    <string name="origins_revision">Revision: %1$s</string>
+    <string name="origins_project">Project: %1$s</string>
+    <string name="origins_discarded_title">Discarded alternatives</string>
+    <string name="origins_discarded_item">%1$s (%2$s) — %3$s</string>
+    <string name="origins_unavailable_title">Unavailable sources (excluded from send)</string>
+    <string name="origins_unavailable_item">%1$s — %2$s (%3$s)</string>
+    <string name="origins_changed_review">Project, rule, or skill changed after the preview. Review origins before sending.</string>
+    <string name="origins_reason_padrao_embutido">Default app instruction</string>
+    <string name="origins_reason_estrutura_selecionada">Structure selected in editor</string>
+    <string name="origins_reason_skill_ativa">Skill selected in conversation</string>
+    <string name="origins_reason_versao_fixada">Pinned previous version</string>
+    <string name="origins_reason_regra_projeto">Active rule for this project</string>
+    <string name="origins_reason_regra_global">Global user rule</string>
+    <string name="origins_reason_alteracao_usuario">Local user customization</string>
+    <string name="origins_reason_fonte_indisponivel">Source unconfirmed or removed</string>
+    <string name="origins_reason_arquivo_removido">File removed or inaccessible</string>
+    <string name="origins_reason_versao_anterior">Replaced previous version</string>
+    <string name="origins_reason_versao_mais_nova_ignorada">Newer version skipped due to pin</string>
+    <string name="origins_reason_desativada">Rule disabled</string>
+    <string name="origins_reason_outro_projeto">Rule from another project</string>
+    <string name="origins_reason_incompativel">Incompatible skill</string>
+    <string name="origins_reason_outro">Recorded reason: %1$s</string>
+</resources>

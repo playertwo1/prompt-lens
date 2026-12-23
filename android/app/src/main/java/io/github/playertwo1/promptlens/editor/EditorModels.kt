@@ -77,6 +77,9 @@ enum class FailureReason {
 
     /** A origem de uma fonte não confirmou o acesso agora. Nada foi enviado. */
     SourceUnconfirmed,
+
+    /** Projeto, regra ou instrução mudou depois da prévia. Nada foi enviado até revisar. */
+    OriginsChanged,
 }
 
 sealed interface ImproveState {

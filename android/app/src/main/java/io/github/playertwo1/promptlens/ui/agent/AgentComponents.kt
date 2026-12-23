@@ -52,6 +52,7 @@ import io.github.playertwo1.promptlens.agent.formatAttachmentBytes
 import io.github.playertwo1.promptlens.agent.toFailureReason
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.skills.SkillProtocol
+import io.github.playertwo1.promptlens.ui.skills.InstructionOriginsSection
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
@@ -227,6 +228,7 @@ fun sendFailureNotice(outcome: SendOutcome): Int = when (outcome) {
     SendOutcome.ReviewPending -> R.string.skill_review_pending
     SendOutcome.SourceBlocked -> R.string.source_send_blocked
     SendOutcome.SourceUnconfirmed -> R.string.source_send_unconfirmed
+    SendOutcome.OriginsChanged -> R.string.origins_changed_review
     else -> R.string.contas_new_conversation_failed
 }
 
@@ -406,6 +408,9 @@ fun AttachmentSendPreviewPanel(
                         )
                     }
                 }
+            }
+            item(key = "origins") {
+                InstructionOriginsSection(origins = prepared.origins)
             }
             item(key = "history-note") {
                 LensCaption(stringResource(R.string.conversa_attach_history_note))

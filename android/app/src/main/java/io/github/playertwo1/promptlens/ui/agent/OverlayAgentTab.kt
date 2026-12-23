@@ -331,6 +331,7 @@ fun OverlayAgentTab(
                 SendOutcome.EmptyText -> notice = R.string.conversa_empty_send
                 SendOutcome.TooLarge -> notice = R.string.conversa_too_large
                 SendOutcome.AttachNotSupported -> notice = R.string.conversa_attach_unsupported
+                SendOutcome.OriginsChanged -> notice = R.string.origins_changed_review
                 else -> Unit
             }
             return

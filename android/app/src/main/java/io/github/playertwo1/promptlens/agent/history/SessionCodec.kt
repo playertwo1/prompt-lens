@@ -7,6 +7,7 @@ import io.github.playertwo1.promptlens.agent.ChatMessage
 import io.github.playertwo1.promptlens.agent.ChatSession
 import io.github.playertwo1.promptlens.agent.MessageAttachment
 import io.github.playertwo1.promptlens.agent.MessageState
+import io.github.playertwo1.promptlens.skills.InstructionOriginCodec
 import io.github.playertwo1.promptlens.skills.InterviewCodec
 import java.text.Normalizer
 import java.util.Locale
@@ -56,6 +57,7 @@ object SessionCodec {
         if (session.skillOnce) put("skillOnce", true)
         if (session.skillPinned) put("skillPinned", true)
         session.interview?.let { put("interview", InterviewCodec.encode(it)) }
+        if (session.origins.isNotEmpty()) put("origins", InstructionOriginCodec.encode(session.origins))
     }.toString()
 
     fun decodeMeta(text: String): Decoded<ChatSession> {
@@ -95,6 +97,7 @@ object SessionCodec {
             skillPinned = obj.flag("skillPinned"),
             // Registro de decisões ilegível invalida a conversa inteira: ela fica guardada, sem ser regravada sem ele.
             interview = (obj["interview"] as? JsonObject)?.let { (InterviewCodec.decode(it) as Decoded.Ok).value },
+            origins = (obj["origins"] as? JsonArray)?.let(InstructionOriginCodec::decode).orEmpty(),
         )
     }
 

@@ -41,6 +41,7 @@ import io.github.playertwo1.promptlens.editor.PayloadSource
 import io.github.playertwo1.promptlens.editor.PreparedPayload
 import io.github.playertwo1.promptlens.editor.contextLevelOf
 import io.github.playertwo1.promptlens.ui.components.LensCaption
+import io.github.playertwo1.promptlens.ui.skills.InstructionOriginsSection
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
 import io.github.playertwo1.promptlens.ui.components.LensNote
@@ -69,7 +70,7 @@ fun ContextContent(
     val colors = LensTheme.colors
     val level = contextLevelOf(draft.level)
     val result by produceState<PayloadResult?>(initialValue = null, draft) {
-        value = withContext(Dispatchers.Default) { PayloadBuilder().build(draft) }
+        value = withContext(Dispatchers.Default) { session.buildPreview(draft) }
     }
 
     LensScreenTitle(text = stringResource(R.string.context_title))
@@ -194,6 +195,8 @@ fun ContextContent(
                 LensCaption(stringResource(R.string.preview_truncated, PREVIEW_CHARS))
             }
         }
+        Spacer(Modifier.height(8.dp))
+        InstructionOriginsSection(origins = payload.origins)
     }
 
     Spacer(Modifier.height(16.dp))

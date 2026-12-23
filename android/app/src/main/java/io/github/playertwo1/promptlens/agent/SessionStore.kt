@@ -22,7 +22,9 @@ import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
 import io.github.playertwo1.promptlens.editor.MAX_TOTAL_ATTACHMENT_BYTES
 import io.github.playertwo1.promptlens.editor.sanitizeFileName
+import io.github.playertwo1.promptlens.skills.InstructionOrigin
 import io.github.playertwo1.promptlens.skills.Interview
+import io.github.playertwo1.promptlens.skills.ResolvedPrompt
 import io.github.playertwo1.promptlens.skills.SkillRef
 import java.io.IOException
 import java.util.UUID
@@ -138,6 +140,8 @@ data class ChatSession(
     val skillPinned: Boolean = false,
     /** Perguntas, respostas e proposta da skill, gravadas com a conversa. */
     val interview: Interview? = null,
+    /** Registro das origens das instruções do último envio (S15). Omitido no JSON quando vazio. */
+    val origins: List<InstructionOrigin> = emptyList(),
 ) {
     val lastState: MessageState? get() = if (loaded) messages.lastOrNull()?.state else storedLastState
 }
@@ -171,10 +175,13 @@ data class PreparedChatSend(
     val attachments: List<PreparedAttachment>,
     val finalUserPayload: String,
     val sensitive: Boolean,
+    val projectId: String? = null,
+    val projectName: String? = null,
+    val origins: List<InstructionOrigin> = emptyList(),
 ) {
     /** Nunca expõe texto, payload ou nomes de anexos em log ou snapshot. */
     override fun toString(): String =
-        "PreparedChatSend(sessionId=$sessionId, draftRevision=$draftRevision, attachments=${attachments.size})"
+        "PreparedChatSend(sessionId=$sessionId, draftRevision=$draftRevision, attachments=${attachments.size}, origins=${origins.size})"
 }
 
 sealed interface PrepareOutcome {
@@ -231,6 +238,9 @@ sealed interface SendOutcome {
 
     /** A decisão foi gravada e não era preciso consultar a IA. */
     data object LocalOnly : SendOutcome
+
+    /** Projeto, regra ou skill mudou depois da prévia. Nada foi enviado até revisar. */
+    data object OriginsChanged : SendOutcome
 }
 
 /** Regras da skill de uma conversa. O padrão não tem skills. As chamadas acontecem com o lock do store. */
@@ -240,6 +250,9 @@ interface SessionSkills {
 
     /** Instrução de sistema do próximo envio, já mascarada. */
     fun system(session: ChatSession): String? = null
+
+    /** Monta prompt de sistema e registro de origens na mesma função (S15). */
+    fun resolvePrompt(session: ChatSession): ResolvedPrompt = ResolvedPrompt(system(session))
 
     /** Interpreta a resposta que acabou de ser concluída (a última mensagem). */
     fun onReply(session: ChatSession): ChatSession = session
@@ -466,6 +479,32 @@ class SessionStore(
                 skillPinned = skill != null && pinned,
             )
         }
+
+    /** Resolve as origens atuais da conversa pela mesma função que monta o prompt enviado (S15). */
+    fun previewOrigins(sessionId: String): List<InstructionOrigin> = synchronized(lock) {
+        val session = sessionsById[sessionId] ?: return emptyList()
+        skills.resolvePrompt(session).origins
+    }
+
+    /** Resolve as origens de um envio hipotético (ex.: prévia de "Enviar ao agente") sem segunda montagem. */
+    fun previewOriginsFor(projectId: String?, projectName: String?, skill: SkillRef? = null): List<InstructionOrigin> {
+        val probe = ChatSession(
+            id = "",
+            title = "",
+            account = AccountRef("", ""),
+            accountName = "",
+            modelId = "",
+            modelName = "",
+            messages = emptyList(),
+            revision = 0L,
+            activeRequestId = null,
+            updatedAt = 0L,
+            projectId = projectId,
+            projectName = projectName,
+            skill = skill,
+        )
+        return skills.resolvePrompt(probe).origins
+    }
 
     /** Muda o registro de decisões. Fica gravado antes de qualquer envio seguinte. */
     fun updateInterview(sessionId: String, transform: (Interview?) -> Interview?): Boolean =
@@ -728,6 +767,7 @@ class SessionStore(
                 if (current.draftAttachments.isNotEmpty() && !canAttachText(current.account)) {
                     return PrepareOutcome.AttachNotSupported
                 }
+                val resolved = skills.resolvePrompt(current)
                 PrepareOutcome.Ready(
                     PreparedChatSend(
                         sessionId = sessionId,
@@ -741,6 +781,9 @@ class SessionStore(
                         attachments = computed.attachments,
                         finalUserPayload = computed.payload,
                         sensitive = computed.sensitive,
+                        projectId = current.projectId,
+                        projectName = current.projectName,
+                        origins = resolved.origins,
                     ),
                 )
             }
@@ -792,6 +835,10 @@ class SessionStore(
             if (!isUsable(session.account)) return SendOutcome.AccountUnavailable
             if (isModelRetired(session.account, session.modelId)) return SendOutcome.ModelRetired
             skills.refusal(session)?.let { return it }
+            val resolved = skills.resolvePrompt(session)
+            if (session.projectId != prepared.projectId || resolved.origins != prepared.origins) {
+                return SendOutcome.OriginsChanged
+            }
             if (prepared.attachments.isNotEmpty() && !canAttachText(session.account)) {
                 return SendOutcome.AttachNotSupported
             }
@@ -815,6 +862,7 @@ class SessionStore(
                     activeRequestId = requestId,
                     draftAttachments = emptyList(),
                     draftRevision = s.draftRevision + 1,
+                    origins = resolved.origins,
                     messages = s.messages +
                         ChatMessage(
                             id = userId,
@@ -830,7 +878,7 @@ class SessionStore(
             }
             launchLocked(
                 adapter = adapter,
-                request = AgentRequest(requestId, prepared.sessionId, session.account, session.modelId, skills.system(session), history, null),
+                request = AgentRequest(requestId, prepared.sessionId, session.account, session.modelId, resolved.system, history, null),
                 userId = userId,
                 assistantId = assistantId,
             )
@@ -845,7 +893,11 @@ class SessionStore(
     }
 
     /** Envia uma mensagem. Só o texto mascarado segue para o adaptador e aparece na conversa. */
-    fun send(sessionId: String, rawText: String): SendOutcome {
+    fun send(
+        sessionId: String,
+        rawText: String,
+        expectedOrigins: List<InstructionOrigin>? = null,
+    ): SendOutcome {
         return synchronized(lock) {
             val session = sessionsById[sessionId] ?: return SendOutcome.SessionMissing
             if (!session.loaded || session.activeRequestId != null) return SendOutcome.Busy
@@ -856,6 +908,10 @@ class SessionStore(
             if (!isUsable(session.account)) return SendOutcome.AccountUnavailable
             if (isModelRetired(session.account, session.modelId)) return SendOutcome.ModelRetired
             skills.refusal(session)?.let { return it }
+            val resolved = skills.resolvePrompt(session)
+            if (expectedOrigins != null && resolved.origins != expectedOrigins) {
+                return SendOutcome.OriginsChanged
+            }
             val masked = try {
                 redact(text)
             } catch (failure: RuntimeException) {
@@ -870,6 +926,7 @@ class SessionStore(
                 s.copy(
                     title = if (s.title.isEmpty()) titleFrom(masked) else s.title,
                     activeRequestId = requestId,
+                    origins = resolved.origins,
                     messages = s.messages +
                         ChatMessage(userId, AgentRole.User, masked, MessageState.Sending, requestId, createdAt = clock()) +
                         ChatMessage(assistantId, AgentRole.Assistant, "", MessageState.Sending, requestId, createdAt = clock()),
@@ -877,7 +934,7 @@ class SessionStore(
             }
             launchLocked(
                 adapter = adapter,
-                request = AgentRequest(requestId, sessionId, session.account, session.modelId, skills.system(session), history, null),
+                request = AgentRequest(requestId, sessionId, session.account, session.modelId, resolved.system, history, null),
                 userId = userId,
                 assistantId = assistantId,
             )
@@ -898,6 +955,7 @@ class SessionStore(
             if (!isUsable(session.account)) return SendOutcome.AccountUnavailable
             if (isModelRetired(session.account, session.modelId)) return SendOutcome.ModelRetired
             skills.refusal(session)?.let { return it }
+            val resolved = skills.resolvePrompt(session)
             val userMessage = session.messages[index - 1]
             val storedPayload = sentPayloads[userMessage.id]
             if (storedPayload == null && userMessage.attachments.isNotEmpty()) {
@@ -910,6 +968,7 @@ class SessionStore(
             updateSession(sessionId) { s ->
                 s.copy(
                     activeRequestId = requestId,
+                    origins = resolved.origins,
                     messages = s.messages.mapIndexed { i, m ->
                         when (i) {
                             index - 1 -> m.copy(state = MessageState.Sending, requestId = requestId)
@@ -921,7 +980,7 @@ class SessionStore(
             }
             launchLocked(
                 adapter = adapter,
-                request = AgentRequest(requestId, sessionId, session.account, session.modelId, skills.system(session), history, null),
+                request = AgentRequest(requestId, sessionId, session.account, session.modelId, resolved.system, history, null),
                 userId = userMessage.id,
                 assistantId = assistantId,
             )

@@ -20,6 +20,14 @@ import io.github.playertwo1.promptlens.core.fitBudget
 import io.github.playertwo1.promptlens.core.itemOf
 import io.github.playertwo1.promptlens.core.redactAttachmentDetailed
 import io.github.playertwo1.promptlens.core.redactSecretsDetailed
+import io.github.playertwo1.promptlens.skills.InstructionOrigin
+import io.github.playertwo1.promptlens.skills.InstructionResolver
+import io.github.playertwo1.promptlens.skills.OriginKind
+import io.github.playertwo1.promptlens.skills.OriginProject
+import io.github.playertwo1.promptlens.skills.OriginReason
+import io.github.playertwo1.promptlens.skills.OriginSource
+import io.github.playertwo1.promptlens.skills.sanitizeProjectLabel
+import io.github.playertwo1.promptlens.skills.skillDigest
 import java.time.LocalDateTime
 
 /** Fonte do envio: o rascunho (attachmentId = null) ou um anexo incluído. */
@@ -53,6 +61,8 @@ data class PreparedPayload(
     val maskedSecrets: Int,
     val usedChars: Int,
     val bytes: Int,
+    /** Registro único das origens das instruções deste envio (S15), montado na mesma função. */
+    val origins: List<InstructionOrigin> = emptyList(),
 ) {
     /** Texto mostrado na prévia: a mensagem que seria enviada. */
     val preview: String get() = bypass ?: user
@@ -86,8 +96,10 @@ sealed interface PayloadResult {
 class PayloadBuilder(
     private val redactor: Redactor = CoreRedactor,
     private val variables: () -> Variables = { phoneVariables(LocalDateTime.now()) },
-    /** Regras globais da biblioteca. Só as ligadas entram no envio (`applicableRules`). */
+    /** Regras da biblioteca. Só as ligadas e aplicáveis ao projeto entram no envio (`ruleApplies`). */
     private val rules: () -> List<Rule> = { emptyList() },
+    /** Projeto ativo opcional para resolver regras de escopo do projeto e registrar a origem. */
+    private val activeProject: () -> OriginProject? = { null },
 ) {
     fun build(draft: Draft): PayloadResult {
         // Variáveis resolvíveis (data e hora) entram antes da redação: o envio leva o texto final.
@@ -149,8 +161,51 @@ class PayloadBuilder(
 
         val style = draft.mode.style()
         val structure = draft.structureId?.let { findStructure(it, emptyList()) }
-        val activeRules = applicableRules(rules(), workspace = "", project = null)
-        val envelope = envelopeFor(draftReport.text, style, structure, fitted, activeRules)
+        val proj = activeProject()
+        val effectiveProjectId = draft.projectId ?: proj?.id
+        val effectiveProjectName = when {
+            draft.projectId == null -> proj?.name
+            proj?.id == draft.projectId -> proj.name
+            else -> null
+        }
+        val maskFn: (String) -> String = { text -> redactor.text(text).text }
+        // Pasta do projeto sem acesso: aparece como indisponível, fora dos ativos e do prompt.
+        val unavailableFiles =
+            if (proj != null && proj.id == effectiveProjectId && !proj.accessible) listOf("project-folder") else emptyList()
+        val resolvedRules = InstructionResolver.resolveRules(
+            rules = rules(),
+            projectId = effectiveProjectId,
+            projectName = effectiveProjectName,
+            unavailableFiles = unavailableFiles,
+            mask = maskFn,
+        )
+        val envelope = envelopeFor(draftReport.text, style, structure, fitted, resolvedRules.activeTexts)
+        val safeProject = sanitizeProjectLabel(effectiveProjectName ?: effectiveProjectId, maskFn)
+        val origins = buildList {
+            add(
+                InstructionOrigin(
+                    id = "editor:${draft.mode.name.lowercase()}",
+                    kind = OriginKind.InstrucaoInterna,
+                    source = OriginSource.Embutida,
+                    revision = skillDigest(envelope.system),
+                    project = safeProject,
+                    reason = OriginReason.PADRAO_EMBUTIDO,
+                ),
+            )
+            if (structure != null) {
+                add(
+                    InstructionOrigin(
+                        id = "structure:${structure.id}",
+                        kind = OriginKind.InstrucaoInterna,
+                        source = OriginSource.Embutida,
+                        revision = skillDigest(structure.sections.joinToString("\n")),
+                        project = safeProject,
+                        reason = OriginReason.ESTRUTURA_SELECIONADA,
+                    ),
+                )
+            }
+            addAll(resolvedRules.origins)
+        }
         val bytes = (envelope.system + envelope.user).toByteArray(Charsets.UTF_8).size
         return PayloadResult.Ready(
             PreparedPayload(
@@ -167,6 +222,7 @@ class PayloadBuilder(
                 maskedSecrets = maskedTotal,
                 usedChars = fitted.sumOf(Item::chars),
                 bytes = bytes,
+                origins = origins,
             ),
         )
     }

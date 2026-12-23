@@ -33,6 +33,7 @@ import io.github.playertwo1.promptlens.library.LibraryRepository
 import io.github.playertwo1.promptlens.library.LibraryStore
 import io.github.playertwo1.promptlens.project.ProjectRepository
 import io.github.playertwo1.promptlens.settings.SettingsStore
+import io.github.playertwo1.promptlens.skills.OriginProject
 import io.github.playertwo1.promptlens.skills.SkillCatalog
 import io.github.playertwo1.promptlens.skills.SkillRuntime
 import io.github.playertwo1.promptlens.skills.SkillSessions
@@ -93,7 +94,11 @@ class AppGraph(
         AndroidLibraryFile(File(context.filesDir, SkillCatalog.FILE_NAME)),
         mask = { redactSecretsDetailed(it).text },
     )
-    private val skillRuntime = SkillRuntime(skillCatalog, mask = { redactSecretsDetailed(it).text })
+    private val skillRuntime = SkillRuntime(
+        catalog = skillCatalog,
+        mask = { redactSecretsDetailed(it).text },
+        rules = { library.state.value.rules },
+    )
     private val githubAccess by lazy { GitHubAccess({ github }, KeystoreGitHubSourceAccounts(context.noBackupFilesDir)) }
     val githubLinker: GitHubLinker by lazy { GitHubLinker(appScope, githubAccess, sources) }
     /** Fontes remotas dos projetos. Criadas no primeiro uso; o portão de envio passa por elas. */
@@ -170,7 +175,10 @@ class AppGraph(
             choiceFlow = agentPreferences.improve,
             pausedFlow = agentPreferences.paused,
         ),
-        payloadBuilder = PayloadBuilder(rules = { library.state.value.rules }),
+        payloadBuilder = PayloadBuilder(
+            rules = { library.state.value.rules },
+            activeProject = { projects.state.value.activeProject?.let { OriginProject(it.id, it.name, it.accessible) } },
+        ),
         sourceGate = sourceGate,
     )
 

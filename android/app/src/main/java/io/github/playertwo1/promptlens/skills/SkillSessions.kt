@@ -5,12 +5,14 @@ import io.github.playertwo1.promptlens.agent.ChatSession
 import io.github.playertwo1.promptlens.agent.SendOutcome
 import io.github.playertwo1.promptlens.agent.SessionSkills
 import io.github.playertwo1.promptlens.agent.SessionStore
+import io.github.playertwo1.promptlens.core.Rule
 import java.util.UUID
 
 /** Aplica o roteiro da skill aos envios e lê as respostas. Sem estado próprio: tudo fica na conversa. */
 class SkillRuntime(
     private val catalog: SkillCatalog,
     private val mask: (String) -> String,
+    private val rules: () -> List<Rule> = { emptyList() },
     private val newMark: () -> String = { UUID.randomUUID().toString().take(8) },
 ) : SessionSkills {
     override fun refusal(session: ChatSession): SendOutcome? {
@@ -26,11 +28,20 @@ class SkillRuntime(
         }
     }
 
-    override fun system(session: ChatSession): String? {
-        val skill = session.skill?.let { catalog.usable(it, session.skillPinned) } ?: return null
-        val script = if (skill.origin == SkillOrigin.Imported) skill.copy(instructions = mask(skill.instructions)) else skill
-        return SkillProtocol.systemPrompt(script, session.interview, newMark())
-    }
+    override fun resolvePrompt(session: ChatSession): ResolvedPrompt =
+        InstructionResolver.resolveConversation(
+            skillRef = session.skill,
+            skillPinned = session.skillPinned,
+            interview = session.interview,
+            catalog = catalog,
+            rules = rules(),
+            projectId = session.projectId,
+            projectName = session.projectName,
+            mask = mask,
+            newMark = newMark,
+        )
+
+    override fun system(session: ChatSession): String? = resolvePrompt(session).system
 
     override fun onReply(session: ChatSession): ChatSession {
         val skill = session.skill?.let { catalog.usable(it, session.skillPinned) } ?: return session

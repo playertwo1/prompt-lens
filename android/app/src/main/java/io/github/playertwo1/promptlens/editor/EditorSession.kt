@@ -2,6 +2,8 @@ package io.github.playertwo1.promptlens.editor
 
 import io.github.playertwo1.promptlens.core.appendToDraft
 import io.github.playertwo1.promptlens.core.finishOutput
+import io.github.playertwo1.promptlens.skills.InstructionOrigin
+import io.github.playertwo1.promptlens.skills.OriginKind
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
@@ -48,6 +50,9 @@ class EditorSession(
 ) {
     private val lock = Any()
     private var job: Job? = null
+
+    /** Origens que a pessoa viu na última prévia. O envio recusa uma vez se elas mudaram depois. */
+    private var previewedOrigins: List<InstructionOrigin>? = null
 
     /** Rascunho que a melhoria em curso está usando. */
     private var runningDraft: Draft? = null
@@ -165,9 +170,18 @@ class EditorSession(
         }
     }
 
+    /** Monta a prévia usando o mesmo [PayloadBuilder] do envio (sem segunda montagem). */
+    fun buildPreview(draft: Draft = _state.value.draft): PayloadResult {
+        val result = payloadBuilder.build(draft)
+        synchronized(lock) { previewedOrigins = (result as? PayloadResult.Ready)?.payload?.origins }
+        return result
+    }
+
     /**
      * Inicia a melhoria. Ignorado se já houver uma em andamento, se o texto estiver vazio ou se houver
      * variável que não pode ser resolvida. O envio é preparado fora da thread principal.
+     * Se projeto ou regra mudou depois da última prévia, recusa com [FailureReason.OriginsChanged] (zero
+     * chamadas). O aviso vale uma vez: tocar de novo envia com as origens atuais.
      */
     fun improve() {
         synchronized(lock) {
@@ -184,7 +198,7 @@ class EditorSession(
                 notice = null,
             )
             runningDraft = snapshot
-            job = scope.launch { execute(operationId, snapshot) }
+            job = scope.launch { execute(operationId, snapshot, previewedOrigins) }
         }
     }
 
@@ -313,7 +327,14 @@ class EditorSession(
         }
     }
 
-    private suspend fun execute(operationId: String, snapshot: Draft) {
+    /** Modo e estrutura são escolhas do próprio rascunho; só o que vem de fora dele pede nova revisão. */
+    private fun external(origins: List<InstructionOrigin>) = origins.filter { it.kind != OriginKind.InstrucaoInterna }
+
+    private suspend fun execute(
+        operationId: String,
+        snapshot: Draft,
+        previewed: List<InstructionOrigin>?,
+    ) {
         val outcome = try {
             val prepared = when (sourceGate.check(snapshot.attachments.map { it.id })) {
                 SourceCheck.Ok -> withContext(payloadDispatcher) { payloadBuilder.build(snapshot) }
@@ -324,18 +345,23 @@ class EditorSession(
                 is PayloadResult.Blocked -> Outcome.Failure(prepared.reason)
                 is PayloadResult.Ready -> {
                     val payload = prepared.payload
-                    // Sem chamada ao motor quando o core devolve o próprio texto (comando sozinho).
-                    val bypass = payload.bypass
-                    val (text, origin) = if (bypass != null) {
-                        bypass to improver.source
+                    if (previewed != null && external(payload.origins) != external(previewed)) {
+                        synchronized(lock) { previewedOrigins = null }
+                        Outcome.Failure(FailureReason.OriginsChanged)
                     } else {
-                        val improved = improver.improve(payload)
-                        finishOutput(improved.text, payload.activeCommand) to improved.source
-                    }
-                    if (text.isNullOrBlank()) {
-                        Outcome.Failure(FailureReason.Unexpected)
-                    } else {
-                        Outcome.Success(text, source = origin, sensitive = payload.maskedSecrets > 0)
+                        // Sem chamada ao motor quando o core devolve o próprio texto (comando sozinho).
+                        val bypass = payload.bypass
+                        val (text, origin) = if (bypass != null) {
+                            bypass to improver.source
+                        } else {
+                            val improved = improver.improve(payload)
+                            finishOutput(improved.text, payload.activeCommand) to improved.source
+                        }
+                        if (text.isNullOrBlank()) {
+                            Outcome.Failure(FailureReason.Unexpected)
+                        } else {
+                            Outcome.Success(text, source = origin, sensitive = payload.maskedSecrets > 0)
+                        }
                     }
                 }
             }

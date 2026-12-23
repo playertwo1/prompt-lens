@@ -439,4 +439,5 @@ internal fun failureMessage(reason: FailureReason): Int = when (reason) {
     FailureReason.ChosenUnavailable -> R.string.failure_chosen_unavailable
     FailureReason.SourceBlocked -> R.string.source_send_blocked
     FailureReason.SourceUnconfirmed -> R.string.source_send_unconfirmed
+    FailureReason.OriginsChanged -> R.string.origins_changed_review
 }
