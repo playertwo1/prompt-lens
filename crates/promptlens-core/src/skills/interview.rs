@@ -1155,13 +1155,12 @@ impl Interview {
 
     /// Acrescenta o que a IA perguntou. Decisões já respondidas ficam como a pessoa deixou.
     pub fn merge(&mut self, reply: &SkillReply) {
-        // resolved só retira pergunta pendente e nunca respondida.
+        // resolved só retira pergunta pendente, nunca respondida nem adiada pela pessoa.
         let mut removed_ids: HashSet<String> = HashSet::new();
         for id in &reply.resolved {
-            if self
-                .decision(id)
-                .is_some_and(|d| d.status == DecisionStatus::Pending && d.answer.is_none())
-            {
+            if self.decision(id).is_some_and(|d| {
+                d.status == DecisionStatus::Pending && d.answer.is_none() && !d.skipped
+            }) {
                 removed_ids.insert(id.clone());
             }
         }
@@ -2046,6 +2045,22 @@ pub(super) mod tests {
         assert_eq!(i.dimensions[1].quote, None);
         assert_eq!(i.dimensions[2].state, DimensionState::Ausente);
         assert_eq!(i.dimensions[2].quote, None);
+    }
+
+    #[test]
+    fn s12_resolved_keeps_the_question_the_person_put_off() {
+        let mut i = empty();
+        i.merge(&reply(
+            Some(q("retencao", &[])),
+            vec![q("convite", &[])],
+            false,
+        ));
+        assert!(i.skip("retencao"));
+        let mut next = reply(None, vec![], true);
+        next.resolved = vec!["retencao".into(), "convite".into()];
+        i.merge(&next);
+        assert!(i.decision("retencao").is_some_and(|d| d.skipped));
+        assert!(i.decision("convite").is_none());
     }
 
     #[test]

@@ -172,7 +172,10 @@ impl SkillState {
             | SkillResolution::UnknownVersion { current } => current.skill_ref(),
             _ => return false,
         };
-        if let Some(interview) = &mut self.interview {
+        // Só o roteiro da própria entrevista muda: outra skill usada na conversa não o substitui.
+        if let Some(interview) = &mut self.interview
+            && interview.skill.id == target.id
+        {
             interview.use_skill(target.clone());
         }
         self.skill = Some(target);
@@ -826,6 +829,15 @@ mod tests {
             pinned.system(&c, "m").as_deref(),
             Some("Instrucao V1 exata.")
         );
+
+        // Entrevista de outra skill mantém o próprio roteiro.
+        let mut other = reopened.clone();
+        let questionnaire = c.find(QUESTIONNAIRE).expect("questionário").skill_ref();
+        other.interview = Some(Interview::new(questionnaire.clone(), "pedido"));
+        assert!(other.use_current_skill(&c));
+        assert_eq!(other.skill.as_ref().map(|r| r.id.as_str()), Some("tom"));
+        assert_eq!(record(&other).skill, questionnaire);
+        assert_eq!(record(&other).script_revision, 0);
 
         // Usar v2 atualiza a referência e soma 1 em script_revision sem mexer em revision.
         reopened.interview = Some(Interview::new(v1.skill.skill_ref(), "pedido"));

@@ -63,7 +63,7 @@ impl InterviewExportLabels<'static> {
                 discarded: "Descartadas",
                 review: "em revisão, antes",
                 assessment: "Parecer da ideia",
-                facts: "Fatos com fonte",
+                facts: "Fatos com fonte citada pela IA (confira)",
                 assumptions: "Suposições",
                 gaps: "Lacunas",
                 experiment: "Experimento sugerido",
@@ -100,7 +100,7 @@ impl InterviewExportLabels<'static> {
                 discarded: "Discarded",
                 review: "under review, before",
                 assessment: "Idea assessment",
-                facts: "Sourced facts",
+                facts: "Facts with sources cited by the AI (verify)",
                 assumptions: "Assumptions",
                 gaps: "Gaps",
                 experiment: "Suggested experiment",
@@ -653,7 +653,7 @@ mod tests {
         let md = i.to_markdown(&InterviewExportLabels::for_lang(Lang::En));
         assert!(md.contains("## Idea assessment"));
         assert!(md.contains("- Your decision: Experiment — Validate first"));
-        assert!(md.contains("### Sourced facts"));
+        assert!(md.contains("### Facts with sources cited by the AI (verify)"));
         assert!(md.contains("### Assumptions"));
         assert!(md.contains("### Gaps"));
         assert!(md.contains("### Suggested experiment"));
@@ -667,7 +667,7 @@ mod tests {
         // Nenhum rótulo em português deve vazar na exportação em inglês.
         for pt in [
             "Parecer da ideia",
-            "Fatos com fonte",
+            "Fatos com fonte citada pela IA (confira)",
             "Suposições",
             "Pendências de qualidade",
             "Investigação de bug",

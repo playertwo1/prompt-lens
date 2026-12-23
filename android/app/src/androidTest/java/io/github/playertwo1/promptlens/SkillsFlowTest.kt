@@ -282,9 +282,24 @@ class SkillsFlowTest {
         tap(str(R.string.quality_fix))
         rule.onNode(hasText(str(R.string.quality_fix_diff))).assertExists()
         tap(str(R.string.action_cancel))
+
+        // Reavaliar só um: um único envio, que cita só aquele achado.
+        val requestsBeforeOne = simulatedRequests()
+        agent.enqueue(
+            io.github.playertwo1.promptlens.agent.FakeAgent.Script.success(
+                """{"findings": [], "resolved": ["prazo", "reconexao"], "next": null, "done": true, "summary": "Prazo conferido."}""",
+            ),
+        )
+        tap(str(R.string.quality_reevaluate_one))
+        rule.waitUntil(15_000) { session()?.activeRequestId == null && interview()?.pendingFindings?.size == 1 }
+        assertEquals(requestsBeforeOne + 1, simulatedRequests())
+        assertEquals("reconexao", interview()!!.pendingFindings.single().id)
+        assertTrue(rule.onAllNodes(hasText(str(R.string.quality_reevaluate_one))).fetchSemanticsNodes().isEmpty())
         tap(str(R.string.quality_export_editor))
         rule.waitForIdle()
-        assertTrue(graph.editor.state.value.draft.text.contains("Qual o prazo máximo após reconectar?"))
+        val exported = graph.editor.state.value.draft.text
+        assertTrue(exported.contains("Qual a condição de reconexão?"))
+        assertFalse(exported.contains("Qual o prazo máximo após reconectar?"))
     }
 
     @Test
@@ -333,6 +348,14 @@ class SkillsFlowTest {
         rule.waitUntil(5_000) { interview()?.bug?.after != null }
         assertFalse(interview()!!.bug!!.regressionProven)
         rule.onNode(hasText(str(R.string.bug_regression_missing))).assertExists()
+
+        // Delegar só prepara o plano: o pedido vira o objetivo e nada é enviado.
+        val requestsBeforeDelegate = simulatedRequests()
+        tap(str(R.string.bug_delegate))
+        rule.waitUntil(5_000) { graph.swarm.draft.value?.plan?.goal?.isNotBlank() == true }
+        assertEquals(graph.skills.bugFixPrompt(id), graph.swarm.draft.value!!.plan.goal)
+        assertEquals(requestsBeforeDelegate, simulatedRequests())
+        graph.swarm.setDraft(null)
     }
 
     private companion object {

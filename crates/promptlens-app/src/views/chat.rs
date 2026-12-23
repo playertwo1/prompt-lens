@@ -11,7 +11,7 @@ use crate::app::{PromptLens, input, textarea};
 use crate::i18n::L;
 use crate::markdown::{IncrementalMarkdown, has_vertical_scroll_more};
 use crate::state::AppState;
-use crate::widgets::Ui;
+use crate::widgets::{Ui, reveal_scroll};
 use gpui::{
     AnyElement, Context, Div, ElementId, Entity, IntoElement, ParentElement, ScrollHandle, Styled,
     Subscription, Window, div, prelude::*, px,
@@ -628,17 +628,16 @@ fn layout(
         .flex()
         .flex_1()
         .min_h_0()
-        .child(
-            div()
-                .id("chat-side")
+        .child(area::FocusScroll {
+            id: "chat-side".into(),
+            area: div()
                 .w(px(side_width))
                 .flex_none()
                 .h_full()
-                .overflow_y_scroll()
                 .border_r_1()
-                .border_color(ui.p.border())
-                .child(side.flex().flex_col().gap(px(8.)).p(px(18.))),
-        )
+                .border_color(ui.p.border()),
+            content: side.flex().flex_col().gap(px(8.)).p(px(18.)),
+        })
         .child(
             div()
                 .flex()
@@ -646,15 +645,11 @@ fn layout(
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(
-                    div()
-                        .id("chat-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&this.areas.chat.scroll)
-                        .child(column(main).gap(px(14.)).py(px(18.))),
-                )
+                .child(reveal_scroll(
+                    div().id("chat-scroll").flex_1().min_h_0(),
+                    &this.areas.chat.scroll,
+                    column(main).gap(px(14.)).py(px(18.)),
+                ))
                 .children(footer.map(|f| {
                     div()
                         .flex_none()

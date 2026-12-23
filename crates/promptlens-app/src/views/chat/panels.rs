@@ -9,7 +9,7 @@ use crate::app::PromptLens;
 use crate::state::{AppState, Tab, ago};
 use crate::theme::TEXT_SMALL;
 use crate::views::shared::{origins_panel, origins_toggle_button};
-use crate::widgets::{KeyboardControl as _, Ui};
+use crate::widgets::{KeyboardControl as _, Ui, reveal_input};
 use gpui::{Context, Div, ParentElement, Styled, Window, div, prelude::*, px};
 use gpui_component::input::Textarea;
 use promptlens_core::agent_chat::Conversation;
@@ -1444,11 +1444,13 @@ fn start_view(
             out = out
                 .child(ui.field_label(ui.l.t("ui.chat_goal_label")))
                 .child(
-                    ui.field_frame().child(
-                        Textarea::new(&this.areas.chat.goal)
-                            .appearance(false)
-                            .bordered(false),
-                    ),
+                    ui.field_frame()
+                        .child(reveal_input(&this.areas.chat.goal))
+                        .child(
+                            Textarea::new(&this.areas.chat.goal)
+                                .appearance(false)
+                                .bordered(false),
+                        ),
                 );
         }
     }
@@ -1621,11 +1623,13 @@ fn customize_section_view(
                     .text_color(ui.p.muted()),
                 )
                 .child(
-                    ui.field_frame().child(
-                        Textarea::new(&this.areas.chat.section_local)
-                            .appearance(false)
-                            .bordered(false),
-                    ),
+                    ui.field_frame()
+                        .child(reveal_input(&this.areas.chat.section_local))
+                        .child(
+                            Textarea::new(&this.areas.chat.section_local)
+                                .appearance(false)
+                                .bordered(false),
+                        ),
                 ),
         );
     out = out.child(columns);

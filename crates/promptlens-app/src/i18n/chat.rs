@@ -250,7 +250,11 @@ pub const TABLE: &[super::Entry] = &[
     ("ui.chat_impact_low", "Baixo impacto", "Low impact"),
     // S11 · Avaliar ideia
     ("ui.chat_assess_title", "Parecer da ideia", "Idea assessment"),
-    ("ui.chat_assess_facts", "Fatos com fonte", "Sourced facts"),
+    (
+        "ui.chat_assess_facts",
+        "Fatos com fonte citada pela IA (confira)",
+        "Facts with sources cited by the AI (verify)",
+    ),
     ("ui.chat_assess_assumptions", "Suposições", "Assumptions"),
     ("ui.chat_assess_gaps", "Lacunas", "Gaps"),
     ("ui.chat_assess_experiment", "Experimento sugerido", "Suggested experiment"),
@@ -286,6 +290,7 @@ pub const TABLE: &[super::Entry] = &[
     ("ui.chat_quality_inapplicable_confirm", "Confirmar inaplicável", "Confirm not applicable"),
     ("ui.chat_quality_keep_pending", "Manter pendente", "Keep pending"),
     ("ui.chat_quality_reevaluate", "Reavaliar achados afetados", "Re-evaluate affected findings"),
+    ("ui.chat_quality_reevaluate_one", "Reavaliar só este", "Re-evaluate only this one"),
     ("ui.chat_quality_reevaluate_turn", "Reavaliar somente os achados afetados", "Re-evaluate only the affected findings"),
     ("ui.chat_quality_export_editor", "Usar no editor com pendências", "Use in editor with pending items"),
     // S14 · Investigar bug
@@ -305,6 +310,7 @@ pub const TABLE: &[super::Entry] = &[
     ("ui.chat_bug_proof_before_fail", "Registrar falha antes", "Record failure before"),
     ("ui.chat_bug_proof_after_pass", "Registrar sucesso depois", "Record pass after"),
     ("ui.chat_bug_use_fix_prompt", "Usar prompt de correção no editor", "Use fix prompt in editor"),
+    ("ui.chat_bug_delegate", "Delegar ao enxame", "Delegate to the swarm"),
     ("ui.chat_bug_version", "Versão", "Version"),
     ("ui.chat_bug_environment", "Ambiente", "Environment"),
     ("ui.chat_bug_steps", "Passos mínimos", "Minimal steps"),

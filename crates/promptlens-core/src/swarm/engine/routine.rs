@@ -40,6 +40,17 @@ impl Session {
         let mut stop_dispatch = false;
 
         while let Some(run) = self.run() {
+            // A falha aparece no estado antes de a tarefa terminar de gravar: sem olhar aqui, um ramo que
+            // acaba nesse intervalo liberaria mais uma chamada.
+            stop_dispatch |= run.tasks.iter().any(|t| {
+                started.contains(&t.task_id)
+                    && matches!(
+                        t.status,
+                        SwarmTaskStatus::Failed
+                            | SwarmTaskStatus::Uncertain
+                            | SwarmTaskStatus::Blocked
+                    )
+            });
             let slots = usize::try_from(plan.budget.max_concurrency.max(1)).unwrap_or(1);
             let ready = plan
                 .tasks

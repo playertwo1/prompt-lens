@@ -6,9 +6,10 @@ use crate::theme::{
     Fonts, Palette, RADIUS_FULL, RADIUS_MD, RADIUS_SM, TEXT_BODY, TEXT_MICRO, TEXT_SMALL,
 };
 use gpui::{
-    AnyElement, App, BoxShadow, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Point, Rgba, SharedString, Size, Stateful, Styled, Window,
-    div, point, prelude::*, px,
+    AnyElement, App, Bounds, BoxShadow, Canvas, ClickEvent, Context, Div, Entity, FocusHandle,
+    Focusable, FontWeight, Global, KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Rgba,
+    ScrollHandle, SharedString, Size, Stateful, Styled, WeakFocusHandle, Window, canvas, div,
+    point, prelude::*, px,
 };
 use std::rc::Rc;
 
@@ -66,6 +67,112 @@ pub fn trap_modal_tab(handles: &[FocusHandle], shift: bool, window: &mut Window,
     }
 }
 
+/// Folga entre o controle revelado e a borda da área rolável.
+const REVEAL_MARGIN: f32 = 12.;
+
+/// Último controle já revelado: cada mudança de foco rola no máximo uma vez, para não disputar
+/// com a roda do mouse.
+#[derive(Default)]
+struct RevealedFocus(Option<WeakFocusHandle>);
+
+impl Global for RevealedFocus {}
+
+/// Esquece o controle revelado quando o foco saiu dele. Chamado no início de cada quadro.
+pub fn sync_revealed_focus(window: &Window, cx: &mut App) {
+    let focused = window.focused(cx).map(|f| f.downgrade());
+    let revealed = cx.default_global::<RevealedFocus>();
+    if revealed.0 != focused {
+        revealed.0 = None;
+    }
+}
+
+fn reveal_marker(focus: impl Fn(&App) -> FocusHandle + 'static) -> Canvas<()> {
+    canvas(
+        move |bounds, window, cx| {
+            let focus = focus(cx);
+            if !window.last_input_was_keyboard() || !focus.is_focused(window) {
+                return;
+            }
+            let weak = Some(focus.downgrade());
+            let revealed = cx.default_global::<RevealedFocus>();
+            if revealed.0 != weak {
+                revealed.0 = weak;
+                window.request_autoscroll(bounds);
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Marca a moldura de um campo de texto: ao receber foco pelo teclado, a área rolável o revela.
+pub fn reveal_input<T: Focusable + 'static>(input: &Entity<T>) -> Canvas<()> {
+    let input = input.clone();
+    reveal_marker(move |cx| input.focus_handle(cx))
+}
+
+/// Quanto somar ao deslocamento vertical para `item` caber em `view`. Item maior que a área
+/// alinha pelo topo.
+fn reveal_delta(view: (f32, f32), item: (f32, f32)) -> f32 {
+    let (top, bottom) = (view.0 + REVEAL_MARGIN, view.1 - REVEAL_MARGIN);
+    if item.0 < top || item.1 - item.0 > bottom - top {
+        top - item.0
+    } else if item.1 > bottom {
+        bottom - item.1
+    } else {
+        0.
+    }
+}
+
+fn reveal(scroll: &ScrollHandle, item: Bounds<Pixels>, window: &Window) {
+    let view = scroll.bounds();
+    let delta = reveal_delta(
+        (view.top().into(), view.bottom().into()),
+        (item.top().into(), item.bottom().into()),
+    );
+    if delta != 0. {
+        let offset = scroll.offset();
+        scroll.set_offset(point(offset.x, offset.y + px(delta)));
+        window.on_next_frame(|window, _| window.refresh());
+    }
+}
+
+/// Área com rolagem vertical que acompanha o foco do teclado. `content` já traz a sua disposição.
+pub fn reveal_scroll(
+    area: Stateful<Div>,
+    scroll: &ScrollHandle,
+    content: impl IntoElement,
+) -> Stateful<Div> {
+    let scroll = scroll.clone();
+    area.overflow_y_scroll()
+        .track_scroll(&scroll)
+        // Descarta pedidos de fora desta área antes de medir os de dentro.
+        .child(
+            canvas(
+                |_, window, _| {
+                    let _ = window.take_autoscroll();
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .size_0(),
+        )
+        .child(content)
+        .child(
+            canvas(
+                move |_, window, _| {
+                    if let Some(item) = window.take_autoscroll() {
+                        reveal(&scroll, item, window);
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .size_0(),
+        )
+}
+
 fn is_activate_key(event: &KeyDownEvent) -> bool {
     !event.keystroke.modifiers.control
         && !event.keystroke.modifiers.alt
@@ -108,12 +215,14 @@ impl KeyboardControl for Stateful<Div> {
         let focus = focus.tab_stop(true);
         self.track_focus(&focus)
             .focus(move |s| s.border_color(p.primary()).shadow(focus_ring(p)))
+            .child(reveal_marker(move |_| focus.clone()))
     }
 
     fn focusable_primary_ring(self, focus: FocusHandle, p: &'static Palette) -> Self {
         let focus = focus.tab_stop(true);
         self.track_focus(&focus)
             .focus(move |s| s.shadow(focus_ring_primary(p)))
+            .child(reveal_marker(move |_| focus.clone()))
     }
 
     fn on_activate<V: 'static>(
@@ -841,7 +950,16 @@ impl Ui {
 
 #[cfg(test)]
 mod tests {
-    use super::next_tab_index;
+    use super::{next_tab_index, reveal_delta};
+
+    #[test]
+    fn reveal_delta_scrolls_only_what_is_missing() {
+        assert_eq!(reveal_delta((0., 100.), (20., 60.)), 0.);
+        assert_eq!(reveal_delta((0., 100.), (90., 130.)), -42.);
+        assert_eq!(reveal_delta((0., 100.), (-30., 10.)), 42.);
+        // Maior que a área: mostra o começo.
+        assert_eq!(reveal_delta((0., 100.), (50., 300.)), -38.);
+    }
 
     #[test]
     fn modal_tab_cycles_forward_and_backward_with_wraparound() {

@@ -5,10 +5,11 @@ use crate::app::PromptLens;
 use crate::i18n::L;
 use crate::state::{AppState, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_BODY, TEXT_MICRO, TEXT_SMALL};
-use crate::widgets::{KeyboardControl as _, Ui};
+use crate::widgets::{KeyboardControl as _, Ui, reveal_scroll};
 use gpui::{
-    AnyElement, Context, Div, ElementId, FocusHandle, FontWeight, IntoElement, ParentElement,
-    SharedString, Stateful, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, ElementId, FocusHandle, FontWeight, IntoElement, ParentElement,
+    RenderOnce, ScrollHandle, SharedString, Stateful, Styled, Subscription, Window, div,
+    prelude::*, px,
 };
 use promptlens_core::agent_chat::NewConversation;
 use promptlens_core::agent_hub::{AgentHub, HistoryHealth, account_of};
@@ -185,34 +186,46 @@ pub fn frame(id: &'static str, ui: &Ui, width: f32, side: Div, main: Div) -> Any
         .flex()
         .flex_1()
         .min_h_0()
-        .child(
-            div()
-                .id((id, 0usize))
+        .child(FocusScroll {
+            id: (id, 0usize).into(),
+            area: div()
                 .w(px(side_width))
                 .flex_none()
                 .h_full()
-                .overflow_y_scroll()
                 .border_r_1()
-                .border_color(ui.p.border())
-                .child(side.flex().flex_col().gap(px(8.)).p(px(18.))),
-        )
-        .child(
-            div()
-                .id((id, 1usize))
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .overflow_y_scroll()
-                .child(
-                    main.flex()
-                        .flex_col()
-                        .gap(px(14.))
-                        .max_w(px(MAIN_MAX_WIDTH))
-                        .px(px(28.))
-                        .py(px(18.)),
-                ),
-        )
+                .border_color(ui.p.border()),
+            content: side.flex().flex_col().gap(px(8.)).p(px(18.)),
+        })
+        .child(FocusScroll {
+            id: (id, 1usize).into(),
+            area: div().flex_1().min_w_0().h_full(),
+            content: main
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .max_w(px(MAIN_MAX_WIDTH))
+                .px(px(28.))
+                .py(px(18.)),
+        })
         .into_any_element()
+}
+
+/// Coluna rolável que guarda a própria posição e acompanha o foco do teclado.
+#[derive(IntoElement)]
+pub struct FocusScroll {
+    pub id: ElementId,
+    pub area: Div,
+    pub content: Div,
+}
+
+impl RenderOnce for FocusScroll {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scroll = window
+            .use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::new())
+            .read(cx)
+            .clone();
+        reveal_scroll(self.area.id(self.id), &scroll, self.content)
+    }
 }
 
 /// Título e apoio da coluna central.

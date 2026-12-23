@@ -80,6 +80,7 @@
     <string name="swarm_note_refused">O pedido foi recusado pelo serviço. Ajuste o texto antes de tentar de novo.</string>
     <string name="swarm_note_interrupted">A execução parou no meio. O que ficou pronto continua guardado.</string>
     <string name="swarm_note_cancelled">Você cancelou a execução. O que ficou pronto continua guardado.</string>
+    <string name="swarm_note_in_flight">Havia %1$d chamada(s) em andamento quando a execução parou. Elas podem ter sido concluídas e cobradas; retomar envia de novo.</string>
     <string name="swarm_note_needs_input">O enxame precisa da sua resposta para decidir.</string>
     <string name="swarm_note_uncertain">Não deu para saber se uma chamada terminou.</string>
     <string name="swarm_note_failed">O enxame não chegou a um resultado.</string>

@@ -320,6 +320,23 @@ pub fn can_resume(run: &SwarmRun) -> bool {
     )
 }
 
+/// Chamadas em andamento quando a pessoa parou a execução. O resultado delas é desconhecido e
+/// retomar as repete, então a tela avisa antes.
+pub fn stopped_in_flight(run: &SwarmRun) -> usize {
+    if !can_resume(run) {
+        return 0;
+    }
+    run.tasks
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.status,
+                SwarmTaskStatus::Interrupted | SwarmTaskStatus::Cancelled
+            )
+        })
+        .count()
+}
+
 /// A cota acabou antes desta tarefa, que já podia começar. Sem este aviso ela ficaria parada sem saída.
 pub fn stopped_by_limit(run: &SwarmRun, task_id: &str) -> bool {
     run.status != SwarmTaskStatus::Running
@@ -674,6 +691,11 @@ pub fn missing_seats<'a>(plan: &'a SwarmPlan, seats: &[SwarmSeat]) -> Vec<&'a Sw
     plan.tasks.iter().filter(|t| !has_seat(t, seats)).collect()
 }
 
+/// O plano pode receber o objetivo de fora: ainda vazio ou já com o mesmo pedido.
+pub fn accepts_goal(plan: &SwarmPlan, goal: &str) -> bool {
+    plan.goal.trim() == goal.trim() || (plan.goal.trim().is_empty() && plan.context.is_empty())
+}
+
 pub fn can_start(draft: &SwarmDraft, seats: &[SwarmSeat], starting: bool) -> bool {
     !starting
         && !draft.needs_consent()
@@ -934,6 +956,21 @@ mod tests {
 
     const L_PT: L = L(Lang::PtBr);
 
+    #[test]
+    fn delegated_goal_never_replaces_a_plan_in_progress() {
+        let mut plan = plan(SwarmMode::Parallel);
+        assert!(!accepts_goal(&plan, "Corrigir o resumo"));
+        assert!(accepts_goal(&plan, " Planejar a busca "));
+        plan.goal = " ".into();
+        assert!(accepts_goal(&plan, "Corrigir o resumo"));
+        plan.context.push(promptlens_core::swarm::SwarmContext {
+            id: "a".into(),
+            name: "a.md".into(),
+            text: "x".into(),
+        });
+        assert!(!accepts_goal(&plan, "Corrigir o resumo"));
+    }
+
     fn seat(account: &str) -> SwarmSeat {
         SwarmSeat {
             account: AccountRef::new("openai", account),
@@ -1036,6 +1073,21 @@ mod tests {
         assert_eq!(run_state(&r), RunState::Failed);
         set(&mut r, 0, SwarmTaskStatus::Failed, Some("refused"));
         assert_eq!(run_state(&r), RunState::Refused);
+    }
+
+    #[test]
+    fn stopped_run_counts_the_calls_that_were_in_flight() {
+        let mut r = run(SwarmMode::Debate);
+        set(&mut r, 0, SwarmTaskStatus::Interrupted, None);
+        r.status = SwarmTaskStatus::Interrupted;
+        assert_eq!(stopped_in_flight(&r), 1);
+        r.status = SwarmTaskStatus::Cancelled;
+        assert_eq!(stopped_in_flight(&r), 1);
+        r.status = SwarmTaskStatus::Running;
+        assert_eq!(stopped_in_flight(&r), 0);
+        r.status = SwarmTaskStatus::Interrupted;
+        set(&mut r, 0, SwarmTaskStatus::Completed, None);
+        assert_eq!(stopped_in_flight(&r), 0);
     }
 
     #[test]

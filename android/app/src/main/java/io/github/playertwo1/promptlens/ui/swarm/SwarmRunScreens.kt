@@ -122,6 +122,13 @@ fun SwarmRunContent(
                 },
             )
         }
+        val inFlight = stoppedInFlight(run)
+        if (inFlight > 0) {
+            LensNote(
+                text = stringResource(R.string.swarm_note_in_flight, inFlight),
+                borderColor = LensTheme.colors.approval,
+            )
+        }
         if (actions.otherProject) {
             LensNote(
                 text = stringResource(R.string.swarm_run_other_project, run.plan.projectName.orEmpty()),

@@ -10,7 +10,7 @@ use super::area;
 use crate::app::{self, PromptLens};
 use crate::i18n::L;
 use crate::markdown::IncrementalMarkdown;
-use crate::state::AppState;
+use crate::state::{AppState, Tab};
 use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_SMALL};
 use crate::views::history::short;
 use crate::widgets::{KeyboardControl as _, Ui};
@@ -20,6 +20,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use logic::{Screen, Target};
+use promptlens_core::agent_chat::Conversation;
 use promptlens_core::swarm::{SwarmDraft, SwarmStart};
 use std::cell::RefCell;
 
@@ -166,6 +167,19 @@ pub fn entered(this: &mut PromptLens, window: &mut Window, cx: &mut Context<Prom
         Screen::Run(id) | Screen::Output { run: id, .. } => hub.swarm().run(id).is_none(),
     };
     go(this, if gone { Screen::Runs } else { screen }, window, cx);
+}
+
+/// Leva um pedido pronto da conversa para um plano novo. Nada é enviado: a pessoa ainda escolhe
+/// modo e papéis e confirma. Um plano já em montagem não é substituído.
+pub(super) fn delegate(
+    this: &mut PromptLens,
+    goal: &str,
+    conversation: &Conversation,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    this.set_tab(Tab::Swarm, window, cx);
+    plan::open_with_goal(this, goal, conversation, window, cx);
 }
 
 /// Abre uma tela da área, recarrega os campos e põe o foco no principal.

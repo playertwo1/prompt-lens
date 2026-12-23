@@ -553,6 +553,7 @@ impl Focusable for PromptLens {
 impl Render for PromptLens {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus.begin_frame();
+        crate::widgets::sync_revealed_focus(window, cx);
         let ui = self.ui(window, cx);
         let (
             mode,

@@ -9,7 +9,7 @@ use crate::app::PromptLens;
 use crate::markdown::render_block;
 use crate::state::{AppState, Tab, ago};
 use crate::theme::{RADIUS_LG, RADIUS_MD, TEXT_MICRO};
-use crate::widgets::{KeyboardControl as _, Ui};
+use crate::widgets::{KeyboardControl as _, Ui, reveal_input};
 use gpui::{
     AnyElement, Context, Div, IntoElement, ParentElement, Styled, Window, div, prelude::*, px,
 };
@@ -757,11 +757,13 @@ fn composer(
     let conversation = c.id.clone();
     let can_send = !busy && (!draft.text.trim().is_empty() || !draft.attachments.is_empty());
     out.child(
-        ui.field_frame().child(
-            Textarea::new(&this.areas.chat.composer)
-                .appearance(false)
-                .bordered(false),
-        ),
+        ui.field_frame()
+            .child(reveal_input(&this.areas.chat.composer))
+            .child(
+                Textarea::new(&this.areas.chat.composer)
+                    .appearance(false)
+                    .bordered(false),
+            ),
     )
     .child(
         div()

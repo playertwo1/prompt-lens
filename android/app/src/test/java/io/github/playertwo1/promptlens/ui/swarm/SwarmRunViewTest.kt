@@ -120,6 +120,18 @@ class SwarmRunViewTest {
     }
 
     @Test
+    fun paradaAvisaQuantasChamadasEstavamEmAndamento() {
+        val tasks = listOf(task("a", SwarmRole.Worker), task("b", SwarmRole.Worker), task("c", SwarmRole.Integrator))
+        val states = mapOf("b" to SwarmTaskStatus.Interrupted, "c" to SwarmTaskStatus.Pending)
+        val paused = run(SwarmMode.Parallel, tasks, SwarmTaskStatus.Interrupted, states = states)
+
+        assertEquals(1, stoppedInFlight(paused))
+        assertEquals(1, stoppedInFlight(paused.copy(status = SwarmTaskStatus.Cancelled)))
+        assertEquals(0, stoppedInFlight(paused.copy(status = SwarmTaskStatus.Running)))
+        assertEquals(0, stoppedInFlight(run(SwarmMode.Parallel, tasks, SwarmTaskStatus.Interrupted)))
+    }
+
+    @Test
     fun tarefaParadaPeloLimitePodeSerRepetida() {
         val tasks = listOf(task("a", SwarmRole.Worker), task("v", SwarmRole.Verifier).copy(dependsOn = listOf("a")))
         val states = mapOf("v" to SwarmTaskStatus.Pending)

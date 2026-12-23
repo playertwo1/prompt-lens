@@ -23,7 +23,7 @@
     <string name="skill_assess">Assess idea</string>
     <string name="skill_assess_detail">Separates sourced facts, assumptions, and gaps before creating a plan.</string>
     <string name="assess_title">Idea assessment</string>
-    <string name="assess_facts">Sourced facts</string>
+    <string name="assess_facts">Facts with sources cited by the AI (verify)</string>
     <string name="assess_assumptions">Assumptions</string>
     <string name="assess_gaps">Gaps</string>
     <string name="assess_experiment">Suggested experiment</string>
@@ -59,6 +59,7 @@
     <string name="quality_inapplicable_confirm">Confirm not applicable</string>
     <string name="quality_keep_pending">Keep pending</string>
     <string name="quality_reevaluate">Re-evaluate affected findings</string>
+    <string name="quality_reevaluate_one">Re-evaluate only this one</string>
     <string name="quality_reevaluate_turn">Re-evaluate only the affected findings</string>
     <string name="quality_export_editor">Use in editor with pending items</string>
 
@@ -80,6 +81,7 @@
     <string name="bug_proof_before_fail">Record failure before</string>
     <string name="bug_proof_after_pass">Record pass after</string>
     <string name="bug_use_fix_prompt">Use fix prompt in editor</string>
+    <string name="bug_delegate">Delegate to the swarm</string>
     <string name="assess_abandon_label">Abandon criterion</string>
     <string name="quality_pending_title">Pending quality findings</string>
     <string name="bug_version">Version</string>

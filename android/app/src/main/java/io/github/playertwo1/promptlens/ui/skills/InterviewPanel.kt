@@ -90,6 +90,7 @@ import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.announces
+import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 /** O que ocupa a conversa quando há uma skill com registro de decisões. */
@@ -653,6 +654,7 @@ private fun QualityReviewCard(
             color = LensTheme.colors.text,
             modifier = Modifier.semantics { heading() },
         )
+        val pendingIds = interview.pendingFindings.map { it.id }
         interview.findings.forEach { finding: QualityFinding ->
             val header = buildString {
                 append(findingKindLabel(finding.kind))
@@ -732,11 +734,14 @@ private fun QualityReviewCard(
                         QuietButton(R.string.quality_keep_pending) {
                             report(host.skills.keepFindingPending(session.id, finding.id))
                         }
+                    } else if (pendingIds.size > 1) {
+                        QuietButton(R.string.quality_reevaluate_one) {
+                            report(host.skills.reevaluateFindings(session.id, listOf(finding.id), reevaluateTurn))
+                        }
                     }
                 }
             }
         }
-        val pendingIds = interview.pendingFindings.map { it.id }
         if (pendingIds.isNotEmpty()) {
             ButtonGap()
             LensPrimaryButton(
@@ -851,6 +856,13 @@ private fun BugInvestigationCard(
                     text = stringResource(R.string.bug_use_fix_prompt),
                     onClick = { host.useInEditor(prompt) },
                 )
+                LocalSwarmHost.current?.let { swarm ->
+                    ButtonGap()
+                    LensSecondaryButton(
+                        text = stringResource(R.string.bug_delegate),
+                        onClick = { swarm.openWithGoal(session, prompt) },
+                    )
+                }
             }
         }
     }

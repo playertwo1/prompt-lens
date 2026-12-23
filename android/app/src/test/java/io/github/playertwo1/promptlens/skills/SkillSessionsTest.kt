@@ -329,6 +329,31 @@ class SkillSessionsTest {
         second.kill()
     }
 
+    /** CPS8: atualizar uma skill de orientação não troca o roteiro da entrevista da mesma conversa. */
+    @Test
+    fun cps8UpdatingAnotherSkillKeepsTheInterviewScript() = runTest {
+        val p = Process(this, Disk()).apply { boot() }
+        suspend fun install(version: Int) {
+            val preview = p.catalog.preview("---\nname: Tom\nversion: $version\n---\nRoteiro V$version.", null) as SkillImportResult.Preview
+            assertTrue(p.catalog.install(preview.preview))
+        }
+        install(1)
+        val id = p.open()
+        p.replies(ask("a"))
+        p.skills.start(id, BuiltInSkills.QUESTIONNAIRE, "Pedido", "")
+        advanceUntilIdle()
+        val script = p.interview(id).skill
+        assertTrue(p.skills.guide(id, "tom", once = false))
+        install(2)
+        advanceUntilIdle()
+        assertTrue(p.skills.useCurrentSkill(id))
+        assertEquals("tom", p.session(id).skill!!.id)
+        assertEquals(2, p.session(id).skill!!.version)
+        assertEquals(script, p.interview(id).skill)
+        assertEquals(0, p.interview(id).scriptRevision)
+        p.kill()
+    }
+
     /** CPS8: sessão antiga sem digest abre offline; resposta não é perdida nem reenviada; confirmar soma scriptRevision. */
     @Test
     fun cps8OldSessionWithoutDigestOpensOfflineAndPreservesAnswerRevision() = runTest {
@@ -379,7 +404,8 @@ class SkillSessionsTest {
         p.replies(
             """{"dimensions":[{"id":"objetivo","state":"clara","quote":"Compartilhar documentos"}],"gaps":[{"id":"convite","question":"Como convidar leitores?","impact":2},{"id":"formato","question":"Qual formato?","impact":1}],"next":{"id":"acesso","question":"Quem acessa os documentos?","impact":3},"done":false}""",
             """{"resolved":["convite"],"next":{"id":"retencao","question":"Por quanto tempo reter?","impact":2},"done":false}""",
-            ask("q3"),
+            // A IA dá a pergunta adiada por resolvida: a pendência é da pessoa e continua lá.
+            """{"resolved":["retencao"],"next":{"id":"q3","question":"q3?"},"done":false}""",
             ask("q4"),
             ask("q5"),
             ask("q6"),

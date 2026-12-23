@@ -324,6 +324,14 @@ class SwarmEngine(
                 val snapshot = _state.value ?: break
                 if (snapshot.status != SwarmTaskStatus.Running || snapshot.paused) break
 
+                // A falha aparece no estado antes de a tarefa terminar de gravar: sem olhar aqui, um ramo que
+                // acaba nesse intervalo liberaria mais uma chamada.
+                stopDispatch = stopDispatch || runningJobs.keys.any { id ->
+                    when (snapshot.tasks[id]?.status) {
+                        SwarmTaskStatus.Failed, SwarmTaskStatus.Uncertain, SwarmTaskStatus.Blocked -> true
+                        else -> false
+                    }
+                }
                 val slots = plan.budget.maxConcurrency.coerceAtLeast(1)
                 val ready = if (stopDispatch) {
                     emptyList()

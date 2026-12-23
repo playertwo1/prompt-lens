@@ -508,11 +508,11 @@ data class Interview(
     fun merge(reply: SkillReply): Interview {
         val byId = LinkedHashMap(decisions.associateBy { it.id })
 
-        // resolved só retira pergunta pendente e nunca respondida.
+        // resolved só retira pergunta pendente, nunca respondida nem adiada pela pessoa.
         val removedIds = HashSet<String>()
         reply.resolved.forEach { id ->
             val existing = byId[id]
-            if (existing != null && existing.status == DecisionStatus.Pending && existing.answer == null) {
+            if (existing != null && existing.status == DecisionStatus.Pending && existing.answer == null && !existing.skipped) {
                 byId.remove(id)
                 removedIds += id
             }

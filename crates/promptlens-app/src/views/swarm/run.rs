@@ -351,6 +351,13 @@ fn follow(
     if let Some(note) = state.note().filter(|_| !revised) {
         main = main.child(area::notice(ui, l.t(note)));
     }
+    let in_flight = logic::stopped_in_flight(run);
+    if in_flight > 0 {
+        main = main.child(area::notice(
+            ui,
+            l.f("ui.swarm_note_in_flight", &[("n", &in_flight.to_string())]),
+        ));
+    }
     // De outro projeto a execução só pode ser lida.
     let here = plan.belongs_to(open_project(s).as_ref());
     if !here {

@@ -80,6 +80,7 @@
     <string name="swarm_note_refused">The service refused the request. Adjust the text before trying again.</string>
     <string name="swarm_note_interrupted">The run stopped midway. What was finished is still there.</string>
     <string name="swarm_note_cancelled">You cancelled the run. What was finished is still there.</string>
+    <string name="swarm_note_in_flight">%1$d call(s) were in progress when the run stopped. They may have finished and been charged; resuming sends them again.</string>
     <string name="swarm_note_needs_input">The swarm needs your answer to decide.</string>
     <string name="swarm_note_uncertain">It is not known whether a call finished.</string>
     <string name="swarm_note_failed">The swarm did not reach a result.</string>

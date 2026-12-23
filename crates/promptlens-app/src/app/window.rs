@@ -259,6 +259,7 @@ pub fn framed_input(ui: &Ui, state: &Entity<InputState>) -> impl IntoElement {
 /// Campo de texto simples com destaque de erro quando `invalid` é verdadeiro.
 pub fn framed_input_state(ui: &Ui, state: &Entity<InputState>, invalid: bool) -> impl IntoElement {
     ui.field_frame_state(invalid)
+        .child(crate::widgets::reveal_input(state))
         .child(Input::new(state).appearance(false).bordered(false))
 }
 

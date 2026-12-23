@@ -122,6 +122,11 @@ pub const TABLE: &[super::Entry] = &[
     ),
     ("ui.swarm_goal", "Objetivo", "Goal"),
     (
+        "ui.swarm_delegate_busy",
+        "Já há um plano em montagem. Conclua ou descarte este plano antes de delegar outro pedido.",
+        "A plan is already being drafted. Finish or discard it before delegating another request.",
+    ),
+    (
         "ui.swarm_goal_hint",
         "O que o enxame deve entregar",
         "What the swarm should deliver",
@@ -456,6 +461,11 @@ pub const TABLE: &[super::Entry] = &[
         "ui.swarm_note_cancelled",
         "Você cancelou a execução. O que ficou pronto continua guardado.",
         "You cancelled the run. What was finished is still there.",
+    ),
+    (
+        "ui.swarm_note_in_flight",
+        "Havia {n} chamada(s) em andamento quando a execução parou. Elas podem ter sido concluídas e cobradas; retomar envia de novo.",
+        "{n} call(s) were in progress when the run stopped. They may have finished and been charged; resuming sends them again.",
     ),
     (
         "ui.swarm_note_needs_input",

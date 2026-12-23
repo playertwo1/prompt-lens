@@ -7,9 +7,10 @@ use crate::i18n::L;
 use crate::state::AppState;
 use crate::views::area;
 use crate::views::history::short;
-use crate::widgets::{KeyboardControl as _, Ui};
+use crate::widgets::{KeyboardControl as _, Ui, reveal_input};
 use gpui::{Context, Div, Entity, ParentElement, Styled, Window, div, prelude::*, px};
 use gpui_component::input::{Textarea, TextareaState};
+use promptlens_core::agent_chat::Conversation;
 use promptlens_core::agent_hub::AgentHub;
 use promptlens_core::context::secrets::redact_attachment_detailed;
 use promptlens_core::providers::ChatRole;
@@ -151,6 +152,36 @@ pub(super) fn open(this: &mut PromptLens, window: &mut Window, cx: &mut Context<
         hub.swarm().set_draft_project(current_project);
     }
     go(this, Screen::Scope, window, cx);
+}
+
+/// Como `open`, com o objetivo e o projeto da conversa. Conversa privada gera execução privada.
+pub(super) fn open_with_goal(
+    this: &mut PromptLens,
+    goal: &str,
+    conversation: &Conversation,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let busy = draft(this, cx).is_some_and(|d| !logic::accepts_goal(&d.plan, goal));
+    open(this, window, cx);
+    if busy {
+        this.areas.swarm.notice = Some("ui.swarm_delegate_busy");
+        return;
+    }
+    if let Some(hub) = this.agents(cx) {
+        hub.swarm().set_draft_project(
+            conversation
+                .project_key
+                .clone()
+                .zip(conversation.project_name.clone())
+                .map(|(id, name)| SwarmProject { id, name }),
+        );
+    }
+    edit_draft(this, cx, |d| {
+        d.plan.goal = goal.to_string();
+        d.is_private |= conversation.is_private();
+    });
+    load_fields(this, window, cx);
 }
 
 /// Plano que nasceu sem conta ganha a equipe assim que existir uma; a primeira tarefa fica aberta.
@@ -686,6 +717,7 @@ fn field(ui: &Ui, label: &'static str, control: impl IntoElement) -> Div {
 
 fn textarea(ui: &Ui, state: &Entity<TextareaState>) -> Div {
     ui.field_frame()
+        .child(reveal_input(state))
         .child(Textarea::new(state).appearance(false).bordered(false))
 }
 

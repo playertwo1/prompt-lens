@@ -10,7 +10,8 @@ use crate::app::PromptLens;
 use crate::markdown::render_block;
 use crate::state::{Mode, Tab};
 use crate::theme::{RADIUS_MD, TEXT_SMALL};
-use crate::widgets::{KeyboardControl as _, Ui};
+use crate::views::swarm;
+use crate::widgets::{KeyboardControl as _, Ui, reveal_input};
 use gpui::{Context, Div, ParentElement, Styled, Window, div, prelude::*, px};
 use gpui_component::input::{Input, Textarea};
 use promptlens_core::agent_chat::{Conversation, NewConversation, Turn, TurnState};
@@ -1124,22 +1125,26 @@ fn question(
         out = out
             .child(ui.field_label(ui.l.t("ui.chat_answer_label")))
             .child(
-                ui.field_frame().child(
-                    Textarea::new(&this.areas.chat.answer)
-                        .appearance(false)
-                        .bordered(false),
-                ),
+                ui.field_frame()
+                    .child(reveal_input(&this.areas.chat.answer))
+                    .child(
+                        Textarea::new(&this.areas.chat.answer)
+                            .appearance(false)
+                            .bordered(false),
+                    ),
             );
     }
     if this.areas.chat.choice.show_reason {
         out = out
             .child(ui.field_label(ui.l.t("ui.chat_reason_label")))
             .child(
-                ui.field_frame().child(
-                    Input::new(&this.areas.chat.reason)
-                        .appearance(false)
-                        .bordered(false),
-                ),
+                ui.field_frame()
+                    .child(reveal_input(&this.areas.chat.reason))
+                    .child(
+                        Input::new(&this.areas.chat.reason)
+                            .appearance(false)
+                            .bordered(false),
+                    ),
             );
     }
     let answer = answer_text(this, decision, cx);
@@ -1692,11 +1697,13 @@ fn proposal(
         ProposalTab::Proposal => out.child(markdown("proposal", &current)),
         ProposalTab::Original => out.child(markdown("original", &original)),
         ProposalTab::Edit => out.child(
-            ui.field_frame().child(
-                Textarea::new(&this.areas.chat.proposal)
-                    .appearance(false)
-                    .bordered(false),
-            ),
+            ui.field_frame()
+                .child(reveal_input(&this.areas.chat.proposal))
+                .child(
+                    Textarea::new(&this.areas.chat.proposal)
+                        .appearance(false)
+                        .bordered(false),
+                ),
         ),
     };
     if tab != ProposalTab::Original && current.trim() != original.trim() {
@@ -1927,11 +1934,13 @@ fn assessment_card(
         .child(choices)
         .child(ui.field_label(ui.l.t("ui.chat_assess_reason_label")))
         .child(
-            ui.field_frame().child(
-                Textarea::new(&this.areas.chat.assess_reason)
-                    .appearance(false)
-                    .bordered(false),
-            ),
+            ui.field_frame()
+                .child(reveal_input(&this.areas.chat.assess_reason))
+                .child(
+                    Textarea::new(&this.areas.chat.assess_reason)
+                        .appearance(false)
+                        .bordered(false),
+                ),
         );
     let id_save = c.id.clone();
     let ready = chosen.is_some();
@@ -2006,6 +2015,7 @@ fn quality_review_card(
         .flex_col()
         .gap(px(10.))
         .child(ui.title_md(ui.l.t("ui.chat_quality_title")));
+    let pending_count = interview.pending_findings().count();
     for finding in &interview.findings {
         let mut header = ui.l.t(finding_kind_key(finding.kind)).to_string();
         if !finding.domain.is_empty() {
@@ -2040,11 +2050,13 @@ fn quality_review_card(
             item = item
                 .child(ui.field_label(ui.l.t("ui.chat_quality_fix_label")))
                 .child(
-                    ui.field_frame().child(
-                        Textarea::new(&this.areas.chat.finding_goal)
-                            .appearance(false)
-                            .bordered(false),
-                    ),
+                    ui.field_frame()
+                        .child(reveal_input(&this.areas.chat.finding_goal))
+                        .child(
+                            Textarea::new(&this.areas.chat.finding_goal)
+                                .appearance(false)
+                                .bordered(false),
+                        ),
                 )
                 .child(
                     ui.micro(ui.l.t("ui.chat_quality_fix_diff"))
@@ -2114,11 +2126,13 @@ fn quality_review_card(
             item = item
                 .child(ui.field_label(ui.l.t("ui.chat_quality_inapplicable_reason")))
                 .child(
-                    ui.field_frame().child(
-                        Textarea::new(&this.areas.chat.finding_note)
-                            .appearance(false)
-                            .bordered(false),
-                    ),
+                    ui.field_frame()
+                        .child(reveal_input(&this.areas.chat.finding_note))
+                        .child(
+                            Textarea::new(&this.areas.chat.finding_note)
+                                .appearance(false)
+                                .bordered(false),
+                        ),
                 )
                 .child(
                     div()
@@ -2227,6 +2241,28 @@ fn quality_review_card(
                             });
                             cx.notify();
                         }
+                    }),
+                );
+            }
+            if finding.status == FindingStatus::Pendente && pending_count > 1 {
+                let id_one = c.id.clone();
+                let ids = vec![fid.clone()];
+                let turn = ui.l.t("ui.chat_quality_reevaluate_turn").to_string();
+                actions = actions.child(
+                    ui.btn_ghost(
+                        eid(format!("chat-quality-reevaluate:{fid}")),
+                        ui.l.t("ui.chat_quality_reevaluate_one"),
+                        this.focus.get(format!("chat-quality-reevaluate:{fid}"), cx),
+                    )
+                    .on_activate(cx, move |this, window, cx| {
+                        let (ids, turn) = (ids.clone(), turn.clone());
+                        step(
+                            this,
+                            id_one.clone(),
+                            move |state, catalog| state.reevaluate_findings(catalog, &ids, &turn),
+                            window,
+                            cx,
+                        );
                     }),
                 );
             }
@@ -2389,11 +2425,13 @@ fn bug_investigation_card(
             ))
             .child(ui.field_label(ui.l.t("ui.chat_bug_proof_config")))
             .child(
-                ui.field_frame().child(
-                    Input::new(&this.areas.chat.bug_proof_config)
-                        .appearance(false)
-                        .bordered(false),
-                ),
+                ui.field_frame()
+                    .child(reveal_input(&this.areas.chat.bug_proof_config))
+                    .child(
+                        Input::new(&this.areas.chat.bug_proof_config)
+                            .appearance(false)
+                            .bordered(false),
+                    ),
             )
             .child(
                 div()
@@ -2466,6 +2504,8 @@ fn bug_investigation_card(
                     ),
             );
         if let Some(prompt) = interview.bug_fix_prompt(ui.l.lang()) {
+            let goal = prompt.clone();
+            let conversation = c.clone();
             out = out.child(
                 area::cta(
                     ui,
@@ -2477,6 +2517,18 @@ fn bug_investigation_card(
                 .on_activate(cx, move |this, window, cx| {
                     send_text_to_editor(this, &prompt, window, cx);
                 }),
+            );
+            out = out.child(
+                div().flex().child(
+                    ui.btn_secondary(
+                        "chat-bug-delegate",
+                        ui.l.t("ui.chat_bug_delegate"),
+                        this.focus.get("chat-bug-delegate", cx),
+                    )
+                    .on_activate(cx, move |this, window, cx| {
+                        swarm::delegate(this, &goal, &conversation, window, cx);
+                    }),
+                ),
             );
         }
     }
@@ -2553,51 +2605,63 @@ fn bug_report_section(
         .gap(px(6.))
         .child(ui.field_label(ui.l.t("ui.chat_bug_version")))
         .child(
-            ui.field_frame().child(
-                Input::new(&this.areas.chat.bug_version)
-                    .appearance(false)
-                    .bordered(false),
-            ),
+            ui.field_frame()
+                .child(reveal_input(&this.areas.chat.bug_version))
+                .child(
+                    Input::new(&this.areas.chat.bug_version)
+                        .appearance(false)
+                        .bordered(false),
+                ),
         )
         .child(ui.field_label(ui.l.t("ui.chat_bug_environment")))
         .child(
-            ui.field_frame().child(
-                Input::new(&this.areas.chat.bug_environment)
-                    .appearance(false)
-                    .bordered(false),
-            ),
+            ui.field_frame()
+                .child(reveal_input(&this.areas.chat.bug_environment))
+                .child(
+                    Input::new(&this.areas.chat.bug_environment)
+                        .appearance(false)
+                        .bordered(false),
+                ),
         )
         .child(ui.field_label(ui.l.t("ui.chat_bug_steps")))
         .child(
-            ui.field_frame().child(
-                Textarea::new(&this.areas.chat.bug_steps)
-                    .appearance(false)
-                    .bordered(false),
-            ),
+            ui.field_frame()
+                .child(reveal_input(&this.areas.chat.bug_steps))
+                .child(
+                    Textarea::new(&this.areas.chat.bug_steps)
+                        .appearance(false)
+                        .bordered(false),
+                ),
         )
         .child(ui.field_label(ui.l.t("ui.chat_bug_expected")))
         .child(
-            ui.field_frame().child(
-                Input::new(&this.areas.chat.bug_expected)
-                    .appearance(false)
-                    .bordered(false),
-            ),
+            ui.field_frame()
+                .child(reveal_input(&this.areas.chat.bug_expected))
+                .child(
+                    Input::new(&this.areas.chat.bug_expected)
+                        .appearance(false)
+                        .bordered(false),
+                ),
         )
         .child(ui.field_label(ui.l.t("ui.chat_bug_observed")))
         .child(
-            ui.field_frame().child(
-                Textarea::new(&this.areas.chat.bug_observed)
-                    .appearance(false)
-                    .bordered(false),
-            ),
+            ui.field_frame()
+                .child(reveal_input(&this.areas.chat.bug_observed))
+                .child(
+                    Textarea::new(&this.areas.chat.bug_observed)
+                        .appearance(false)
+                        .bordered(false),
+                ),
         )
         .child(ui.field_label(ui.l.t("ui.chat_bug_frequency")))
         .child(
-            ui.field_frame().child(
-                Input::new(&this.areas.chat.bug_frequency)
-                    .appearance(false)
-                    .bordered(false),
-            ),
+            ui.field_frame()
+                .child(reveal_input(&this.areas.chat.bug_frequency))
+                .child(
+                    Input::new(&this.areas.chat.bug_frequency)
+                        .appearance(false)
+                        .bordered(false),
+                ),
         )
         .child(
             div()

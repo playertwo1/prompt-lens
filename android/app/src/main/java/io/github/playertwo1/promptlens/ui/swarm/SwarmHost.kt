@@ -29,6 +29,8 @@ class SwarmHost(
     val openFromEditor: () -> Unit,
     /** A conversa vira o contexto do plano. Conversa privada gera execução que não é guardada. */
     val openFromConversation: (ChatSession) -> Unit,
+    /** Um pedido pronto da conversa vira o objetivo. Nada é enviado até a pessoa iniciar a execução. */
+    val openWithGoal: (ChatSession, String) -> Unit,
     val openRun: (String) -> Unit,
 )
 
@@ -77,6 +79,21 @@ internal fun rememberSwarmHost(graph: AppGraph, navController: NavHostController
                         goal = "",
                         context = listOfNotNull(talk),
                         attachments = session.draftAttachments,
+                        projectName = session.projectName,
+                        projectId = session.projectId,
+                        originAccount = session.account,
+                        isPrivate = session.isPrivate,
+                    )
+                }
+                navController.navigate(LensRoutes.ENXAME_MODO) { launchSingleTop = true }
+            },
+            openWithGoal = { session, goal ->
+                graph.openDraft("pedido|${session.id}|$goal") {
+                    newDraft(
+                        hub = graph.swarm,
+                        goal = goal,
+                        context = emptyList(),
+                        attachments = emptyList(),
                         projectName = session.projectName,
                         projectId = session.projectId,
                         originAccount = session.account,

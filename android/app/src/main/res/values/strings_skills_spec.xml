@@ -23,7 +23,7 @@
     <string name="skill_assess">Avaliar ideia</string>
     <string name="skill_assess_detail">Separa fatos com fonte, suposições e lacunas antes de gerar um plano.</string>
     <string name="assess_title">Parecer da ideia</string>
-    <string name="assess_facts">Fatos com fonte</string>
+    <string name="assess_facts">Fatos com fonte citada pela IA (confira)</string>
     <string name="assess_assumptions">Suposições</string>
     <string name="assess_gaps">Lacunas</string>
     <string name="assess_experiment">Experimento sugerido</string>
@@ -59,6 +59,7 @@
     <string name="quality_inapplicable_confirm">Confirmar inaplicável</string>
     <string name="quality_keep_pending">Manter pendente</string>
     <string name="quality_reevaluate">Reavaliar achados afetados</string>
+    <string name="quality_reevaluate_one">Reavaliar só este</string>
     <string name="quality_reevaluate_turn">Reavaliar somente os achados afetados</string>
     <string name="quality_export_editor">Usar no editor com pendências</string>
 
@@ -80,6 +81,7 @@
     <string name="bug_proof_before_fail">Registrar falha antes</string>
     <string name="bug_proof_after_pass">Registrar sucesso depois</string>
     <string name="bug_use_fix_prompt">Usar prompt de correção no editor</string>
+    <string name="bug_delegate">Delegar ao enxame</string>
     <string name="assess_abandon_label">Critério de abandono</string>
     <string name="quality_pending_title">Pendências de qualidade</string>
     <string name="bug_version">Versão</string>

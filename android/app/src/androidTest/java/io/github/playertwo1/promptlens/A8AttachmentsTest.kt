@@ -180,7 +180,7 @@ class A8AttachmentsTest {
         assertTrue(rule.onAllNodes(hasText("linha normal", substring = true)).fetchSemanticsNodes().isEmpty())
 
         // Turno 2 não reenvia o conteúdo do anexo.
-        rule.onNode(hasSetTextAction()).performTextInput("e agora?")
+        rule.onNode(hasSetTextAction()).typeWhenSettled("e agora?")
         rule.onNode(hasText(str(R.string.conversa_send)) and hasClickAction()).clickWhenSettled()
         rule.waitUntil(timeoutMillis = 10_000) {
             currentSession()?.messages?.size == 4 && lastAssistantState() == MessageState.Completed

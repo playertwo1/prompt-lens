@@ -209,7 +209,8 @@ class SkillSessions(
             is SkillResolution.UnknownVersion -> res.current
             else -> return false
         }
-        val interviewOk = if (current.interview != null) {
+        // Só o roteiro da própria entrevista muda: outra skill usada na conversa não o substitui.
+        val interviewOk = if (current.interview?.skill?.id == target.id) {
             store.updateInterview(sessionId) { it?.useSkill(target.ref) }
         } else {
             true

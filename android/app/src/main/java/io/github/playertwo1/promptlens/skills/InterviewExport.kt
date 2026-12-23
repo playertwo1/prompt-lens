@@ -10,7 +10,7 @@ data class InterviewExportLabels(
     val discarded: String,
     val review: String,
     val assessment: String = "Avaliação da ideia",
-    val facts: String = "Fatos com fonte",
+    val facts: String = "Fatos com fonte citada pela IA (confira)",
     val assumptions: String = "Suposições",
     val gaps: String = "Lacunas",
     val experiment: String = "Experimento sugerido",

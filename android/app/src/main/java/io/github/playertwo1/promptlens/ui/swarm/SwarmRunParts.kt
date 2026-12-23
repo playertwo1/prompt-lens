@@ -109,6 +109,17 @@ internal fun runState(run: SwarmRun): RunState = when {
 internal fun canResume(run: SwarmRun): Boolean =
     run.status == SwarmTaskStatus.Interrupted || run.status == SwarmTaskStatus.Cancelled
 
+/**
+ * Chamadas em andamento quando a pessoa parou a execução. O resultado delas é desconhecido e retomar as
+ * repete, então a tela avisa antes.
+ */
+internal fun stoppedInFlight(run: SwarmRun): Int =
+    if (!canResume(run)) {
+        0
+    } else {
+        run.tasks.values.count { it.status == SwarmTaskStatus.Interrupted || it.status == SwarmTaskStatus.Cancelled }
+    }
+
 /** A cota acabou antes desta tarefa, que já podia começar. Sem este aviso ela ficaria parada sem saída. */
 internal fun stoppedByLimit(run: SwarmRun, taskId: String): Boolean =
     run.status != SwarmTaskStatus.Running && !canResume(run) && run.outcome == SwarmOutcome.Partial &&
