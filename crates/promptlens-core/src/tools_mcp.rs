@@ -828,7 +828,7 @@ impl McpCatalog {
             .map(|(id, _)| id.clone())
             .collect();
         for id in &removed {
-            self.servers.remove(id);
+            self.remove(id);
         }
         removed
     }
@@ -2780,6 +2780,84 @@ mod tests {
         assert!(catalog.get("project:proj-a:repo-mcp").is_none());
         assert!(catalog.get("project:proj-b:other-mcp").is_some());
         assert_eq!(catalog.len(), 2);
+    }
+
+    #[test]
+    fn mcp_catalog_remove_global_servers_clears_state_and_tools_preserving_project_servers() {
+        let mut catalog = McpCatalog::new();
+
+        let mut global_cfg = McpServerConfig::new(
+            "global:docs",
+            "docs",
+            McpTransport::HttpsRemote,
+            "https://docs.example.com/mcp",
+        );
+        global_cfg.scope = McpServerScope::Global;
+        catalog.register(global_cfg).unwrap();
+        catalog
+            .update_discovered_tools(
+                "global:docs",
+                vec![
+                    McpToolDescriptor {
+                        name: "search_docs".to_owned(),
+                        description: "Search docs".to_owned(),
+                        is_write_operation: false,
+                    },
+                    McpToolDescriptor {
+                        name: "edit_doc".to_owned(),
+                        description: "Edit doc".to_owned(),
+                        is_write_operation: true,
+                    },
+                ],
+                McpServerState::Connected,
+            )
+            .unwrap();
+
+        let mut proj_cfg = McpServerConfig::new(
+            "project:proj-a:repo-mcp",
+            "repo-mcp",
+            McpTransport::LocalRestricted,
+            "npx",
+        );
+        proj_cfg.scope = McpServerScope::Project("proj-a".to_owned());
+        catalog.register(proj_cfg).unwrap();
+        catalog
+            .update_discovered_tools(
+                "project:proj-a:repo-mcp",
+                vec![McpToolDescriptor {
+                    name: "read_repo".to_owned(),
+                    description: "Read repository".to_owned(),
+                    is_write_operation: false,
+                }],
+                McpServerState::Connected,
+            )
+            .unwrap();
+
+        assert_eq!(catalog.server_count(), 2);
+        assert_eq!(catalog.connected_server_count(), 2);
+        assert_eq!(catalog.total_discovered_tool_count(), 3);
+
+        let removed = catalog.remove_global_servers();
+        assert_eq!(removed, vec!["global:docs"]);
+        assert!(catalog.get("global:docs").is_none());
+        assert_eq!(catalog.state("global:docs"), None);
+        assert!(catalog.discovered_tools("global:docs").is_empty());
+
+        assert!(catalog.get("project:proj-a:repo-mcp").is_some());
+        assert_eq!(
+            catalog.state("project:proj-a:repo-mcp"),
+            Some(McpServerState::Connected)
+        );
+        assert_eq!(catalog.discovered_tools("project:proj-a:repo-mcp").len(), 1);
+        assert_eq!(catalog.server_count(), 1);
+        assert_eq!(catalog.connected_server_count(), 1);
+        assert_eq!(catalog.total_discovered_tool_count(), 1);
+
+        // Calling remove_global_servers with no global servers left is a safe no-op.
+        assert!(catalog.remove_global_servers().is_empty());
+        assert_eq!(catalog.server_count(), 1);
+        assert_eq!(catalog.connected_server_count(), 1);
+        assert_eq!(catalog.total_discovered_tool_count(), 1);
     }
 
     #[test]

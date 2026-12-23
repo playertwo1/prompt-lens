@@ -1876,6 +1876,84 @@ mod tests {
     }
 
     #[test]
+    fn hydrate_mcp_config_clears_connected_and_tool_counts_for_removed_or_renamed_global_server() {
+        let mut state = AgentHubState::new();
+        let report = state.import_global_mcp_json(
+            r#"{
+                "mcpServers": {
+                    "docs": { "url": "https://docs.example.com/mcp" }
+                }
+            }"#,
+            "claude.json",
+        );
+        assert_eq!(report.imported.len(), 1);
+
+        let tools = vec![
+            McpToolDescriptor {
+                name: "search_docs".to_owned(),
+                description: "Search documentation".to_owned(),
+                is_write_operation: false,
+            },
+            McpToolDescriptor {
+                name: "edit_doc".to_owned(),
+                description: "Edit doc".to_owned(),
+                is_write_operation: true,
+            },
+        ];
+        assert!(state.apply_mcp_discovery_ok("global:docs", tools));
+        assert_eq!(state.mcp_connected_count(), 1);
+        assert_eq!(state.mcp_discovered_tool_count(), 2);
+
+        // Renaming the global server via hydrate_mcp_config drops stale state and tool counts.
+        let mut renamed = McpServerConfig::new(
+            "global:docs-v2",
+            "docs-v2",
+            McpTransport::HttpsRemote,
+            "https://docs.example.com/mcp",
+        );
+        renamed.scope = McpServerScope::Global;
+        state.hydrate_mcp_config(McpConfigStore {
+            global_servers: vec![renamed],
+            disabled_workspace_servers: BTreeMap::new(),
+        });
+        assert!(state.mcp_catalog.get("global:docs").is_none());
+        assert_eq!(state.mcp_catalog.state("global:docs"), None);
+        assert!(state.mcp_catalog.discovered_tools("global:docs").is_empty());
+        assert!(state.mcp_catalog.get("global:docs-v2").is_some());
+        assert_eq!(state.mcp_connected_count(), 0);
+        assert_eq!(state.mcp_discovered_tool_count(), 0);
+        assert_eq!(
+            state.mcp_server_views(),
+            expected_views_from_catalog(&state)
+        );
+
+        // Connecting the renamed server and then removing all global servers resets counts to zero.
+        assert!(state.apply_mcp_discovery_ok(
+            "global:docs-v2",
+            vec![McpToolDescriptor {
+                name: "read_doc".to_owned(),
+                description: "Read doc".to_owned(),
+                is_write_operation: false,
+            }],
+        ));
+        assert_eq!(state.mcp_connected_count(), 1);
+        assert_eq!(state.mcp_discovered_tool_count(), 1);
+
+        state.hydrate_mcp_config(McpConfigStore::default());
+        assert_eq!(state.mcp_server_count(), 0);
+        assert_eq!(state.mcp_connected_count(), 0);
+        assert_eq!(state.mcp_discovered_tool_count(), 0);
+        assert_eq!(state.mcp_catalog.state("global:docs-v2"), None);
+        assert!(
+            state
+                .mcp_catalog
+                .discovered_tools("global:docs-v2")
+                .is_empty()
+        );
+        assert!(state.mcp_server_views().is_empty());
+    }
+
+    #[test]
     fn visible_sub_tabs_exclude_unwired_tabs() {
         assert_eq!(
             AgentSubTab::ALL,
