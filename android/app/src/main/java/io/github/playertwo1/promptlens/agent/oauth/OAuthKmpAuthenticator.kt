@@ -264,17 +264,13 @@ class OAuthKmpAuthenticator(
             complete(callbackUrl, null)
             return
         }
-        val expectedState = stateRef.get()
-        if (!expectedState.isNullOrBlank()) {
-            val validated = validateAndNormalizeCallback(callbackUrl, expectedState)
-            if (validated.error != null) {
-                pkceFlow.continueSignInWithCallbackOrError(callbackUrl = null, errorMessage = validated.error)
-                return
-            }
-            pkceFlow.continueSignInWithCallbackOrError(callbackUrl = validated.callbackUrl, errorMessage = null)
-        } else {
-            pkceFlow.continueSignInWithCallbackOrError(callbackUrl = callbackUrl, errorMessage = null)
+        val expectedState = stateRef.get()?.takeIf { it.isNotBlank() } ?: return
+        val validated = validateAndNormalizeCallback(callbackUrl, expectedState)
+        if (validated.error != null) {
+            pkceFlow.continueSignInWithCallbackOrError(callbackUrl = null, errorMessage = validated.error)
+            return
         }
+        pkceFlow.continueSignInWithCallbackOrError(callbackUrl = validated.callbackUrl, errorMessage = null)
     }
 
     /**
@@ -541,15 +537,14 @@ class OAuthKmpAuthenticator(
         val rawCode = params["code"]
         val cleanCode = rawCode?.substringBefore('#')
         val receivedState = params["state"] ?: rawCode?.takeIf { it.contains('#') }?.substringAfter('#')
-        if (receivedState != null && receivedState != expectedState) {
+        if (expectedState.isBlank() || receivedState.isNullOrBlank() || receivedState != expectedState) {
             return CallbackValidation(callbackUrl = null, error = "invalid_oauth_state")
         }
         if (cleanCode.isNullOrBlank()) {
             return CallbackValidation(callbackUrl = null, error = "oauth_code_missing")
         }
         val base = callbackUrl.substringBefore('?')
-        val normalized = "$base?code=${encodeQueryComponent(cleanCode)}" +
-            (receivedState?.let { "&state=${encodeQueryComponent(it)}" }.orEmpty())
+        val normalized = "$base?code=${encodeQueryComponent(cleanCode)}&state=${encodeQueryComponent(receivedState)}"
         return CallbackValidation(callbackUrl = normalized, error = null)
     }
 
