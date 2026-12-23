@@ -62,6 +62,17 @@ impl PromptLens {
             self.pop_sel = 0;
             self.reset_pop_scroll();
         }
+        if pop == Pop::MiniAnchor
+            && count > 0
+            && no_mods
+            && let Some(next) = step_mini_anchor_grid(self.pop_sel, key)
+        {
+            self.pop_sel = next;
+            self.focus_pop_container(pop, window, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         match key {
             "down" if count > 0 && no_mods => {
                 self.pop_sel = (self.pop_sel + 1) % count;
@@ -179,10 +190,102 @@ pub(super) fn sync_result_list_state(
     sync.set(Some(block_count));
 }
 
+/// Navegação 2D pelas 8 posições de `MiniAnchor::ALL` dispostas no perímetro de uma grade 3×3
+/// (pulando a célula central vazia).
+pub(crate) fn step_mini_anchor_grid(current: usize, key: &str) -> Option<usize> {
+    // Índices em MiniAnchor::ALL:
+    //   0 (↖)  1 (↑)  2 (↗)
+    //   3 (←)  [ · ]  4 (→)
+    //   5 (↙)  6 (↓)  7 (↘)
+    let next = match (current, key) {
+        (0, "right") => 1,
+        (1, "right") => 2,
+        (2, "right") => 0,
+        (3, "right") => 4,
+        (4, "right") => 3,
+        (5, "right") => 6,
+        (6, "right") => 7,
+        (7, "right") => 5,
+
+        (0, "left") => 2,
+        (1, "left") => 0,
+        (2, "left") => 1,
+        (3, "left") => 4,
+        (4, "left") => 3,
+        (5, "left") => 7,
+        (6, "left") => 5,
+        (7, "left") => 6,
+
+        (0, "down") => 3,
+        (3, "down") => 5,
+        (5, "down") => 0,
+        (1, "down") => 6,
+        (6, "down") => 1,
+        (2, "down") => 4,
+        (4, "down") => 7,
+        (7, "down") => 2,
+
+        (0, "up") => 5,
+        (5, "up") => 3,
+        (3, "up") => 0,
+        (1, "up") => 6,
+        (6, "up") => 1,
+        (2, "up") => 7,
+        (7, "up") => 4,
+        (4, "up") => 2,
+
+        _ => return None,
+    };
+    Some(next)
+}
+
 pub(super) fn should_notify_followup_change(previous: &mut bool, has_text: bool) -> bool {
     if *previous == has_text {
         return false;
     }
     *previous = has_text;
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step_mini_anchor_grid;
+
+    #[test]
+    fn mini_anchor_grid_navigation_moves_spatially_and_skips_center() {
+        // Horizontal row wrapping and center-skipping on middle row.
+        assert_eq!(step_mini_anchor_grid(0, "right"), Some(1));
+        assert_eq!(step_mini_anchor_grid(1, "right"), Some(2));
+        assert_eq!(step_mini_anchor_grid(2, "right"), Some(0));
+        assert_eq!(step_mini_anchor_grid(3, "right"), Some(4));
+        assert_eq!(step_mini_anchor_grid(4, "right"), Some(3));
+        assert_eq!(step_mini_anchor_grid(5, "right"), Some(6));
+        assert_eq!(step_mini_anchor_grid(6, "right"), Some(7));
+        assert_eq!(step_mini_anchor_grid(7, "right"), Some(5));
+
+        assert_eq!(step_mini_anchor_grid(0, "left"), Some(2));
+        assert_eq!(step_mini_anchor_grid(1, "left"), Some(0));
+        assert_eq!(step_mini_anchor_grid(3, "left"), Some(4));
+        assert_eq!(step_mini_anchor_grid(4, "left"), Some(3));
+        assert_eq!(step_mini_anchor_grid(5, "left"), Some(7));
+
+        // Vertical column wrapping and center-skipping on middle column.
+        assert_eq!(step_mini_anchor_grid(0, "down"), Some(3));
+        assert_eq!(step_mini_anchor_grid(3, "down"), Some(5));
+        assert_eq!(step_mini_anchor_grid(5, "down"), Some(0));
+        assert_eq!(step_mini_anchor_grid(1, "down"), Some(6));
+        assert_eq!(step_mini_anchor_grid(6, "down"), Some(1));
+        assert_eq!(step_mini_anchor_grid(2, "down"), Some(4));
+        assert_eq!(step_mini_anchor_grid(4, "down"), Some(7));
+        assert_eq!(step_mini_anchor_grid(7, "down"), Some(2));
+
+        assert_eq!(step_mini_anchor_grid(0, "up"), Some(5));
+        assert_eq!(step_mini_anchor_grid(1, "up"), Some(6));
+        assert_eq!(step_mini_anchor_grid(6, "up"), Some(1));
+        assert_eq!(step_mini_anchor_grid(2, "up"), Some(7));
+
+        // Non-arrow keys or out-of-range indices are ignored.
+        assert_eq!(step_mini_anchor_grid(0, "enter"), None);
+        assert_eq!(step_mini_anchor_grid(8, "right"), None);
+    }
 }

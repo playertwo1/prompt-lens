@@ -12,6 +12,7 @@ data class GitHubAccountState(
     val authorizedRepos: List<GitHubRepoSummary> = emptyList(),
     val requiredScopes: List<String> = DEFAULT_REQUIRED_SCOPES,
     val deviceCodePrompt: GitHubDeviceCodePrompt? = null,
+    val deviceFlowError: GitHubDeviceFlowError? = null,
     val isConnecting: Boolean = false,
     val lastError: String? = null,
     val operationEpoch: Long = 0L,
@@ -30,7 +31,7 @@ data class GitHubAccountState(
 class GitHubAccountStore(
     private val tokenStorage: GitHubTokenStorage,
 ) {
-    private val _state = MutableStateFlow(GitHubAccountState())
+    private val _state = MutableStateFlow(restoreInitialState(tokenStorage))
     val state: StateFlow<GitHubAccountState> = _state.asStateFlow()
 
     private val epochCounter = AtomicLong(0L)
@@ -50,8 +51,14 @@ class GitHubAccountStore(
         }
     }
 
+    fun unregisterPendingJob(job: Job) {
+        synchronized(pendingJobs) {
+            pendingJobs.remove(job)
+        }
+    }
+
     fun setConnecting(connecting: Boolean) {
-        _state.update { it.copy(isConnecting = connecting, lastError = null) }
+        _state.update { it.copy(isConnecting = connecting, lastError = null, deviceFlowError = null) }
     }
 
     fun setDeviceCodePrompt(prompt: GitHubDeviceCodePrompt?) {
@@ -64,11 +71,13 @@ class GitHubAccountStore(
         repos: List<GitHubRepoSummary> = emptyList(),
     ) {
         tokenStorage.saveToken(account.login, token)
+        tokenStorage.saveAccount(account)
         _state.update {
             it.copy(
                 account = account,
                 authorizedRepos = repos,
                 deviceCodePrompt = null,
+                deviceFlowError = null,
                 isConnecting = false,
                 lastError = null,
             )
@@ -80,7 +89,18 @@ class GitHubAccountStore(
     }
 
     fun setError(message: String?) {
-        _state.update { it.copy(isConnecting = false, lastError = message) }
+        _state.update { it.copy(isConnecting = false, lastError = message, deviceFlowError = null) }
+    }
+
+    fun setDeviceFlowError(error: GitHubDeviceFlowError, message: String) {
+        _state.update {
+            it.copy(
+                deviceCodePrompt = null,
+                deviceFlowError = error,
+                isConnecting = false,
+                lastError = message,
+            )
+        }
     }
 
     /**
@@ -91,6 +111,7 @@ class GitHubAccountStore(
         if (currentLogin != null) {
             tokenStorage.clearToken(currentLogin)
         }
+        tokenStorage.clearAccount()
         tokenStorage.clearAll()
 
         val newEpoch = epochCounter.incrementAndGet()
@@ -102,5 +123,20 @@ class GitHubAccountStore(
         _state.value = GitHubAccountState(operationEpoch = newEpoch)
     }
 
+    fun isOperationEpochCurrent(epoch: Long): Boolean = epoch == epochCounter.get()
+
     fun isEpochValid(epoch: Long): Boolean = epoch == epochCounter.get() && _state.value.isConnected
+
+    private companion object {
+        fun restoreInitialState(tokenStorage: GitHubTokenStorage): GitHubAccountState {
+            val savedAccount = tokenStorage.loadAccount() ?: return GitHubAccountState()
+            val token = tokenStorage.loadToken(savedAccount.login)
+            return if (!token.isNullOrBlank()) {
+                GitHubAccountState(account = savedAccount)
+            } else {
+                tokenStorage.clearAccount()
+                GitHubAccountState()
+            }
+        }
+    }
 }

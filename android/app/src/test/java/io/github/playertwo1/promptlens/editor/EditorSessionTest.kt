@@ -3,8 +3,12 @@ package io.github.playertwo1.promptlens.editor
 import java.time.LocalDateTime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -427,5 +431,33 @@ class EditorSessionTest {
 
         session.restore(DraftSnapshot("outro", EditorMode.Auto, 1, null, emptyList()))
         assertEquals("salvo", session.state.value.draft.text)
+    }
+
+    @Test
+    fun sourceFlowPropagatesReactiveUpdatesFromImprover() = runTest(UnconfinedTestDispatcher()) {
+        val backing = MutableStateFlow<ResultSource>(ResultSource.Provider(""))
+        val improver = object : PromptImprover {
+            override val source: ResultSource get() = backing.value
+            override val sourceFlow: Flow<ResultSource> = backing
+            override suspend fun improve(payload: PreparedPayload): ImprovedText =
+                ImprovedText("ok", backing.value)
+        }
+        val session = EditorSession(
+            scope = backgroundScope,
+            improver = improver,
+            payloadDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val observed = mutableListOf<ResultSource>()
+        val job = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            session.sourceFlow.collect { observed += it }
+        }
+
+        assertEquals(ResultSource.Provider(""), observed.last())
+        backing.value = ResultSource.Provider("Codex")
+        assertEquals(ResultSource.Provider("Codex"), observed.last())
+        backing.value = ResultSource.Synthetic
+        assertEquals(ResultSource.Synthetic, observed.last())
+
+        job.cancel()
     }
 }

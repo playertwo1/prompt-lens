@@ -22,7 +22,27 @@ data class GitHubDeviceCodePrompt(
     val verificationUri: String,
     val expiresInSeconds: Int,
     val intervalSeconds: Int,
-)
+) {
+    override fun toString(): String =
+        "GitHubDeviceCodePrompt(deviceCode=***, userCode=$userCode, verificationUri=$verificationUri, " +
+            "expiresInSeconds=$expiresInSeconds, intervalSeconds=$intervalSeconds)"
+}
+
+sealed class DeviceTokenPollResult {
+    data class Authorized(val accessToken: String) : DeviceTokenPollResult() {
+        override fun toString(): String = "Authorized(accessToken=***)"
+    }
+
+    data object Pending : DeviceTokenPollResult()
+    data class SlowDown(val newIntervalSeconds: Int? = null) : DeviceTokenPollResult()
+    data object Expired : DeviceTokenPollResult()
+    data object Denied : DeviceTokenPollResult()
+}
+
+enum class GitHubDeviceFlowError {
+    EXPIRED,
+    DENIED,
+}
 
 data class GitHubRepoSummary(
     val id: Long,
@@ -82,6 +102,8 @@ sealed class GitHubError(override val message: String) : Exception(message) {
     data class NetworkTimeout(val detail: String) : GitHubError("Network timeout or connection error: $detail")
     data class ApiFailure(val statusCode: Int, val detail: String) :
         GitHubError("GitHub API error ($statusCode): $detail")
+    class DeviceFlowExpired : GitHubError("GitHub device authorization code expired. Please sign in again.")
+    class DeviceFlowDenied : GitHubError("GitHub authorization was denied. Please try again.")
 }
 
 /**

@@ -15,6 +15,7 @@ mod window;
 
 #[cfg(test)]
 use composer::inline_triggers_allowed;
+pub(crate) use composer::match_mention_triggers_at;
 #[cfg(test)]
 use confirm_lock::{
     invalidate_custom_style_edit, invalidate_eval_case_edit, invalidate_folder_edit,
@@ -29,7 +30,7 @@ pub use window::*;
 
 use crate::i18n::{L, Lang, trx, tx};
 use crate::markdown::{self, IncrementalMarkdown, ParsedMarkdown};
-use crate::prefs::{MiniAnchor, MiniCorner};
+use crate::prefs::MiniAnchor;
 use crate::state::{
     AppState, CompareBase, Enhanced, Mode, PasteFailureReason, Phase, QuickSel, RulesTab,
     StateEvent, Tab, UndoEntry,
@@ -69,7 +70,8 @@ use promptlens_platform::windows::{
     center_window, clipboard_sequence_number, copy_to_clipboard, cursor_pos,
     logical_to_physical_size, paste_keys_released, position_window_dock,
     restore_clipboard_snapshot_if_unchanged, set_mini_drag_snap_enabled, set_window_min_size,
-    should_restore_clipboard, take_pending_mini_snap, trim_working_set, window_rect,
+    should_restore_clipboard, take_pending_mini_snap, trim_working_set, window_monitor,
+    window_rect,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};

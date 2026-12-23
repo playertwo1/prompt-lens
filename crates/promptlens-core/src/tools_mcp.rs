@@ -1,7 +1,40 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use reqwest::Url;
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 use crate::context::secrets::redact_secrets;
+use crate::storage::{
+    SecretGuardTarget, StorageError, backup_corrupt_file, read_json_optional, write_json_atomic,
+};
+
+/// Protocol version advertised during MCP Streamable HTTP `initialize`.
+pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+
+/// Required `Accept` header for MCP Streamable HTTP JSON-RPC POST requests.
+pub const MCP_ACCEPT_HEADER: &str = "application/json, text/event-stream";
+
+/// Header name used to propagate MCP Streamable HTTP sessions.
+pub const MCP_SESSION_ID_HEADER: &str = "Mcp-Session-Id";
+
+/// Maximum number of pages fetched during paginated `tools/list` discovery.
+pub const MAX_MCP_TOOLS_LIST_PAGES: usize = 20;
+
+/// Maximum buffered byte size for an MCP Streamable HTTP SSE response or event payload.
+pub const MAX_MCP_SSE_BUFFER_BYTES: usize = 2 * 1024 * 1024;
+
+const MCP_CLIENT_NAME: &str = "PromptLens";
+const MCP_CLIENT_VERSION: &str = "0.3.0";
+const MCP_DELETE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Maximum allowed size in bytes for a skill's markdown content.
 pub const MAX_SKILL_CONTENT_BYTES: usize = 64 * 1024;
@@ -162,21 +195,331 @@ impl SkillLibrary {
 }
 
 /// Transport mechanism for an MCP server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum McpTransport {
     /// Remote HTTPS endpoint (or loopback HTTP for local testing).
     HttpsRemote,
-    /// Restricted local process endpoint.
+    /// Restricted local process endpoint (stdio).
     LocalRestricted,
 }
 
+/// Visibility scope for a registered MCP server.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum McpServerScope {
+    /// Available across all projects (e.g. manual JSON import).
+    #[default]
+    Global,
+    /// Isolated to a specific project identifier (e.g. workspace `.mcp.json`).
+    Project(String),
+}
+
+impl McpServerScope {
+    /// Returns `true` when this server belongs to a project workspace.
+    #[must_use]
+    pub fn is_project(&self) -> bool {
+        matches!(self, Self::Project(_))
+    }
+}
+
+/// Origin metadata describing how an MCP server was registered.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum McpServerOrigin {
+    /// Registered programmatically or manually.
+    #[default]
+    Manual,
+    /// Imported from a user-selected JSON file.
+    JsonImport(String),
+    /// Automatically discovered from a workspace config file (e.g. `.mcp.json`).
+    WorkspaceDiscovery(String),
+}
+
+impl McpServerOrigin {
+    /// Short redacted display label suitable for UI tags and warnings.
+    #[must_use]
+    pub fn display_label(&self) -> String {
+        match self {
+            Self::Manual => "manual".to_owned(),
+            Self::JsonImport(path) => {
+                let name = Path::new(path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(path.as_str());
+                redact_secrets(name)
+            }
+            Self::WorkspaceDiscovery(rel) => redact_secrets(rel),
+        }
+    }
+
+    /// Raw source path/label (redacted) for warning reporting.
+    #[must_use]
+    pub fn source_label(&self) -> String {
+        match self {
+            Self::Manual => "manual".to_owned(),
+            Self::JsonImport(path) | Self::WorkspaceDiscovery(path) => redact_secrets(path),
+        }
+    }
+}
+
 /// Configuration for a registered MCP server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerConfig {
     pub id: String,
     pub name: String,
     pub transport: McpTransport,
     pub endpoint: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub env_file: Option<String>,
+    #[serde(default)]
+    pub origin: McpServerOrigin,
+    #[serde(default)]
+    pub scope: McpServerScope,
+}
+
+/// Persisted MCP server configuration store (`mcp-servers.json`).
+///
+/// Stores user-imported global MCP servers and per-project opt-out overrides for
+/// workspace-discovered MCP servers without modifying repository config files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpConfigStore {
+    /// Persisted globally-scoped MCP server configurations.
+    #[serde(default)]
+    pub global_servers: Vec<McpServerConfig>,
+    /// Per-project disabled workspace MCP server IDs (`project_key -> set of server IDs`).
+    #[serde(default)]
+    pub disabled_workspace_servers: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl McpConfigStore {
+    /// Filename inside the PromptLens data directory.
+    pub const FILE: &'static str = "mcp-servers.json";
+
+    /// Loads `mcp-servers.json` from `dir`, returning an empty store when absent.
+    pub fn load(dir: &Path) -> crate::storage::Result<Self> {
+        let path = dir.join(Self::FILE);
+        Ok(read_json_optional(&path)?.unwrap_or_default())
+    }
+
+    /// Loads `mcp-servers.json` from `dir`, backing up corrupt files to `.corrupt.bak`
+    /// and returning an empty store alongside the load error for user-visible warnings.
+    #[must_use]
+    pub fn load_with_backup(dir: &Path) -> (Self, Option<StorageError>) {
+        let path = dir.join(Self::FILE);
+        match read_json_optional(&path) {
+            Ok(Some(store)) => (store, None),
+            Ok(None) => (Self::default(), None),
+            Err(err) => {
+                backup_corrupt_file(&path);
+                (Self::default(), Some(err))
+            }
+        }
+    }
+
+    /// Atomically persists `mcp-servers.json` after validating every global server config
+    /// and running secret-guard checks before touching disk.
+    pub fn save(&self, dir: &Path) -> crate::storage::Result<()> {
+        for cfg in &self.global_servers {
+            if let Err(err) = McpCatalog::validate_config(cfg) {
+                return match err {
+                    McpCatalogError::HardcodedSecret(_) => {
+                        Err(StorageError::SecretDetected(SecretGuardTarget::McpServers))
+                    }
+                    other => Err(StorageError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        other.to_string(),
+                    ))),
+                };
+            }
+            let origin_raw = match &cfg.origin {
+                McpServerOrigin::Manual => "",
+                McpServerOrigin::JsonImport(p) | McpServerOrigin::WorkspaceDiscovery(p) => {
+                    p.as_str()
+                }
+            };
+            let scope_raw = match &cfg.scope {
+                McpServerScope::Global => "",
+                McpServerScope::Project(k) => k.as_str(),
+            };
+            if crate::context::secrets::contains_secret(&cfg.id)
+                || crate::context::secrets::contains_secret(origin_raw)
+                || crate::context::secrets::contains_secret(scope_raw)
+            {
+                return Err(StorageError::SecretDetected(SecretGuardTarget::McpServers));
+            }
+        }
+        for (project_key, server_ids) in &self.disabled_workspace_servers {
+            if crate::context::secrets::contains_secret(project_key)
+                || server_ids
+                    .iter()
+                    .any(|id| crate::context::secrets::contains_secret(id))
+            {
+                return Err(StorageError::SecretDetected(SecretGuardTarget::McpServers));
+            }
+        }
+        write_json_atomic(&dir.join(Self::FILE), self, None)
+    }
+
+    /// Returns `true` when `server_id` is disabled for `project_key`.
+    #[must_use]
+    pub fn is_workspace_server_disabled(&self, project_key: &str, server_id: &str) -> bool {
+        self.disabled_workspace_servers
+            .get(project_key)
+            .is_some_and(|ids| ids.contains(server_id))
+    }
+
+    /// Updates the disabled override for `server_id` under `project_key`.
+    /// Returns `true` if the override changed.
+    pub fn set_workspace_server_disabled(
+        &mut self,
+        project_key: &str,
+        server_id: &str,
+        disabled: bool,
+    ) -> bool {
+        if disabled {
+            self.disabled_workspace_servers
+                .entry(project_key.to_owned())
+                .or_default()
+                .insert(server_id.to_owned())
+        } else if let Some(ids) = self.disabled_workspace_servers.get_mut(project_key) {
+            let removed = ids.remove(server_id);
+            if ids.is_empty() {
+                self.disabled_workspace_servers.remove(project_key);
+            }
+            removed
+        } else {
+            false
+        }
+    }
+}
+
+impl McpServerConfig {
+    /// Creates a minimal [`McpServerConfig`] with default empty `args`, `env`, `headers`,
+    /// `Manual` origin, and `Global` scope.
+    #[must_use]
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        transport: McpTransport,
+        endpoint: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            transport,
+            endpoint: endpoint.into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            headers: BTreeMap::new(),
+            env_file: None,
+            origin: McpServerOrigin::Manual,
+            scope: McpServerScope::Global,
+        }
+    }
+
+    /// Returns a safe, secret-redacted single-line summary of the server's transport parameters
+    /// suitable for UI inspection.
+    #[must_use]
+    pub fn redacted_detail_preview(&self) -> String {
+        let mut parts = Vec::new();
+        let endpoint = redact_secrets(&self.endpoint);
+        if self.args.is_empty() {
+            parts.push(endpoint);
+        } else {
+            let safe_args: Vec<String> = self
+                .args
+                .iter()
+                .map(|arg| redact_preview_arg(arg))
+                .collect();
+            parts.push(format!("{endpoint} {}", safe_args.join(" ")));
+        }
+
+        if let Some(env_file) = &self.env_file {
+            parts.push(format!("envFile={}", redact_secrets(env_file)));
+        }
+        if !self.env.is_empty() {
+            let env_items: Vec<String> = self
+                .env
+                .iter()
+                .map(|(k, v)| format!("{k}={}", redact_preview_kv(k, v)))
+                .collect();
+            parts.push(format!("env: {}", env_items.join(", ")));
+        }
+        if !self.headers.is_empty() {
+            let header_items: Vec<String> = self
+                .headers
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", redact_preview_kv(k, v)))
+                .collect();
+            parts.push(format!("headers: {}", header_items.join(", ")));
+        }
+        parts.join(" · ")
+    }
+}
+
+/// Non-fatal warning produced while parsing, discovering, or importing MCP servers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpImportWarning {
+    pub source: String,
+    pub server_name: Option<String>,
+    pub message: String,
+    pub scope: McpServerScope,
+}
+
+impl McpImportWarning {
+    /// Creates a new warning with all text fields sanitized through [`redact_secrets`].
+    #[must_use]
+    pub fn new(
+        source: impl AsRef<str>,
+        server_name: Option<&str>,
+        message: impl AsRef<str>,
+        scope: McpServerScope,
+    ) -> Self {
+        Self {
+            source: redact_secrets(source.as_ref()),
+            server_name: server_name.map(redact_secrets),
+            message: redact_secrets(message.as_ref()),
+            scope,
+        }
+    }
+
+    /// Formats the warning into a concise, redacted single-line message for UI display.
+    #[must_use]
+    pub fn display_line(&self) -> String {
+        match &self.server_name {
+            Some(name) => format!("{} ({name}): {}", self.source, self.message),
+            None => format!("{}: {}", self.source, self.message),
+        }
+    }
+}
+
+/// Batch result returned when parsing or importing MCP server configurations.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpImportReport {
+    pub imported: Vec<McpServerConfig>,
+    pub warnings: Vec<McpImportWarning>,
+}
+
+/// Connection lifecycle state for an MCP server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpServerState {
+    Disabled,
+    Paused,
+    Connected,
+    Error,
+}
+
+/// Descriptor for a tool discovered via MCP `tools/list`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpToolDescriptor {
+    pub name: String,
+    pub description: String,
+    pub is_write_operation: bool,
 }
 
 /// Errors returned by [`McpCatalog`] validation and registration.
@@ -186,6 +529,9 @@ pub enum McpCatalogError {
     InsecureEndpoint(String),
     HardcodedSecret(&'static str),
     DuplicateServer(String),
+    NotFound(String),
+    InvalidJson(String),
+    MissingTransport(String),
 }
 
 impl fmt::Display for McpCatalogError {
@@ -193,22 +539,36 @@ impl fmt::Display for McpCatalogError {
         match self {
             Self::EmptyField(field) => write!(f, "MCP config field `{field}` must not be empty"),
             Self::InsecureEndpoint(ep) => {
-                write!(f, "insecure MCP endpoint `{ep}`: HTTPS is required")
+                write!(
+                    f,
+                    "insecure MCP endpoint `{}`: HTTPS is required",
+                    redact_secrets(ep)
+                )
             }
             Self::HardcodedSecret(field) => {
                 write!(f, "hardcoded secret detected in MCP config `{field}`")
             }
             Self::DuplicateServer(id) => write!(f, "MCP server `{id}` is already registered"),
+            Self::NotFound(id) => write!(f, "MCP server `{id}` not found"),
+            Self::InvalidJson(msg) => write!(f, "invalid MCP JSON: {}", redact_secrets(msg)),
+            Self::MissingTransport(name) => {
+                write!(
+                    f,
+                    "MCP server `{name}` must specify either `command` (stdio) or `url` (HTTP/SSE)"
+                )
+            }
         }
     }
 }
 
 impl std::error::Error for McpCatalogError {}
 
-/// Catalog of validated MCP server configurations.
+/// Catalog of validated MCP server configurations, states, and discovered tools.
 #[derive(Debug, Default, Clone)]
 pub struct McpCatalog {
     servers: HashMap<String, McpServerConfig>,
+    server_states: HashMap<String, McpServerState>,
+    discovered_tools: HashMap<String, Vec<McpToolDescriptor>>,
 }
 
 impl McpCatalog {
@@ -218,8 +578,8 @@ impl McpCatalog {
         Self::default()
     }
 
-    /// Registers an MCP server after validating transport security and secret hygiene.
-    pub fn register(&mut self, config: McpServerConfig) -> Result<(), McpCatalogError> {
+    /// Validates an [`McpServerConfig`] without mutating the catalog.
+    pub fn validate_config(config: &McpServerConfig) -> Result<(), McpCatalogError> {
         if config.id.trim().is_empty() {
             return Err(McpCatalogError::EmptyField("id"));
         }
@@ -230,24 +590,80 @@ impl McpCatalog {
             return Err(McpCatalogError::EmptyField("endpoint"));
         }
 
-        if contains_hardcoded_secret(&config.endpoint) {
+        if contains_hardcoded_secret(&config.endpoint) || value_has_literal_token(&config.endpoint)
+        {
             return Err(McpCatalogError::HardcodedSecret("endpoint"));
         }
         if contains_hardcoded_secret(&config.name) {
             return Err(McpCatalogError::HardcodedSecret("name"));
         }
 
+        validate_args_secrets(&config.args)?;
+        validate_map_secrets(&config.env, "env")?;
+        validate_map_secrets(&config.headers, "headers")?;
+
+        if let Some(env_file) = &config.env_file
+            && contains_hardcoded_secret(env_file)
+        {
+            return Err(McpCatalogError::HardcodedSecret("env_file"));
+        }
+
         if config.transport == McpTransport::HttpsRemote && !is_allowed_remote_url(&config.endpoint)
         {
-            return Err(McpCatalogError::InsecureEndpoint(config.endpoint));
+            return Err(McpCatalogError::InsecureEndpoint(config.endpoint.clone()));
         }
+
+        Ok(())
+    }
+
+    /// Registers an MCP server after validating transport security and secret hygiene.
+    pub fn register(&mut self, config: McpServerConfig) -> Result<(), McpCatalogError> {
+        Self::validate_config(&config)?;
 
         if self.servers.contains_key(&config.id) {
             return Err(McpCatalogError::DuplicateServer(config.id));
         }
 
-        self.servers.insert(config.id.clone(), config);
+        let id = config.id.clone();
+        self.servers.insert(id.clone(), config);
+        self.server_states
+            .insert(id.clone(), McpServerState::Disabled);
+        self.discovered_tools.insert(id, Vec::new());
         Ok(())
+    }
+
+    /// Parses and batch-imports servers from a standard `mcpServers` JSON/JSONC document
+    /// (Claude Desktop, Claude Code, Continue, or single-server JSON format).
+    ///
+    /// Invalid or duplicate entries are skipped with per-server redacted warnings so valid
+    /// servers in the same file are still registered.
+    pub fn import_json(
+        &mut self,
+        raw: &str,
+        scope: McpServerScope,
+        origin: McpServerOrigin,
+    ) -> McpImportReport {
+        let parsed = parse_mcp_servers_json(raw, scope.clone(), origin.clone(), false);
+        let source = origin.source_label();
+        let mut report = McpImportReport {
+            imported: Vec::new(),
+            warnings: parsed.warnings,
+        };
+
+        for config in parsed.imported {
+            let name = config.name.clone();
+            match self.register(config.clone()) {
+                Ok(()) => report.imported.push(config),
+                Err(err) => report.warnings.push(McpImportWarning::new(
+                    &source,
+                    Some(&name),
+                    err.to_string(),
+                    scope.clone(),
+                )),
+            }
+        }
+
+        report
     }
 
     /// Validates a raw JSON/config snippet for hardcoded secrets.
@@ -264,29 +680,709 @@ impl McpCatalog {
         self.servers.get(id)
     }
 
+    /// Updates the connection state for a registered server.
+    pub fn set_state(&mut self, id: &str, state: McpServerState) -> Result<(), McpCatalogError> {
+        if !self.servers.contains_key(id) {
+            return Err(McpCatalogError::NotFound(id.to_owned()));
+        }
+        self.server_states.insert(id.to_owned(), state);
+        Ok(())
+    }
+
+    /// Stores discovered tools for a registered server and updates its state.
+    pub fn update_discovered_tools(
+        &mut self,
+        id: &str,
+        tools: Vec<McpToolDescriptor>,
+        state: McpServerState,
+    ) -> Result<(), McpCatalogError> {
+        if !self.servers.contains_key(id) {
+            return Err(McpCatalogError::NotFound(id.to_owned()));
+        }
+        self.discovered_tools.insert(id.to_owned(), tools);
+        self.server_states.insert(id.to_owned(), state);
+        Ok(())
+    }
+
+    /// Returns the current connection state for `id`.
+    #[must_use]
+    pub fn state(&self, id: &str) -> Option<McpServerState> {
+        self.server_states.get(id).copied()
+    }
+
+    /// Returns the discovered tools for `id`.
+    #[must_use]
+    pub fn discovered_tools(&self, id: &str) -> &[McpToolDescriptor] {
+        self.discovered_tools
+            .get(id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// Returns the total number of registered MCP servers.
+    #[must_use]
+    pub fn server_count(&self) -> usize {
+        self.servers.len()
+    }
+
+    /// Returns the number of MCP servers currently in [`McpServerState::Connected`].
+    #[must_use]
+    pub fn connected_server_count(&self) -> usize {
+        self.server_states
+            .values()
+            .filter(|&&state| state == McpServerState::Connected)
+            .count()
+    }
+
+    /// Returns the total number of discovered tools across all registered servers.
+    #[must_use]
+    pub fn total_discovered_tool_count(&self) -> usize {
+        self.discovered_tools.values().map(Vec::len).sum()
+    }
+
     /// Removes a server from the catalog.
     pub fn remove(&mut self, id: &str) -> Option<McpServerConfig> {
+        self.server_states.remove(id);
+        self.discovered_tools.remove(id);
         self.servers.remove(id)
+    }
+
+    /// Returns the total number of registered MCP servers.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.servers.len()
+    }
+
+    /// Returns `true` when no MCP servers are registered.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.servers.is_empty()
+    }
+
+    /// Returns all registered servers sorted deterministically (project-scoped first, then global,
+    /// then by name and id).
+    #[must_use]
+    pub fn list(&self) -> Vec<&McpServerConfig> {
+        let mut items: Vec<&McpServerConfig> = self.servers.values().collect();
+        items.sort_by(|a, b| {
+            let scope_rank = |s: &McpServerScope| match s {
+                McpServerScope::Project(_) => 0u8,
+                McpServerScope::Global => 1u8,
+            };
+            scope_rank(&a.scope)
+                .cmp(&scope_rank(&b.scope))
+                .then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        items
+    }
+
+    /// Lists all servers visible to `project_id` (global servers plus that project's servers).
+    #[must_use]
+    pub fn list_for_project(&self, project_id: Option<&str>) -> Vec<&McpServerConfig> {
+        self.list()
+            .into_iter()
+            .filter(|srv| match (&srv.scope, project_id) {
+                (McpServerScope::Global, _) => true,
+                (McpServerScope::Project(owner), Some(current)) => owner == current,
+                (McpServerScope::Project(_), None) => false,
+            })
+            .collect()
+    }
+
+    /// Removes all project-scoped servers, returning the removed server IDs, while preserving
+    /// all globally scoped servers.
+    pub fn remove_project_servers(&mut self) -> Vec<String> {
+        let removed: Vec<String> = self
+            .servers
+            .iter()
+            .filter(|(_, cfg)| cfg.scope.is_project())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &removed {
+            self.servers.remove(id);
+            self.server_states.remove(id);
+            self.discovered_tools.remove(id);
+        }
+        removed
+    }
+
+    /// Removes all globally scoped servers, returning the removed server IDs, while preserving
+    /// all project-scoped servers.
+    pub fn remove_global_servers(&mut self) -> Vec<String> {
+        let removed: Vec<String> = self
+            .servers
+            .iter()
+            .filter(|(_, cfg)| !cfg.scope.is_project())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &removed {
+            self.servers.remove(id);
+        }
+        removed
+    }
+
+    /// Replaces all project-scoped servers with `servers` while preserving globally scoped
+    /// servers. Returns `(removed_ids, warnings)` for any invalid or duplicate incoming entries.
+    pub fn replace_project_servers(
+        &mut self,
+        servers: Vec<McpServerConfig>,
+    ) -> (Vec<String>, Vec<McpImportWarning>) {
+        let removed = self.remove_project_servers();
+        let mut warnings = Vec::new();
+        for cfg in servers {
+            let source = cfg.origin.source_label();
+            let name = cfg.name.clone();
+            let scope = cfg.scope.clone();
+            if let Err(err) = self.register(cfg) {
+                warnings.push(McpImportWarning::new(
+                    source,
+                    Some(&name),
+                    err.to_string(),
+                    scope,
+                ));
+            }
+        }
+        (removed, warnings)
     }
 }
 
-fn is_allowed_remote_url(endpoint: &str) -> bool {
-    let lower = endpoint.to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        return true;
+/// Generates a deterministic scoped server ID from `scope` and `name`.
+#[must_use]
+pub fn scoped_server_id(scope: &McpServerScope, name: &str) -> String {
+    let trimmed = name.trim();
+    match scope {
+        McpServerScope::Global => format!("global:{trimmed}"),
+        McpServerScope::Project(project_id) => format!("project:{project_id}:{trimmed}"),
     }
-    for prefix in ["http://127.0.0.1", "http://localhost"] {
-        if let Some(rest) = lower.strip_prefix(prefix)
-            && (rest.is_empty() || rest.starts_with(':') || rest.starts_with('/'))
-        {
-            return true;
+}
+
+/// Parses an `mcpServers` JSON/JSONC document into validated [`McpServerConfig`] entries
+/// without modifying any [`McpCatalog`].
+///
+/// Supports:
+/// - Claude Desktop / Claude Code / Continue format: `{ "mcpServers": { "<name>": { ... } } }`
+/// - Single-server JSON format: `{ "name": "...", "command" | "url": "...", ... }`
+///
+/// When `allow_missing_mcp_servers` is `true` (e.g. `.claude/settings.json`), a valid JSON
+/// object without `mcpServers`, `command`, or `url` is silently ignored with no warning.
+#[must_use]
+pub fn parse_mcp_servers_json(
+    raw: &str,
+    scope: McpServerScope,
+    origin: McpServerOrigin,
+    allow_missing_mcp_servers: bool,
+) -> McpImportReport {
+    let source = origin.source_label();
+    let mut report = McpImportReport::default();
+
+    let cleaned = strip_jsonc(raw);
+    let root: serde_json::Value = match serde_json::from_str(&cleaned) {
+        Ok(v) => v,
+        Err(err) => {
+            report.warnings.push(McpImportWarning::new(
+                &source,
+                None,
+                McpCatalogError::InvalidJson(err.to_string()).to_string(),
+                scope,
+            ));
+            return report;
+        }
+    };
+
+    let Some(root_obj) = root.as_object() else {
+        report.warnings.push(McpImportWarning::new(
+            &source,
+            None,
+            "expected a top-level JSON object",
+            scope,
+        ));
+        return report;
+    };
+
+    if let Some(mcp_servers_val) = root_obj.get("mcpServers") {
+        let Some(servers_obj) = mcp_servers_val.as_object() else {
+            report.warnings.push(McpImportWarning::new(
+                &source,
+                None,
+                "`mcpServers` must be a JSON object",
+                scope,
+            ));
+            return report;
+        };
+
+        let mut keys: Vec<&String> = servers_obj.keys().collect();
+        keys.sort();
+        for name in keys {
+            let entry_val = &servers_obj[name];
+            match parse_single_server_entry(name, entry_val, &scope, &origin) {
+                Ok(cfg) => report.imported.push(cfg),
+                Err(msg) => report.warnings.push(McpImportWarning::new(
+                    &source,
+                    Some(name),
+                    msg,
+                    scope.clone(),
+                )),
+            }
+        }
+        return report;
+    }
+
+    // Single-server JSON format (e.g. Continue single-server config with `command` or `url`).
+    if root_obj.contains_key("command") || root_obj.contains_key("url") {
+        let inferred_name = root_obj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| infer_name_from_origin(&origin));
+
+        match inferred_name {
+            Some(name) => match parse_single_server_entry(&name, &root, &scope, &origin) {
+                Ok(cfg) => report.imported.push(cfg),
+                Err(msg) => {
+                    report
+                        .warnings
+                        .push(McpImportWarning::new(&source, Some(&name), msg, scope))
+                }
+            },
+            None => report.warnings.push(McpImportWarning::new(
+                &source,
+                None,
+                "single-server MCP JSON is missing a `name` field",
+                scope,
+            )),
+        }
+        return report;
+    }
+
+    if !allow_missing_mcp_servers {
+        report.warnings.push(McpImportWarning::new(
+            &source,
+            None,
+            "missing `mcpServers` object (or single-server `command`/`url`)",
+            scope,
+        ));
+    }
+
+    report
+}
+
+fn infer_name_from_origin(origin: &McpServerOrigin) -> Option<String> {
+    let raw = match origin {
+        McpServerOrigin::Manual => return None,
+        McpServerOrigin::JsonImport(p) | McpServerOrigin::WorkspaceDiscovery(p) => p.as_str(),
+    };
+    Path::new(raw)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != ".mcp")
+        .map(str::to_owned)
+}
+
+const TOP_LEVEL_SENSITIVE_KEYS: &[&str] = &[
+    "token",
+    "apikey",
+    "api_key",
+    "secret",
+    "password",
+    "authorization",
+];
+
+fn parse_single_server_entry(
+    name: &str,
+    value: &serde_json::Value,
+    scope: &McpServerScope,
+    origin: &McpServerOrigin,
+) -> Result<McpServerConfig, String> {
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty() {
+        return Err(McpCatalogError::EmptyField("name").to_string());
+    }
+    let Some(obj) = value.as_object() else {
+        return Err("server entry must be a JSON object".to_owned());
+    };
+
+    // Reject hardcoded top-level sensitive keys (aligned with Android McpCatalogStore.kt).
+    for (k, v) in obj {
+        let lower = k.to_ascii_lowercase();
+        if TOP_LEVEL_SENSITIVE_KEYS.contains(&lower.as_str()) {
+            let raw_val = v.as_str().unwrap_or("");
+            if !is_placeholder_value(raw_val) {
+                return Err(format!("hardcoded secret detected in field `{k}`"));
+            }
         }
     }
-    false
+
+    let command = obj
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let url = obj
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (transport, endpoint) = match (command, url) {
+        (Some(cmd), _) => (McpTransport::LocalRestricted, cmd.to_owned()),
+        (None, Some(u)) => (McpTransport::HttpsRemote, u.to_owned()),
+        (None, None) => {
+            return Err(McpCatalogError::MissingTransport(trimmed_name.to_owned()).to_string());
+        }
+    };
+
+    let args = parse_string_array(obj.get("args"), "args")?;
+    let env = parse_string_map(obj.get("env"), "env")?;
+    let headers = parse_string_map(obj.get("headers"), "headers")?;
+    let env_file = obj
+        .get("envFile")
+        .or_else(|| obj.get("env_file"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let config = McpServerConfig {
+        id: scoped_server_id(scope, trimmed_name),
+        name: trimmed_name.to_owned(),
+        transport,
+        endpoint,
+        args,
+        env,
+        headers,
+        env_file,
+        origin: origin.clone(),
+        scope: scope.clone(),
+    };
+
+    McpCatalog::validate_config(&config).map_err(|err| err.to_string())?;
+    Ok(config)
+}
+
+fn parse_string_array(
+    value: Option<&serde_json::Value>,
+    field: &'static str,
+) -> Result<Vec<String>, String> {
+    let Some(val) = value else {
+        return Ok(Vec::new());
+    };
+    let Some(arr) = val.as_array() else {
+        return Err(format!("field `{field}` must be an array of strings"));
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(s) = item.as_str() else {
+            return Err(format!("field `{field}` must contain only strings"));
+        };
+        out.push(s.to_owned());
+    }
+    Ok(out)
+}
+
+fn parse_string_map(
+    value: Option<&serde_json::Value>,
+    field: &'static str,
+) -> Result<BTreeMap<String, String>, String> {
+    let Some(val) = value else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(obj) = val.as_object() else {
+        return Err(format!("field `{field}` must be a JSON object"));
+    };
+    let mut out = BTreeMap::new();
+    for (k, v) in obj {
+        let s = match v {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Number(n) => n.to_string(),
+            serde_json::Value::Bool(b) => b.to_string(),
+            _ => {
+                return Err(format!(
+                    "field `{field}.{k}` must be a string, number, or boolean"
+                ));
+            }
+        };
+        out.insert(k.clone(), s);
+    }
+    Ok(out)
+}
+
+/// Strips `//` line comments, `/* ... */` block comments, and trailing commas outside JSON
+/// string literals so JSONC configs (like Continue / VS Code / Claude configs) parse cleanly.
+fn strip_jsonc(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut no_comments = String::with_capacity(len);
+    let mut i = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    while i < len {
+        let b = bytes[i];
+        if in_string {
+            if b < 0x80 {
+                no_comments.push(b as char);
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_string = false;
+                }
+                i += 1;
+            } else {
+                let ch = input[i..].chars().next().unwrap_or('\u{FFFD}');
+                no_comments.push(ch);
+                escaped = false;
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+
+        if b == b'"' {
+            in_string = true;
+            no_comments.push('"');
+            i += 1;
+            continue;
+        }
+
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    no_comments.push('\n');
+                }
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+
+        // Preserve UTF-8 characters intact outside ASCII comments.
+        if b < 0x80 {
+            no_comments.push(b as char);
+            i += 1;
+        } else {
+            let ch = input[i..].chars().next().unwrap_or('\u{FFFD}');
+            no_comments.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+
+    // Second pass: remove trailing commas before `}` or `]` outside strings.
+    let chars: Vec<char> = no_comments.chars().collect();
+    let mut out = String::with_capacity(no_comments.len());
+    let mut idx = 0;
+    in_string = false;
+    escaped = false;
+    while idx < chars.len() {
+        let ch = chars[idx];
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            idx += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+            idx += 1;
+            continue;
+        }
+        if ch == ',' {
+            let mut look = idx + 1;
+            while look < chars.len() && chars[look].is_whitespace() {
+                look += 1;
+            }
+            if look < chars.len() && matches!(chars[look], '}' | ']') {
+                idx += 1;
+                continue;
+            }
+        }
+        out.push(ch);
+        idx += 1;
+    }
+
+    out
+}
+
+fn is_allowed_remote_url(endpoint: &str) -> bool {
+    let Ok(url) = Url::parse(endpoint.trim()) else {
+        return false;
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    match url.scheme() {
+        "https" => !host.is_empty(),
+        "http" => matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]"),
+        _ => false,
+    }
 }
 
 fn contains_hardcoded_secret(input: &str) -> bool {
     redact_secrets(input) != input
+}
+
+/// Returns `true` for empty strings or placeholder values like `${ENV_VAR}` or `<placeholder>`.
+fn is_placeholder_value(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.starts_with("${") && trimmed.ends_with('}') && trimmed.len() > 3 {
+        return true;
+    }
+    if trimmed.starts_with('<') && trimmed.ends_with('>') && trimmed.len() > 2 {
+        return true;
+    }
+    false
+}
+
+/// Checks whether `key` looks like a secret/credential name (matching Android `McpCatalogStore.kt`).
+fn is_sensitive_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("key")
+        || lower.contains("auth")
+        || lower.contains("pass")
+        || lower.contains("credential")
+}
+
+/// Strips a case-insensitive `"Bearer "` prefix without slicing inside a UTF-8 character,
+/// returning the trimmed remainder if the prefix matched.
+fn strip_bearer_prefix(value: &str) -> Option<&str> {
+    let prefix = value.get(..7)?;
+    if prefix.eq_ignore_ascii_case("bearer ") {
+        Some(value.get(7..)?.trim())
+    } else {
+        None
+    }
+}
+
+/// Checks whether a standalone value contains a literal token prefix (`sk-`, `ghp_`, `Bearer ...`)
+/// while allowing placeholders such as `Bearer ${TOKEN}` or `Bearer <token>`.
+fn value_has_literal_token(value: &str) -> bool {
+    let trimmed = value.trim();
+    if is_placeholder_value(trimmed) {
+        return false;
+    }
+    if trimmed.starts_with("sk-") || trimmed.starts_with("ghp_") {
+        return true;
+    }
+    if let Some(rest) = strip_bearer_prefix(trimmed) {
+        return !rest.is_empty() && !is_placeholder_value(rest);
+    }
+    false
+}
+
+fn looks_like_hardcoded_secret(key: &str, value: &str) -> bool {
+    let trimmed = value.trim();
+    if is_placeholder_value(trimmed) {
+        return false;
+    }
+    if let Some(rest) = strip_bearer_prefix(trimmed) {
+        return !rest.is_empty() && !is_placeholder_value(rest);
+    }
+    if value_has_literal_token(trimmed) || contains_hardcoded_secret(trimmed) {
+        return true;
+    }
+    is_sensitive_key(key)
+}
+
+fn validate_map_secrets(
+    map: &BTreeMap<String, String>,
+    field: &'static str,
+) -> Result<(), McpCatalogError> {
+    for (k, v) in map {
+        if looks_like_hardcoded_secret(k, v) {
+            return Err(McpCatalogError::HardcodedSecret(field));
+        }
+    }
+    Ok(())
+}
+
+fn validate_args_secrets(args: &[String]) -> Result<(), McpCatalogError> {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].trim();
+        if !is_placeholder_value(arg) {
+            if let Some((flag, val)) = arg.split_once('=') {
+                if looks_like_hardcoded_secret(flag, val) {
+                    return Err(McpCatalogError::HardcodedSecret("args"));
+                }
+            } else {
+                if value_has_literal_token(arg) || contains_hardcoded_secret(arg) {
+                    return Err(McpCatalogError::HardcodedSecret("args"));
+                }
+                if arg.starts_with('-')
+                    && is_sensitive_key(arg)
+                    && let Some(next) = args.get(i + 1)
+                    && looks_like_hardcoded_secret(arg, next)
+                {
+                    return Err(McpCatalogError::HardcodedSecret("args"));
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+fn redact_preview_kv(key: &str, value: &str) -> String {
+    let trimmed = value.trim();
+    if is_placeholder_value(trimmed) {
+        return trimmed.to_owned();
+    }
+    if let Some(rest) = strip_bearer_prefix(trimmed) {
+        if is_placeholder_value(rest) {
+            return format!("Bearer {rest}");
+        }
+        return "Bearer [redacted]".to_owned();
+    }
+    if is_sensitive_key(key) || value_has_literal_token(trimmed) {
+        return "[redacted]".to_owned();
+    }
+    redact_secrets(trimmed)
+}
+
+fn redact_preview_arg(arg: &str) -> String {
+    let trimmed = arg.trim();
+    if is_placeholder_value(trimmed) {
+        return trimmed.to_owned();
+    }
+    if let Some((flag, val)) = trimmed.split_once('=') {
+        return format!("{flag}={}", redact_preview_kv(flag, val));
+    }
+    if value_has_literal_token(trimmed) {
+        return "[redacted]".to_owned();
+    }
+    redact_secrets(trimmed)
 }
 
 /// Permission level for an MCP tool invocation.
@@ -385,6 +1481,911 @@ impl McpGate {
     pub fn audit_log(&self) -> &[McpAuditRecord] {
         &self.audit_log
     }
+
+    /// Returns the number of denied tool authorization checks recorded in the audit log.
+    #[must_use]
+    pub fn denied_count(&self) -> usize {
+        self.audit_log.iter().filter(|r| !r.allowed).count()
+    }
+}
+
+/// Errors returned by [`McpHttpClient`] Streamable HTTP operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpClientError {
+    EmptyCredential,
+    InvalidTransport(String),
+    InsecureEndpoint(String),
+    PermissionDenied {
+        server_id: String,
+        tool_name: String,
+    },
+    HttpStatus {
+        status: u16,
+        message: String,
+    },
+    JsonRpc {
+        code: Option<i64>,
+        message: String,
+    },
+    Protocol(String),
+    PageLimitExceeded {
+        max_pages: usize,
+    },
+    Timeout,
+    Cancelled,
+    Transport(String),
+}
+
+impl fmt::Display for McpClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyCredential => write!(f, "MCP credential token must not be empty"),
+            Self::InvalidTransport(id) => {
+                write!(f, "MCP server `{id}` does not use HTTPS remote transport")
+            }
+            Self::InsecureEndpoint(ep) => {
+                write!(f, "insecure MCP endpoint `{ep}`: HTTPS is required")
+            }
+            Self::PermissionDenied {
+                server_id,
+                tool_name,
+            } => write!(
+                f,
+                "permission denied for MCP tool `{tool_name}` on server `{server_id}`"
+            ),
+            Self::HttpStatus { status, message } => {
+                write!(f, "MCP HTTP {status}: {message}")
+            }
+            Self::JsonRpc { code, message } => match code {
+                Some(code) => write!(f, "MCP JSON-RPC error ({code}): {message}"),
+                None => write!(f, "MCP JSON-RPC error: {message}"),
+            },
+            Self::Protocol(msg) => write!(f, "MCP protocol error: {msg}"),
+            Self::PageLimitExceeded { max_pages } => {
+                write!(
+                    f,
+                    "MCP tools/list exceeded maximum page limit of {max_pages}"
+                )
+            }
+            Self::Timeout => write!(f, "MCP request timed out"),
+            Self::Cancelled => write!(f, "MCP request cancelled"),
+            Self::Transport(msg) => write!(f, "MCP transport error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for McpClientError {}
+
+#[derive(Debug, Default, Clone)]
+struct ServerSession {
+    initialized: bool,
+    session_id: Option<String>,
+    endpoint: String,
+    headers: BTreeMap<String, String>,
+}
+
+struct CancelGuard<'a> {
+    client: &'a McpHttpClient,
+    server_id: String,
+    tx: watch::Sender<bool>,
+}
+
+impl Drop for CancelGuard<'_> {
+    fn drop(&mut self) {
+        self.client.unregister_cancel(&self.server_id, &self.tx);
+    }
+}
+
+/// Async MCP Streamable HTTP (2025-03-26) client built on `reqwest` and `tokio`.
+///
+/// - Sends `Accept: application/json, text/event-stream` and `Content-Type: application/json`.
+/// - Runs `initialize` (`protocolVersion: "2025-03-26"`) + `notifications/initialized` before
+///   `tools/list` or `tools/call`, capturing and propagating `Mcp-Session-Id`.
+/// - Parses both `application/json` and `text/event-stream` (SSE) responses by matching JSON-RPC `id`.
+/// - Recovers once from HTTP 404 expired sessions by re-initializing and retrying.
+/// - Enforces HTTPS-only endpoints (allowing loopback HTTP for local tests) and mandatory [`McpGate`]
+///   permission gating on every `tools/call`.
+#[derive(Debug)]
+pub struct McpHttpClient {
+    client: reqwest::Client,
+    request_id: AtomicU64,
+    credentials: Mutex<HashMap<String, String>>,
+    sessions: Mutex<HashMap<String, ServerSession>>,
+    active_cancels: Mutex<HashMap<String, Vec<watch::Sender<bool>>>>,
+    init_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl Default for McpHttpClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl McpHttpClient {
+    /// Creates a new [`McpHttpClient`] with a default `reqwest::Client`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_client(reqwest::Client::new())
+    }
+
+    /// Creates a new [`McpHttpClient`] using a caller-supplied `reqwest::Client`.
+    #[must_use]
+    pub fn with_client(client: reqwest::Client) -> Self {
+        Self {
+            client,
+            request_id: AtomicU64::new(1),
+            credentials: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(HashMap::new()),
+            active_cancels: Mutex::new(HashMap::new()),
+            init_locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Associates a Bearer token with `server_id` in isolated per-server storage.
+    pub fn set_credential(&self, server_id: &str, token: &str) -> Result<(), McpClientError> {
+        if token.trim().is_empty() {
+            return Err(McpClientError::EmptyCredential);
+        }
+        let mut creds = self
+            .credentials
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        creds.insert(server_id.to_owned(), token.to_owned());
+        Ok(())
+    }
+
+    /// Removes any stored Bearer token for `server_id`.
+    pub fn clear_credential(&self, server_id: &str) {
+        let mut creds = self
+            .credentials
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        creds.remove(server_id);
+    }
+
+    /// Returns the currently tracked `Mcp-Session-Id` for `server_id`, if any.
+    #[must_use]
+    pub fn session_id(&self, server_id: &str) -> Option<String> {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions.get(server_id).and_then(|s| s.session_id.clone())
+    }
+
+    /// Cancels all in-flight HTTP requests associated with `server_id`.
+    pub fn cancel_server_calls(&self, server_id: &str) {
+        let senders = {
+            let mut cancels = self
+                .active_cancels
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cancels.remove(server_id).unwrap_or_default()
+        };
+        for tx in senders {
+            let _ = tx.send(true);
+        }
+    }
+
+    /// Cancels active requests, clears stored `Mcp-Session-Id`, and sends a best-effort
+    /// HTTP `DELETE` when a session ID was active.
+    pub async fn disconnect(&self, server_id: &str) {
+        self.cancel_server_calls(server_id);
+        let removed = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sessions.remove(server_id)
+        };
+        let Some(session) = removed else {
+            return;
+        };
+        let Some(session_id) = session.session_id.filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        if !is_allowed_remote_url(&session.endpoint) {
+            return;
+        }
+
+        let token = self.credential_for(server_id);
+        let mut req = self
+            .client
+            .delete(&session.endpoint)
+            .header(ACCEPT, MCP_ACCEPT_HEADER)
+            .header(MCP_SESSION_ID_HEADER, session_id.as_str());
+        if let Ok(with_headers) = apply_server_headers(req, &session.headers, token.is_some()) {
+            req = with_headers;
+        } else {
+            req = self
+                .client
+                .delete(&session.endpoint)
+                .header(ACCEPT, MCP_ACCEPT_HEADER)
+                .header(MCP_SESSION_ID_HEADER, session_id.as_str());
+        }
+        if let Some(token) = token {
+            req = req.header(AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let _ = tokio::time::timeout(MCP_DELETE_TIMEOUT, req.send()).await;
+    }
+
+    /// Revokes all permissions for `server_id` on `gate` and disconnects the remote session.
+    pub async fn revoke_server(&self, server_id: &str, gate: &mut McpGate) {
+        gate.revoke_server(server_id);
+        self.disconnect(server_id).await;
+    }
+
+    /// Establishes an MCP Streamable HTTP session (`initialize` + `notifications/initialized`).
+    pub async fn initialize(
+        &self,
+        server: &McpServerConfig,
+        timeout: Duration,
+    ) -> Result<(), McpClientError> {
+        validate_remote_server(server)?;
+        self.initialize_session_inner(server, timeout, true).await
+    }
+
+    /// Lists all tools exposed by `server`, following `nextCursor` pagination up to
+    /// [`MAX_MCP_TOOLS_LIST_PAGES`].
+    pub async fn list_tools(
+        &self,
+        server: &McpServerConfig,
+        timeout: Duration,
+    ) -> Result<Vec<McpToolDescriptor>, McpClientError> {
+        validate_remote_server(server)?;
+        let mut tools = Vec::new();
+        let mut seen_cursors = HashSet::new();
+        let mut cursor: Option<String> = None;
+        let mut pages = 0usize;
+
+        loop {
+            if pages >= MAX_MCP_TOOLS_LIST_PAGES {
+                return Err(McpClientError::PageLimitExceeded {
+                    max_pages: MAX_MCP_TOOLS_LIST_PAGES,
+                });
+            }
+            pages += 1;
+
+            let params = match &cursor {
+                Some(c) => json!({ "cursor": c }),
+                None => json!({}),
+            };
+
+            let response = self
+                .execute_rpc_with_recovery(server, "tools/list", params, timeout)
+                .await?;
+
+            let result = response
+                .get("result")
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    McpClientError::Protocol("tools/list response missing `result` object".into())
+                })?;
+
+            if let Some(arr) = result.get("tools").and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(desc) = parse_tool_descriptor(item) {
+                        tools.push(desc);
+                    }
+                }
+            }
+
+            let next_cursor = result
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+
+            let Some(next) = next_cursor else {
+                break;
+            };
+            if !seen_cursors.insert(next.clone()) {
+                return Err(McpClientError::Protocol(
+                    "repeated nextCursor detected in tools/list pagination".into(),
+                ));
+            }
+            cursor = Some(next);
+        }
+
+        Ok(tools)
+    }
+
+    /// Discovers tools from `server` and updates `catalog` with the discovered tools and
+    /// [`McpServerState::Connected`] (or [`McpServerState::Error`] on failure).
+    pub async fn discover_tools(
+        &self,
+        server: &McpServerConfig,
+        catalog: &mut McpCatalog,
+        timeout: Duration,
+    ) -> Result<Vec<McpToolDescriptor>, McpClientError> {
+        match self.list_tools(server, timeout).await {
+            Ok(tools) => {
+                let _ = catalog.update_discovered_tools(
+                    &server.id,
+                    tools.clone(),
+                    McpServerState::Connected,
+                );
+                Ok(tools)
+            }
+            Err(err) => {
+                let _ = catalog.set_state(&server.id, McpServerState::Error);
+                Err(err)
+            }
+        }
+    }
+
+    /// Invokes an MCP tool via `tools/call` after enforcing [`McpGate`] authorization.
+    pub async fn call_tool(
+        &self,
+        server: &McpServerConfig,
+        gate: &mut McpGate,
+        project_id: &str,
+        tool_name: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> Result<Value, McpClientError> {
+        validate_remote_server(server)?;
+        let key = McpPermissionKey::new(&server.id, tool_name, project_id);
+        let audit_detail = format!("tools/call {tool_name}");
+        if !gate.check_and_record(&key, &audit_detail) {
+            return Err(McpClientError::PermissionDenied {
+                server_id: server.id.clone(),
+                tool_name: tool_name.to_owned(),
+            });
+        }
+
+        let params = json!({
+            "name": tool_name,
+            "arguments": arguments,
+        });
+        let response = self
+            .execute_rpc_with_recovery(server, "tools/call", params, timeout)
+            .await?;
+
+        Ok(response.get("result").cloned().unwrap_or(response))
+    }
+
+    async fn execute_rpc_with_recovery(
+        &self,
+        server: &McpServerConfig,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, McpClientError> {
+        self.initialize_session_inner(server, timeout, false)
+            .await?;
+        let attempted_session_id = self.session_id(&server.id);
+
+        match self
+            .send_json_rpc_request(server, method, params.clone(), timeout, false)
+            .await
+        {
+            Ok(val) => Ok(val),
+            Err(McpClientError::HttpStatus { status: 404, .. }) => {
+                let lock = self.init_lock_for(&server.id);
+                let _guard = lock.lock().await;
+                let current_session_id = self.session_id(&server.id);
+                let already_recovered = self.is_initialized(&server.id)
+                    && current_session_id.is_some()
+                    && current_session_id != attempted_session_id;
+                if !already_recovered {
+                    self.initialize_session_locked(server, timeout).await?;
+                }
+                drop(_guard);
+                self.send_json_rpc_request(server, method, params, timeout, false)
+                    .await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn initialize_session_inner(
+        &self,
+        server: &McpServerConfig,
+        timeout: Duration,
+        force_reinit: bool,
+    ) -> Result<(), McpClientError> {
+        if !force_reinit && self.is_initialized(&server.id) {
+            return Ok(());
+        }
+        let lock = self.init_lock_for(&server.id);
+        let _guard = lock.lock().await;
+        if !force_reinit && self.is_initialized(&server.id) {
+            return Ok(());
+        }
+        self.initialize_session_locked(server, timeout).await
+    }
+
+    async fn initialize_session_locked(
+        &self,
+        server: &McpServerConfig,
+        timeout: Duration,
+    ) -> Result<(), McpClientError> {
+        self.clear_session_state(&server.id);
+
+        let init_params = json!({
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {
+                "name": MCP_CLIENT_NAME,
+                "version": MCP_CLIENT_VERSION,
+            }
+        });
+
+        self.send_json_rpc_request(server, "initialize", init_params, timeout, true)
+            .await?;
+        self.send_notification(server, "notifications/initialized", timeout)
+            .await?;
+
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = sessions.entry(server.id.clone()).or_default();
+        entry.initialized = true;
+        entry.endpoint = server.endpoint.clone();
+        entry.headers = server.headers.clone();
+        Ok(())
+    }
+
+    async fn send_json_rpc_request(
+        &self,
+        server: &McpServerConfig,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        capture_session_id: bool,
+    ) -> Result<Value, McpClientError> {
+        let req_id = self.request_id.fetch_add(1, Ordering::Relaxed);
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": method,
+            "params": params,
+        });
+
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        self.register_cancel(&server.id, cancel_tx.clone());
+        let _cancel_guard = CancelGuard {
+            client: self,
+            server_id: server.id.clone(),
+            tx: cancel_tx,
+        };
+        let deadline = Instant::now() + timeout;
+
+        let token = self.credential_for(&server.id);
+        let mut req = self
+            .client
+            .post(&server.endpoint)
+            .header(ACCEPT, MCP_ACCEPT_HEADER)
+            .header(CONTENT_TYPE, "application/json")
+            .json(&payload);
+        req = apply_server_headers(req, &server.headers, token.is_some())?;
+
+        if let Some(token) = token {
+            req = req.header(AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if !capture_session_id && let Some(sid) = self.session_id(&server.id) {
+            req = req.header(MCP_SESSION_ID_HEADER, sid);
+        }
+
+        let mut resp = tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => return Err(McpClientError::Cancelled),
+            () = tokio::time::sleep_until(deadline) => return Err(McpClientError::Timeout),
+            res = req.send() => res.map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?,
+        };
+
+        if capture_session_id
+            && let Some(sid) = resp
+                .headers()
+                .get(MCP_SESSION_ID_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = sessions.entry(server.id.clone()).or_default();
+            entry.session_id = Some(sid.to_owned());
+            entry.endpoint = server.endpoint.clone();
+            entry.headers = server.headers.clone();
+        }
+
+        let status = resp.status();
+        if !status.is_success() {
+            let reason = status.canonical_reason().unwrap_or("HTTP error");
+            return Err(McpClientError::HttpStatus {
+                status: status.as_u16(),
+                message: reason.to_owned(),
+            });
+        }
+
+        let content_type = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        let rpc_obj = if content_type.contains("text/event-stream") {
+            read_sse_json_rpc_response(&mut resp, req_id, &mut cancel_rx, deadline).await?
+        } else {
+            let body = tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => return Err(McpClientError::Cancelled),
+                () = tokio::time::sleep_until(deadline) => return Err(McpClientError::Timeout),
+                res = resp.text() => res.map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?,
+            };
+            parse_json_rpc_body(&body, req_id)?
+        };
+
+        if let Some(err_val) = rpc_obj.get("error").filter(|v| !v.is_null()) {
+            let code = err_val.get("code").and_then(Value::as_i64);
+            let message = err_val
+                .get("message")
+                .and_then(Value::as_str)
+                .map(redact_secrets)
+                .unwrap_or_else(|| redact_secrets(&err_val.to_string()));
+            return Err(McpClientError::JsonRpc { code, message });
+        }
+
+        Ok(rpc_obj)
+    }
+
+    async fn send_notification(
+        &self,
+        server: &McpServerConfig,
+        method: &str,
+        timeout: Duration,
+    ) -> Result<(), McpClientError> {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "method": method,
+        });
+
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        self.register_cancel(&server.id, cancel_tx.clone());
+        let _cancel_guard = CancelGuard {
+            client: self,
+            server_id: server.id.clone(),
+            tx: cancel_tx,
+        };
+        let deadline = Instant::now() + timeout;
+
+        let token = self.credential_for(&server.id);
+        let mut req = self
+            .client
+            .post(&server.endpoint)
+            .header(ACCEPT, MCP_ACCEPT_HEADER)
+            .header(CONTENT_TYPE, "application/json")
+            .json(&payload);
+        req = apply_server_headers(req, &server.headers, token.is_some())?;
+
+        if let Some(token) = token {
+            req = req.header(AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if let Some(sid) = self.session_id(&server.id) {
+            req = req.header(MCP_SESSION_ID_HEADER, sid);
+        }
+
+        let resp = tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => return Err(McpClientError::Cancelled),
+            () = tokio::time::sleep_until(deadline) => return Err(McpClientError::Timeout),
+            res = req.send() => res.map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?,
+        };
+
+        let status = resp.status();
+        if !status.is_success() {
+            let reason = status.canonical_reason().unwrap_or("HTTP error");
+            return Err(McpClientError::HttpStatus {
+                status: status.as_u16(),
+                message: reason.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn init_lock_for(&self, server_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .init_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks
+            .entry(server_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    fn credential_for(&self, server_id: &str) -> Option<String> {
+        let creds = self
+            .credentials
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        creds.get(server_id).cloned()
+    }
+
+    fn is_initialized(&self, server_id: &str) -> bool {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions.get(server_id).is_some_and(|s| s.initialized)
+    }
+
+    fn clear_session_state(&self, server_id: &str) {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(session) = sessions.get_mut(server_id) {
+            session.initialized = false;
+            session.session_id = None;
+        }
+    }
+
+    fn register_cancel(&self, server_id: &str, tx: watch::Sender<bool>) {
+        let mut cancels = self
+            .active_cancels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cancels.entry(server_id.to_owned()).or_default().push(tx);
+    }
+
+    fn unregister_cancel(&self, server_id: &str, tx: &watch::Sender<bool>) {
+        let mut cancels = self
+            .active_cancels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(list) = cancels.get_mut(server_id) {
+            list.retain(|entry| !entry.same_channel(tx));
+            if list.is_empty() {
+                cancels.remove(server_id);
+            }
+        }
+    }
+}
+
+fn apply_server_headers(
+    mut req: reqwest::RequestBuilder,
+    headers: &BTreeMap<String, String>,
+    has_credential: bool,
+) -> Result<reqwest::RequestBuilder, McpClientError> {
+    for (name, value) in headers {
+        let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+            McpClientError::Protocol(format!(
+                "invalid MCP header name `{}`",
+                redact_secrets(name)
+            ))
+        })?;
+        if header_name == ACCEPT
+            || header_name == CONTENT_TYPE
+            || header_name
+                .as_str()
+                .eq_ignore_ascii_case(MCP_SESSION_ID_HEADER)
+        {
+            continue;
+        }
+        if has_credential && header_name == AUTHORIZATION {
+            continue;
+        }
+        let header_value = HeaderValue::from_str(value).map_err(|_| {
+            McpClientError::Protocol(format!(
+                "invalid MCP header value for `{}`",
+                redact_secrets(name)
+            ))
+        })?;
+        req = req.header(header_name, header_value);
+    }
+    Ok(req)
+}
+
+fn validate_remote_server(server: &McpServerConfig) -> Result<(), McpClientError> {
+    if server.transport != McpTransport::HttpsRemote {
+        return Err(McpClientError::InvalidTransport(server.id.clone()));
+    }
+    if !is_allowed_remote_url(&server.endpoint) {
+        return Err(McpClientError::InsecureEndpoint(server.endpoint.clone()));
+    }
+    Ok(())
+}
+
+fn parse_tool_descriptor(value: &Value) -> Option<McpToolDescriptor> {
+    let obj = value.as_object()?;
+    let name = obj.get("name")?.as_str()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let description = obj
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let is_write_operation = extract_write_hint(obj);
+    Some(McpToolDescriptor {
+        name: name.to_owned(),
+        description,
+        is_write_operation,
+    })
+}
+
+fn extract_write_hint(obj: &serde_json::Map<String, Value>) -> bool {
+    if let Some(annotations) = obj.get("annotations").and_then(Value::as_object) {
+        if annotations.get("destructiveHint").and_then(Value::as_bool) == Some(true) {
+            return true;
+        }
+        if let Some(read_only) = annotations.get("readOnlyHint").and_then(Value::as_bool) {
+            return !read_only;
+        }
+    }
+    obj.get("isWriteOperation")
+        .or_else(|| obj.get("is_write_operation"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn matches_request_id(obj: &serde_json::Map<String, Value>, request_id: u64) -> bool {
+    match obj.get("id") {
+        Some(Value::Number(n)) => n.as_u64() == Some(request_id),
+        Some(Value::String(s)) => s == &request_id.to_string(),
+        _ => false,
+    }
+}
+
+fn extract_matching_from_value(value: Value, request_id: u64) -> Option<Value> {
+    match value {
+        Value::Object(map) => {
+            if matches_request_id(&map, request_id) {
+                Some(Value::Object(map))
+            } else {
+                None
+            }
+        }
+        Value::Array(items) => items.into_iter().find(|item| {
+            item.as_object()
+                .is_some_and(|map| matches_request_id(map, request_id))
+        }),
+        _ => None,
+    }
+}
+
+fn parse_json_rpc_body(body: &str, request_id: u64) -> Result<Value, McpClientError> {
+    let parsed: Value = serde_json::from_str(body)
+        .map_err(|_| McpClientError::Protocol("invalid JSON-RPC response body".into()))?;
+    match parsed {
+        Value::Object(map) => {
+            if matches_request_id(&map, request_id)
+                || map.contains_key("result")
+                || map.contains_key("error")
+            {
+                Ok(Value::Object(map))
+            } else {
+                Err(McpClientError::Protocol(format!(
+                    "JSON-RPC response missing matching id={request_id}"
+                )))
+            }
+        }
+        Value::Array(items) => extract_matching_from_value(Value::Array(items), request_id)
+            .ok_or_else(|| {
+                McpClientError::Protocol(format!(
+                    "JSON-RPC batch response missing matching id={request_id}"
+                ))
+            }),
+        _ => Err(McpClientError::Protocol(
+            "unexpected JSON-RPC response payload".into(),
+        )),
+    }
+}
+
+async fn read_sse_json_rpc_response(
+    resp: &mut reqwest::Response,
+    request_id: u64,
+    cancel_rx: &mut watch::Receiver<bool>,
+    deadline: Instant,
+) -> Result<Value, McpClientError> {
+    let mut raw_buf: Vec<u8> = Vec::new();
+    let mut data_lines: Vec<String> = Vec::new();
+    let mut data_bytes: usize = 0;
+
+    loop {
+        let chunk = tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => return Err(McpClientError::Cancelled),
+            () = tokio::time::sleep_until(deadline) => return Err(McpClientError::Timeout),
+            res = resp.chunk() => res.map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?,
+        };
+
+        let Some(bytes) = chunk else {
+            break;
+        };
+        if raw_buf.len().saturating_add(bytes.len()) > MAX_MCP_SSE_BUFFER_BYTES {
+            return Err(McpClientError::Protocol(format!(
+                "SSE buffer exceeded limit of {MAX_MCP_SSE_BUFFER_BYTES} bytes"
+            )));
+        }
+        raw_buf.extend_from_slice(&bytes);
+
+        while let Some(pos) = raw_buf.iter().position(|&b| b == b'\n') {
+            let mut line_bytes: Vec<u8> = raw_buf.drain(..=pos).collect();
+            line_bytes.pop(); // remove '\n'
+            if line_bytes.last() == Some(&b'\r') {
+                line_bytes.pop();
+            }
+            let line = String::from_utf8_lossy(&line_bytes);
+            if let Some(found) =
+                process_sse_line(&line, &mut data_lines, &mut data_bytes, request_id)?
+            {
+                return Ok(found);
+            }
+        }
+    }
+
+    if !raw_buf.is_empty() {
+        if raw_buf.last() == Some(&b'\r') {
+            raw_buf.pop();
+        }
+        let line = String::from_utf8_lossy(&raw_buf);
+        if let Some(found) = process_sse_line(&line, &mut data_lines, &mut data_bytes, request_id)?
+        {
+            return Ok(found);
+        }
+    }
+    if let Some(found) = flush_sse_event(&mut data_lines, &mut data_bytes, request_id) {
+        return Ok(found);
+    }
+
+    Err(McpClientError::Protocol(format!(
+        "SSE stream ended without JSON-RPC response for id={request_id}"
+    )))
+}
+
+fn process_sse_line(
+    line: &str,
+    data_lines: &mut Vec<String>,
+    data_bytes: &mut usize,
+    request_id: u64,
+) -> Result<Option<Value>, McpClientError> {
+    if line.is_empty() {
+        return Ok(flush_sse_event(data_lines, data_bytes, request_id));
+    }
+    if line.starts_with(':') {
+        return Ok(None);
+    }
+    if let Some(rest) = line.strip_prefix("data:") {
+        let payload = rest.strip_prefix(' ').unwrap_or(rest);
+        let next_bytes = data_bytes.saturating_add(payload.len());
+        if next_bytes > MAX_MCP_SSE_BUFFER_BYTES {
+            return Err(McpClientError::Protocol(format!(
+                "SSE event payload exceeded limit of {MAX_MCP_SSE_BUFFER_BYTES} bytes"
+            )));
+        }
+        *data_bytes = next_bytes;
+        data_lines.push(payload.to_owned());
+    }
+    Ok(None)
+}
+
+fn flush_sse_event(
+    data_lines: &mut Vec<String>,
+    data_bytes: &mut usize,
+    request_id: u64,
+) -> Option<Value> {
+    *data_bytes = 0;
+    if data_lines.is_empty() {
+        return None;
+    }
+    let payload = data_lines.join("\n");
+    data_lines.clear();
+    let trimmed = payload.trim();
+    if trimmed.is_empty() || trimmed == "[DONE]" {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(trimmed).ok()?;
+    extract_matching_from_value(parsed, request_id)
 }
 
 #[cfg(test)]
@@ -451,32 +2452,54 @@ mod tests {
     fn mcp_catalog_rejects_insecure_http_and_allows_https_or_loopback() {
         let mut catalog = McpCatalog::new();
 
-        let insecure = McpServerConfig {
-            id: "remote-http".to_owned(),
-            name: "Insecure".to_owned(),
-            transport: McpTransport::HttpsRemote,
-            endpoint: "http://example.com/mcp".to_owned(),
-        };
-        assert!(matches!(
-            catalog.register(insecure),
-            Err(McpCatalogError::InsecureEndpoint(_))
-        ));
+        for (id, endpoint) in [
+            ("remote-http", "http://example.com/mcp"),
+            ("mixed-case-http", "HTTP://example.com/mcp"),
+            ("missing-host", "https://"),
+            ("malformed", "not-a-url"),
+            (
+                "userinfo-localhost",
+                "http://localhost:@evil.example.com/mcp",
+            ),
+            ("userinfo-127", "http://127.0.0.1:@attacker.com/mcp"),
+            (
+                "userinfo-redacted",
+                "http://localhost:[redacted]@evil.example.com/mcp",
+            ),
+            ("userinfo-https", "https://user:@evil.example.com/mcp"),
+        ] {
+            let config = McpServerConfig::new(
+                id,
+                format!("Rejected {id}"),
+                McpTransport::HttpsRemote,
+                endpoint,
+            );
+            assert!(
+                matches!(
+                    catalog.register(config),
+                    Err(McpCatalogError::InsecureEndpoint(_))
+                ),
+                "expected InsecureEndpoint for {endpoint}"
+            );
+        }
 
-        let loopback = McpServerConfig {
-            id: "local-test".to_owned(),
-            name: "Local Test".to_owned(),
-            transport: McpTransport::HttpsRemote,
-            endpoint: "http://127.0.0.1:8080/mcp".to_owned(),
-        };
-        catalog.register(loopback).unwrap();
-
-        let https = McpServerConfig {
-            id: "prod".to_owned(),
-            name: "Prod".to_owned(),
-            transport: McpTransport::HttpsRemote,
-            endpoint: "https://mcp.example.com/v1".to_owned(),
-        };
-        catalog.register(https).unwrap();
+        for (id, endpoint) in [
+            ("local-localhost", "http://localhost:8080/mcp"),
+            ("local-ipv4", "http://127.0.0.1:8080/mcp"),
+            ("local-ipv6", "http://[::1]:8080/mcp"),
+            ("prod-root", "https://mcp.example.com"),
+            ("prod-v1", "https://mcp.example.com/v1"),
+        ] {
+            let config = McpServerConfig::new(
+                id,
+                format!("Allowed {id}"),
+                McpTransport::HttpsRemote,
+                endpoint,
+            );
+            catalog
+                .register(config)
+                .unwrap_or_else(|err| panic!("expected {endpoint} to be allowed, got {err}"));
+        }
     }
 
     #[test]
@@ -485,6 +2508,226 @@ mod tests {
             McpCatalog::validate_raw_config(r#"{"token":"sk-1234567890abcdef1234567890abcdef"}"#)
                 .unwrap_err();
         assert_eq!(err, McpCatalogError::HardcodedSecret("raw_config"));
+
+        let mut catalog = McpCatalog::new();
+        let err = catalog
+            .register(McpServerConfig::new(
+                "secret-endpoint",
+                "Secret Endpoint",
+                McpTransport::HttpsRemote,
+                "https://user:supersecret@mcp.example.com/v1",
+            ))
+            .unwrap_err();
+        assert_eq!(err, McpCatalogError::HardcodedSecret("endpoint"));
+    }
+
+    #[test]
+    fn mcp_catalog_imports_claude_desktop_and_http_servers_preserving_fields() {
+        let json = r#"{
+            // JSONC comment supported for Continue/Claude configs
+            "mcpServers": {
+                "filesystem": {
+                    "command": "npx",
+                    "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\workspace"],
+                    "env": {
+                        "NODE_ENV": "production",
+                        "GITHUB_TOKEN": "${GITHUB_TOKEN}"
+                    },
+                    "envFile": ".env.mcp",
+                },
+                "remote-docs": {
+                    "type": "http",
+                    "url": "https://mcp.example.com/v1",
+                    "headers": {
+                        "Authorization": "Bearer ${DOCS_API_TOKEN}",
+                        "Accept": "application/json"
+                    }
+                }
+            }
+        }"#;
+
+        let mut catalog = McpCatalog::new();
+        let report = catalog.import_json(
+            json,
+            McpServerScope::Global,
+            McpServerOrigin::JsonImport("claude_desktop_config.json".to_owned()),
+        );
+
+        assert!(
+            report.warnings.is_empty(),
+            "unexpected warnings: {:?}",
+            report.warnings
+        );
+        assert_eq!(report.imported.len(), 2);
+        assert_eq!(catalog.len(), 2);
+
+        let fs = catalog.get("global:filesystem").unwrap();
+        assert_eq!(fs.transport, McpTransport::LocalRestricted);
+        assert_eq!(fs.endpoint, "npx");
+        assert_eq!(
+            fs.args,
+            vec![
+                "-y",
+                "@modelcontextprotocol/server-filesystem",
+                "C:\\workspace"
+            ]
+        );
+        assert_eq!(
+            fs.env.get("NODE_ENV").map(String::as_str),
+            Some("production")
+        );
+        assert_eq!(
+            fs.env.get("GITHUB_TOKEN").map(String::as_str),
+            Some("${GITHUB_TOKEN}")
+        );
+        assert_eq!(fs.env_file.as_deref(), Some(".env.mcp"));
+        assert_eq!(fs.scope, McpServerScope::Global);
+
+        let remote = catalog.get("global:remote-docs").unwrap();
+        assert_eq!(remote.transport, McpTransport::HttpsRemote);
+        assert_eq!(remote.endpoint, "https://mcp.example.com/v1");
+        assert_eq!(
+            remote.headers.get("Authorization").map(String::as_str),
+            Some("Bearer ${DOCS_API_TOKEN}")
+        );
+        assert_eq!(
+            remote.headers.get("Accept").map(String::as_str),
+            Some("application/json")
+        );
+    }
+
+    #[test]
+    fn mcp_catalog_imports_single_server_json_format() {
+        let json = r#"{
+            "name": "sqlite-local",
+            "command": "uvx",
+            "args": ["mcp-server-sqlite", "--db-path", "./app.db"],
+            "env": { "LOG_LEVEL": "info" }
+        }"#;
+
+        let mut catalog = McpCatalog::new();
+        let report = catalog.import_json(
+            json,
+            McpServerScope::Global,
+            McpServerOrigin::JsonImport("sqlite.json".to_owned()),
+        );
+
+        assert!(report.warnings.is_empty());
+        assert_eq!(report.imported.len(), 1);
+        let srv = catalog.get("global:sqlite-local").unwrap();
+        assert_eq!(srv.transport, McpTransport::LocalRestricted);
+        assert_eq!(srv.endpoint, "uvx");
+        assert_eq!(srv.args.len(), 3);
+    }
+
+    #[test]
+    fn mcp_catalog_rejects_literal_secrets_and_allows_placeholders() {
+        let json = r#"{
+            "mcpServers": {
+                "bad-env-sk": {
+                    "command": "node",
+                    "args": ["server.js"],
+                    "env": { "OPENAI_API_KEY": "sk-1234567890abcdef1234567890abcdef" }
+                },
+                "bad-env-ghp": {
+                    "command": "node",
+                    "args": ["server.js"],
+                    "env": { "GITHUB_TOKEN": "ghp_1234567890abcdefghijklmnopqrstuvwxyz" }
+                },
+                "bad-header-bearer": {
+                    "url": "https://mcp.example.com/v1",
+                    "headers": { "Authorization": "Bearer super-secret-literal-token" }
+                },
+                "bad-args-flag": {
+                    "command": "node",
+                    "args": ["server.js", "--api-key=literal-key-value"]
+                },
+                "good-placeholders": {
+                    "url": "https://mcp.example.com/v2",
+                    "headers": {
+                        "Authorization": "Bearer ${API_TOKEN}",
+                        "X-Api-Key": "<YOUR_API_KEY>"
+                    },
+                    "env": {
+                        "SECRET_KEY": "${MY_SECRET}",
+                        "PASSWORD": "<db-password>"
+                    }
+                }
+            }
+        }"#;
+
+        let mut catalog = McpCatalog::new();
+        let report = catalog.import_json(
+            json,
+            McpServerScope::Global,
+            McpServerOrigin::JsonImport("mixed.json".to_owned()),
+        );
+
+        assert_eq!(report.imported.len(), 1);
+        assert_eq!(report.imported[0].name, "good-placeholders");
+        assert_eq!(report.warnings.len(), 4);
+
+        for warning in &report.warnings {
+            assert!(!warning.message.contains("sk-1234567890"));
+            assert!(!warning.message.contains("ghp_1234567890"));
+            assert!(!warning.message.contains("super-secret-literal-token"));
+        }
+    }
+
+    #[test]
+    fn mcp_catalog_replace_project_servers_preserves_global_entries() {
+        let mut catalog = McpCatalog::new();
+        let mut global_cfg = McpServerConfig::new(
+            "global:personal",
+            "personal",
+            McpTransport::HttpsRemote,
+            "https://personal.example.com/mcp",
+        );
+        global_cfg.scope = McpServerScope::Global;
+        catalog.register(global_cfg).unwrap();
+
+        let mut proj_a_cfg = McpServerConfig::new(
+            "project:proj-a:repo-mcp",
+            "repo-mcp",
+            McpTransport::LocalRestricted,
+            "npx",
+        );
+        proj_a_cfg.scope = McpServerScope::Project("proj-a".to_owned());
+        catalog.register(proj_a_cfg).unwrap();
+
+        let mut proj_b_cfg = McpServerConfig::new(
+            "project:proj-b:other-mcp",
+            "other-mcp",
+            McpTransport::LocalRestricted,
+            "uvx",
+        );
+        proj_b_cfg.scope = McpServerScope::Project("proj-b".to_owned());
+
+        let (removed, warnings) = catalog.replace_project_servers(vec![proj_b_cfg]);
+        assert_eq!(removed, vec!["project:proj-a:repo-mcp"]);
+        assert!(warnings.is_empty());
+        assert!(catalog.get("global:personal").is_some());
+        assert!(catalog.get("project:proj-a:repo-mcp").is_none());
+        assert!(catalog.get("project:proj-b:other-mcp").is_some());
+        assert_eq!(catalog.len(), 2);
+    }
+
+    #[test]
+    fn mcp_server_redacted_preview_keeps_placeholders_and_masks_secrets() {
+        let mut cfg = McpServerConfig::new(
+            "global:demo",
+            "demo",
+            McpTransport::HttpsRemote,
+            "https://mcp.example.com/v1",
+        );
+        cfg.headers
+            .insert("Authorization".to_owned(), "Bearer ${TOKEN}".to_owned());
+        cfg.headers
+            .insert("X-Custom-Key".to_owned(), "literal-should-mask".to_owned());
+        let preview = cfg.redacted_detail_preview();
+        assert!(preview.contains("Bearer ${TOKEN}"));
+        assert!(!preview.contains("literal-should-mask"));
+        assert!(preview.contains("[redacted]"));
     }
 
     #[test]
@@ -499,6 +2742,7 @@ mod tests {
         assert!(gate.check_and_record(&once_key, "first call"));
         assert!(!gate.check_and_record(&once_key, "second call"));
         assert!(!gate.check_and_record(&deny_key, "denied call"));
+        assert_eq!(gate.denied_count(), 2);
     }
 
     #[test]
@@ -520,5 +2764,1124 @@ mod tests {
         for record in gate.audit_log() {
             assert!(!record.summary.contains(secret));
         }
+    }
+
+    struct MockHttpRequest {
+        method: String,
+        headers: HashMap<String, String>,
+        body: String,
+    }
+
+    struct MockHttpResponse {
+        status: u16,
+        reason: &'static str,
+        headers: Vec<(String, String)>,
+        body: String,
+    }
+
+    impl MockHttpResponse {
+        fn json(body: impl Into<String>) -> Self {
+            Self {
+                status: 200,
+                reason: "OK",
+                headers: vec![("Content-Type".to_owned(), "application/json".to_owned())],
+                body: body.into(),
+            }
+        }
+
+        fn sse(body: impl Into<String>) -> Self {
+            Self {
+                status: 200,
+                reason: "OK",
+                headers: vec![("Content-Type".to_owned(), "text/event-stream".to_owned())],
+                body: body.into(),
+            }
+        }
+
+        fn status(status: u16, reason: &'static str, body: impl Into<String>) -> Self {
+            Self {
+                status,
+                reason,
+                headers: vec![("Content-Type".to_owned(), "text/plain".to_owned())],
+                body: body.into(),
+            }
+        }
+
+        fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+            self.headers.push((name.into(), value.into()));
+            self
+        }
+    }
+
+    fn spawn_mock_mcp_server<F>(
+        handler: F,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>)
+    where
+        F: Fn(MockHttpRequest) -> MockHttpResponse + Send + Sync + 'static,
+    {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback test server");
+        listener
+            .set_nonblocking(true)
+            .expect("set_nonblocking on test listener");
+        let addr = listener.local_addr().expect("local_addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+
+        std::thread::spawn(move || {
+            while !stop_flag.load(AtomicOrdering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+
+                        let mut request_line = String::new();
+                        if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                            continue;
+                        }
+                        let method = request_line
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or("")
+                            .to_owned();
+
+                        let mut headers = HashMap::new();
+                        let mut content_length = 0usize;
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                                break;
+                            }
+                            let trimmed = line.trim_end_matches(['\r', '\n']);
+                            if trimmed.is_empty() {
+                                break;
+                            }
+                            if let Some((k, v)) = trimmed.split_once(':') {
+                                let key = k.trim().to_ascii_lowercase();
+                                let val = v.trim().to_owned();
+                                if key == "content-length" {
+                                    content_length = val.parse().unwrap_or(0);
+                                }
+                                headers.insert(key, val);
+                            }
+                        }
+
+                        let mut body_bytes = vec![0u8; content_length];
+                        if content_length > 0 {
+                            let _ = reader.read_exact(&mut body_bytes);
+                        }
+                        let body = String::from_utf8_lossy(&body_bytes).into_owned();
+
+                        let resp = handler(MockHttpRequest {
+                            method,
+                            headers,
+                            body,
+                        });
+
+                        let mut raw = format!(
+                            "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                            resp.status,
+                            resp.reason,
+                            resp.body.len()
+                        );
+                        for (k, v) in resp.headers {
+                            raw.push_str(&format!("{k}: {v}\r\n"));
+                        }
+                        raw.push_str("\r\n");
+                        raw.push_str(&resp.body);
+                        let _ = stream.write_all(raw.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        (format!("http://{addr}/mcp"), stop)
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_json_handshake_sse_and_paginated_discovery() {
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let recorded_methods: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let recorded_clone = Arc::clone(&recorded_methods);
+
+        let (endpoint, stop) = spawn_mock_mcp_server(move |req| {
+            assert_eq!(
+                req.headers.get("accept").map(String::as_str),
+                Some(MCP_ACCEPT_HEADER)
+            );
+            assert_eq!(
+                req.headers.get("authorization").map(String::as_str),
+                Some("Bearer tok-win-123")
+            );
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let method = parsed
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let id = parsed.get("id").and_then(Value::as_u64).unwrap_or(0);
+            recorded_clone.lock().unwrap().push(method.clone());
+
+            match method.as_str() {
+                "initialize" => {
+                    assert_eq!(
+                        parsed["params"]["protocolVersion"].as_str(),
+                        Some(MCP_PROTOCOL_VERSION)
+                    );
+                    MockHttpResponse::json(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {} }
+                        })
+                        .to_string(),
+                    )
+                    .with_header(MCP_SESSION_ID_HEADER, "win-sess-1")
+                }
+                "notifications/initialized" => {
+                    assert_eq!(
+                        req.headers.get("mcp-session-id").map(String::as_str),
+                        Some("win-sess-1")
+                    );
+                    MockHttpResponse::status(202, "Accepted", "")
+                }
+                "tools/list" => {
+                    assert_eq!(
+                        req.headers.get("mcp-session-id").map(String::as_str),
+                        Some("win-sess-1")
+                    );
+                    let cursor = parsed["params"].get("cursor").and_then(Value::as_str);
+                    if cursor.is_none() {
+                        MockHttpResponse::json(
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "tools": [{
+                                        "name": "search_docs",
+                                        "description": "Search documentation",
+                                        "annotations": { "readOnlyHint": true }
+                                    }],
+                                    "nextCursor": "page-2"
+                                }
+                            })
+                            .to_string(),
+                        )
+                    } else {
+                        assert_eq!(cursor, Some("page-2"));
+                        let sse_body = format!(
+                            ": keepalive\nevent: message\ndata: {}\n\ndata: {}\n\n",
+                            json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"p": 1}}),
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "tools": [{
+                                        "name": "delete_item",
+                                        "description": "Delete an item",
+                                        "annotations": { "destructiveHint": true }
+                                    }],
+                                    "nextCursor": Value::Null
+                                }
+                            })
+                        );
+                        MockHttpResponse::sse(sse_body)
+                    }
+                }
+                "tools/call" => {
+                    assert_eq!(
+                        req.headers.get("mcp-session-id").map(String::as_str),
+                        Some("win-sess-1")
+                    );
+                    let sse_body = format!(
+                        "data: {}\n\ndata: {}\n\n",
+                        json!({"jsonrpc": "2.0", "method": "notifications/message", "params": {"text": "running"}}),
+                        json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "done-sse"}]}})
+                    );
+                    MockHttpResponse::sse(sse_body)
+                }
+                _ => MockHttpResponse::status(400, "Bad Request", "unexpected method"),
+            }
+        });
+
+        let server = McpServerConfig::new(
+            "srv-win",
+            "Local Win MCP",
+            McpTransport::HttpsRemote,
+            endpoint,
+        );
+        let mut catalog = McpCatalog::new();
+        catalog.register(server.clone()).unwrap();
+
+        let client = McpHttpClient::new();
+        client.set_credential(&server.id, "tok-win-123").unwrap();
+
+        let tools = client
+            .discover_tools(&server, &mut catalog, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].name, "search_docs");
+        assert!(!tools[0].is_write_operation);
+        assert_eq!(tools[1].name, "delete_item");
+        assert!(tools[1].is_write_operation);
+        assert_eq!(catalog.state(&server.id), Some(McpServerState::Connected));
+        assert_eq!(catalog.connected_server_count(), 1);
+        assert_eq!(catalog.total_discovered_tool_count(), 2);
+        assert_eq!(client.session_id(&server.id).as_deref(), Some("win-sess-1"));
+
+        // Verify mandatory McpGate enforcement on tools/call
+        let mut gate = McpGate::new();
+        let denied = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-1",
+                "search_docs",
+                json!({"q": "mcp"}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(denied, McpClientError::PermissionDenied { .. }));
+
+        let key = McpPermissionKey::new(&server.id, "search_docs", "proj-1");
+        gate.set_permission(key, McpPermission::AllowOnce);
+        let call_res = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-1",
+                "search_docs",
+                json!({"q": "mcp"}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        assert_eq!(call_res["content"][0]["text"], "done-sse");
+
+        let methods = recorded_methods.lock().unwrap().clone();
+        assert_eq!(
+            methods,
+            vec![
+                "initialize",
+                "notifications/initialized",
+                "tools/list",
+                "tools/list",
+                "tools/call"
+            ]
+        );
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_404_reinitializes_once_and_disconnect_sends_delete() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
+
+        let init_count = Arc::new(AtomicUsize::new(0));
+        let expired_once = Arc::new(AtomicBool::new(false));
+        let deleted_session = Arc::new(Mutex::new(None::<String>));
+
+        let init_c = Arc::clone(&init_count);
+        let exp_c = Arc::clone(&expired_once);
+        let del_c = Arc::clone(&deleted_session);
+
+        let (endpoint, stop) = spawn_mock_mcp_server(move |req| {
+            if req.method == "DELETE" {
+                *del_c.lock().unwrap() = req.headers.get("mcp-session-id").cloned();
+                return MockHttpResponse::status(204, "No Content", "");
+            }
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let method = parsed.get("method").and_then(Value::as_str).unwrap_or("");
+            let id = parsed.get("id").and_then(Value::as_u64).unwrap_or(0);
+            match method {
+                "initialize" => {
+                    let n = init_c.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+                    MockHttpResponse::json(
+                        json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": MCP_PROTOCOL_VERSION}})
+                            .to_string(),
+                    )
+                    .with_header(MCP_SESSION_ID_HEADER, format!("sess-{n}"))
+                }
+                "notifications/initialized" => MockHttpResponse::status(202, "Accepted", ""),
+                "tools/call" => {
+                    let sid = req.headers.get("mcp-session-id").map(String::as_str);
+                    if sid == Some("sess-1") && !exp_c.swap(true, AtomicOrdering::SeqCst) {
+                        MockHttpResponse::status(404, "Not Found", "session expired")
+                    } else if sid == Some("sess-2") {
+                        MockHttpResponse::json(
+                            json!({"jsonrpc": "2.0", "id": id, "result": {"recovered": true}})
+                                .to_string(),
+                        )
+                    } else {
+                        MockHttpResponse::status(400, "Bad Request", "unexpected session")
+                    }
+                }
+                _ => MockHttpResponse::status(400, "Bad Request", "unexpected method"),
+            }
+        });
+
+        let server = McpServerConfig::new(
+            "srv-404",
+            "Expiring Server",
+            McpTransport::HttpsRemote,
+            endpoint,
+        );
+        let client = McpHttpClient::new();
+        let mut gate = McpGate::new();
+        gate.set_permission(
+            McpPermissionKey::new(&server.id, "ping", "proj-1"),
+            McpPermission::AllowSession,
+        );
+
+        let res = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-1",
+                "ping",
+                json!({}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["recovered"], true);
+        assert_eq!(init_count.load(AtomicOrdering::SeqCst), 2);
+        assert_eq!(client.session_id(&server.id).as_deref(), Some("sess-2"));
+
+        client.revoke_server(&server.id, &mut gate).await;
+        assert!(client.session_id(&server.id).is_none());
+        assert_eq!(deleted_session.lock().unwrap().as_deref(), Some("sess-2"));
+        assert!(!gate.check_and_record(
+            &McpPermissionKey::new(&server.id, "ping", "proj-1"),
+            "after revoke"
+        ));
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_enforces_page_limit_and_rejects_insecure_http() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        let insecure = McpServerConfig::new(
+            "bad-http",
+            "Bad HTTP",
+            McpTransport::HttpsRemote,
+            "http://evil.example.com/mcp",
+        );
+        let client = McpHttpClient::new();
+        let err = client
+            .list_tools(&insecure, Duration::from_secs(2))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, McpClientError::InsecureEndpoint(_)));
+
+        let pages = Arc::new(AtomicUsize::new(0));
+        let pages_c = Arc::clone(&pages);
+        let (endpoint, stop) = spawn_mock_mcp_server(move |req| {
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let method = parsed.get("method").and_then(Value::as_str).unwrap_or("");
+            let id = parsed.get("id").and_then(Value::as_u64).unwrap_or(0);
+            match method {
+                "initialize" => MockHttpResponse::json(
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": MCP_PROTOCOL_VERSION}})
+                        .to_string(),
+                ),
+                "notifications/initialized" => MockHttpResponse::status(202, "Accepted", ""),
+                "tools/list" => {
+                    let n = pages_c.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+                    MockHttpResponse::json(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "tools": [{"name": format!("tool-{n}")}],
+                                "nextCursor": format!("cursor-{n}")
+                            }
+                        })
+                        .to_string(),
+                    )
+                }
+                _ => MockHttpResponse::status(400, "Bad Request", "unexpected"),
+            }
+        });
+
+        let looping = McpServerConfig::new(
+            "srv-loop",
+            "Looping Server",
+            McpTransport::HttpsRemote,
+            endpoint,
+        );
+        let mut catalog = McpCatalog::new();
+        catalog.register(looping.clone()).unwrap();
+
+        let err = client
+            .discover_tools(&looping, &mut catalog, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            McpClientError::PageLimitExceeded {
+                max_pages: MAX_MCP_TOOLS_LIST_PAGES
+            }
+        );
+        assert_eq!(pages.load(AtomicOrdering::SeqCst), MAX_MCP_TOOLS_LIST_PAGES);
+        assert_eq!(catalog.state(&looping.id), Some(McpServerState::Error));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[test]
+    fn mcp_config_store_round_trips_atomically_and_defaults_missing_fields() {
+        let dir =
+            std::env::temp_dir().join(format!("promptlens-mcp-store-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut srv = McpServerConfig::new(
+            "global:docs",
+            "docs",
+            McpTransport::HttpsRemote,
+            "https://docs.example.com/mcp",
+        );
+        srv.headers.insert(
+            "Authorization".to_owned(),
+            "Bearer ${DOCS_TOKEN}".to_owned(),
+        );
+        srv.origin = McpServerOrigin::JsonImport("claude_desktop_config.json".to_owned());
+
+        let mut store = McpConfigStore::default();
+        store.global_servers.push(srv);
+        assert!(store.set_workspace_server_disabled("proj-a", "project:proj-a:repo-fs", true));
+        assert!(store.is_workspace_server_disabled("proj-a", "project:proj-a:repo-fs"));
+        assert!(!store.is_workspace_server_disabled("proj-b", "project:proj-a:repo-fs"));
+
+        store.save(&dir).unwrap();
+        let loaded = McpConfigStore::load(&dir).unwrap();
+        assert_eq!(loaded, store);
+
+        // Forward-compatible: missing fields default cleanly.
+        std::fs::write(dir.join(McpConfigStore::FILE), "{}").unwrap();
+        let partial = McpConfigStore::load(&dir).unwrap();
+        assert_eq!(partial, McpConfigStore::default());
+
+        // Re-enabling cleans up empty project entry.
+        let mut updated = loaded;
+        assert!(updated.set_workspace_server_disabled("proj-a", "project:proj-a:repo-fs", false));
+        assert!(updated.disabled_workspace_servers.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_config_store_rejects_hardcoded_secrets_without_writing() {
+        let dir =
+            std::env::temp_dir().join(format!("promptlens-mcp-store-sec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut srv = McpServerConfig::new(
+            "global:leaky",
+            "leaky",
+            McpTransport::HttpsRemote,
+            "https://api.example.com/mcp",
+        );
+        let fake_secret = concat!("sk-", "1234567890abcdefghijklmnop");
+        srv.headers
+            .insert("Authorization".to_owned(), format!("Bearer {fake_secret}"));
+
+        let store = McpConfigStore {
+            global_servers: vec![srv],
+            disabled_workspace_servers: BTreeMap::new(),
+        };
+
+        let err = store.save(&dir).unwrap_err();
+        assert!(matches!(
+            err,
+            StorageError::SecretDetected(SecretGuardTarget::McpServers)
+        ));
+        assert!(!dir.join(McpConfigStore::FILE).exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_config_store_backs_up_corrupt_file_and_falls_back_to_empty() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-mcp-store-corrupt-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let path = dir.join(McpConfigStore::FILE);
+        std::fs::write(&path, "{not valid json").unwrap();
+
+        let (loaded, err) = McpConfigStore::load_with_backup(&dir);
+        assert_eq!(loaded, McpConfigStore::default());
+        assert!(matches!(err, Some(StorageError::Json(_))));
+
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.starts_with("mcp-servers.json.") && n.ends_with(".corrupt.bak")
+                })
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&backups[0]).unwrap(),
+            "{not valid json"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strip_jsonc_preserves_utf8_in_strings_and_resets_escape_after_non_ascii() {
+        let input = r#"{
+            // Comentário com acentos: Usuários/João
+            "path": "C:\\Usuários\\João\\mcp.js",
+            "escaped_non_ascii": "\á", // trailing comment must still be stripped
+            "items": ["ação", "coração",],
+        }"#;
+
+        let stripped = strip_jsonc(input);
+        assert!(stripped.contains(r#""C:\\Usuários\\João\\mcp.js""#));
+        assert!(stripped.contains(r#""\á""#));
+        assert!(!stripped.contains("trailing comment must still be stripped"));
+        assert!(!stripped.contains("Comentário"));
+        assert!(stripped.contains(r#"["ação", "coração"]"#));
+    }
+
+    #[test]
+    fn mcp_catalog_imports_and_previews_utf8_paths_and_bearer_edge_cases() {
+        let json = r#"{
+            // Configuração local em português
+            "mcpServers": {
+                "local-pt": {
+                    "command": "node",
+                    "args": ["C:\\Usuários\\João\\mcp.js", "--root=C:\\Usuários\\João\\projetos"],
+                    "env": {
+                        "WORKSPACE_DIR": "C:\\Usuários\\João\\mcp.js",
+                        "GITHUB_TOKEN": "${GITHUB_TOKEN}"
+                    },
+                },
+                "remote-pt": {
+                    "type": "http",
+                    "url": "https://mcp.example.com/v1",
+                    "headers": {
+                        "Authorization": "bEaReR ${API_TOKEN}",
+                        "X-Secondary-Auth": "bearer <token>",
+                        "X-Path": "C:\\Usuários\\João\\mcp.js"
+                    }
+                }
+            }
+        }"#;
+
+        let mut catalog = McpCatalog::new();
+        let report = catalog.import_json(
+            json,
+            McpServerScope::Global,
+            McpServerOrigin::JsonImport("claude_desktop_config.json".to_owned()),
+        );
+
+        assert!(
+            report.warnings.is_empty(),
+            "unexpected warnings: {:?}",
+            report.warnings
+        );
+        assert_eq!(report.imported.len(), 2);
+
+        let local = catalog.get("global:local-pt").unwrap();
+        assert_eq!(
+            local.args,
+            vec![
+                r"C:\Usuários\João\mcp.js",
+                r"--root=C:\Usuários\João\projetos"
+            ]
+        );
+        assert_eq!(
+            local.env.get("WORKSPACE_DIR").map(String::as_str),
+            Some(r"C:\Usuários\João\mcp.js")
+        );
+
+        let local_preview = local.redacted_detail_preview();
+        assert!(local_preview.contains(r"C:\Usuários\João\mcp.js"));
+
+        let remote = catalog.get("global:remote-pt").unwrap();
+        let remote_preview = remote.redacted_detail_preview();
+        assert!(remote_preview.contains("Bearer ${API_TOKEN}"));
+        assert!(remote_preview.contains("Bearer <token>"));
+        assert!(remote_preview.contains(r"C:\Usuários\João\mcp.js"));
+    }
+
+    #[test]
+    fn bearer_helpers_handle_utf8_boundary_at_index_7_and_mixed_case_tokens() {
+        // Byte index 7 lands inside the 2-byte UTF-8 sequence for 'á' (bytes 6..8).
+        let pt_path = r"C:\Usuários\João\mcp.js";
+        assert!(!pt_path.is_char_boundary(7));
+        assert!(!value_has_literal_token(pt_path));
+        assert!(!looks_like_hardcoded_secret("WORKSPACE_DIR", pt_path));
+        assert_eq!(redact_preview_kv("WORKSPACE_DIR", pt_path), pt_path);
+
+        // Empty trailing bearer value must not be treated as a literal token.
+        assert!(!value_has_literal_token("Bearer "));
+        assert!(!looks_like_hardcoded_secret("X-Mode", "Bearer "));
+        assert_eq!(strip_bearer_prefix("Bearer "), Some(""));
+
+        // Placeholders remain allowed regardless of bearer casing.
+        assert!(!value_has_literal_token("bEaReR ${TOKEN}"));
+        assert!(!looks_like_hardcoded_secret(
+            "Authorization",
+            "bEaReR ${TOKEN}"
+        ));
+        assert_eq!(
+            redact_preview_kv("Authorization", "bEaReR ${TOKEN}"),
+            "Bearer ${TOKEN}"
+        );
+        assert!(!value_has_literal_token("bearer <token>"));
+        assert!(!looks_like_hardcoded_secret(
+            "Authorization",
+            "bearer <token>"
+        ));
+        assert_eq!(
+            redact_preview_kv("Authorization", "bearer <token>"),
+            "Bearer <token>"
+        );
+
+        // Mixed-case literal bearer tokens are rejected and redacted.
+        assert!(value_has_literal_token("bEaReR secret-token-123"));
+        assert!(looks_like_hardcoded_secret(
+            "X-Header",
+            "bEaReR secret-token-123"
+        ));
+        assert_eq!(
+            redact_preview_kv("Authorization", "bEaReR secret-token-123"),
+            "Bearer [redacted]"
+        );
+    }
+
+    async fn read_http_request_raw(stream: &mut tokio::net::TcpStream) -> (String, String) {
+        use tokio::io::AsyncReadExt;
+
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+
+        while let Ok(n) = stream.read(&mut tmp).await {
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if header_end.is_none()
+                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let end = pos + 4;
+                header_end = Some(end);
+                let head = String::from_utf8_lossy(&buf[..end]);
+                for line in head.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            if let Some(end) = header_end
+                && buf.len() >= end + content_len
+            {
+                break;
+            }
+        }
+
+        let end = header_end.unwrap_or(buf.len());
+        let headers = String::from_utf8_lossy(&buf[..end]).into_owned();
+        let body = String::from_utf8_lossy(&buf[end..]).into_owned();
+        (headers, body)
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_propagates_custom_headers_and_preserves_precedence() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let recorded = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let recorded_srv = Arc::clone(&recorded);
+
+        let server_task = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let (headers, body) = read_http_request_raw(&mut stream).await;
+                recorded_srv
+                    .lock()
+                    .unwrap()
+                    .push((headers.clone(), body.clone()));
+
+                let resp = if headers.starts_with("DELETE ") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                } else if body.contains("\"initialize\"") {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = parsed["id"].as_u64().unwrap_or(1);
+                    let resp_body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {} }
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-42\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    )
+                } else if body.contains("\"notifications/initialized\"") {
+                    "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                } else {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = parsed["id"].as_u64().unwrap_or(2);
+                    let resp_body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "tools": [] }
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    )
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let mut cfg = McpServerConfig::new(
+            "srv-headers",
+            "Headers Test",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+        cfg.headers
+            .insert("X-Tenant".to_owned(), "acme-corp".to_owned());
+        cfg.headers
+            .insert("Accept".to_owned(), "text/plain".to_owned());
+        cfg.headers
+            .insert("Mcp-Session-Id".to_owned(), "forged-session".to_owned());
+        cfg.headers.insert(
+            "Authorization".to_owned(),
+            "Bearer config-fallback".to_owned(),
+        );
+
+        let client = McpHttpClient::new();
+        client
+            .set_credential(&cfg.id, "explicit-secret-token")
+            .unwrap();
+
+        let tools = client
+            .list_tools(&cfg, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert!(tools.is_empty());
+        client.disconnect(&cfg.id).await;
+        let _ = server_task.await;
+
+        let reqs = recorded.lock().unwrap();
+        assert_eq!(reqs.len(), 4);
+        for (hdrs, _) in reqs.iter() {
+            let lower = hdrs.to_ascii_lowercase();
+            assert!(
+                lower.contains("x-tenant: acme-corp"),
+                "missing custom header in: {hdrs}"
+            );
+            assert!(
+                lower.contains("authorization: bearer explicit-secret-token"),
+                "explicit credential must win in: {hdrs}"
+            );
+            assert!(
+                !lower.contains("forged-session"),
+                "protocol session header must not be overwritten in: {hdrs}"
+            );
+            assert!(
+                !lower.contains("accept: text/plain"),
+                "protocol accept header must not be overwritten in: {hdrs}"
+            );
+        }
+        assert!(reqs[3].0.starts_with("DELETE "));
+        assert!(
+            reqs[3]
+                .0
+                .to_ascii_lowercase()
+                .contains("mcp-session-id: sess-42")
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_sse_handles_split_multibyte_utf8_chunks() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let (_, body) = read_http_request_raw(&mut stream).await;
+                if body.contains("\"initialize\"") {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = parsed["id"].as_u64().unwrap_or(1);
+                    let resp_body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {} }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else if body.contains("\"notifications/initialized\"") {
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                } else {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = parsed["id"].as_u64().unwrap_or(2);
+                    let payload = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "tools": [{
+                                "name": "buscar_ação",
+                                "description": "Descrição com emoji 🚀 e acentuação"
+                            }]
+                        }
+                    })
+                    .to_string();
+                    let sse = format!("data: {payload}\n\n");
+                    let bytes = sse.as_bytes();
+                    // Split right inside the 4-byte UTF-8 sequence of '🚀'.
+                    let emoji_pos = sse.find('🚀').unwrap();
+                    let split_at = emoji_pos + 2;
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let part1 = &bytes[..split_at];
+                    let part2 = &bytes[split_at..];
+                    let _ = stream
+                        .write_all(format!("{:x}\r\n", part1.len()).as_bytes())
+                        .await;
+                    let _ = stream.write_all(part1).await;
+                    let _ = stream.write_all(b"\r\n").await;
+                    let _ = stream.flush().await;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let _ = stream
+                        .write_all(format!("{:x}\r\n", part2.len()).as_bytes())
+                        .await;
+                    let _ = stream.write_all(part2).await;
+                    let _ = stream.write_all(b"\r\n0\r\n\r\n").await;
+                }
+            }
+        });
+
+        let cfg = McpServerConfig::new(
+            "srv-sse-utf8",
+            "SSE UTF-8",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+        let client = McpHttpClient::new();
+        let tools = client
+            .list_tools(&cfg, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let _ = server_task.await;
+
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "buscar_ação");
+        assert_eq!(tools[0].description, "Descrição com emoji 🚀 e acentuação");
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_sse_rejects_oversized_unterminated_stream() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let _ = read_http_request_raw(&mut stream).await;
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes()).await;
+            let chunk = vec![b'a'; 64 * 1024];
+            let count = (MAX_MCP_SSE_BUFFER_BYTES / chunk.len()) + 2;
+            for _ in 0..count {
+                if stream.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let cfg = McpServerConfig::new(
+            "srv-sse-big",
+            "SSE Big",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+        let client = McpHttpClient::new();
+        let err = client
+            .initialize(&cfg, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        let _ = server_task.await;
+
+        assert!(
+            matches!(err, McpClientError::Protocol(ref msg) if msg.contains("SSE buffer exceeded limit")),
+            "expected SSE buffer limit error, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_cleans_up_active_cancels_when_future_is_dropped() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            if let Ok((_stream, _)) = listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+
+        let cfg = McpServerConfig::new(
+            "srv-drop",
+            "Drop Test",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+        let client = McpHttpClient::new();
+
+        // Drop the in-flight initialize future before its internal timeout expires.
+        let timed_out = tokio::time::timeout(
+            Duration::from_millis(50),
+            client.initialize(&cfg, Duration::from_secs(10)),
+        )
+        .await;
+        assert!(timed_out.is_err());
+
+        let remaining = client
+            .active_cancels
+            .lock()
+            .unwrap()
+            .get(&cfg.id)
+            .map(Vec::len)
+            .unwrap_or(0);
+        assert_eq!(remaining, 0, "dropped future must clean up active_cancels");
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn mcp_http_client_serializes_concurrent_initialize() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let init_count = Arc::new(AtomicU64::new(0));
+        let init_count_srv = Arc::clone(&init_count);
+
+        let server_task = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let init_counter = Arc::clone(&init_count_srv);
+                tokio::spawn(async move {
+                    let (_, body) = read_http_request_raw(&mut stream).await;
+                    let resp = if body.contains("\"initialize\"") {
+                        init_counter.fetch_add(1, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                        let id = parsed["id"].as_u64().unwrap_or(1);
+                        let resp_body = json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {} }
+                        })
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-conc\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        )
+                    } else if body.contains("\"notifications/initialized\"") {
+                        "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned()
+                    } else {
+                        let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                        let id = parsed["id"].as_u64().unwrap_or(2);
+                        let resp_body = json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "tools": [{ "name": "ping", "description": "ok" }] }
+                        })
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        )
+                    };
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let cfg = McpServerConfig::new(
+            "srv-conc",
+            "Concurrent Init",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+        let client = Arc::new(McpHttpClient::new());
+        let (r1, r2) = tokio::join!(
+            client.list_tools(&cfg, Duration::from_secs(5)),
+            client.list_tools(&cfg, Duration::from_secs(5)),
+        );
+        assert_eq!(r1.unwrap().len(), 1);
+        assert_eq!(r2.unwrap().len(), 1);
+        assert_eq!(
+            init_count.load(Ordering::SeqCst),
+            1,
+            "concurrent callers must share a single initialize handshake"
+        );
+        let _ = server_task.await;
     }
 }

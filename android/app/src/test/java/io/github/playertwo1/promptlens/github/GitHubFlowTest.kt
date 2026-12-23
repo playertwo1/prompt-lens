@@ -576,6 +576,350 @@ class GitHubFlowTest {
         }
     }
 
+    @Test
+    fun `11_device_flow_handles_authorization_pending_slow_down_backoff_and_connects`() = runTest {
+        var fakeNow = 1_000_000L
+        val recordedDelays = mutableListOf<Long>()
+        val deviceRepo = GitHubRepository(
+            accountStore = accountStore,
+            api = api,
+            cache = cache,
+            oauthClientId = "Iv1.testclientid",
+            nowMillis = { fakeNow },
+            delayMillis = { ms ->
+                recordedDelays.add(ms)
+                fakeNow += ms
+            },
+        )
+
+        // 1. Device code request
+        server.enqueue(
+            MockResponse().setBody(
+                """{"device_code":"dev_secret_code_123","user_code":"ABCD-1234","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}""",
+            ),
+        )
+        // 2. Poll 1: authorization_pending
+        server.enqueue(MockResponse().setBody("""{"error":"authorization_pending"}"""))
+        // 3. Poll 2: slow_down without interval (+5s -> 10s)
+        server.enqueue(MockResponse().setBody("""{"error":"slow_down"}"""))
+        // 4. Poll 3: slow_down with server interval=20 (-> 20s)
+        server.enqueue(MockResponse().setBody("""{"error":"slow_down","interval":20}"""))
+        // 5. Poll 4: authorized
+        server.enqueue(MockResponse().setBody("""{"access_token":"gho_oauth_token_secret"}"""))
+        // 6. Fetch user & repos
+        server.enqueue(
+            MockResponse()
+                .setBody("""{"login":"octocat","name":"The Octocat"}""")
+                .addHeader("X-OAuth-Scopes", "repo, read:user"),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"},"permissions":{"pull":true,"push":true}}]""",
+            ),
+        )
+
+        var capturedPrompt: GitHubDeviceCodePrompt? = null
+        val account = deviceRepo.signInWithDeviceFlow { prompt ->
+            capturedPrompt = prompt
+            assertEquals(prompt, accountStore.state.value.deviceCodePrompt)
+        }
+
+        assertNotNull(capturedPrompt)
+        assertEquals("ABCD-1234", capturedPrompt?.userCode)
+        assertEquals("https://github.com/login/device", capturedPrompt?.verificationUri)
+        assertFalse("deviceCode must be masked in toString()", capturedPrompt.toString().contains("dev_secret_code_123"))
+
+        assertEquals(listOf(5_000L, 5_000L, 10_000L, 20_000L), recordedDelays)
+        assertEquals("octocat", account.login)
+        assertEquals(GitHubAuthMethod.OAUTH_DEVICE_FLOW, account.authMethod)
+        assertEquals("gho_oauth_token_secret", accountStore.currentToken())
+        assertTrue(accountStore.state.value.isConnected)
+        assertNull(accountStore.state.value.deviceCodePrompt)
+        assertFalse(accountStore.state.value.isConnecting)
+        assertNull(accountStore.state.value.lastError)
+        assertNull(accountStore.state.value.deviceFlowError)
+        assertEquals(1, accountStore.state.value.authorizedRepos.size)
+    }
+
+    @Test
+    fun `12_device_flow_stops_on_expired_token_and_local_expiry`() = runTest {
+        var fakeNow = 2_000_000L
+        val recordedDelays = mutableListOf<Long>()
+        val deviceRepo = GitHubRepository(
+            accountStore = accountStore,
+            api = api,
+            cache = cache,
+            oauthClientId = "Iv1.testclientid",
+            nowMillis = { fakeNow },
+            delayMillis = { ms ->
+                recordedDelays.add(ms)
+                fakeNow += ms
+            },
+        )
+
+        // Case A: server returns expired_token
+        server.enqueue(
+            MockResponse().setBody(
+                """{"device_code":"dev_expired_1","user_code":"EXP1-1111","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}""",
+            ),
+        )
+        server.enqueue(MockResponse().setBody("""{"error":"expired_token"}"""))
+
+        val serverExpiredErr = runCatching { deviceRepo.signInWithDeviceFlow() }.exceptionOrNull()
+        assertTrue("Expected DeviceFlowExpired, got $serverExpiredErr", serverExpiredErr is GitHubError.DeviceFlowExpired)
+        assertNull(accountStore.state.value.deviceCodePrompt)
+        assertFalse(accountStore.state.value.isConnecting)
+        assertFalse(accountStore.state.value.isConnected)
+        assertEquals(GitHubDeviceFlowError.EXPIRED, accountStore.state.value.deviceFlowError)
+        assertNotNull(accountStore.state.value.lastError)
+
+        // Case B: local deadline reached at expiresInSeconds=10 with interval=5
+        recordedDelays.clear()
+        val requestCountBefore = server.requestCount
+        server.enqueue(
+            MockResponse().setBody(
+                """{"device_code":"dev_expired_2","user_code":"EXP2-2222","verification_uri":"https://github.com/login/device","expires_in":10,"interval":5}""",
+            ),
+        )
+        server.enqueue(MockResponse().setBody("""{"error":"authorization_pending"}"""))
+
+        val localExpiredErr = runCatching { deviceRepo.signInWithDeviceFlow() }.exceptionOrNull()
+        assertTrue("Expected DeviceFlowExpired on local deadline, got $localExpiredErr", localExpiredErr is GitHubError.DeviceFlowExpired)
+        assertEquals(listOf(5_000L, 5_000L), recordedDelays)
+        // Only 2 HTTP requests made (device code + 1 poll at t=5s; stopped at t=10s without polling again)
+        assertEquals(requestCountBefore + 2, server.requestCount)
+        assertNull(accountStore.state.value.deviceCodePrompt)
+        assertEquals(GitHubDeviceFlowError.EXPIRED, accountStore.state.value.deviceFlowError)
+    }
+
+    @Test
+    fun `13_device_flow_stops_on_access_denied`() = runTest {
+        var fakeNow = 3_000_000L
+        val deviceRepo = GitHubRepository(
+            accountStore = accountStore,
+            api = api,
+            cache = cache,
+            oauthClientId = "Iv1.testclientid",
+            nowMillis = { fakeNow },
+            delayMillis = { ms -> fakeNow += ms },
+        )
+
+        server.enqueue(
+            MockResponse().setBody(
+                """{"device_code":"dev_denied_1","user_code":"DENY-9999","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}""",
+            ),
+        )
+        server.enqueue(MockResponse().setBody("""{"error":"access_denied"}"""))
+
+        val deniedErr = runCatching { deviceRepo.signInWithDeviceFlow() }.exceptionOrNull()
+        assertTrue("Expected DeviceFlowDenied, got $deniedErr", deniedErr is GitHubError.DeviceFlowDenied)
+        assertNull(accountStore.state.value.deviceCodePrompt)
+        assertFalse(accountStore.state.value.isConnecting)
+        assertFalse(accountStore.state.value.isConnected)
+        assertEquals(GitHubDeviceFlowError.DENIED, accountStore.state.value.deviceFlowError)
+        assertNotNull(accountStore.state.value.lastError)
+        assertFalse(accountStore.state.value.lastError.orEmpty().contains("dev_denied_1"))
+    }
+
+    @Test
+    fun `14_device_flow_cancellation_via_disconnect_cancels_job_and_ignores_late_response`() = runTest {
+        val pollStarted = CountDownLatch(1)
+        val releaseLateResponse = CountDownLatch(1)
+        val localServer = MockWebServer()
+        localServer.start()
+        try {
+            localServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val reqPath = request.path.orEmpty()
+                    return when {
+                        reqPath == "/login/device/code" -> MockResponse().setBody(
+                            """{"device_code":"dev_cancel_1","user_code":"CANC-0001","verification_uri":"https://github.com/login/device","expires_in":900,"interval":1}""",
+                        )
+                        reqPath == "/login/oauth/access_token" -> {
+                            pollStarted.countDown()
+                            releaseLateResponse.await(2, TimeUnit.SECONDS)
+                            MockResponse().setBody("""{"access_token":"gho_late_token_should_be_ignored"}""")
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+
+            val localClient = OkHttpClient.Builder()
+                .readTimeout(2, TimeUnit.SECONDS)
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .build()
+            val baseUrl = localServer.url("/").toString().trimEnd('/')
+            val localApi = OkHttpGitHubApiClient(client = localClient, apiBaseUrl = baseUrl, oauthBaseUrl = baseUrl)
+            val localStore = GitHubAccountStore(InMemoryGitHubTokenStorage())
+            val localCache = GitHubProjectCache(tempFolder.newFolder("github_cache_device_cancel"))
+            val localRepo = GitHubRepository(
+                accountStore = localStore,
+                api = localApi,
+                cache = localCache,
+                oauthClientId = "Iv1.testclientid",
+                delayMillis = { /* immediately enter poll */ },
+            )
+
+            val job = launch(Dispatchers.Default) {
+                localRepo.signInWithDeviceFlow()
+            }
+
+            assertTrue("Expected device flow poll request to start", pollStarted.await(2, TimeUnit.SECONDS))
+            assertNotNull("Prompt should be visible before disconnect", localStore.state.value.deviceCodePrompt)
+
+            localRepo.disconnect()
+            releaseLateResponse.countDown()
+            job.join()
+
+            assertTrue("Polling job must be cancelled by disconnect()", job.isCancelled)
+            assertFalse("Late response must not connect account", localStore.state.value.isConnected)
+            assertNull("deviceCodePrompt must be cleared on disconnect", localStore.state.value.deviceCodePrompt)
+            assertFalse(localStore.state.value.isConnecting)
+            assertNull("Cancellation must not leave an error", localStore.state.value.lastError)
+            assertNull("Late access token must not be persisted", localStore.currentToken())
+        } finally {
+            releaseLateResponse.countDown()
+            localServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `15_multi_file_publish_timeout_on_second_file_retries_instead_of_skipping`() = runTest {
+        connectAndSelectRepo()
+
+        val firstOld = "fun first() {}"
+        val firstNew = "fun first() { println(1) }"
+        val secondOld = "fun second() {}"
+        val secondNew = "fun second() { println(2) }"
+        val multiChangeset = ProjectChangeset(
+            id = "cs-multi",
+            projectId = "octocat/demo",
+            sessionId = "sess-multi",
+            changes = listOf(
+                FileChange(
+                    relativePath = "src/First.kt",
+                    originalContent = firstOld,
+                    newContent = firstNew,
+                    originalHash = sha256Hex(firstOld),
+                    rationale = "First file",
+                    selected = true,
+                    rejected = false,
+                ),
+                FileChange(
+                    relativePath = "src/Second.kt",
+                    originalContent = secondOld,
+                    newContent = secondNew,
+                    originalHash = sha256Hex(secondOld),
+                    rationale = "Second file",
+                    selected = true,
+                    rejected = false,
+                ),
+            ),
+        )
+
+        val proposal = repo.prepareCommitProposal(
+            changeset = multiChangeset,
+            workingBranch = "promptlens/multi-timeout",
+            commitMessage = "Multi-file commit",
+        )
+
+        // 1. Revalidate base branch HEAD
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"base_sha_123"}}"""))
+        // 2. Create working branch
+        server.enqueue(MockResponse().setResponseCode(201).setBody("""{"ref":"refs/heads/promptlens/multi-timeout"}"""))
+        // 3. File 1: getFileSha + commitFile succeeds -> commit_sha_file1
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setBody("""{"commit":{"sha":"commit_sha_file1"}}"""))
+        // 4. File 2: getFileSha + commitFile times out (no response body delay > readTimeout)
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        // 5. Recovery checks workingBranch HEAD -> still at commit_sha_file1 (NOT advanced!)
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"commit_sha_file1"}}"""))
+        // 6. Retry commitFile for File 2 -> succeeds with commit_sha_file2
+        server.enqueue(MockResponse().setBody("""{"commit":{"sha":"commit_sha_file2"}}"""))
+
+        val result = repo.approveAndPublishProposal(approvedPushHash = proposal.pushApprovalBindingHash)
+        assertEquals("commit_sha_file2", result.commitSha)
+    }
+
+    @Test
+    fun `16_account_store_restores_persisted_account_on_restart_and_clears_on_disconnect`() = runTest {
+        val sharedStorage = InMemoryGitHubTokenStorage()
+        val firstStore = GitHubAccountStore(sharedStorage)
+        val account = GitHubAccount(
+            login = "octocat",
+            name = "The Octocat",
+            scopes = listOf("repo", "read:user"),
+            authMethod = GitHubAuthMethod.PERSONAL_ACCESS_TOKEN,
+        )
+        firstStore.setConnected(account, "ghp_persisted_token")
+
+        val restoredStore = GitHubAccountStore(sharedStorage)
+        assertTrue(restoredStore.state.value.isConnected)
+        assertEquals("octocat", restoredStore.state.value.account?.login)
+        assertEquals("ghp_persisted_token", restoredStore.currentToken())
+
+        restoredStore.disconnect()
+        val afterDisconnectStore = GitHubAccountStore(sharedStorage)
+        assertFalse(afterDisconnectStore.state.value.isConnected)
+        assertNull(afterDisconnectStore.currentToken())
+    }
+
+    @Test
+    fun `17_pat_signin_disconnect_race_cancels_job_and_does_not_reconnect`() = runTest {
+        val fetchStarted = CountDownLatch(1)
+        val releaseResponse = CountDownLatch(1)
+        val localServer = MockWebServer()
+        localServer.start()
+        try {
+            localServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    fetchStarted.countDown()
+                    releaseResponse.await(2, TimeUnit.SECONDS)
+                    return MockResponse().setBody("""{"login":"octocat"}""")
+                }
+            }
+            val localClient = OkHttpClient.Builder()
+                .readTimeout(2, TimeUnit.SECONDS)
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .build()
+            val baseUrl = localServer.url("/").toString().trimEnd('/')
+            val localApi = OkHttpGitHubApiClient(client = localClient, apiBaseUrl = baseUrl, oauthBaseUrl = baseUrl)
+            val localStore = GitHubAccountStore(InMemoryGitHubTokenStorage())
+            val localCache = GitHubProjectCache(tempFolder.newFolder("github_cache_pat_cancel"))
+            val localRepo = GitHubRepository(localStore, localApi, localCache)
+
+            val job = launch(Dispatchers.Default) {
+                localRepo.connectWithPersonalToken("ghp_secret_pat_value")
+            }
+            assertTrue(fetchStarted.await(2, TimeUnit.SECONDS))
+            localRepo.disconnect()
+            releaseResponse.countDown()
+            job.join()
+
+            assertTrue("In-flight PAT job must be cancelled", job.isCancelled)
+            assertFalse("Disconnected store must remain disconnected", localStore.state.value.isConnected)
+            assertNull(localStore.currentToken())
+        } finally {
+            releaseResponse.countDown()
+            localServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `18_download_bytes_rejects_untrusted_host_and_insecure_http_scheme`() = runTest {
+        val untrustedErr = runCatching {
+            api.downloadBytes("ghp_secret_token", "https://evil.example.com/artifact.zip")
+        }.exceptionOrNull()
+        assertTrue("Expected PolicyViolation for untrusted host, got $untrustedErr", untrustedErr is GitHubError.PolicyViolation)
+
+        val insecureErr = runCatching {
+            api.downloadBytes("ghp_secret_token", "http://github.com/octocat/demo/releases/download/v1/app.apk")
+        }.exceptionOrNull()
+        assertTrue("Expected PolicyViolation for HTTP scheme, got $insecureErr", insecureErr is GitHubError.PolicyViolation)
+    }
+
     private suspend fun connectAndSelectRepo() {
         server.enqueue(MockResponse().setBody("""{"login":"octocat"}"""))
         server.enqueue(MockResponse().setBody("""[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]"""))

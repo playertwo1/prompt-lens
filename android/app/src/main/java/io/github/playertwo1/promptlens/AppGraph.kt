@@ -12,9 +12,7 @@ import io.github.playertwo1.promptlens.agent.autonomy.SharedPreferencesStore
 import io.github.playertwo1.promptlens.agent.LoginCoordinator
 import io.github.playertwo1.promptlens.agent.LoginFlow
 import io.github.playertwo1.promptlens.agent.ProviderRegistry
-import io.github.playertwo1.promptlens.agent.QuotaStore
 import io.github.playertwo1.promptlens.agent.SessionStore
-import io.github.playertwo1.promptlens.agent.routing.RoutingEngine
 import io.github.playertwo1.promptlens.agent.simulatedEffectExecutor
 import io.github.playertwo1.promptlens.editor.AttachmentReader
 import io.github.playertwo1.promptlens.editor.ContentResolverAttachmentSource
@@ -47,23 +45,20 @@ class AppGraph(
     appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
     val settings: SettingsStore = SettingsStore(context)
-    val projects: ProjectRepository = ProjectRepository(context)
-    val github: GitHubRepository = GitHubRepository(
-        accountStore = GitHubAccountStore(KeystoreGitHubTokenStorage(context)),
-        api = OkHttpGitHubApiClient(),
-        cache = GitHubProjectCache(File(context.filesDir, "github_cache")),
-    )
+    val projects: ProjectRepository = ProjectRepository(context, scope = appScope)
+    val github: GitHubRepository by lazy {
+        GitHubRepository(
+            accountStore = GitHubAccountStore(KeystoreGitHubTokenStorage(context)),
+            api = OkHttpGitHubApiClient(),
+            cache = GitHubProjectCache(File(context.filesDir, "github_cache")),
+            oauthClientId = BuildConfig.GITHUB_OAUTH_CLIENT_ID,
+        )
+    }
     val library: LibraryRepository = LibraryRepository(
         store = LibraryStore(AndroidLibraryFile(File(context.filesDir, AndroidLibraryFile.FILE_NAME))),
         scope = appScope,
     )
     val agentPreferences: AgentPreferences = AgentPreferences(context)
-    val quotaStore: QuotaStore = QuotaStore()
-    val routingEngine: RoutingEngine = RoutingEngine(
-        adapters = { adapters },
-        quotaStore = quotaStore,
-        pausedAccounts = { agentPreferences.paused.value },
-    )
     /** Modo de autonomia padrão por conta e projeto. Só vale para sessões novas. */
     val autonomyDefaults: AutonomyDefaults = AutonomyDefaults(SharedPreferencesStore(context))
     /** Quem produz efeitos: simulado em debug, "sem ferramentas" no release. Não há ferramentas reais nesta versão. */
@@ -87,10 +82,12 @@ class AppGraph(
     val editor: EditorSession = EditorSession(
         scope = appScope,
         improver = AgentImprover(
-            adapters,
+            adapters = adapters,
             choice = { agentPreferences.improve.value },
             paused = { agentPreferences.paused.value },
             awaitRestored = { agents.awaitRestored() },
+            choiceFlow = agentPreferences.improve,
+            pausedFlow = agentPreferences.paused,
         ),
         payloadBuilder = PayloadBuilder(rules = { library.state.value.rules }),
     )

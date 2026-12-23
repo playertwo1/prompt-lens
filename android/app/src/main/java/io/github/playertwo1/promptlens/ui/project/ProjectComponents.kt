@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,6 +49,7 @@ import io.github.playertwo1.promptlens.ui.theme.LensTheme
  * Seletor de projeto para o balão e para a aba Projetos:
  * oferece Sem projeto, Abrir pasta, Recentes, Esquecer pasta e aviso de acesso revogado.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProjectSelectorSection(
     state: ProjectRepositoryState,
@@ -84,19 +87,22 @@ fun ProjectSelectorSection(
                 )
             }
 
-            Row(
+            val hasActiveProject = state.activeProject != null
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 LensPrimaryButton(
                     text = stringResource(R.string.project_open_folder),
                     onClick = onOpenFolder,
-                    modifier = Modifier.weight(1f),
+                    fillMaxWidth = !hasActiveProject,
                 )
-                if (state.activeProject != null) {
+                if (hasActiveProject) {
                     LensSecondaryButton(
                         text = stringResource(R.string.project_none),
                         onClick = onSelectNone,
+                        fillMaxWidth = false,
                     )
                 }
             }

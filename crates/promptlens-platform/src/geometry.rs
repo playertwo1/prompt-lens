@@ -339,6 +339,37 @@ pub fn resolve_active_monitor<M>(
     None
 }
 
+/// Resolve o monitor da janela atual seguindo a ordem de prioridade:
+/// 1. janela do próprio PromptLens (`MonitorFromWindow`),
+/// 2. janela anterior capturada (`MonitorFromWindow`),
+/// 3. posição atual do cursor (`MonitorFromPoint` com `GetCursorPos`).
+///
+/// Devolve `None` quando nenhum candidato resolve um monitor (o chamador cai em `SPI_GETWORKAREA`).
+pub fn resolve_window_monitor<M>(
+    app_window: Option<isize>,
+    previous_window: Option<isize>,
+    cursor_point: Option<(i32, i32)>,
+    mut monitor_from_window: impl FnMut(isize) -> Option<M>,
+    mut monitor_from_point: impl FnMut((i32, i32)) -> Option<M>,
+) -> Option<M> {
+    if let Some(hwnd) = app_window.filter(|&h| h != 0)
+        && let Some(monitor) = monitor_from_window(hwnd)
+    {
+        return Some(monitor);
+    }
+    if let Some(hwnd) = previous_window.filter(|&h| h != 0)
+        && let Some(monitor) = monitor_from_window(hwnd)
+    {
+        return Some(monitor);
+    }
+    if let Some(point) = cursor_point
+        && let Some(monitor) = monitor_from_point(point)
+    {
+        return Some(monitor);
+    }
+    None
+}
+
 /// `true` se o ponto `(px, py)` está dentro do retângulo (borda esquerda/superior incluídas,
 /// direita/inferior excluídas, como em `RECT` do Win32).
 pub fn point_in_rect(px: i32, py: i32, rect: Rect) -> bool {
@@ -704,6 +735,95 @@ mod tests {
 
         // All candidates fail -> returns None so caller falls back to SPI_GETWORKAREA.
         let resolved = resolve_active_monitor::<&str>(None, Some((0, 0)), None, |_| None, |_| None);
+        assert_eq!(resolved, None);
+    }
+
+    #[test]
+    fn window_monitor_fallback_order_tries_app_then_previous_then_cursor_then_none() {
+        use std::cell::RefCell;
+
+        // App window valid -> prefers app window over previous window and cursor.
+        let calls = RefCell::new(Vec::new());
+        let resolved = resolve_window_monitor(
+            Some(202),
+            Some(101),
+            Some((10, 20)),
+            |hwnd| {
+                calls.borrow_mut().push(("win", hwnd));
+                match hwnd {
+                    202 => Some("app-mon"),
+                    101 => Some("prev-mon"),
+                    _ => None,
+                }
+            },
+            |_| {
+                calls.borrow_mut().push(("pt", 0));
+                Some("cursor-mon")
+            },
+        );
+        assert_eq!(resolved, Some("app-mon"));
+        assert_eq!(*calls.borrow(), vec![("win", 202)]);
+
+        // App window is 0 -> skips app window and falls back to previous window.
+        let calls = RefCell::new(Vec::new());
+        let resolved = resolve_window_monitor(
+            Some(0),
+            Some(101),
+            Some((10, 20)),
+            |hwnd| {
+                calls.borrow_mut().push(("win", hwnd));
+                (hwnd == 101).then_some("prev-mon")
+            },
+            |_| {
+                calls.borrow_mut().push(("pt", 0));
+                Some("cursor-mon")
+            },
+        );
+        assert_eq!(resolved, Some("prev-mon"));
+        assert_eq!(*calls.borrow(), vec![("win", 101)]);
+
+        // App window invalid -> falls back to previous window.
+        let calls = RefCell::new(Vec::new());
+        let resolved = resolve_window_monitor(
+            Some(202),
+            Some(101),
+            Some((10, 20)),
+            |hwnd| {
+                calls.borrow_mut().push(("win", hwnd));
+                (hwnd == 101).then_some("prev-mon")
+            },
+            |_| {
+                calls.borrow_mut().push(("pt", 0));
+                Some("cursor-mon")
+            },
+        );
+        assert_eq!(resolved, Some("prev-mon"));
+        assert_eq!(*calls.borrow(), vec![("win", 202), ("win", 101)]);
+
+        // App and previous windows invalid -> falls back to cursor point.
+        let calls = RefCell::new(Vec::new());
+        let resolved = resolve_window_monitor(
+            Some(202),
+            Some(101),
+            Some((-500, 300)),
+            |hwnd| {
+                calls.borrow_mut().push(("win", hwnd));
+                None
+            },
+            |pt| {
+                calls.borrow_mut().push(("pt", pt.0 as isize));
+                Some("cursor-mon")
+            },
+        );
+        assert_eq!(resolved, Some("cursor-mon"));
+        assert_eq!(
+            *calls.borrow(),
+            vec![("win", 202), ("win", 101), ("pt", -500)]
+        );
+
+        // All candidates fail -> returns None so caller falls back to SPI_GETWORKAREA.
+        let resolved =
+            resolve_window_monitor::<&str>(None, Some(0), Some((0, 0)), |_| None, |_| None);
         assert_eq!(resolved, None);
     }
 

@@ -1687,6 +1687,7 @@ fn quick_and_folder_edit_dirty_checks() {
     ));
 
     let mut trigger_state = InlineTriggerState {
+        kind: InlineTriggerKind::QuickPrompt,
         token: Some(":rev".into()),
         range: Some(6..10),
         selected: 1,
@@ -2119,6 +2120,61 @@ fn set_mode_routes_non_mini_transitions_through_apply_mode_geometry() {
         !set_mode_fn.contains("window.resize("),
         "set_mode must not bypass apply_mode_geometry with direct window.resize"
     );
+    assert!(
+        set_mode_fn.contains(
+            "if previous == Mode::Mini {\n                self.reenter_mini(window, cx);"
+        ),
+        "set_mode must preserve the current monitor when re-entering Mode::Mini"
+    );
+}
+
+#[test]
+fn state_loaded_reapplies_mini_dock_geometry_on_window_monitor() {
+    let src = include_str!("types.rs");
+    let start = src
+        .find("StateEvent::Loaded => {")
+        .expect("missing StateEvent::Loaded arm");
+    let rest = &src[start..];
+    let end = rest
+        .find("StateEvent::EnhanceStarted =>")
+        .expect("StateEvent::Loaded delimiter not found");
+    let loaded_arm = &rest[..end];
+    assert!(
+        loaded_arm.contains("this.reconcile_mini_collapse(window, cx);"),
+        "StateEvent::Loaded must keep reconciling mini collapse timers"
+    );
+    assert!(
+        loaded_arm.contains("if this.st.read(cx).mode == Mode::Mini")
+            && loaded_arm.contains("this.apply_mini_window_geometry(window, cx);"),
+        "StateEvent::Loaded must reapply saved mini dock geometry when in Mode::Mini"
+    );
+}
+
+#[test]
+fn mini_dock_updates_preserve_window_monitor() {
+    let src = include_str!("mini_mode.rs");
+    for (fn_sig, next_sig) in [
+        ("pub fn mini_expand(", "pub(super) fn mini_collapse("),
+        ("pub(super) fn mini_collapse(", "pub fn on_mini_hover("),
+        ("pub fn set_mini_anchor(", "pub fn set_mini_auto_hide("),
+    ] {
+        let start = src
+            .find(fn_sig)
+            .unwrap_or_else(|| panic!("missing {fn_sig}"));
+        let rest = &src[start..];
+        let end = rest
+            .find(next_sig)
+            .unwrap_or_else(|| panic!("missing delimiter {next_sig}"));
+        let body = &rest[..end];
+        assert!(
+            body.contains("self.apply_mini_window_geometry(window, cx);"),
+            "{fn_sig} must preserve the docked monitor via apply_mini_window_geometry"
+        );
+        assert!(
+            !body.contains("self.apply_mode_geometry("),
+            "{fn_sig} must not jump monitors via apply_mode_geometry"
+        );
+    }
 }
 
 #[test]
@@ -2868,6 +2924,12 @@ fn persistent_entity_deletes_use_confirm_buttons_and_centralized_helpers() {
     assert!(quick_src.contains("this.delete_quick_folder_confirmed(&id_del, cx)"));
     assert!(!quick_src.contains("s.delete_quick_prompt("));
     assert!(!quick_src.contains("s.delete_quick_folder("));
+
+    let agent_src = include_str!("../views/agent.rs");
+    assert!(agent_src.contains("this.remove_mcp_server_confirmed(&server_id, cx)"));
+    assert!(agent_src.contains("s.toggle_workspace_mcp_server(&id, cx)"));
+    assert!(agent_src.contains("ui.agent_mcp_reload_no_project_tip"));
+    assert!(!agent_src.contains("s.remove_mcp_server("));
 }
 
 fn make_ctx_entry(
@@ -3278,5 +3340,58 @@ fn cross_tab_save_quick_passes_prefill_after_dirty_guard() {
     assert!(
         !history_block.contains("this.inp"),
         "h-save-quick must not mutate inp.quick_text directly"
+    );
+}
+
+#[test]
+fn match_mention_triggers_at_requires_project_ignores_emails_and_matches_providers() {
+    use promptlens_core::context::EphemeralMention;
+
+    let files = vec![
+        "src/main.rs".to_owned(),
+        "src/app/mod.rs".to_owned(),
+        "docs/guide.md".to_owned(),
+    ];
+
+    // Sem projeto selecionado, nunca ativa o picker `@`.
+    assert!(match_mention_triggers_at(&files, false, "review @src", 11).is_none());
+
+    // E-mails e `@` no meio de uma palavra não disparam menção.
+    assert!(match_mention_triggers_at(&files, true, "mail user@example.com", 21).is_none());
+
+    // `@git` seleciona `GitDiff`.
+    let git_lookup =
+        match_mention_triggers_at(&files, true, "check @git", 10).expect("@git should match");
+    assert_eq!(git_lookup.token, "@git");
+    assert_eq!(git_lookup.range, 6..10);
+    assert_eq!(git_lookup.matches.len(), 1);
+    assert_eq!(git_lookup.matches[0].mention, EphemeralMention::GitDiff);
+
+    // `@src/` retorna pasta e arquivos dentro de `src/`.
+    let src_lookup =
+        match_mention_triggers_at(&files, true, "inspect @src/", 13).expect("@src/ should match");
+    assert_eq!(src_lookup.token, "@src/");
+    assert_eq!(src_lookup.range, 8..13);
+    assert!(
+        src_lookup
+            .matches
+            .iter()
+            .any(|m| m.mention == EphemeralMention::File("src/main.rs".to_owned()))
+    );
+    assert!(
+        src_lookup
+            .matches
+            .iter()
+            .any(|m| m.mention == EphemeralMention::File("src/app/mod.rs".to_owned()))
+    );
+
+    // `@src` também sugere a pasta `src`.
+    let folder_lookup =
+        match_mention_triggers_at(&files, true, "@src", 4).expect("@src should match");
+    assert!(
+        folder_lookup
+            .matches
+            .iter()
+            .any(|m| m.mention == EphemeralMention::Folder("src".to_owned()))
     );
 }

@@ -10,6 +10,7 @@
     <string name="action_copy_and_back">Copy and go back</string>
     <string name="action_use_result">Use</string>
     <string name="action_copy">Copy</string>
+    <string name="action_copied">Copied</string>
     <string name="action_back_to_original">Back to original</string>
     <string name="action_improve">Improve prompt</string>
     <string name="action_modes">Improvement modes</string>
@@ -69,7 +70,6 @@
     <string name="modes_title">How to improve?</string>
     <string name="notice_attachments_lost">The app was restarted and the attachments left the draft. Attach the files again.</string>
     <string name="notice_stale_result">The text changed during the improvement. The old result was discarded.</string>
-    <string name="projects_empty_body">Local and GitHub projects appear here once they are connected.</string>
     <string name="projects_empty_title">No project yet</string>
     <string name="remove_attachment_cd">Remove %1$s</string>
     <string name="result_empty_body">Improve the prompt to see the result side by side with the original.</string>
@@ -100,7 +100,7 @@
     <string name="start_balloon">Turn on bubble</string>
     <string name="start_balloon_detail">Shows the lens over other apps to open the editor</string>
     <string name="start_select_project">Select project</string>
-    <string name="start_select_project_detail">Available in a later release</string>
+    <string name="start_select_project_detail">Pick a local folder to use as context</string>
     <string name="theme_dark">Dark</string>
     <string name="theme_dark_desc">Always dark</string>
     <string name="theme_light">Light</string>
@@ -188,6 +188,9 @@
     <string name="prompt_text_label">Text</string>
     <string name="prompt_text_placeholder">Text that will be inserted into the editor</string>
     <string name="prompt_counter">%1$d/%2$d</string>
+    <string name="prompt_error_title_too_long">The title exceeds the %1$d-character limit.</string>
+    <string name="prompt_error_text_too_long">The text exceeds the %1$d-character limit.</string>
+    <string name="prompt_error_limits_exceeded">The title (limit %1$d characters) and text (limit %2$d characters) exceed their limits.</string>
     <string name="prompt_slot_title">Shortcut slot</string>
     <string name="prompt_slot_none">No slot</string>
     <string name="prompt_save">Save</string>
@@ -204,7 +207,10 @@
     <string name="rules_empty_body">Global rules apply to every improvement request.</string>
     <string name="rules_placeholder">E.g.: Answer in English</string>
     <string name="rules_save">Save rule</string>
-    <string name="rules_delete_cd">Delete rule</string>
+    <string name="rules_delete">Delete rule</string>
+    <string name="rules_delete_title">Delete rule?</string>
+    <string name="rules_delete_body">The rule leaves the library. This cannot be undone.</string>
+    <string name="rules_delete_confirm">Delete</string>
     <string name="failure_reauth">The account must be connected again in Accounts and models. Your draft stays here.</string>
     <string name="failure_usage_limit">Usage limit reached. Try again later. Your draft stays here.</string>
     <string name="failure_offline">No connection. Try again when the network returns.</string>
@@ -306,7 +312,6 @@
     <string name="cap_attach_text">attach text</string>
     <string name="contas_disabled_mobile_label">Unavailable on mobile: %1$s</string>
     <string name="contas_disabled_tools_reason">tools, file writes, execution, and desktop CLI require a computer or bridge</string>
-    <string name="conversa_attach">Attach</string>
     <string name="conversa_attach_cd">Attach text file</string>
     <string name="conversa_attach_history_note">Attachment content is sent in this turn only; later turns keep only name and size.</string>
     <string name="conversa_preview_title">Preview before sending</string>
@@ -332,63 +337,11 @@
     <string name="project_recents">Recent</string>
     <string name="project_forget">Forget folder</string>
     <string name="project_active_label">Active project</string>
-    <string name="project_access_revoked">Folder access was revoked. Open the folder again to continue.</string>
     <string name="project_diff_title">Review changes (%1$d)</string>
     <string name="project_diff_reject">Reject</string>
     <string name="project_diff_rejected">Rejected</string>
     <string name="project_diff_expand">Fullscreen</string>
     <string name="project_diff_apply">Apply selected</string>
-    <string name="project_backup_restore">Restore backup</string>
-    <string name="project_backup_save_copy">Save copy</string>
-    <string name="project_backup_later_work">The file was modified after writing. Save a copy to avoid overwriting later work.</string>
-    <string name="github_title">GitHub (separate account)</string>
-    <string name="github_connect_pat">Connect with personal token</string>
-    <string name="github_disconnect">Disconnect</string>
-    <string name="github_account_label">Account: %1$s</string>
-    <string name="github_scopes_label">Permissions: %1$s</string>
-    <string name="github_origin_label">Origin: %1$s</string>
-    <string name="github_proposal_title">Local commit proposal</string>
-    <string name="github_proposal_approve_push">Approve push and publish</string>
-    <string name="github_proposal_cancel">Cancel push</string>
-    <string name="github_pr_create_title">Create Pull Request</string>
-    <string name="github_pr_confirmed">PR #%1$d confirmed: %2$s</string>
-    <string name="task_approval_title">Isolated local execution</string>
-    <string name="task_approval_tool">Tool: %1$s</string>
-    <string name="task_approval_files">Involved files: %1$s</string>
-    <string name="task_approval_action">Intended action: run on disposable copy without network.</string>
-    <string name="task_approve_once">Approve once</string>
-    <string name="task_deny">Deny</string>
-    <string name="task_review_fullscreen">Review fullscreen</string>
-    <string name="task_cancel">Cancel</string>
-    <string name="task_collapse">Collapse</string>
-    <string name="task_expand">Expand</string>
-    <string name="task_status_awaiting">Awaiting approval</string>
-    <string name="task_status_running">Running…</string>
-    <string name="task_status_cancelling">Cancelling…</string>
-    <string name="task_status_succeeded">Succeeded</string>
-    <string name="task_status_failed">Failed</string>
-    <string name="task_status_cancelled">Cancelled</string>
-    <string name="task_status_denied">Denied</string>
-    <string name="task_status_incompatible">Incompatible runtime</string>
-    <string name="task_status_timed_out">Timed out</string>
-    <string name="task_status_interrupted">Interrupted</string>
-    <string name="task_propose_changeset">Propose changes (%1$d file(s))</string>
-
-    <!-- A4b / A4c: Agent Hub, Usage and Routing -->
-    <string name="agent_alias_action">Rename</string>
-    <string name="agent_test_action">Test</string>
-    <string name="agent_quota_title">Usage</string>
-    <string name="agent_quota_unavailable">Unavailable</string>
-    <string name="agent_quota_stale">Stale</string>
-    <string name="agent_quota_shared">Shared quota</string>
-    <string name="agent_quota_local_usage">Local usage: %1$d request(s)</string>
-    <string name="agent_routing_title">Routing</string>
-    <string name="agent_routing_simulator">Local simulator</string>
-    <string name="agent_routing_cancel_queue">Cancel queue</string>
-    <string name="agent_routing_choose_dest">Choose destination</string>
-    <string name="agent_routing_view_details">View details</string>
-    <string name="agent_choice_session_only">This session only</string>
-    <string name="agent_choice_save_project">Save for this project</string>
 
     <!-- Marco 4: Android Integration (A2a, A2b, A3b) -->
     <string name="cap_attach_image">Attach image</string>
@@ -400,20 +353,27 @@
     <string name="ime_ready_hint">PromptLens ready: select text and confirm before replacing.</string>
     <string name="ime_switch_keyboard">Switch to default keyboard</string>
 
-    <!-- Marco 5: Memory and continuity (A4d, A4l, A4e) -->
-    <string name="memory_private_mode">Private mode</string>
-    <string name="memory_private_mode_hint">Volatile session: nothing is written to disk and everything is discarded on exit.</string>
-    <string name="memory_retention_title">Memory retention</string>
-    <string name="memory_pinned_protected">Favorites protected against automatic expiration</string>
-    <string name="memory_selective_cleanup">Selective cleanup</string>
-    <string name="memory_handoff_title">Continue with another agent</string>
-    <string name="memory_handoff_confirm">Confirm summary dispatch</string>
-
-    <!-- Marco 8: Swarm (A8h-A8k) -->
-    <string name="swarm_panel_title">Swarm panel</string>
-    <string name="swarm_panel_summary">Active: %1$d · Completed: %2$d/%3$d</string>
-    <string name="swarm_action_pause">Pause</string>
-    <string name="swarm_action_resume">Resume</string>
-    <string name="swarm_action_cancel_all">Cancel swarm</string>
-    <string name="swarm_action_cancel_slice">Cancel</string>
+    <!-- GitHub integration -->
+    <string name="github_title">GitHub (separate account)</string>
+    <string name="github_sign_in_browser">Sign in with GitHub</string>
+    <string name="github_use_pat_fallback">Use a personal access token</string>
+    <string name="github_device_code_instructions">Copy the code below and authorize in your browser to connect your GitHub account.</string>
+    <string name="github_device_code_waiting">Waiting for browser authorization…</string>
+    <string name="github_device_copy_code">Copy code</string>
+    <string name="github_device_code_copied">Code copied</string>
+    <string name="github_device_open_browser">Open browser</string>
+    <string name="github_device_cancel">Cancel sign-in</string>
+    <string name="github_device_expired">The code expired. Tap Sign in with GitHub to generate a new code.</string>
+    <string name="github_device_denied">GitHub authorization was denied. Try again if you want to connect.</string>
+    <string name="github_device_invalid_url">The verification URL returned by GitHub is not secure (HTTPS required).</string>
+    <string name="github_connect_pat">Connect with personal token</string>
+    <string name="github_disconnect">Disconnect</string>
+    <string name="github_account_label">Account: %1$s</string>
+    <string name="github_scopes_label">Scopes: %1$s</string>
+    <string name="github_origin_label">Origin: %1$s</string>
+    <string name="github_proposal_title">Local commit proposal</string>
+    <string name="github_proposal_approve_push">Approve push and publish</string>
+    <string name="github_proposal_cancel">Cancel push</string>
+    <string name="github_pr_create_title">Create Pull Request</string>
+    <string name="github_pr_confirmed">PR #%1$d confirmed: %2$s</string>
 </resources>

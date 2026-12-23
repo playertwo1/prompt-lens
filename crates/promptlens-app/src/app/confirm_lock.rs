@@ -111,6 +111,15 @@ impl PromptLens {
         true
     }
 
+    pub fn remove_mcp_server_confirmed(&mut self, server_id: &str, cx: &mut Context<Self>) -> bool {
+        if !self.confirm_click(&format!("mcp-del:{server_id}"), cx) {
+            return false;
+        }
+        self.st
+            .update(cx, |s, cx| s.remove_mcp_server(server_id, cx));
+        true
+    }
+
     pub(super) fn visible_inline_edit(&self, cx: &App) -> Option<VisibleInlineEdit> {
         let s = self.st.read(cx);
         visible_inline_edit(
@@ -650,6 +659,24 @@ impl PromptLens {
                 let _ = this.update(cx, |this, cx| {
                     this.st
                         .update(cx, |s, cx| s.add_attachment_paths(paths, cx))
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn pick_mcp_json_files(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.st
+                        .update(cx, |s, cx| s.import_mcp_json_paths(paths, cx))
                 });
             }
         })

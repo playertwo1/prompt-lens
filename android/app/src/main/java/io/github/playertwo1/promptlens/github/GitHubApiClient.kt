@@ -18,6 +18,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -29,7 +30,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
  */
 interface GitHubApiClient {
     suspend fun requestDeviceCode(clientId: String, scopes: List<String>): GitHubDeviceCodePrompt
-    suspend fun pollDeviceAccessToken(clientId: String, deviceCode: String): String?
+    suspend fun pollDeviceAccessToken(clientId: String, deviceCode: String): DeviceTokenPollResult
     suspend fun fetchUser(token: String): GitHubAccount
     suspend fun fetchRepositories(token: String): List<GitHubRepoSummary>
     suspend fun fetchBranches(token: String, owner: String, repo: String): List<GitHubBranch>
@@ -173,7 +174,7 @@ class OkHttpGitHubApiClient(
             )
         }
 
-    override suspend fun pollDeviceAccessToken(clientId: String, deviceCode: String): String? =
+    override suspend fun pollDeviceAccessToken(clientId: String, deviceCode: String): DeviceTokenPollResult =
         withContext(Dispatchers.IO) {
             val payload = buildJsonObject {
                 put("client_id", clientId)
@@ -188,13 +189,24 @@ class OkHttpGitHubApiClient(
             val obj = jsonParser.parseToJsonElement(executeForBody(req, branch = null)).jsonObject
             val token = obj.optStr("access_token")
             if (token != null) {
-                token
+                DeviceTokenPollResult.Authorized(token)
             } else {
-                val error = obj.optStr("error").orEmpty()
-                if (error == "authorization_pending" || error == "slow_down") {
-                    null
-                } else {
-                    throw GitHubError.AccessRevoked(obj.optStr("error_description") ?: error)
+                when (val error = obj.optStr("error").orEmpty()) {
+                    "authorization_pending" -> DeviceTokenPollResult.Pending
+                    "slow_down" -> DeviceTokenPollResult.SlowDown(
+                        newIntervalSeconds = obj["interval"]?.jsonPrimitive?.intOrNull,
+                    )
+                    "expired_token" -> DeviceTokenPollResult.Expired
+                    "access_denied" -> DeviceTokenPollResult.Denied
+                    else -> {
+                        val rawDetail = obj.optStr("error_description") ?: error.ifBlank { "unknown_error" }
+                        val maskedDetail = if (deviceCode.isNotEmpty()) {
+                            rawDetail.replace(deviceCode, "***")
+                        } else {
+                            rawDetail
+                        }
+                        throw GitHubError.AccessRevoked(maskedDetail)
+                    }
                 }
             }
         }
@@ -720,6 +732,7 @@ class OkHttpGitHubApiClient(
     }
 
     override suspend fun downloadBytes(token: String, url: String): ByteArray = withContext(Dispatchers.IO) {
+        validateDownloadUrl(url)
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $token")
@@ -731,13 +744,36 @@ class OkHttpGitHubApiClient(
         } catch (e: SocketTimeoutException) {
             throw GitHubError.NetworkTimeout(e.message ?: "timeout")
         } catch (e: IOException) {
-            throw GitHubError.NetworkTimeout(e.message ?: "io_error")
+            throw GitHubError.ApiFailure(0, e.message ?: "io_error")
         }
         response.use { res ->
             if (!res.isSuccessful) {
                 throw GitHubError.ApiFailure(res.code, "Failed to download artifact: HTTP ${res.code}")
             }
             res.body?.bytes() ?: ByteArray(0)
+        }
+    }
+
+    private fun validateDownloadUrl(url: String) {
+        val parsed = url.toHttpUrlOrNull()
+            ?: throw GitHubError.PolicyViolation("Invalid artifact download URL")
+        val configuredApi = apiBaseUrl.toHttpUrlOrNull()
+        if (configuredApi != null &&
+            parsed.scheme.equals(configuredApi.scheme, ignoreCase = true) &&
+            parsed.host.equals(configuredApi.host, ignoreCase = true) &&
+            parsed.port == configuredApi.port
+        ) {
+            return
+        }
+        val host = parsed.host.lowercase()
+        val allowedHost = host == "github.com" ||
+            host == "api.github.com" ||
+            host == "codeload.github.com" ||
+            host == "uploads.github.com" ||
+            host == "githubusercontent.com" ||
+            host.endsWith(".githubusercontent.com")
+        if (!parsed.isHttps || !allowedHost) {
+            throw GitHubError.PolicyViolation("Artifact download blocked for untrusted host or insecure scheme")
         }
     }
 
@@ -820,7 +856,7 @@ class OkHttpGitHubApiClient(
         } catch (e: SocketTimeoutException) {
             throw GitHubError.NetworkTimeout(e.message ?: "timeout")
         } catch (e: IOException) {
-            throw GitHubError.NetworkTimeout(e.message ?: "io_error")
+            throw GitHubError.ApiFailure(0, e.message ?: "io_error")
         }
 
         response.use { res ->

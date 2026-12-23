@@ -4040,6 +4040,7 @@ fn cancellation_stops_warm_metadata_and_read_phases() {
     let st = build_static_for_test(&d.0, &req.options, &ok_cancel);
     let caches = RelevantCaches {
         index: engine.trigram_index(&d.0),
+        bg_index: engine.bg_index(&d.0),
         contents: engine.content_cache(&d.0),
         reader: engine.reader_for(&d.0, &st.real_root),
         stats: Arc::clone(&engine.stats),
@@ -4108,6 +4109,7 @@ fn cancellation_aborts_warm_high_df_probing_without_reads() {
     let st = build_static_for_test(&d.0, &req.options, &ok);
     let caches = RelevantCaches {
         index: engine.trigram_index(&d.0),
+        bg_index: engine.bg_index(&d.0),
         contents: engine.content_cache(&d.0),
         reader: engine.reader_for(&d.0, &st.real_root),
         stats: Arc::clone(&engine.stats),
@@ -5229,6 +5231,7 @@ fn high_df_target_is_pruned_with_bounded_disk_reads() {
     let st = build_static_for_test(&d.0, &req.options, &cancel);
     let caches = RelevantCaches {
         index: engine.trigram_index(&d.0),
+        bg_index: engine.bg_index(&d.0),
         contents: engine.content_cache(&d.0),
         reader: engine.reader_for(&d.0, &st.real_root),
         stats: Arc::clone(&engine.stats),
@@ -5300,6 +5303,7 @@ fn high_df_probing_preserves_hot_content_cache_entries() {
     let small_cache = Arc::new(Mutex::new(ContentCache::with_max_bytes(4096)));
     let caches = RelevantCaches {
         index: engine.trigram_index(&d.0),
+        bg_index: engine.bg_index(&d.0),
         contents: Arc::clone(&small_cache),
         reader: engine.reader_for(&d.0, &st.real_root),
         stats: Arc::clone(&engine.stats),
@@ -5385,6 +5389,7 @@ fn trigram_false_positives_do_not_drop_rare_keyword() {
     let st = build_static_for_test(&d.0, &req.options, &cancel);
     let caches = RelevantCaches {
         index: engine.trigram_index(&d.0),
+        bg_index: engine.bg_index(&d.0),
         contents: engine.content_cache(&d.0),
         reader: engine.reader_for(&d.0, &st.real_root),
         stats: Arc::clone(&engine.stats),
@@ -5457,6 +5462,7 @@ fn overflow_paths_remain_searchable_per_target() {
     let st = build_static_for_test(&d.0, &req.options, &cancel);
     let caches = RelevantCaches {
         index: engine.trigram_index(&d.0),
+        bg_index: engine.bg_index(&d.0),
         contents: engine.content_cache(&d.0),
         reader: engine.reader_for(&d.0, &st.real_root),
         stats: Arc::clone(&engine.stats),
@@ -5879,4 +5885,782 @@ fn feature_pointer_masks_secrets_and_enforces_file_limit() {
     assert_eq!(items.len(), 4);
     assert!(masked >= 1);
     assert!(!items[0].content.contains(secret));
+}
+
+#[test]
+fn cold_aho_corasick_scan_matches_warm_trigram_query_for_ascii_unicode_and_redactions() {
+    let d = TempDir::new("cold_scan_parity_ascii_unicode");
+    for i in 0..145 {
+        d.write(
+            &format!("src/mod_{i:03}.rs"),
+            &format!("pub fn filler_{i}() {{ let _ = {i}; }}\n"),
+        );
+    }
+    // Overlapping ASCII targets (`token` is a substring of `validate_token`) + secret redaction.
+    d.write(
+        "src/auth_validator.rs",
+        &format!(
+            "pub fn VALIDATE_TOKEN() -> &'static str {{\n    let key = \"{FAKE_OPENAI}\";\n    key\n}}\n"
+        ),
+    );
+    // Standalone shorter ASCII target (`token`).
+    d.write(
+        "src/token_store.rs",
+        "pub fn load_token_entry() -> usize {\n    // handles Token lookup\n    42\n}\n",
+    );
+    // Non-ASCII Unicode targets (`café` and `übersicht`).
+    d.write(
+        "src/i18n_panel.rs",
+        "// Exibe o CAFÉ e a ÜBERSICHT do painel\npub fn render_resumo() {}\n",
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "fix validate_token token café übersicht", Level::Deep);
+    req.options.allow_git = false;
+
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.cold_direct_scans.load(Ordering::Relaxed),
+        1,
+        "cold gather above threshold must use direct Aho-Corasick scan"
+    );
+    assert_eq!(
+        engine.stats.sync_trigram_upserts.load(Ordering::Relaxed),
+        0,
+        "cold gather must not run synchronous trigram upserts on request thread"
+    );
+    assert_eq!(
+        engine.stats.bg_index_spawns.load(Ordering::Relaxed),
+        1,
+        "cold gather must spawn one background TrigramIndex worker"
+    );
+
+    let cold_ids: Vec<&str> = cold.items.iter().map(|i| i.id.as_str()).collect();
+    assert!(
+        cold_ids.contains(&"file:src/auth_validator.rs"),
+        "{cold_ids:?}"
+    );
+    assert!(
+        cold_ids.contains(&"file:src/token_store.rs"),
+        "{cold_ids:?}"
+    );
+    assert!(cold_ids.contains(&"file:src/i18n_panel.rs"), "{cold_ids:?}");
+    assert!(cold.secrets_masked >= 1);
+    assert!(!cold.to_xml().contains(FAKE_OPENAI));
+
+    assert!(
+        engine.wait_for_bg_index(&d.0, Duration::from_secs(10)),
+        "background TrigramIndex build did not finish in time"
+    );
+
+    engine.stats.cold_direct_scans.store(0, Ordering::Relaxed);
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    engine.stats.redactions.store(0, Ordering::Relaxed);
+
+    let warm = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.cold_direct_scans.load(Ordering::Relaxed),
+        0,
+        "warm gather after background build must query TrigramIndex"
+    );
+    assert_eq!(
+        engine.stats.disk_reads.load(Ordering::Relaxed),
+        0,
+        "warm gather should reuse ContentCache"
+    );
+    assert_eq!(
+        engine.stats.redactions.load(Ordering::Relaxed),
+        0,
+        "warm gather should reuse cached redactions"
+    );
+    assert_eq!(warm.items, cold.items);
+    assert_eq!(warm.secrets_masked, cold.secrets_masked);
+    assert_eq!(warm.to_xml(), cold.to_xml());
+}
+
+#[test]
+fn cold_scan_high_df_target_probing_matches_warm_trigram_query() {
+    let d = TempDir::new("cold_scan_high_df");
+    for i in 0..145 {
+        let body = if i < 60 {
+            format!("pub fn noisy_{i}() {{ let _ = \"common_cold_noise\"; }}\n")
+        } else {
+            format!("pub fn quiet_{i}() {{ let _ = {i}; }}\n")
+        };
+        d.write(&format!("src/mod_{i:03}.rs"), &body);
+    }
+    d.write(
+        "src/rare_alpha.rs",
+        "pub fn rare_cold_beacon() -> usize { 1 }\n",
+    );
+    d.write(
+        "src/rare_beta.rs",
+        "pub fn call_rare_cold_beacon() -> usize { rare_cold_beacon() }\n",
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(
+        &d.0,
+        "fix common_cold_noise and rare_cold_beacon",
+        Level::Deep,
+    );
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.cold_direct_scans.load(Ordering::Relaxed), 1);
+    assert_eq!(engine.stats.sync_trigram_upserts.load(Ordering::Relaxed), 0);
+
+    let cold_ids: Vec<&str> = cold.items.iter().map(|i| i.id.as_str()).collect();
+    assert!(cold_ids.contains(&"file:src/rare_alpha.rs"), "{cold_ids:?}");
+    assert!(cold_ids.contains(&"file:src/rare_beta.rs"), "{cold_ids:?}");
+
+    assert!(engine.wait_for_bg_index(&d.0, Duration::from_secs(10)));
+
+    // Evict ContentCache to exercise warm high-DF probing from TrigramIndex.
+    engine.contents.lock().unwrap().clear();
+    engine.stats.cold_direct_scans.store(0, Ordering::Relaxed);
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+
+    let warm = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(engine.stats.cold_direct_scans.load(Ordering::Relaxed), 0);
+    assert_eq!(warm.items, cold.items);
+    let max_df = relevance::max_content_df(cold.files.len());
+    let reads = engine.stats.disk_reads.load(Ordering::Relaxed);
+    assert!(
+        reads <= max_df + 1 + 2,
+        "expected bounded warm high-DF reads <= {}, got {reads}",
+        max_df + 1 + 2
+    );
+}
+
+#[test]
+fn bg_trigram_index_respects_max_bytes_and_overflow_stays_searchable() {
+    let d = TempDir::new("bg_trigram_overflow");
+    for i in 0..145 {
+        d.write(
+            &format!("src/mod_{i:03}.rs"),
+            &format!(
+                "pub fn mod_fn_{i:03}() {{ let s = \"distinct_payload_{i:03}_alpha_beta_gamma\"; }}\n"
+            ),
+        );
+    }
+    d.write(
+        "src/zzz_overflow_last.rs",
+        "pub fn unique_overflow_beacon() -> usize { 777 }\n",
+    );
+
+    let engine = ContextEngine::new();
+    let budget = 8 * 1024;
+    engine.trigram_index(&d.0).write().unwrap().max_bytes = budget;
+
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "fix unique_overflow_beacon", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    let cold = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        cold.items
+            .iter()
+            .any(|i| i.id == "file:src/zzz_overflow_last.rs")
+    );
+    assert_eq!(engine.stats.bg_index_spawns.load(Ordering::Relaxed), 1);
+
+    assert!(engine.wait_for_bg_index(&d.0, Duration::from_secs(10)));
+
+    {
+        let idx = engine.trigram_index(&d.0);
+        let guard = idx.read().unwrap();
+        assert!(
+            guard.approx_bytes <= budget,
+            "background TrigramIndex exceeded budget: {} > {budget}",
+            guard.approx_bytes
+        );
+        assert!(
+            guard.budget_exhausted,
+            "expected budget_exhausted flag when TrigramIndex hits byte cap"
+        );
+    }
+
+    // Subsequent gather must still find the overflowed file and not loop spawning bg builds.
+    let second = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        second
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/zzz_overflow_last.rs")
+    );
+    assert_eq!(
+        engine.stats.bg_index_spawns.load(Ordering::Relaxed),
+        1,
+        "saturated TrigramIndex must not repeatedly spawn background rebuilds"
+    );
+}
+
+#[test]
+fn clear_cache_and_prune_cancel_inflight_bg_index() {
+    let d = TempDir::new("bg_index_cancel_clear_prune");
+    for i in 0..145 {
+        d.write(
+            &format!("src/mod_{i:03}.rs"),
+            &format!("pub fn cancel_test_fn_{i:03}() {{ let _ = {i}; }}\n"),
+        );
+    }
+    d.write(
+        "src/target.rs",
+        "pub fn cancel_bg_probe_symbol() -> usize { 1 }\n",
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "fix cancel_bg_probe_symbol", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    // Hold a read lock on the old TrigramIndex so the background worker cannot commit yet.
+    let (old_idx, old_bg) = engine.trigram_entry(&d.0);
+    let read_guard = old_idx.read().unwrap();
+
+    let first = engine.gather(&req, &cancel).unwrap();
+    assert!(first.items.iter().any(|i| i.id == "file:src/target.rs"));
+    assert_eq!(engine.stats.bg_index_spawns.load(Ordering::Relaxed), 1);
+
+    // clear_cache cancels and orphans the old background build before it can commit.
+    engine.clear_cache();
+    assert!(old_bg.is_cancelled());
+    drop(read_guard);
+    assert!(old_bg.wait_idle(Duration::from_secs(10)));
+    assert!(
+        old_idx.read().unwrap().docs.is_empty(),
+        "cancelled background build must not commit into old TrigramIndex"
+    );
+    assert!(engine.trigrams.lock().unwrap().is_empty());
+
+    // Now verify prune_older_than(Duration::ZERO) also cancels an in-flight background build.
+    let (prune_idx, prune_bg) = engine.trigram_entry(&d.0);
+    let read_guard2 = prune_idx.read().unwrap();
+
+    let second = engine.gather(&req, &cancel).unwrap();
+    assert!(second.items.iter().any(|i| i.id == "file:src/target.rs"));
+    assert_eq!(engine.stats.bg_index_spawns.load(Ordering::Relaxed), 2);
+
+    let removed = engine.prune_older_than(Duration::ZERO);
+    assert!(removed >= 1);
+    assert!(prune_bg.is_cancelled());
+    drop(read_guard2);
+    assert!(prune_bg.wait_idle(Duration::from_secs(10)));
+    assert!(
+        prune_idx.read().unwrap().docs.is_empty(),
+        "pruned background build must not commit into evicted TrigramIndex"
+    );
+}
+
+#[test]
+fn cold_scan_deduplicates_bg_worker_and_does_not_block_on_inflight_build() {
+    let d = TempDir::new("cold_scan_dedup_nonblocking");
+    for i in 0..145 {
+        d.write(
+            &format!("src/mod_{i:03}.rs"),
+            &format!("pub fn dedup_fn_{i:03}() {{ let _ = {i}; }}\n"),
+        );
+    }
+    d.write(
+        "src/needle.rs",
+        "pub fn dedup_nonblocking_symbol() -> usize { 99 }\n",
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "fix dedup_nonblocking_symbol", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    // Pre-cancelled token aborts without spawning background indexing.
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(engine.gather(&req, &cancelled).is_err());
+    assert_eq!(engine.stats.bg_index_spawns.load(Ordering::Relaxed), 0);
+
+    // Hold a read lock on TrigramIndex so the first background worker stays in-flight.
+    let (idx_arc, bg_arc) = engine.trigram_entry(&d.0);
+    let read_guard = idx_arc.read().unwrap();
+
+    let first = engine.gather(&req, &cancel).unwrap();
+    assert!(first.items.iter().any(|i| i.id == "file:src/needle.rs"));
+    assert_eq!(engine.stats.cold_direct_scans.load(Ordering::Relaxed), 1);
+    assert_eq!(engine.stats.bg_index_spawns.load(Ordering::Relaxed), 1);
+
+    // Second gather while bg build is still in-flight must NOT block and NOT spawn a second worker,
+    // and should serve file contents from ContentCache without disk reads.
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    let second = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(second.items, first.items);
+    assert_eq!(engine.stats.cold_direct_scans.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        engine.stats.bg_index_spawns.load(Ordering::Relaxed),
+        1,
+        "must not spawn duplicate background worker while one is in-flight"
+    );
+    assert_eq!(
+        engine.stats.disk_reads.load(Ordering::Relaxed),
+        0,
+        "second cold scan while bg build is in-flight should reuse ContentCache"
+    );
+
+    drop(read_guard);
+    assert!(bg_arc.wait_idle(Duration::from_secs(10)));
+    assert!(
+        !idx_arc.read().unwrap().docs.is_empty(),
+        "background build must commit once read lock is released"
+    );
+}
+
+#[test]
+fn unindexable_large_file_records_stamp_and_avoids_warm_cold_scan_loop() {
+    let d = TempDir::new("unindexable_large_no_loop");
+    let padding =
+        "// padding line to cross cold scan dirty bytes threshold on first gather\n".repeat(180);
+    for i in 0..30 {
+        let content = if i == 0 {
+            format!("pub fn unindexable_loop_beacon() -> usize {{ 42 }}\n{padding}")
+        } else {
+            format!("pub fn helper_{i:02}() -> usize {{ {i} }}\n{padding}")
+        };
+        d.write(&format!("src/mod_{i:02}.rs"), &content);
+    }
+
+    // 600 KiB extensionless file containing NUL bytes (enters pool, rejected by read_text).
+    let mut blob = vec![b'A'; 600 * 1024];
+    blob[16] = 0;
+    let blob_path = d.0.join("data/opaque_blob");
+    fs::create_dir_all(blob_path.parent().unwrap()).unwrap();
+    fs::write(&blob_path, &blob).unwrap();
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "fix unindexable_loop_beacon", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    let first = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.cold_direct_scans.load(Ordering::Relaxed),
+        1,
+        "initial gather above dirty-bytes threshold must run one cold scan"
+    );
+    assert_eq!(
+        engine.stats.bg_index_spawns.load(Ordering::Relaxed),
+        1,
+        "initial cold gather must spawn one background TrigramIndex build"
+    );
+    assert!(first.items.iter().any(|i| i.id == "file:src/mod_00.rs"));
+    assert!(!first.items.iter().any(|i| i.id == "file:data/opaque_blob"));
+
+    assert!(
+        engine.wait_for_bg_index(&d.0, Duration::from_secs(10)),
+        "background TrigramIndex build did not finish in time"
+    );
+
+    {
+        let idx = engine.trigram_index(&d.0);
+        let guard = idx.read().unwrap();
+        assert!(
+            guard.path_to_id.contains_key("data/opaque_blob"),
+            "unindexable non-symlink file stamp must be recorded in TrigramIndex"
+        );
+        assert!(
+            !guard
+                .query_candidates("AAA")
+                .iter()
+                .any(|p| p == "data/opaque_blob"),
+            "unindexable file entry must not appear in TrigramIndex postings"
+        );
+    }
+
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    for round in 1..=2 {
+        let warm = engine.gather(&req, &cancel).unwrap();
+        assert_eq!(
+            engine.stats.cold_direct_scans.load(Ordering::Relaxed),
+            1,
+            "warm gather #{round} must not trigger another cold scan"
+        );
+        assert_eq!(
+            engine.stats.bg_index_spawns.load(Ordering::Relaxed),
+            1,
+            "warm gather #{round} must not spawn another background index build"
+        );
+        assert_eq!(
+            engine.stats.disk_reads.load(Ordering::Relaxed),
+            0,
+            "warm gather #{round} must not re-read unchanged unindexable files"
+        );
+        assert_eq!(warm.items, first.items);
+    }
+}
+
+#[test]
+fn warm_git_fast_path_skips_stat_for_unchanged_unindexable_file() {
+    if !git_available() {
+        return;
+    }
+    let d = init_git_repo_with_files("warm_git_unindexable_zero_stats", 30);
+    let mut blob = vec![b'B'; 600 * 1024];
+    blob[8] = 0;
+    let blob_path = d.0.join("data/binary_fixture");
+    fs::create_dir_all(blob_path.parent().unwrap()).unwrap();
+    fs::write(&blob_path, &blob).unwrap();
+    git(&d.0, &["add", "data/binary_fixture"]);
+    git(&d.0, &["commit", "-m", "add binary fixture"]);
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "fix alpha_target_symbol", Level::Deep);
+    req.options.mask_secrets = false;
+
+    let first = engine.gather(&req, &cancel).unwrap();
+    assert!(first.items.iter().any(|i| i.id == "file:src/mod_000.rs"));
+    assert!(engine.wait_for_bg_index(&d.0, Duration::from_secs(10)));
+
+    engine.stats.stat_calls.store(0, Ordering::Relaxed);
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    engine.stats.cold_direct_scans.store(0, Ordering::Relaxed);
+    engine.stats.bg_index_spawns.store(0, Ordering::Relaxed);
+
+    let warm = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.stat_calls.load(Ordering::Relaxed),
+        0,
+        "warm Git fast-path must skip symlink_metadata for unchanged unindexable files"
+    );
+    assert_eq!(engine.stats.disk_reads.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.cold_direct_scans.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.stats.bg_index_spawns.load(Ordering::Relaxed), 0);
+    assert_eq!(warm.items, first.items);
+}
+
+#[test]
+fn editing_large_valid_text_file_uses_incremental_index_dirty_files() {
+    let d = TempDir::new("edit_large_text_incremental");
+    for i in 0..20 {
+        d.write(
+            &format!("src/mod_{i:02}.rs"),
+            &format!("pub fn small_fn_{i:02}() -> usize {{ {i} }}\n"),
+        );
+    }
+    let filler =
+        "// large generated source filler line for testing capped dirty bytes\n".repeat(9500);
+    assert!(filler.len() >= 600 * 1024);
+    d.write(
+        "src/large_generated.rs",
+        &format!("pub fn initial_large_symbol() -> usize {{ 1 }}\n{filler}"),
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "fix initial_large_symbol", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    let initial = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        initial
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/large_generated.rs")
+    );
+    assert!(engine.wait_for_bg_index(&d.0, Duration::from_secs(10)));
+
+    // Edit the single 600 KiB valid text file with a new symbol and changed length.
+    d.write(
+        "src/large_generated.rs",
+        &format!(
+            "pub fn edited_large_incremental_beacon() -> usize {{ 2 }}\n// extra line\n{filler}"
+        ),
+    );
+
+    engine.stats.cold_direct_scans.store(0, Ordering::Relaxed);
+    engine.stats.bg_index_spawns.store(0, Ordering::Relaxed);
+    engine
+        .stats
+        .sync_trigram_upserts
+        .store(0, Ordering::Relaxed);
+
+    let mut req2 = request(&d.0, "fix edited_large_incremental_beacon", Level::Deep);
+    req2.options.allow_git = false;
+    req2.options.mask_secrets = false;
+
+    let updated = engine.gather(&req2, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.cold_direct_scans.load(Ordering::Relaxed),
+        0,
+        "editing a single 600 KiB text file must not trigger a full cold scan"
+    );
+    assert_eq!(
+        engine.stats.bg_index_spawns.load(Ordering::Relaxed),
+        0,
+        "editing a single 600 KiB text file must not spawn a background rebuild"
+    );
+    assert_eq!(
+        engine.stats.sync_trigram_upserts.load(Ordering::Relaxed),
+        1,
+        "editing a single 600 KiB text file must update only that file incrementally"
+    );
+    assert!(
+        updated
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/large_generated.rs"),
+        "edited large text file must be returned as a relevant match"
+    );
+}
+
+#[test]
+fn replacing_nul_byte_file_with_valid_text_indexes_and_matches() {
+    let d = TempDir::new("replace_nul_with_text");
+    d.write("src/other.rs", "pub fn unrelated_fn() -> usize { 1 }\n");
+    let mut nul_payload = vec![b'X'; 4096];
+    nul_payload[10] = 0;
+    let target_path = d.0.join("src/switchable_file");
+    fs::create_dir_all(target_path.parent().unwrap()).unwrap();
+    fs::write(&target_path, &nul_payload).unwrap();
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "fix replaced_nul_beacon", Level::Deep);
+    req.options.allow_git = false;
+    req.options.mask_secrets = false;
+
+    let first = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        !first
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/switchable_file")
+    );
+
+    // Warm gather while still NUL-byte must not re-read it.
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    let _warm = engine.gather(&req, &cancel).unwrap();
+    assert_eq!(
+        engine.stats.disk_reads.load(Ordering::Relaxed),
+        0,
+        "unchanged NUL-byte file stamp must prevent repeated disk reads"
+    );
+
+    // Replace with valid UTF-8 text (different byte length guarantees FileStamp change).
+    d.write(
+        "src/switchable_file",
+        "pub fn replaced_nul_beacon() -> usize { 999 }\n",
+    );
+
+    let after = engine.gather(&req, &cancel).unwrap();
+    assert!(
+        after
+            .items
+            .iter()
+            .any(|i| i.id == "file:src/switchable_file"),
+        "replacing a previously NUL-byte file with valid text must invalidate its stamp and match"
+    );
+}
+
+#[test]
+fn expanded_binary_extensions_are_excluded_by_is_candidate() {
+    let new_exts = [
+        "sqlite3", "pb", "onnx", "parquet", "wav", "flac", "ogg", "tar", "xz", "zst", "apk", "dex",
+        "class", "rlib", "icns", "avif",
+    ];
+    for ext in new_exts {
+        let lower = format!("assets/fixture.{ext}");
+        let upper = format!("assets/fixture.{}", ext.to_ascii_uppercase());
+        assert!(
+            files::is_binary_path(&lower),
+            "{lower} should be recognized as binary"
+        );
+        assert!(
+            files::is_binary_path(&upper),
+            "{upper} should be recognized as binary (case-insensitive)"
+        );
+        assert!(
+            !relevance::is_candidate(&lower),
+            "{lower} should be excluded by is_candidate"
+        );
+        assert!(
+            !relevance::is_candidate(&upper),
+            "{upper} should be excluded by is_candidate"
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn bench_cold_aho_corasick_vs_warm_trigram_repo() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cancel = CancellationToken::new();
+    let req = request(
+        &repo_root,
+        "optimize ContextEngine gather and git_diff secret redaction",
+        Level::Deep,
+    );
+
+    let mut cold_ms = Vec::new();
+    let mut cold_ref_xml = String::new();
+    for _ in 0..5 {
+        let engine = ContextEngine::new();
+        let t0 = Instant::now();
+        let block = engine.gather(&req, &cancel).unwrap();
+        let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(engine.stats.cold_direct_scans.load(Ordering::Relaxed), 1);
+        assert_eq!(engine.stats.sync_trigram_upserts.load(Ordering::Relaxed), 0);
+        if cold_ref_xml.is_empty() {
+            cold_ref_xml = block.to_xml();
+        }
+        cold_ms.push(elapsed);
+        engine.clear_cache();
+    }
+    cold_ms.sort_by(|a, b| a.total_cmp(b));
+
+    let warm_engine = ContextEngine::new();
+    let cold_block = warm_engine.gather(&req, &cancel).unwrap();
+    assert!(warm_engine.wait_for_bg_index(&repo_root, Duration::from_secs(30)));
+    warm_engine
+        .stats
+        .cold_direct_scans
+        .store(0, Ordering::Relaxed);
+
+    let mut warm_ms = Vec::new();
+    for _ in 0..5 {
+        let t0 = Instant::now();
+        let block = warm_engine.gather(&req, &cancel).unwrap();
+        let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(
+            warm_engine.stats.cold_direct_scans.load(Ordering::Relaxed),
+            0
+        );
+        assert_eq!(block.items, cold_block.items);
+        warm_ms.push(elapsed);
+    }
+    warm_ms.sort_by(|a, b| a.total_cmp(b));
+
+    eprintln!(
+        "BENCH prompt-lens Level::Deep (5 runs): cold median={:.2} ms (min={:.2}, max={:.2}, all={cold_ms:?}) | warm median={:.2} ms (min={:.2}, max={:.2}, all={warm_ms:?})",
+        cold_ms[2], cold_ms[0], cold_ms[4], warm_ms[2], warm_ms[0], warm_ms[4]
+    );
+}
+
+#[test]
+fn ephemeral_mention_file_resolves_at_basic_level_and_redacts_secrets() {
+    let d = sample_project();
+    let secret = concat!("sk-", "proj-1234567890abcdefghijklmnop");
+    d.write(
+        "src/config.ts",
+        &format!("export const apiKey = \"{secret}\";\nexport const timeout = 5000;\n"),
+    );
+
+    let mut req = request(&d.0, "inspect config", Level::Basic);
+    req.ephemeral_mentions = vec![EphemeralMention::File("src/config.ts".to_owned())];
+    let block = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
+
+    let item = block
+        .items
+        .iter()
+        .find(|i| i.id == "mention:file:src/config.ts")
+        .expect("mentioned file should resolve at Level::Basic");
+    assert_eq!(item.kind, "mention");
+    assert!(item.content.contains("timeout = 5000"));
+    assert!(
+        !item.content.contains(secret),
+        "secret must be redacted: {}",
+        item.content
+    );
+    assert!(item.secrets_masked >= 1);
+}
+
+#[test]
+fn ephemeral_mention_blocks_sensitive_and_traversal_paths() {
+    let d = sample_project();
+    d.write(".env", "DB_PASS=super-secret-value\n");
+    d.write("CLAUDE.local.md", "private notes\n");
+    d.write("assets/logo.png", "not-text");
+
+    let mut req = request(&d.0, "check secrets", Level::Standard);
+    req.ephemeral_mentions = vec![
+        EphemeralMention::File(".env".to_owned()),
+        EphemeralMention::File("../outside.txt".to_owned()),
+        EphemeralMention::File("CLAUDE.local.md".to_owned()),
+        EphemeralMention::File("assets/logo.png".to_owned()),
+    ];
+    let block = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
+
+    assert!(
+        block.items.iter().all(|i| i.kind != "mention"),
+        "blocked mentions must never be included: {:?}",
+        block.items.iter().map(|i| &i.id).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn ephemeral_mention_folder_lists_and_skips_sensitive_children() {
+    let d = sample_project();
+    d.write(
+        "src/auth/login.ts",
+        "export function login() { return true; }\n",
+    );
+    d.write("src/auth/.env", "TOKEN=should-never-appear\n");
+
+    let mut req = request(&d.0, "review auth folder", Level::Standard);
+    req.ephemeral_mentions = vec![EphemeralMention::Folder("src/auth".to_owned())];
+    let block = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
+
+    let item = block
+        .items
+        .iter()
+        .find(|i| i.id == "mention:folder:src/auth")
+        .expect("mentioned folder should resolve");
+    assert_eq!(item.kind, "mention");
+    assert!(item.content.contains("src/auth/login.ts"));
+    assert!(!item.content.contains(".env"));
+    assert!(!item.content.contains("should-never-appear"));
+}
+
+#[test]
+fn ephemeral_mention_git_diff_resolves_at_standard_level() {
+    if !git_available() {
+        return;
+    }
+    let d = sample_project();
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "init"]);
+    d.write("src/auth/session.ts", "export const changed = 42;\n");
+
+    let mut req = request(&d.0, "check diff", Level::Standard);
+    req.ephemeral_mentions = vec![EphemeralMention::GitDiff];
+    let block = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
+
+    let item = block
+        .items
+        .iter()
+        .find(|i| i.id == "mention:git-diff")
+        .expect("@git-diff should resolve at Level::Standard");
+    assert_eq!(item.kind, "mention");
+    assert!(item.content.contains("changed = 42"));
+}
+
+#[test]
+fn ephemeral_mention_outranks_auto_files_in_budget() {
+    assert!(format::priority("mention") < format::priority("file"));
+    assert!(format::priority("mention") < format::priority("git"));
+    assert!(format::priority("mention") < format::priority("tree"));
 }

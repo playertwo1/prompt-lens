@@ -155,6 +155,75 @@ impl AppState {
         }
     }
 
+    /// Anexa uma menção `@` efêmera apenas ao prompt atual (nunca modifica `ProjectFilters.always_include`).
+    pub fn add_ephemeral_mention(
+        &mut self,
+        mention: EphemeralMention,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.project.is_none() {
+            return false;
+        }
+        let normalized = match mention {
+            EphemeralMention::File(raw) => {
+                let cleaned = raw.trim().replace('\\', "/");
+                let cleaned = cleaned.trim_start_matches("./").trim_start_matches('/');
+                if cleaned.is_empty()
+                    || cleaned.contains("..")
+                    || promptlens_core::context::files::is_sensitive(cleaned)
+                    || promptlens_core::context::files::is_agent_config(cleaned)
+                    || promptlens_core::context::files::is_personal_notes(cleaned)
+                    || promptlens_core::context::files::is_binary_path(cleaned)
+                {
+                    let msg = self.l().t("ui.pin_file_blocked").to_string();
+                    self.notify_user(msg, cx);
+                    return false;
+                }
+                EphemeralMention::File(cleaned.to_owned())
+            }
+            EphemeralMention::Folder(raw) => {
+                let cleaned = raw.trim().replace('\\', "/");
+                let cleaned = cleaned
+                    .trim_start_matches("./")
+                    .trim_start_matches('/')
+                    .trim_end_matches('/');
+                if cleaned.is_empty()
+                    || cleaned.contains("..")
+                    || promptlens_core::context::files::is_sensitive(cleaned)
+                    || promptlens_core::context::files::is_agent_config(cleaned)
+                    || promptlens_core::context::files::is_personal_notes(cleaned)
+                {
+                    let msg = self.l().t("ui.pin_file_blocked").to_string();
+                    self.notify_user(msg, cx);
+                    return false;
+                }
+                EphemeralMention::Folder(cleaned.to_owned())
+            }
+            EphemeralMention::GitDiff => EphemeralMention::GitDiff,
+        };
+        if !self.ephemeral_mentions.contains(&normalized) {
+            self.ephemeral_mentions.push(normalized);
+            self.refresh_context(prompt, cx);
+            cx.notify();
+        }
+        true
+    }
+
+    /// Remove uma menção `@` efêmera pelo índice e atualiza o preview de contexto.
+    pub fn remove_ephemeral_mention(
+        &mut self,
+        index: usize,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        if index < self.ephemeral_mentions.len() {
+            self.ephemeral_mentions.remove(index);
+            self.refresh_context(prompt, cx);
+            cx.notify();
+        }
+    }
+
     pub fn load_project_files_if_needed(&mut self, cx: &mut Context<Self>) {
         if !self.project_files.is_empty() {
             return;
@@ -210,6 +279,7 @@ impl AppState {
         req.options.always_include = filters.always_include;
         req.options.exclude_patterns = self.effective_exclude_patterns();
         req.options.exclude_ids = self.excluded.clone();
+        req.ephemeral_mentions = self.ephemeral_mentions.clone();
 
         req
     }

@@ -70,6 +70,7 @@ import io.github.playertwo1.promptlens.ui.components.LensEmptyState
 import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
+import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
@@ -408,17 +409,10 @@ fun ContasContent(
     val paused by useCases.pausedAccounts().collectAsStateWithLifecycle(initialValue = emptySet())
     val restored by useCases.restored.collectAsStateWithLifecycle()
     val loginState by login.state.collectAsStateWithLifecycle()
-    var function by rememberSaveable { mutableIntStateOf(0) }
     var pendingDisconnect by remember { mutableStateOf<AgentAccount?>(null) }
     var notice by remember { mutableIntStateOf(0) }
     val loginBusy = loginState is LoginState.Waiting
 
-    LensSegmented(
-        options = listOf(stringResource(R.string.contas_segment_agent), stringResource(R.string.contas_segment_improve)),
-        selectedIndex = function,
-        onSelect = { function = it },
-    )
-    Spacer(Modifier.height(8.dp))
     if (notice != 0) {
         LensNote(text = stringResource(notice))
         Spacer(Modifier.height(8.dp))
@@ -449,10 +443,7 @@ fun ContasContent(
         )
     }
     Spacer(Modifier.height(12.dp))
-    FunctionChoiceSection(
-        useCases = useCases,
-        improve = function == 1,
-    )
+    FunctionChoiceSection(useCases = useCases)
     Spacer(Modifier.height(10.dp))
     LensCaption(stringResource(R.string.contas_note))
     LensCaption(stringResource(R.string.contas_no_tools))
@@ -531,22 +522,12 @@ private fun ProviderSection(
             else -> stringResource(R.string.contas_status_ready)
         }
         val capabilities = account.capabilities.map { stringResource(capabilityLabel(it)) }.joinToString(" · ")
-        val disabledMobile = if (Capability.Tools !in account.capabilities) {
-            stringResource(
-                R.string.contas_disabled_mobile_label,
-                stringResource(R.string.contas_disabled_tools_reason),
-            )
-        } else {
-            null
-        }
         LensListRow(
             headline = account.displayName,
             supporting = listOfNotNull(
                 status,
                 account.detail,
                 stringResource(R.string.contas_capabilities, capabilities),
-                disabledMobile,
-                stringResource(R.string.contas_quota),
             ).joinToString("\n"),
             leading = { LensTile(icon = R.drawable.ic_user) },
         )
@@ -570,9 +551,18 @@ private fun ProviderSection(
     }
 }
 
+/**
+ * Retorna a nova escolha ao tocar em uma conta, ou `null` quando a conta já está selecionada
+ * (evita apagar o modelo salvo em toques repetidos).
+ */
+internal fun selectAccountChoice(current: FunctionChoice, tapped: AccountRef): FunctionChoice? =
+    if (current.account == tapped) null else FunctionChoice(tapped, modelId = null)
+
 /** Escolha de conta e modelo de uma função. Persiste só IDs; nunca copia o destino para a outra função. */
 @Composable
-private fun FunctionChoiceSection(useCases: AgentUseCases, improve: Boolean) {
+private fun FunctionChoiceSection(useCases: AgentUseCases) {
+    var function by rememberSaveable { mutableIntStateOf(0) }
+    val improve = function == 1
     val title = stringResource(if (improve) R.string.contas_function_improve else R.string.contas_function_agent)
     val ready by useCases.readyAccounts().collectAsStateWithLifecycle(initialValue = emptyList())
     val choiceFlow = if (improve) useCases.improveChoiceFlow() else useCases.conversationChoiceFlow()
@@ -586,6 +576,11 @@ private fun FunctionChoiceSection(useCases: AgentUseCases, improve: Boolean) {
     }
     fun save(next: FunctionChoice) = if (improve) useCases.setImproveChoice(next) else useCases.setConversationChoice(next)
 
+    LensSegmented(
+        options = listOf(stringResource(R.string.contas_segment_agent), stringResource(R.string.contas_segment_improve)),
+        selectedIndex = function,
+        onSelect = { function = it },
+    )
     LensSectionTitle(text = stringResource(R.string.contas_choose_account, title))
     if (ready.isEmpty()) {
         LensCaption(stringResource(R.string.contas_none_connected))
@@ -598,7 +593,7 @@ private fun FunctionChoiceSection(useCases: AgentUseCases, improve: Boolean) {
             supporting = if (selected) stringResource(R.string.contas_status_ready) else null,
             leading = { LensTile(icon = R.drawable.ic_user) },
             trailing = { if (selected) CheckIcon() },
-            onClick = { save(FunctionChoice(account.ref, modelId = null)) },
+            onClick = { selectAccountChoice(choice, account.ref)?.let(::save) },
         )
     }
     val saved = choice.account ?: return
@@ -608,7 +603,11 @@ private fun FunctionChoiceSection(useCases: AgentUseCases, improve: Boolean) {
     }
     LensSectionTitle(text = stringResource(R.string.contas_choose_model, title))
     when (val state = models) {
-        null -> LensCaption(stringResource(R.string.contas_models_loading))
+        null -> {
+            LensProgress(fraction = null)
+            Spacer(Modifier.height(8.dp))
+            LensCaption(stringResource(R.string.contas_models_loading))
+        }
         is ModelsResult.Failed -> {
             // Erro de rede não apaga a escolha salva e não é "modelo removido".
             LensNote(text = stringResource(agentFailureMessage(state.failure)), borderColor = LensTheme.colors.error)

@@ -27,7 +27,7 @@ pub mod secrets;
 pub mod stack;
 
 pub use cancel::{CancellationToken, Cancelled};
-pub use ecosystem::{CapKind, Capability};
+pub use ecosystem::{CapKind, Capability, WorkspaceMcpDiscovery, discover_workspace_mcp_configs};
 pub use files::IgnoreFilesInfo;
 pub use format::{
     AttachedImage, ContextFormat, ContextFormatOptions, OmissionReason, OmittedItem, as_material,
@@ -37,7 +37,8 @@ pub use format::{
 pub use secrets::{RedactionEntry, RedactionReport};
 
 use cache::{
-    ContentCache, FileStamp, IgnoreStamps, TrigramIndex, file_stamp_from_meta, ignore_file_stamps,
+    BgIndexCoordinator, ContentCache, FileStamp, IgnoreStamps, TrigramIndex, file_stamp_from_meta,
+    ignore_file_stamps,
 };
 #[cfg(test)]
 use cache::{RedactedContent, file_stamp};
@@ -213,6 +214,17 @@ impl Default for Options {
     }
 }
 
+/// Referência efêmera (`@arquivo`, `@pasta/`, `@git-diff`) anexada apenas ao prompt atual.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum EphemeralMention {
+    /// Caminho relativo de arquivo dentro do workspace.
+    File(String),
+    /// Caminho relativo de diretório dentro do workspace.
+    Folder(String),
+    /// Diff atual do repositório Git (`git diff`).
+    GitDiff,
+}
+
 #[derive(Debug, Clone)]
 pub struct Request {
     /// `None` = modo "Sem projeto".
@@ -223,6 +235,8 @@ pub struct Request {
     pub prompt: String,
     pub level: Level,
     pub options: Options,
+    /// Menções `@` efêmeras válidas apenas para esta coleta (nunca persistidas em `always_include`).
+    pub ephemeral_mentions: Vec<EphemeralMention>,
 }
 
 impl Request {
@@ -234,6 +248,7 @@ impl Request {
             prompt: prompt.to_string(),
             level,
             options: Options::default(),
+            ephemeral_mentions: Vec::new(),
         }
     }
 }
@@ -293,7 +308,7 @@ struct Static {
 }
 
 type CacheKey = (PathBuf, bool, bool, String, IgnoreStamps);
-type TrigramCache = HashMap<PathBuf, (Instant, Arc<RwLock<TrigramIndex>>)>;
+type TrigramCache = HashMap<PathBuf, (Instant, Arc<RwLock<TrigramIndex>>, Arc<BgIndexCoordinator>)>;
 type ContentCacheMap = HashMap<PathBuf, (Instant, Arc<Mutex<ContentCache>>)>;
 type ReaderCacheMap = HashMap<(PathBuf, Option<PathBuf>), (Instant, Arc<files::Reader>)>;
 type GitLogCacheMap = HashMap<PathBuf, (Instant, git::GitHeadKey, String)>;
@@ -306,6 +321,9 @@ struct RelevantStats {
     stat_calls: AtomicUsize,
     git_log_calls: AtomicUsize,
     diff_calls: AtomicUsize,
+    cold_direct_scans: AtomicUsize,
+    sync_trigram_upserts: AtomicUsize,
+    bg_index_spawns: AtomicUsize,
 }
 
 struct GitSyncHint {
@@ -316,6 +334,7 @@ struct GitSyncHint {
 
 struct RelevantCaches {
     index: Arc<RwLock<TrigramIndex>>,
+    bg_index: Arc<BgIndexCoordinator>,
     contents: Arc<Mutex<ContentCache>>,
     reader: Arc<files::Reader>,
     #[cfg(test)]
@@ -343,10 +362,12 @@ impl ContextEngine {
     /// Descarta o cache e o índice incremental (use ao detectar mudança grande no projeto).
     pub fn clear_cache(&self) {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.trigrams
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        {
+            let mut map = self.trigrams.lock().unwrap_or_else(|e| e.into_inner());
+            for (_, (_, _, bg)) in map.drain() {
+                bg.cancel();
+            }
+        }
         self.contents
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -380,7 +401,13 @@ impl ContextEngine {
         {
             let mut map = self.trigrams.lock().unwrap_or_else(|e| e.into_inner());
             let before = map.len();
-            map.retain(|_, (at, _)| at.elapsed() < max_age);
+            map.retain(|_, (at, _, bg)| {
+                let keep = at.elapsed() < max_age;
+                if !keep {
+                    bg.cancel();
+                }
+                keep
+            });
             removed += before - map.len();
         }
         {
@@ -454,17 +481,46 @@ impl ContextEngine {
             .insert(key, (Instant::now(), st));
     }
 
-    fn trigram_index(&self, root: &Path) -> Arc<RwLock<TrigramIndex>> {
+    fn trigram_entry(&self, root: &Path) -> (Arc<RwLock<TrigramIndex>>, Arc<BgIndexCoordinator>) {
         let mut map = self.trigrams.lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, (at, _)| at.elapsed() < STATIC_KEEP);
+        map.retain(|_, (at, _, bg)| {
+            let keep = at.elapsed() < STATIC_KEEP;
+            if !keep {
+                bg.cancel();
+            }
+            keep
+        });
         let entry = map.entry(root.to_path_buf()).or_insert_with(|| {
             (
                 Instant::now(),
                 Arc::new(RwLock::new(TrigramIndex::default())),
+                Arc::new(BgIndexCoordinator::default()),
             )
         });
         entry.0 = Instant::now();
-        Arc::clone(&entry.1)
+        (Arc::clone(&entry.1), Arc::clone(&entry.2))
+    }
+
+    #[cfg(test)]
+    fn trigram_index(&self, root: &Path) -> Arc<RwLock<TrigramIndex>> {
+        self.trigram_entry(root).0
+    }
+
+    #[cfg(test)]
+    fn bg_index(&self, root: &Path) -> Arc<BgIndexCoordinator> {
+        self.trigram_entry(root).1
+    }
+
+    #[cfg(test)]
+    fn wait_for_bg_index(&self, root: &Path, timeout: Duration) -> bool {
+        let bg = {
+            let map = self.trigrams.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(root).map(|(_, _, bg)| Arc::clone(bg))
+        };
+        match bg {
+            Some(bg) => bg.wait_idle(timeout),
+            None => true,
+        }
     }
 
     fn reader_for(&self, root: &Path, real_root: &Option<PathBuf>) -> Arc<files::Reader> {
@@ -837,8 +893,10 @@ impl ContextEngine {
                     }
                 }
 
+                let (index, bg_index) = self.trigram_entry(root);
                 let caches = RelevantCaches {
-                    index: self.trigram_index(root),
+                    index,
+                    bg_index,
                     contents: self.content_cache(root),
                     reader: self.reader_for(root, &st.real_root),
                     #[cfg(test)]
@@ -889,6 +947,24 @@ impl ContextEngine {
             }
         }
 
+        if let Some(root) = root
+            && !req.ephemeral_mentions.is_empty()
+        {
+            let has_git_diff = items.iter().any(|i| i.id == "git:diff");
+            let (mention_items, mention_masked) = self.gather_ephemeral_mentions(
+                root,
+                st.as_deref(),
+                opts,
+                is_git,
+                level,
+                has_git_diff,
+                &req.ephemeral_mentions,
+                cancel,
+            )?;
+            masked += mention_masked;
+            items.extend(mention_items);
+        }
+
         items.retain(|i| !opts.exclude_ids.contains(&i.id));
         let (items, omitted) = fit_budget_with_report(items, level.budget());
         let (ignore_files, discovered_files) = match &st {
@@ -907,6 +983,230 @@ impl ContextEngine {
             ignore_files,
             files: discovered_files,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn gather_ephemeral_mentions(
+        &self,
+        root: &Path,
+        st: Option<&Static>,
+        opts: &Options,
+        is_git: bool,
+        level: Level,
+        has_git_diff: bool,
+        mentions: &[EphemeralMention],
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<Item>, usize), Cancelled> {
+        const MAX_MENTION_FILE_BYTES: usize = 32 * 1024;
+        const MAX_MENTION_FILE_CHARS: usize = 6_000;
+        const MAX_FOLDER_LIST_ENTRIES: usize = 40;
+        const MAX_FOLDER_PREVIEW_FILES: usize = 3;
+        const MAX_FOLDER_PREVIEW_CHARS: usize = 1_500;
+
+        let mut out = Vec::new();
+        let mut total_masked = 0usize;
+        let mut seen = HashSet::new();
+
+        let owned_excludes;
+        let excludes = match st {
+            Some(s) => &s.excludes,
+            None => {
+                let (_, _, ex) = prepare_static_excludes(root, opts);
+                owned_excludes = ex;
+                &owned_excludes
+            }
+        };
+        let real_root = st
+            .and_then(|s| s.real_root.clone())
+            .or_else(|| std::fs::canonicalize(root).ok());
+        let reader = self.reader_for(root, &real_root);
+
+        for mention in mentions {
+            cancel.check()?;
+            if !seen.insert(mention) {
+                continue;
+            }
+            match mention {
+                EphemeralMention::File(raw) => {
+                    if !opts.allow_project_files {
+                        continue;
+                    }
+                    let Some(rel) = normalize_mention_path(raw, false) else {
+                        continue;
+                    };
+                    if is_blocked_mention_path(&rel, false) || !excludes.allows(&rel) {
+                        continue;
+                    }
+                    let Some(raw_text) = reader.read_text(&rel, MAX_MENTION_FILE_BYTES) else {
+                        continue;
+                    };
+                    let truncated: String = raw_text.chars().take(MAX_MENTION_FILE_CHARS).collect();
+                    let (text, m, entries) = if opts.mask_secrets {
+                        let r = redact_secrets_with_entries(&truncated);
+                        (r.text, r.count, r.entries)
+                    } else {
+                        (truncated, 0, Vec::new())
+                    };
+                    total_masked += m;
+                    out.push(
+                        Item::new(
+                            &format!("mention:file:{rel}"),
+                            "mention",
+                            &format!("@{rel}"),
+                            text,
+                        )
+                        .with_note("ephemeral mention")
+                        .with_redactions(m, entries),
+                    );
+                }
+                EphemeralMention::Folder(raw) => {
+                    if !opts.allow_project_files {
+                        continue;
+                    }
+                    let Some(rel) = normalize_mention_path(raw, true) else {
+                        continue;
+                    };
+                    if is_blocked_mention_path(&rel, true) || !excludes.allows(&rel) {
+                        continue;
+                    }
+                    let prefix = format!("{rel}/");
+                    let mut children: Vec<String> = if let Some(s) = st {
+                        s.files
+                            .iter()
+                            .filter(|f| f.starts_with(&prefix))
+                            .cloned()
+                            .collect()
+                    } else {
+                        let folder_abs = root.join(&rel);
+                        if !folder_abs.is_dir() {
+                            continue;
+                        }
+                        let walked = files::walk_files(
+                            &folder_abs,
+                            files::MAX_WALK_FILES,
+                            files::MAX_WALK_DEPTH,
+                            cancel,
+                        )?;
+                        walked
+                            .into_iter()
+                            .map(|f| format!("{prefix}{f}"))
+                            .filter(|f| !is_blocked_mention_path(f, false) && excludes.allows(f))
+                            .collect()
+                    };
+                    children.sort();
+                    if children.is_empty() {
+                        continue;
+                    }
+
+                    let mut body = String::new();
+                    let listed_count = children.len().min(MAX_FOLDER_LIST_ENTRIES);
+                    for path in &children[..listed_count] {
+                        body.push_str(path);
+                        body.push('\n');
+                    }
+                    if children.len() > listed_count {
+                        body.push_str(&format!(
+                            "… (+{} more files)\n",
+                            children.len() - listed_count
+                        ));
+                    }
+
+                    let mut folder_masked = 0usize;
+                    let mut folder_entries = Vec::new();
+                    let mut previewed = 0usize;
+                    for child in &children {
+                        if previewed >= MAX_FOLDER_PREVIEW_FILES {
+                            break;
+                        }
+                        if is_blocked_mention_path(child, false) || !excludes.allows(child) {
+                            continue;
+                        }
+                        if let Some(raw_text) = reader.read_text(child, MAX_MENTION_FILE_BYTES) {
+                            let snippet: String =
+                                raw_text.chars().take(MAX_FOLDER_PREVIEW_CHARS).collect();
+                            let (text, m, entries) = if opts.mask_secrets {
+                                let r = redact_secrets_with_entries(&snippet);
+                                (r.text, r.count, r.entries)
+                            } else {
+                                (snippet, 0, Vec::new())
+                            };
+                            folder_masked += m;
+                            folder_entries.extend(entries);
+                            body.push_str(&format!("\n--- {child} ---\n{text}\n"));
+                            previewed += 1;
+                        }
+                    }
+
+                    total_masked += folder_masked;
+                    out.push(
+                        Item::new(
+                            &format!("mention:folder:{rel}"),
+                            "mention",
+                            &format!("@{rel}/"),
+                            body.trim_end().to_owned(),
+                        )
+                        .with_note("ephemeral mention")
+                        .with_redactions(folder_masked, folder_entries),
+                    );
+                }
+                EphemeralMention::GitDiff => {
+                    if !opts.allow_git || !is_git || has_git_diff {
+                        continue;
+                    }
+                    let raw = self.run_combined_diff(root, &[], cancel)?;
+                    if let Some(diff) = git::finalize_combined_diff(
+                        root,
+                        raw,
+                        None,
+                        level.diff_chars().max(5_000),
+                        excludes,
+                        opts.mask_secrets,
+                        cancel,
+                    )? {
+                        total_masked += diff.masked;
+                        out.push(
+                            Item::new("mention:git-diff", "mention", "@git-diff", diff.text)
+                                .with_note("ephemeral mention")
+                                .with_redactions(diff.masked, diff.entries),
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok((out, total_masked))
+    }
+}
+
+fn normalize_mention_path(raw: &str, is_folder: bool) -> Option<String> {
+    let normalized = raw.trim().replace('\\', "/");
+    let trimmed = normalized.trim_start_matches("./").trim_start_matches('/');
+    let trimmed = if is_folder {
+        trimmed.trim_end_matches('/')
+    } else {
+        trimmed
+    };
+    if trimmed.is_empty() || trimmed.contains("..") {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn is_blocked_mention_path(rel: &str, is_folder: bool) -> bool {
+    rel.contains("..")
+        || files::is_sensitive(rel)
+        || files::is_agent_config(rel)
+        || files::is_personal_notes(rel)
+        || (!is_folder && files::is_binary_path(rel))
+}
+
+impl Drop for ContextEngine {
+    fn drop(&mut self) {
+        if let Ok(map) = self.trigrams.get_mut() {
+            for (_, _, bg) in map.values() {
+                bg.cancel();
+            }
+        }
     }
 }
 

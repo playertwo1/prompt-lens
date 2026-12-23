@@ -23,6 +23,7 @@ pub enum Pop {
     EvalStructureA,
     EvalStructureB,
     Attachments,
+    MiniAnchor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,10 +118,20 @@ impl EvalCaseEdit {
     }
 }
 
+/// Tipo de gatilho inline ativo no composer (`QuickPrompt` para `:gatilho`, `Mention` para `@contexto`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InlineTriggerKind {
+    #[default]
+    QuickPrompt,
+    Mention,
+}
+
 /// Estado do autocomplete inline de gatilhos no composer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InlineTriggerState {
-    /// Token ativo detectado no cursor do rascunho (ex.: `":rev"`), ou `None` quando fechado.
+    /// Tipo do popover inline ativo.
+    pub kind: InlineTriggerKind,
+    /// Token ativo detectado no cursor do rascunho (ex.: `":rev"` ou `"@src/"`), ou `None` quando fechado.
     pub token: Option<String>,
     /// Faixa de bytes no composer correspondente ao token ativo.
     pub range: Option<std::ops::Range<usize>>,
@@ -140,6 +151,7 @@ impl InlineTriggerState {
 
     pub fn dismiss(&mut self, draft: String, cursor: usize) {
         self.dismissed = Some((draft, cursor));
+        self.kind = InlineTriggerKind::QuickPrompt;
         self.token = None;
         self.range = None;
         self.selected = 0;

@@ -1,7 +1,26 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+enum MonitorTarget {
+    Active,
+    Window,
+}
+
 impl PromptLens {
     pub(super) fn enter_mini(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.enter_mini_on(MonitorTarget::Active, window, cx);
+    }
+
+    pub(super) fn reenter_mini(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.enter_mini_on(MonitorTarget::Window, window, cx);
+    }
+
+    fn enter_mini_on(
+        &mut self,
+        target: MonitorTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.mini_hovered = false;
         self.mini_collapse_task = None;
         self.clear_inline_triggers();
@@ -11,7 +30,7 @@ impl PromptLens {
         {
             eprintln!("PromptLens: {error}");
         }
-        self.apply_mode_geometry(Mode::Mini, window, cx);
+        self.apply_mode_geometry_on(Mode::Mini, target, window, cx);
         // Antes de `Loaded` as preferências ainda são as padrão; o evento reavalia depois.
         if self.st.read(cx).loaded {
             self.schedule_mini_collapse(window, cx);
@@ -23,6 +42,14 @@ impl PromptLens {
     }
 
     pub(super) fn apply_mode_geometry(&self, mode: Mode, window: &Window, cx: &App) {
+        self.apply_mode_geometry_on(mode, MonitorTarget::Active, window, cx);
+    }
+
+    pub(super) fn apply_mini_window_geometry(&self, window: &Window, cx: &App) {
+        self.apply_mode_geometry_on(Mode::Mini, MonitorTarget::Window, window, cx);
+    }
+
+    fn apply_mode_geometry_on(&self, mode: Mode, target: MonitorTarget, window: &Window, cx: &App) {
         let state = self.st.clone();
         let composer_lines = self.composer_lines(cx);
         let previous_hwnd = self.previous.previous().0 as isize;
@@ -59,7 +86,11 @@ impl PromptLens {
                 }) else {
                     return;
                 };
-                let monitor = match active_monitor(previous_hwnd, hwnd) {
+                let monitor_result = match target {
+                    MonitorTarget::Active => active_monitor(previous_hwnd, hwnd),
+                    MonitorTarget::Window => window_monitor(hwnd, previous_hwnd),
+                };
+                let monitor = match monitor_result {
                     Ok(monitor) => monitor,
                     Err(error) => {
                         eprintln!("PromptLens: {error}");
@@ -104,7 +135,7 @@ impl PromptLens {
                 s.mini_collapsed = false;
                 cx.notify();
             });
-            self.apply_mode_geometry(Mode::Mini, window, cx);
+            self.apply_mini_window_geometry(window, cx);
             self.focus_composer(window, cx);
             // Aberto pelo atalho com o cursor longe: volta a recolher, como antes.
             self.reconcile_mini_collapse(window, cx);
@@ -120,7 +151,7 @@ impl PromptLens {
             cx.notify();
         });
         self.pop = None;
-        self.apply_mode_geometry(Mode::Mini, window, cx);
+        self.apply_mini_window_geometry(window, cx);
         cx.notify();
     }
 
@@ -198,15 +229,6 @@ impl PromptLens {
         }));
     }
 
-    pub fn set_mini_corner(
-        &mut self,
-        corner: MiniCorner,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_mini_anchor(MiniAnchor::from_corner(corner), 500, window, cx);
-    }
-
     pub fn set_mini_anchor(
         &mut self,
         anchor: MiniAnchor,
@@ -220,7 +242,7 @@ impl PromptLens {
             cx.notify();
         });
         if self.st.read(cx).mode == Mode::Mini {
-            self.apply_mode_geometry(Mode::Mini, window, cx);
+            self.apply_mini_window_geometry(window, cx);
         }
         cx.notify();
     }
@@ -342,6 +364,12 @@ impl PromptLens {
             self.inp
                 .quick_search
                 .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+        }
+        if pop == Pop::MiniAnchor {
+            let effective = self.st.read(cx).prefs.effective_mini_anchor();
+            if let Some(pos) = MiniAnchor::ALL.iter().position(|&a| a == effective) {
+                self.pop_sel = pos;
+            }
         }
         self.pop_scroll.set_offset(Point::default());
         if self.pop_sel > 0 {

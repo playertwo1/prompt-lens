@@ -274,14 +274,24 @@ pub(super) fn read_capability_body_with_mask(
 static SERVER_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._-]{1,60}$").unwrap());
 
+/// Workspace-relative paths inspected for MCP server configurations.
+pub const WORKSPACE_MCP_CONFIG_PATHS: &[&str] = &[
+    ".mcp.json",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+];
+
+/// Full MCP server entries and non-fatal warnings discovered from workspace config files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceMcpDiscovery {
+    pub servers: Vec<crate::tools_mcp::McpServerConfig>,
+    pub warnings: Vec<crate::tools_mcp::McpImportWarning>,
+}
+
 /// Nomes (apenas as chaves) de `mcpServers`; nunca `env`, `args`, `url`...
 pub fn discover_mcp_servers(root: &Path) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for rel in [
-        ".mcp.json",
-        ".claude/settings.json",
-        ".claude/settings.local.json",
-    ] {
+    for rel in WORKSPACE_MCP_CONFIG_PATHS {
         let Some(text) = read_agent_config(root, rel) else {
             continue;
         };
@@ -296,6 +306,73 @@ pub fn discover_mcp_servers(root: &Path) -> Vec<String> {
     names.dedup();
     names.truncate(20);
     names
+}
+
+/// Discovers and parses full MCP server configurations from workspace config files
+/// (`.mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`).
+///
+/// Deduplicates servers by name across files (first file wins) and collects redacted
+/// non-fatal warnings for malformed files, invalid entries, or duplicates without
+/// blocking valid servers. Never executes subprocesses or network requests.
+#[must_use]
+pub fn discover_workspace_mcp_configs(root: &Path, project_id: &str) -> WorkspaceMcpDiscovery {
+    use crate::tools_mcp::{
+        McpImportWarning, McpServerOrigin, McpServerScope, parse_mcp_servers_json,
+    };
+
+    let scope = McpServerScope::Project(project_id.to_owned());
+    let mut discovery = WorkspaceMcpDiscovery::default();
+    let mut seen_names: HashSet<String> = HashSet::new();
+
+    for &rel in WORKSPACE_MCP_CONFIG_PATHS {
+        match std::fs::symlink_metadata(root.join(rel)) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                discovery.warnings.push(McpImportWarning::new(
+                    rel,
+                    None,
+                    format!("could not inspect workspace MCP config: {e}"),
+                    scope.clone(),
+                ));
+                continue;
+            }
+        }
+
+        let Some(text) = read_agent_config(root, rel) else {
+            discovery.warnings.push(McpImportWarning::new(
+                rel,
+                None,
+                "could not read workspace MCP config (outside workspace, unreadable, or >200KB)",
+                scope.clone(),
+            ));
+            continue;
+        };
+
+        // `.claude/settings*.json` may legitimately omit `mcpServers` (e.g. only permissions/hooks).
+        let allow_missing_mcp_servers = rel != ".mcp.json";
+        let origin = McpServerOrigin::WorkspaceDiscovery(rel.to_owned());
+        let report =
+            parse_mcp_servers_json(&text, scope.clone(), origin, allow_missing_mcp_servers);
+
+        discovery.warnings.extend(report.warnings);
+
+        for server in report.imported {
+            let key = server.name.to_ascii_lowercase();
+            if seen_names.insert(key) {
+                discovery.servers.push(server);
+            } else {
+                discovery.warnings.push(McpImportWarning::new(
+                    rel,
+                    Some(&server.name),
+                    "duplicate MCP server skipped (already defined in an earlier workspace config)",
+                    scope.clone(),
+                ));
+            }
+        }
+    }
+
+    discovery
 }
 
 const GENERIC_BRANCHES: &[&str] = &[
@@ -469,4 +546,112 @@ pub(super) fn find_branch_specs_with_mask(
         max_files,
         mask_secrets,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools_mcp::{McpServerOrigin, McpServerScope, McpTransport};
+
+    #[test]
+    fn workspace_mcp_discovery_parses_deduplicates_and_warns_non_fatally() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+
+        // Valid `.mcp.json` with stdio and HTTP servers.
+        std::fs::write(
+            dir.path().join(".mcp.json"),
+            r#"{
+                "mcpServers": {
+                    "filesystem": {
+                        "command": "npx",
+                        "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+                        "env": { "NODE_ENV": "development" }
+                    },
+                    "docs": {
+                        "url": "https://docs.example.com/mcp",
+                        "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        // `.claude/settings.json` has a duplicate (`filesystem`) and one new valid server (`git`).
+        std::fs::write(
+            dir.path().join(".claude/settings.json"),
+            r#"{
+                "permissions": { "allow": [] },
+                "mcpServers": {
+                    "filesystem": {
+                        "command": "other-fs"
+                    },
+                    "git": {
+                        "command": "uvx",
+                        "args": ["mcp-server-git"]
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        // `.claude/settings.local.json` is malformed JSON -> non-fatal warning, does not block valid servers.
+        std::fs::write(
+            dir.path().join(".claude/settings.local.json"),
+            "{ malformed json",
+        )
+        .unwrap();
+
+        let discovery = discover_workspace_mcp_configs(dir.path(), "proj-demo");
+        assert_eq!(discovery.servers.len(), 3);
+
+        let fs = discovery
+            .servers
+            .iter()
+            .find(|s| s.name == "filesystem")
+            .unwrap();
+        assert_eq!(fs.transport, McpTransport::LocalRestricted);
+        assert_eq!(fs.endpoint, "npx");
+        assert_eq!(fs.scope, McpServerScope::Project("proj-demo".to_owned()));
+        assert_eq!(
+            fs.origin,
+            McpServerOrigin::WorkspaceDiscovery(".mcp.json".to_owned())
+        );
+
+        let docs = discovery.servers.iter().find(|s| s.name == "docs").unwrap();
+        assert_eq!(docs.transport, McpTransport::HttpsRemote);
+        assert_eq!(
+            docs.headers.get("Authorization").map(String::as_str),
+            Some("Bearer ${DOCS_TOKEN}")
+        );
+
+        let git = discovery.servers.iter().find(|s| s.name == "git").unwrap();
+        assert_eq!(git.endpoint, "uvx");
+        assert_eq!(
+            git.origin,
+            McpServerOrigin::WorkspaceDiscovery(".claude/settings.json".to_owned())
+        );
+
+        // Two warnings: duplicate `filesystem` in `.claude/settings.json` + malformed `.claude/settings.local.json`.
+        assert_eq!(discovery.warnings.len(), 2);
+
+        // Backward-compatible `discover_mcp_servers` still returns sorted unique server names.
+        let names = discover_mcp_servers(dir.path());
+        assert_eq!(names, vec!["docs", "filesystem", "git"]);
+    }
+
+    #[test]
+    fn workspace_mcp_discovery_ignores_claude_settings_without_mcp_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+        std::fs::write(
+            dir.path().join(".claude/settings.json"),
+            r#"{"permissions":{"allow":["Bash(cargo test)"]}}"#,
+        )
+        .unwrap();
+
+        let discovery = discover_workspace_mcp_configs(dir.path(), "proj-clean");
+        assert!(discovery.servers.is_empty());
+        assert!(discovery.warnings.is_empty());
+    }
 }
