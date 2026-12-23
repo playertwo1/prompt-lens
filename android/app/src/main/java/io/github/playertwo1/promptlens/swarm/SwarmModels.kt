@@ -137,12 +137,18 @@ fun validatePlan(plan: SwarmPlan): List<PlanValidationError> {
     if (plan.goal.isBlank()) errors += PlanValidationError.EmptyGoal
 
     val routineErrors = plan.routine?.let { routine ->
-        compileRoutine(
-            spec = routine.spec,
-            subroutines = routine.subroutines,
-            maxCallsLimit = plan.budget.maxCalls,
-            isolatedStepId = routine.isolatedStepId,
-        ).errors
+        buildList {
+            if (routine.variantConflict && routine.isolatedStepId == null) add(RoutineValidationError.VariantConflict)
+            addAll(
+                compileRoutine(
+                    spec = routine.spec,
+                    subroutines = routine.subroutines,
+                    maxCallsLimit = plan.budget.maxCalls,
+                    isolatedStepId = routine.isolatedStepId,
+                    inputValues = routine.inputValues,
+                ).errors,
+            )
+        }
     }.orEmpty()
     routineErrors.forEach { errors += PlanValidationError.RoutineInvalid(it) }
 

@@ -1,7 +1,7 @@
 //! Validação, estimativa, equipe padrão e edição de planos.
 
 use super::models::*;
-use super::routine::{RoutineValidationError, compile_routine};
+use super::routine::{RoutineValidationError, compile_routine, compile_routine_with_inputs};
 use super::run::{SwarmOutcome, SwarmRun, SwarmTaskStatus};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
@@ -61,13 +61,21 @@ pub fn validate_plan(plan: &SwarmPlan) -> Vec<PlanValidationError> {
         .routine
         .as_ref()
         .map(|routine| {
-            compile_routine(
-                &routine.spec,
-                &routine.subroutines,
-                Some(plan.budget.max_calls),
-                routine.isolated_step_id.as_deref(),
-            )
-            .errors
+            let mut list = Vec::new();
+            if routine.variant_conflict && routine.isolated_step_id.is_none() {
+                list.push(RoutineValidationError::VariantConflict);
+            }
+            list.extend(
+                compile_routine_with_inputs(
+                    &routine.spec,
+                    &routine.subroutines,
+                    Some(plan.budget.max_calls),
+                    routine.isolated_step_id.as_deref(),
+                    Some(&routine.input_values),
+                )
+                .errors,
+            );
+            list
         })
         .unwrap_or_default();
     let has_routine_errors = !routine_errors.is_empty();

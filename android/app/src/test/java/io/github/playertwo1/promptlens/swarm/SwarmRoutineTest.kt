@@ -20,7 +20,9 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -80,6 +82,8 @@ class SwarmRoutineTest {
             "missing_ref" to { e: RoutineValidationError -> e is RoutineValidationError.MissingInputReference },
             "depth_exceeded" to { e: RoutineValidationError -> e is RoutineValidationError.MaxDepthExceeded },
             "budget_insufficient" to { e: RoutineValidationError -> e is RoutineValidationError.BudgetExceeded },
+            "unknown_skill" to { e: RoutineValidationError -> e is RoutineValidationError.UnknownSkill },
+            "missing_required_input" to { e: RoutineValidationError -> e is RoutineValidationError.MissingRequiredInput },
         )
 
         for ((fixtureKey, predicate) in cases) {
@@ -155,11 +159,25 @@ class SwarmRoutineTest {
 
         // Nenhum pedido pode levar a conversa nem campo não declarado.
         for (req in requests) {
-            val sentText = req.system + "\n" + req.history.joinToString("\n") { it.text }
+            val sys = req.system.orEmpty()
+            val sentText = sys + "\n" + req.history.joinToString("\n") { it.text }
             assertFalse("Conversa vazou no pedido", sentText.contains("CONVERSA_SECRETA_NAO_ENVIAR"))
+            assertFalse("Prompt de sistema não pode citar conversa", sys.lowercase().contains("conversa"))
+            assertTrue("Prompt de sistema precisa levar o roteiro da skill", sys.contains("Roteiro:"))
             assertFalse("Campo não declarado vazou", sentText.contains("VAZAMENTO_PROIBIDO"))
             assertFalse("Chave não declarada vazou", sentText.contains("extra_nao_declarado"))
         }
+        // Prompt de sistema só descreve campos de saída declarados na etapa.
+        val sys0 = requests[0].system.orEmpty()
+        val sys1 = requests[1].system.orEmpty()
+        val sys2 = requests[2].system.orEmpty()
+        assertTrue(sys0.contains("escopo:"))
+        assertTrue(sys0.contains("criterios:"))
+        assertFalse(sys0.contains("plano:"))
+        assertTrue(sys1.contains("plano:"))
+        assertFalse(sys1.contains("parecer:"))
+        assertTrue(sys2.contains("parecer:"))
+        assertFalse(sys2.contains("etapas:"))
         // Revisar recebe escopo e plano, mas não etapas nem criterios.
         val reviewText = requests[2].history.joinToString("\n") { it.text }
         assertTrue(reviewText.contains("Escopo fechado"))
@@ -401,9 +419,43 @@ class SwarmRoutineTest {
         val full = routinePlan(basePlan(), pilot, seat, subroutines = subs)
         assertEquals(3, estimateCalls(full))
 
-        val isolated = full.withIsolatedRoutineStep("esclarecer-planejar-revisar/planejar")
-        assertEquals(1, estimateCalls(isolated))
-        assertEquals(listOf("esclarecer-planejar-revisar/planejar"), isolated.tasks.map { it.id })
+        val isolatedEmpty = full.withIsolatedRoutineStep("esclarecer-planejar-revisar/planejar")
+        assertEquals(1, estimateCalls(isolatedEmpty))
+        assertEquals(listOf("esclarecer-planejar-revisar/planejar"), isolatedEmpty.tasks.map { it.id })
+        assertEquals(
+            listOf("escopo" to RoutineValueType.Texto, "criterios" to RoutineValueType.Lista),
+            isolatedStepRequiredInputs(requireNotNull(isolatedEmpty.routine)),
+        )
+
+        // Etapa isolada sem preencher entradas de etapa anterior falha com 0 chamadas (não usa goal como escopo/plano).
+        val emptyErrors = validatePlan(isolatedEmpty)
+        assertTrue(
+            "Deveria recusar etapa isolada com entradas vazias: $emptyErrors",
+            emptyErrors.any { it is PlanValidationError.RoutineInvalid && it.error is RoutineValidationError.MissingIsolatedInput },
+        )
+        val emptyCalls = AtomicInteger(0)
+        val emptyScope = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
+        val emptyEngine = SwarmEngine(
+            send = { emptyCalls.incrementAndGet(); flowOf(AgentEvent.Completed("{}")) },
+            scope = emptyScope,
+            ids = { "empty-${emptyCalls.get()}" },
+            clock = { 890L },
+            persist = { true },
+        )
+        assertFalse(emptyEngine.start(isolatedEmpty))
+        advanceUntilIdle()
+        assertEquals(0, emptyCalls.get())
+        emptyScope.cancel()
+
+        // Preenchendo inputValues, valida e roda 1 chamada com os valores mascarados.
+        val isolated = isolatedEmpty.copy(
+            routine = isolatedEmpty.routine!!.copy(
+                inputValues = mapOf(
+                    "escopo" to JsonPrimitive("Escopo manual"),
+                    "criterios" to JsonArray(listOf(JsonPrimitive("Criterio 1"), JsonPrimitive("Criterio 2"))),
+                ),
+            ),
+        )
 
         // Round-trip JSON do plano com rotina.
         val decodedRoutine = SwarmCodec.decodePlan(SwarmCodec.encodePlan(isolated))
@@ -411,23 +463,67 @@ class SwarmRoutineTest {
         assertEquals(isolated, (decodedRoutine as Decoded.Ok).value)
 
         // Executa só a etapa isolada.
-        val calls = AtomicInteger(0)
+        val sentBodies = mutableListOf<String>()
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
         val engine = SwarmEngine(
-            send = {
-                calls.incrementAndGet()
+            send = { req ->
+                sentBodies += req.history.joinToString("\n") { it.text }
                 flowOf(AgentEvent.Completed("""{"plano":"Plano isolado","etapas":["E1"]}"""))
             },
             scope = scope,
-            ids = { "iso-${calls.get()}" },
+            ids = { "iso-${sentBodies.size}" },
             clock = { 900L },
             persist = { true },
         )
         assertTrue(engine.start(isolated))
         advanceUntilIdle()
-        assertEquals(1, calls.get())
+        assertEquals(1, sentBodies.size)
+        assertTrue(sentBodies.single().contains("Escopo manual"))
+        assertTrue(sentBodies.single().contains("Criterio 1"))
+        assertFalse(sentBodies.single().contains("Validar entrega S17"))
         assertEquals(SwarmTaskStatus.Completed, engine.state.value?.status)
         scope.cancel()
+
+        // Etapa isolada que depende só de input.* ainda aceita fallback pelo objetivo.
+        val isolatedRoot = full.withIsolatedRoutineStep("esclarecer-planejar-revisar/esclarecer")
+        assertTrue(validatePlan(isolatedRoot).isEmpty())
+
+        // inputValues da etapa isolada passa pela máscara no SwarmHub antes de ir ao modelo e ao disco.
+        val dir = folder.newFolder()
+        val hubStore = SwarmRunStore(dir)
+        val hubDispatcher = StandardTestDispatcher(testScheduler)
+        val hubScope = CoroutineScope(hubDispatcher + Job())
+        val hubSent = mutableListOf<String>()
+        val hub = SwarmHub(
+            scope = hubScope,
+            store = hubStore,
+            send = { req ->
+                hubSent += req.history.joinToString("\n") { it.text }
+                flowOf(AgentEvent.Completed("""{"plano":"OK","etapas":["E1"]}"""))
+            },
+            isUsable = { true },
+            redact = { it.replace("SEGREDO_123", "[OCULTO]") },
+            io = hubDispatcher,
+        )
+        val secretIsolated = isolated.copy(
+            routine = isolated.routine!!.copy(
+                inputValues = mapOf(
+                    "escopo" to JsonPrimitive("Usar SEGREDO_123 no escopo"),
+                    "criterios" to JsonArray(listOf(JsonPrimitive("Nao vazar SEGREDO_123"))),
+                ),
+            ),
+        )
+        hub.setDraft(SwarmDraft(secretIsolated))
+        val started = hub.start()
+        assertTrue(started is SwarmHub.Result.Started)
+        advanceUntilIdle()
+        assertEquals(1, hubSent.size)
+        assertFalse(hubSent.single().contains("SEGREDO_123"))
+        assertTrue(hubSent.single().contains("[OCULTO]"))
+        val savedJson = dir.listFiles { f -> f.name.endsWith(".json") }!!.single().readText()
+        assertFalse(savedJson.contains("SEGREDO_123"))
+        assertTrue(savedJson.contains("[OCULTO]"))
+        hubScope.cancel()
 
         // Plano antigo sem o campo "routine" continua abrindo igual.
         val legacyJson = """

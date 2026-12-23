@@ -64,6 +64,7 @@ data class SwarmRoutine(
     val subroutines: Map<String, RoutineSpec> = emptyMap(),
     val inputValues: Map<String, JsonElement> = emptyMap(),
     val isolatedStepId: String? = null,
+    val variantConflict: Boolean = false,
 )
 
 /** Origem resolvida de um campo de entrada de uma etapa compilada. */
@@ -113,6 +114,22 @@ sealed interface RoutineValidationError {
 
     data class BudgetExceeded(val routineId: String, val requiredCalls: Int, val maxCalls: Int) : RoutineValidationError
     data class MissingIsolatedStep(val stepId: String) : RoutineValidationError
+    data class UnknownSkill(val routineId: String, val stepId: String, val skill: String) : RoutineValidationError
+    data class MissingRequiredInput(
+        val routineId: String,
+        val stepId: String,
+        val skill: String,
+        val field: String,
+    ) : RoutineValidationError
+
+    data class MissingIsolatedInput(
+        val routineId: String,
+        val stepId: String,
+        val field: String,
+        val expected: RoutineValueType,
+    ) : RoutineValidationError
+
+    data object VariantConflict : RoutineValidationError
 }
 
 /** Resultado da validação e expansão de uma rotina. */
@@ -124,11 +141,18 @@ data class RoutineCompilation(
     val isValid: Boolean get() = errors.isEmpty()
 }
 
-/** Contrato de entradas das skills do piloto para validar tipos antes da execução. */
+/** Contrato de entradas das skills de etapa conhecidas para validar presença e tipos antes da execução. */
 private val BUILTIN_SKILL_INPUTS: Map<String, Map<String, RoutineValueType>> = mapOf(
     "esclarecer" to mapOf("pedido" to RoutineValueType.Texto),
     "planejar" to mapOf("escopo" to RoutineValueType.Texto, "criterios" to RoutineValueType.Lista),
     "revisar" to mapOf("escopo" to RoutineValueType.Texto, "plano" to RoutineValueType.Texto),
+)
+
+/** Entradas obrigatórias de cada skill de etapa conhecida. */
+private val BUILTIN_SKILL_REQUIRED_INPUTS: Map<String, Set<String>> = mapOf(
+    "esclarecer" to setOf("pedido"),
+    "planejar" to setOf("escopo"),
+    "revisar" to setOf("escopo"),
 )
 
 /** Piloto embutido esclarecer -> planejar -> revisar. */
@@ -182,6 +206,7 @@ fun compileRoutine(
     subroutines: Map<String, RoutineSpec> = emptyMap(),
     maxCallsLimit: Int? = null,
     isolatedStepId: String? = null,
+    inputValues: Map<String, JsonElement>? = null,
 ): RoutineCompilation {
     val errors = mutableListOf<RoutineValidationError>()
     val allRoutines = LinkedHashMap<String, RoutineSpec>(subroutines.size + 1)
@@ -223,11 +248,43 @@ fun compileRoutine(
         if (effectiveMaxCalls < 1) {
             errors += RoutineValidationError.InvalidBudget(spec.id, "maxCalls", effectiveMaxCalls)
         }
+        if (inputValues != null) {
+            for ((field, source) in chosen.inputs) {
+                if (source is RoutineInputSource.StepOutput) {
+                    val provided = inputValues[field] ?: inputValues["${source.taskId}.${source.field}"]
+                    if (provided == null || validateRoutineInputValue(provided, source.type) == null) {
+                        errors += RoutineValidationError.MissingIsolatedInput(
+                            routineId = spec.id,
+                            stepId = chosen.qualifiedId,
+                            field = field,
+                            expected = source.type,
+                        )
+                    }
+                }
+            }
+        }
         val isolated = chosen.copy(dependsOn = emptyList())
         return RoutineCompilation(listOf(isolated), errors, 1)
     }
 
     return RoutineCompilation(expanded, errors, totalCalls)
+}
+
+/** Entradas vindas de etapas anteriores que precisam ser preenchidas ao rodar uma etapa isolada. */
+fun isolatedStepRequiredInputs(routine: SwarmRoutine): List<Pair<String, RoutineValueType>> {
+    val isolatedId = routine.isolatedStepId ?: return emptyList()
+    val compiled = compileRoutine(routine.spec, routine.subroutines, isolatedStepId = isolatedId)
+    val step = compiled.steps.firstOrNull() ?: return emptyList()
+    return step.inputs.entries.mapNotNull { (field, source) ->
+        if (source is RoutineInputSource.StepOutput) field to source.type else null
+    }
+}
+
+/** Valida um valor fornecido pela pessoa para uma entrada de etapa isolada (lista não pode ser vazia). */
+private fun validateRoutineInputValue(value: JsonElement, expected: RoutineValueType): JsonElement? {
+    val normalized = validateRoutineValue(value, expected) ?: return null
+    if (expected == RoutineValueType.Lista && (normalized as? JsonArray)?.isEmpty() == true) return null
+    return normalized
 }
 
 private data class ExpandedStepResult(
@@ -375,7 +432,16 @@ private fun expandRoutine(
         if (hasSkill) {
             val skillName = step.skill!!.trim()
             val expectedSchema = BUILTIN_SKILL_INPUTS[skillName]
-            if (expectedSchema != null) {
+            if (expectedSchema == null) {
+                errors += RoutineValidationError.UnknownSkill(routine.id, step.id, skillName)
+            } else {
+                for (requiredField in BUILTIN_SKILL_REQUIRED_INPUTS[skillName].orEmpty()) {
+                    if (requiredField !in step.inputs) {
+                        errors += RoutineValidationError.MissingRequiredInput(
+                            routine.id, step.id, skillName, requiredField,
+                        )
+                    }
+                }
                 for ((field, source) in resolvedInputs) {
                     val expected = expectedSchema[field] ?: continue
                     val actual = source.valueType
@@ -488,6 +554,7 @@ fun routinePlan(
     subroutines: Map<String, RoutineSpec> = emptyMap(),
     inputValues: Map<String, JsonElement> = emptyMap(),
     isolatedStepId: String? = null,
+    variantConflict: Boolean = false,
     title: (CompiledRoutineStep) -> String = { it.qualifiedId },
 ): SwarmPlan {
     val compiled = compileRoutine(spec, subroutines, isolatedStepId = isolatedStepId)
@@ -519,7 +586,96 @@ fun routinePlan(
             subroutines = subroutines,
             inputValues = inputValues,
             isolatedStepId = isolatedStepId,
+            variantConflict = variantConflict,
         ),
+    )
+}
+
+/** Monta um [SwarmPlan] de rotina já resolvido para o projeto do plano (ou marcado em conflito). */
+fun resolvedRoutinePlan(
+    basePlan: SwarmPlan,
+    baseRoutine: RoutineSpec,
+    variants: List<RoutineVariant>,
+    seat: SwarmSeat,
+    subroutines: Map<String, RoutineSpec> = emptyMap(),
+    inputValues: Map<String, JsonElement> = emptyMap(),
+    isolatedStepId: String? = null,
+    title: (CompiledRoutineStep) -> String = { it.qualifiedId },
+): SwarmPlan {
+    val resolved = resolveProjectRoutine(
+        base = baseRoutine,
+        variants = variants,
+        projectId = routineVariantProjectId(basePlan),
+        subroutines = subroutines,
+    )
+    val (spec, conflict) = when (resolved) {
+        is ResolvedProjectRoutine.Base -> resolved.spec to false
+        is ResolvedProjectRoutine.WithVariant -> resolved.spec to false
+        is ResolvedProjectRoutine.Conflict -> resolved.base to true
+    }
+    return routinePlan(
+        base = basePlan,
+        spec = spec,
+        seat = seat,
+        subroutines = subroutines,
+        inputValues = inputValues,
+        isolatedStepId = isolatedStepId,
+        variantConflict = conflict,
+        title = title,
+    )
+}
+
+/** Atualiza o projeto do plano e, quando houver rotina, recalcula via [resolveProjectRoutine]. */
+fun SwarmPlan.withProject(
+    project: SwarmProject?,
+    variants: List<RoutineVariant>,
+    baseRoutine: (String) -> RoutineSpec? = { id -> if (id == PILOT_ROUTINE_ID) pilotRoutine() else null },
+): SwarmPlan {
+    val updated = copy(projectId = project?.id, projectName = project?.name)
+    val current = routine ?: return updated
+    val base = baseRoutine(current.spec.id) ?: return updated
+    val first = tasks.firstOrNull()
+    val seat = if (first != null) {
+        SwarmSeat(first.account, first.modelId, first.accountName, first.modelName)
+    } else {
+        SwarmSeat(io.github.playertwo1.promptlens.agent.AccountRef("", ""), "")
+    }
+    val byId = tasks.associateBy { it.id }
+    val isolated = current.isolatedStepId?.takeIf { iso ->
+        val target = when (val res = resolveProjectRoutine(base, variants, routineVariantProjectId(updated), current.subroutines)) {
+            is ResolvedProjectRoutine.Base -> res.spec
+            is ResolvedProjectRoutine.WithVariant -> res.spec
+            is ResolvedProjectRoutine.Conflict -> res.base
+        }
+        compileRoutine(target, current.subroutines, isolatedStepId = iso).isValid
+    }
+    val rebuilt = resolvedRoutinePlan(
+        basePlan = updated,
+        baseRoutine = base,
+        variants = variants,
+        seat = seat,
+        subroutines = current.subroutines,
+        inputValues = current.inputValues,
+        isolatedStepId = isolated,
+    )
+    if (first == null) return rebuilt.copy(tasks = emptyList())
+    return rebuilt.copy(
+        tasks = rebuilt.tasks.map { task ->
+            val old = byId[task.id]
+            if (old != null) {
+                task.copy(
+                    title = old.title,
+                    instructions = old.instructions,
+                    account = old.account,
+                    modelId = old.modelId,
+                    accountName = old.accountName,
+                    modelName = old.modelName,
+                    effort = old.effort,
+                )
+            } else {
+                task
+            }
+        },
     )
 }
 
@@ -536,6 +692,7 @@ fun SwarmPlan.withIsolatedRoutineStep(stepId: String?): SwarmPlan {
         subroutines = current.subroutines,
         inputValues = current.inputValues,
         isolatedStepId = stepId,
+        variantConflict = current.variantConflict,
     )
     return rebuilt.copy(
         tasks = rebuilt.tasks.map { task ->
@@ -637,7 +794,6 @@ internal fun resolveRoutineStepInputs(
                 } else if (routine.isolatedStepId != null) {
                     routine.inputValues[field]
                         ?: routine.inputValues["${source.taskId}.${source.field}"]
-                        ?: fallbackRootInput(plan, source.type)
                 } else {
                     null
                 }
@@ -656,12 +812,46 @@ private fun fallbackRootInput(plan: SwarmPlan, type: RoutineValueType): JsonElem
     RoutineValueType.Veredito -> null
 }
 
+internal fun routineSkillScript(skill: String, stepId: String = ""): String {
+    if (stepId == PRIVACY_REVIEW_STEP_ID) {
+        return "Roteiro: realize uma revisão de privacidade sobre as entradas declaradas, verificando dados pessoais, segredos e credenciais, permissões, coleta, retenção e compartilhamento; reprove (reject) se houver exposição sem justificativa."
+    }
+    return when (skill) {
+        "esclarecer" -> "Roteiro: organize as entradas declaradas em um escopo claro, objetivo e verificável."
+        "planejar" -> "Roteiro: transforme as entradas declaradas em um plano prático, coerente e executável."
+        "revisar" -> "Roteiro: avalie as entradas declaradas quanto a lacunas, contradições, riscos e critérios de aceite."
+        else -> "Roteiro: execute a etapa usando somente as entradas declaradas."
+    }
+}
+
+private fun routineOutputFieldHint(field: String, type: RoutineValueType): String = when (field) {
+    "escopo" -> "$field: resumo objetivo do que será entregue e seus limites."
+    "criterios" -> "$field: lista de condições verificáveis de aceite."
+    "plano" -> "$field: descrição objetiva da solução proposta."
+    "etapas" -> "$field: lista ordenada de passos executáveis."
+    "parecer" -> "$field: veredito final (approve, reject, tie ou needs_input)."
+    "pendencias" -> "$field: lista de pontos que impedem aprovação ou precisam de ajuste (vazia se aprovado)."
+    else -> when (type) {
+        RoutineValueType.Texto -> "$field: texto objetivo correspondente ao campo."
+        RoutineValueType.Lista -> "$field: lista de itens objetivos correspondentes ao campo."
+        RoutineValueType.Veredito -> "$field: veredito final (approve, reject, tie ou needs_input)."
+    }
+}
+
 internal fun buildRoutineSystemPrompt(step: CompiledRoutineStep): String = buildString {
     appendLine("Você executa a etapa \"${step.qualifiedId}\" (habilidade: ${step.skill}) de uma rotina.")
     appendLine("Tarefa: ${step.qualifiedId}")
+    appendLine(routineSkillScript(step.skill, step.stepId))
+    if (step.outputs.isNotEmpty()) {
+        appendLine("Campos de saída:")
+        for (key in step.outputs.keys.sorted()) {
+            val type = step.outputs.getValue(key)
+            appendLine("- ${routineOutputFieldHint(key, type)}")
+        }
+    }
     appendLine(DATA_BOUNDARY_RULE)
-    val schema = step.outputs.entries.joinToString(", ") { (k, t) ->
-        val sample = when (t) {
+    val schema = step.outputs.keys.sorted().joinToString(", ") { k ->
+        val sample = when (step.outputs.getValue(k)) {
             RoutineValueType.Texto -> "\"<texto>\""
             RoutineValueType.Lista -> "[\"<item>\"]"
             RoutineValueType.Veredito -> "\"approve|reject|tie|needs_input\""
@@ -763,6 +953,7 @@ object RoutineCodec {
             })
         }
         routine.isolatedStepId?.let { put("isolatedStepId", it) }
+        if (routine.variantConflict) put("variantConflict", true)
     }
 
     fun decodeSwarmRoutine(obj: JsonObject): SwarmRoutine {
@@ -772,11 +963,13 @@ object RoutineCodec {
         }
         val inputValues = (obj["inputValues"] as? JsonObject).orEmpty().toMap()
         val isolatedStepId = obj.strOrNull("isolatedStepId")
+        val variantConflict = (obj["variantConflict"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: false
         return SwarmRoutine(
             spec = spec,
             subroutines = subroutines,
             inputValues = inputValues,
             isolatedStepId = isolatedStepId,
+            variantConflict = variantConflict,
         )
     }
 }

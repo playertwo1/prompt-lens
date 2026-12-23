@@ -7,7 +7,15 @@ import java.io.IOException
 import java.security.MessageDigest
 
 /** Execuções do enxame em disco, um arquivo por execução. Chamado fora da main thread. */
-class SwarmRunStore(private val dir: File) {
+open class SwarmRunStore(private val dir: File) {
+    private val variantsStore = RoutineVariantStore(File(dir, "variants/routine-variants.json"))
+
+    open fun loadVariantsResult(): VariantLoadResult = variantsStore.loadResult()
+
+    fun loadVariants(): List<RoutineVariant> = variantsStore.load()
+
+    open fun saveVariants(variants: List<RoutineVariant>): Boolean = variantsStore.save(variants)
+
     /** Execuções legíveis e quantas não puderam ser lidas. Arquivo ilegível ou de versão nova fica intacto. */
     fun load(): Pair<List<SwarmRun>, Int> {
         val decoded = dir.listFiles { file -> file.name.endsWith(SUFFIX) }.orEmpty().map { file ->

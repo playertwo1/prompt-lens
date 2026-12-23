@@ -5,6 +5,8 @@ import io.github.playertwo1.promptlens.agent.AgentFailure
 import io.github.playertwo1.promptlens.agent.AgentMessage
 import io.github.playertwo1.promptlens.agent.AgentRequest
 import io.github.playertwo1.promptlens.agent.AgentRole
+import io.github.playertwo1.promptlens.agent.history.SessionCodec
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -307,6 +309,7 @@ class SwarmEngine(
             subroutines = routine.subroutines,
             maxCallsLimit = plan.budget.maxCalls,
             isolatedStepId = routine.isolatedStepId,
+            inputValues = routine.inputValues,
         )
         if (!compiled.isValid) {
             finalizeRoutineRun()
@@ -329,7 +332,9 @@ class SwarmEngine(
                         val ts = snapshot.tasks[spec.id] ?: return@filter false
                         if (ts.status != SwarmTaskStatus.Pending) return@filter false
                         if (spec.id in runningJobs) return@filter false
-                        spec.dependsOn.all { dep -> isTaskCompletedValid(snapshot, dep) }
+                        spec.dependsOn.all { dep ->
+                            isTaskCompletedValid(snapshot, dep) && isRoutineStepApproved(snapshot, dep, stepById)
+                        }
                     }.take((slots - runningJobs.size).coerceAtLeast(0))
                 }
 
@@ -375,16 +380,60 @@ class SwarmEngine(
             }
         }
 
-        finalizeRoutineRun()
+        blockRejectedRoutineDependents(plan, stepById)
+        finalizeRoutineRun(stepById)
     }
 
-    private suspend fun finalizeRoutineRun() {
+    private fun isRoutineStepApproved(
+        run: SwarmRun,
+        taskId: String,
+        stepById: Map<String, CompiledRoutineStep>,
+    ): Boolean {
+        val step = stepById[taskId] ?: return true
+        val verdictFields = step.outputs.filterValues { it == RoutineValueType.Veredito }.keys
+        if (verdictFields.isEmpty()) return true
+        val artifact = run.latestValidArtifact(taskId) ?: return false
+        val obj = SessionCodec.parse(artifact.content) ?: return false
+        return verdictFields.all { field ->
+            (obj[field] as? JsonPrimitive)?.content?.trim()?.lowercase() == "approve"
+        }
+    }
+
+    private suspend fun blockRejectedRoutineDependents(
+        plan: SwarmPlan,
+        stepById: Map<String, CompiledRoutineStep>,
+    ) {
+        val updated = mutex.withLock {
+            val current = _state.value ?: return@withLock null
+            if (current.status != SwarmTaskStatus.Running) return@withLock null
+            val rejected = current.tasks.keys.filter { id ->
+                isTaskCompletedValid(current, id) && !isRoutineStepApproved(current, id, stepById)
+            }
+            if (rejected.isEmpty()) return@withLock null
+            val blockedIds = rejected.flatMap { findDescendants(plan, it) }.toSet()
+            if (blockedIds.isEmpty()) return@withLock null
+            val newTasks = current.tasks.mapValues { (id, ts) ->
+                if (id in blockedIds && ts.status == SwarmTaskStatus.Pending) {
+                    ts.copy(status = SwarmTaskStatus.Blocked, lastFailure = ROUTINE_REVIEW_REJECTED)
+                } else {
+                    ts
+                }
+            }
+            current.copy(tasks = newTasks, updatedAt = clock()).also { _state.value = it }
+        }
+        if (updated != null) save()
+    }
+
+    private suspend fun finalizeRoutineRun(stepById: Map<String, CompiledRoutineStep> = emptyMap()) {
         val finalRun = mutex.withLock {
             val current = _state.value ?: return@withLock null
             if (current.status != SwarmTaskStatus.Running) return@withLock null
             val statuses = current.tasks.values.map { it.status }
             val anyIncomplete = statuses.any { it != SwarmTaskStatus.Completed }
-            val outcome = if (anyIncomplete) SwarmOutcome.Partial else SwarmOutcome.Complete
+            val anyRejected = current.tasks.keys.any { id ->
+                isTaskCompletedValid(current, id) && !isRoutineStepApproved(current, id, stepById)
+            }
+            val outcome = if (anyIncomplete || anyRejected) SwarmOutcome.Partial else SwarmOutcome.Complete
             val status = when {
                 statuses.any { it == SwarmTaskStatus.Uncertain } -> SwarmTaskStatus.Uncertain
                 anyIncomplete -> SwarmTaskStatus.Failed

@@ -17,6 +17,7 @@ mod prompts;
 pub mod routine;
 pub mod run;
 pub mod store;
+pub mod variant;
 
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,7 @@ pub use plan::*;
 pub use routine::*;
 pub use run::*;
 pub use store::{SwarmFileStore, SwarmLoad, SwarmStore};
+pub use variant::*;
 
 /// `Debug` só com os campos listados: conteúdo da pessoa ou do modelo nunca chega a um log.
 macro_rules! private_debug {

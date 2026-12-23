@@ -5,11 +5,12 @@ use promptlens_core::agent_hub::account_of;
 use promptlens_core::presets::{Profile, ProviderKind, effective_model};
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::swarm::{
-    AccountRef, ArtifactRef, PlanValidationError, ROUTINE_INVALID_OUTPUT, RoutineValidationError,
-    SwarmArtifact, SwarmDraft, SwarmMode, SwarmPlan, SwarmReview, SwarmRole, SwarmRun, SwarmSeat,
-    SwarmStart, SwarmTaskSpec, SwarmTaskStatus, Verdict, can_add_round, estimate_calls,
-    validate_plan,
+    AccountRef, ArtifactRef, PlanValidationError, ROUTINE_INVALID_OUTPUT, ROUTINE_REVIEW_REJECTED,
+    RoutineValidationError, RoutineValueType, SwarmArtifact, SwarmDraft, SwarmMode, SwarmPlan,
+    SwarmReview, SwarmRole, SwarmRun, SwarmSeat, SwarmStart, SwarmTaskSpec, SwarmTaskStatus,
+    Verdict, can_add_round, estimate_calls, validate_plan,
 };
+use serde_json::Value;
 use std::collections::HashSet;
 
 pub const MAX_ROUNDS: i32 = 5;
@@ -273,6 +274,7 @@ pub fn failure_key(code: &str) -> &'static str {
         "request_too_large" => "ui.swarm_fail_too_large",
         "mask_failed" => "ui.swarm_fail_mask",
         ROUTINE_INVALID_OUTPUT => "ui.swarm_fail_invalid_output",
+        ROUTINE_REVIEW_REJECTED => "ui.swarm_fail_review_rejected",
         BLOCK_ACCOUNT => "ui.swarm_fail_account",
         BLOCK_SOURCE => "ui.swarm_fail_source",
         BLOCK_UNCONFIRMED => "ui.swarm_fail_source_unconfirmed",
@@ -688,6 +690,14 @@ fn plan_error_key(error: &PlanValidationError) -> &'static str {
             RoutineValidationError::RoutineCycle { .. }
             | RoutineValidationError::StepCycle { .. } => "ui.swarm_routine_err_cycle",
             RoutineValidationError::TypeMismatch { .. } => "ui.swarm_routine_err_type",
+            RoutineValidationError::UnknownSkill { .. } => "ui.swarm_routine_err_unknown_skill",
+            RoutineValidationError::MissingRequiredInput { .. } => {
+                "ui.swarm_routine_err_required_input"
+            }
+            RoutineValidationError::MissingIsolatedInput { .. } => {
+                "ui.swarm_routine_err_isolated_input"
+            }
+            RoutineValidationError::VariantConflict => "ui.swarm_routine_err_variant_conflict",
             RoutineValidationError::MissingRoutine { .. }
             | RoutineValidationError::MissingStepDependency { .. }
             | RoutineValidationError::MissingInputReference { .. }
@@ -723,6 +733,8 @@ pub fn refusal_key(reason: SwarmStart) -> &'static str {
         SwarmStart::AccountUnavailable => "ui.swarm_refused_account",
         SwarmStart::SourceBlocked => "ui.swarm_refused_source",
         SwarmStart::MaskFailed => "ui.swarm_refused_mask",
+        SwarmStart::VariantConflict => "ui.swarm_refused_variant_conflict",
+        SwarmStart::VariantOutdated => "ui.swarm_refused_variant_outdated",
     }
 }
 
@@ -793,6 +805,42 @@ pub fn removable(plan: &SwarmPlan, task: &SwarmTaskSpec) -> bool {
     plan.routine.is_none()
         && task.role.produces()
         && plan.producers().count() > *plan.mode.deliveries().start()
+}
+
+/// Formata um valor de `input_values` para edição no campo da etapa isolada.
+pub fn format_routine_input(value: Option<&Value>, value_type: RoutineValueType) -> String {
+    match (value_type, value) {
+        (RoutineValueType::Lista, Some(Value::Array(items))) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        (RoutineValueType::Texto | RoutineValueType::Veredito, Some(Value::String(s))) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Converte o texto digitado em valor tipado para `input_values` (lista = um item por linha).
+pub fn parse_routine_input_draft(text: &str, value_type: RoutineValueType) -> Option<Value> {
+    match value_type {
+        RoutineValueType::Lista => {
+            let items: Vec<Value> = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(|line| Value::String(line.to_string()))
+                .collect();
+            (!items.is_empty()).then_some(Value::Array(items))
+        }
+        RoutineValueType::Texto => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| Value::String(trimmed.to_string()))
+        }
+        RoutineValueType::Veredito => {
+            let trimmed = text.trim().to_lowercase();
+            (!trimmed.is_empty()).then_some(Value::String(trimmed))
+        }
+    }
 }
 
 pub fn can_add_delivery(plan: &SwarmPlan) -> bool {
@@ -1159,6 +1207,7 @@ mod tests {
             "storage_unavailable",
             "mask_failed",
             ROUTINE_INVALID_OUTPUT,
+            ROUTINE_REVIEW_REJECTED,
         ] {
             assert_ne!(failure_key(code), "ui.swarm_fail_unexpected", "{code}");
         }
@@ -1183,9 +1232,20 @@ mod tests {
         );
         assert_eq!(estimate_calls(&full), 3);
         assert!(!can_add_delivery(&full));
-        let isolated =
-            full.with_isolated_routine_step(Some("esclarecer-planejar-revisar/planejar".into()));
+        let isolated = full
+            .clone()
+            .with_isolated_routine_step(Some("esclarecer-planejar-revisar/planejar".into()));
         assert_eq!(estimate_calls(&isolated), 1);
+        let iso_problems = plan_problems(L_PT, &isolated, &[seat("a")]);
+        assert!(
+            iso_problems.iter().any(|p| p.contains("etapa isolada")),
+            "deveria exigir entradas da etapa isolada: {iso_problems:?}"
+        );
+        let parsed_list = parse_routine_input_draft("A\n\n B ", RoutineValueType::Lista).unwrap();
+        assert_eq!(
+            format_routine_input(Some(&parsed_list), RoutineValueType::Lista),
+            "A\nB"
+        );
 
         let over_budget = RoutineSpec {
             id: "curto".into(),
@@ -1226,6 +1286,29 @@ mod tests {
         assert!(
             problems.iter().any(|p| p.contains("orçamento")),
             "deveria explicar orçamento insuficiente: {problems:?}"
+        );
+
+        let mut conflicted = full;
+        conflicted.routine.as_mut().unwrap().variant_conflict = true;
+        let conflict_problems = plan_problems(L_PT, &conflicted, &[seat("a")]);
+        assert!(
+            conflict_problems.iter().any(|p| p.contains("conflito")),
+            "deveria explicar conflito da variante: {conflict_problems:?}"
+        );
+        // Etapa isolada continua permitida mesmo quando a variante está em conflito.
+        let iso_conflicted = conflicted
+            .with_isolated_routine_step(Some("esclarecer-planejar-revisar/esclarecer".into()));
+        assert!(
+            plan_problems(L_PT, &iso_conflicted, &[seat("a")]).is_empty(),
+            "etapa isolada não deveria ser bloqueada pelo conflito"
+        );
+        assert_eq!(
+            refusal_key(SwarmStart::VariantConflict),
+            "ui.swarm_refused_variant_conflict"
+        );
+        assert_eq!(
+            refusal_key(SwarmStart::VariantOutdated),
+            "ui.swarm_refused_variant_outdated"
         );
     }
 }

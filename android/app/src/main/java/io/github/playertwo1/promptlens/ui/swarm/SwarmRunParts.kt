@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.swarm.ArtifactRef
 import io.github.playertwo1.promptlens.swarm.ROUTINE_INVALID_OUTPUT
+import io.github.playertwo1.promptlens.swarm.ROUTINE_REVIEW_REJECTED
 import io.github.playertwo1.promptlens.swarm.SwarmArtifact
 import io.github.playertwo1.promptlens.swarm.SwarmHub
 import io.github.playertwo1.promptlens.swarm.SwarmMode
@@ -179,6 +180,7 @@ internal fun failureText(code: String?): Int = when (code) {
     "approval_required" -> R.string.swarm_fail_approval
     "mask_failed" -> R.string.swarm_fail_mask
     ROUTINE_INVALID_OUTPUT -> R.string.swarm_routine_fail_output
+    ROUTINE_REVIEW_REJECTED -> R.string.swarm_routine_fail_review_rejected
     SwarmHub.BLOCK_ACCOUNT -> R.string.swarm_fail_account
     SwarmHub.BLOCK_SOURCE -> R.string.swarm_fail_source
     SwarmHub.BLOCK_UNCONFIRMED -> R.string.swarm_fail_source_unconfirmed

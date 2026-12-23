@@ -4,8 +4,14 @@ use super::engine::{Persist, SourceCheck, SwarmEngine, SwarmServices};
 use super::models::*;
 use super::plan::validate_plan;
 use super::private_debug;
+use super::routine::{PILOT_ROUTINE_ID, RoutineSpec, pilot_routine};
 use super::run::{SwarmRun, SwarmTaskStatus};
 use super::store::SwarmStore;
+use super::variant::{
+    ResolvedProjectRoutine, RoutineVariant, RoutineVariantApplication, RoutineVariantError,
+    apply_routine_variant, plan_matches_resolved_variant, resolve_project_routine, routine_digest,
+    routine_variant_project_id,
+};
 use crate::remote::SourceAttachmentId;
 use crate::storage::StorageError;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -68,7 +74,11 @@ pub enum SwarmStart {
     AccountUnavailable,
     SourceBlocked,
     MaskFailed,
+    VariantConflict,
+    VariantOutdated,
 }
+
+type BaseRoutineLookup = Arc<dyn Fn(&str) -> Option<RoutineSpec> + Send + Sync>;
 
 struct Entry {
     engine: SwarmEngine,
@@ -79,6 +89,10 @@ struct Entry {
 struct State {
     entries: BTreeMap<String, Entry>,
     draft: Option<SwarmDraft>,
+    /// Variantes locais de rotina por projeto (S18), guardadas separadas das rotinas.
+    variants: Vec<RoutineVariant>,
+    /// Arquivo de variantes ilegível ou de versão mais nova: fica intacto e bloqueia gravações.
+    variants_unreadable: bool,
     /// Fontes perdidas antes de as execuções guardadas serem lidas; o texto delas sai na leitura.
     dropped_early: HashSet<String>,
     unreadable: usize,
@@ -89,6 +103,7 @@ struct Inner {
     services: SwarmServices,
     store: Arc<dyn SwarmStore>,
     state: Mutex<State>,
+    base_routine: Mutex<BaseRoutineLookup>,
     /// Lido também na gravação, para uma execução apagada não voltar ao disco.
     deleted: Arc<Mutex<HashSet<String>>>,
 }
@@ -104,12 +119,28 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl SwarmHub {
     /// Hub vazio; [`Self::restore`] traz o que está guardado.
     pub fn new(services: SwarmServices, store: Arc<dyn SwarmStore>) -> Self {
+        let default_base: BaseRoutineLookup =
+            Arc::new(|id: &str| (id == PILOT_ROUTINE_ID).then(pilot_routine));
         Self(Arc::new(Inner {
             services,
             store,
             state: Mutex::default(),
+            base_routine: Mutex::new(default_base),
             deleted: Arc::default(),
         }))
+    }
+
+    /// Define o resolvedor da rotina base atual (padrão: piloto embutido).
+    pub fn set_base_routine(
+        &self,
+        lookup: impl Fn(&str) -> Option<RoutineSpec> + Send + Sync + 'static,
+    ) {
+        *lock(&self.0.base_routine) = Arc::new(lookup);
+    }
+
+    fn base_routine(&self, id: &str) -> Option<RoutineSpec> {
+        let lookup = Arc::clone(&lock(&self.0.base_routine));
+        lookup(id)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -120,9 +151,40 @@ impl SwarmHub {
         self.0.services.bell.send_modify(|n| *n += 1);
     }
 
-    /// Projeto aberto agora. Vale para retomar, repetir, responder e pedir outra rodada.
+    /// Projeto aberto agora. Vale para retomar, repetir, responder, pedir outra rodada e atualizar o rascunho.
     pub fn set_project(&self, project: Option<SwarmProject>) {
-        *lock(&self.0.services.project) = project;
+        *lock(&self.0.services.project) = project.clone();
+        self.set_draft_project(project);
+    }
+
+    /// Sincroniza o projeto do plano em montagem e recalcula a rotina pela decisão única do núcleo.
+    pub fn set_draft_project(&self, project: Option<SwarmProject>) {
+        let lookup = Arc::clone(&lock(&self.0.base_routine));
+        let changed = {
+            let mut state = self.state();
+            let variants = state.variants.clone();
+            if let Some(draft) = &mut state.draft {
+                let next_id = project.as_ref().map(|p| p.id.as_str());
+                let next_name = project.as_ref().map(|p| p.name.as_str());
+                if draft.plan.project_id.as_deref() != next_id
+                    || draft.plan.project_name.as_deref() != next_name
+                {
+                    draft.plan =
+                        draft
+                            .plan
+                            .clone()
+                            .with_project(project.as_ref(), &variants, |id| lookup(id));
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.ring();
+        }
     }
 
     /// Revisão que aumenta a cada mudança em qualquer execução, na lista ou no rascunho.
@@ -186,9 +248,128 @@ impl SwarmHub {
         self.ring();
     }
 
+    /// Variantes locais de rotina carregadas.
+    pub fn variants(&self) -> Vec<RoutineVariant> {
+        self.state().variants.clone()
+    }
+
+    /// O arquivo de variantes não pôde ser lido (corrompido ou versão mais nova)?
+    pub fn variants_unreadable(&self) -> bool {
+        self.state().variants_unreadable
+    }
+
+    /// Variante salva para `(routine_id, project_id)`, se houver.
+    pub fn routine_variant(
+        &self,
+        routine_id: &str,
+        project_id: Option<&str>,
+    ) -> Option<RoutineVariant> {
+        let project = project_id.filter(|p| !p.trim().is_empty())?;
+        self.state()
+            .variants
+            .iter()
+            .find(|v| v.routine == routine_id && v.project == project)
+            .cloned()
+    }
+
+    /// Valida e salva uma variante de rotina (tudo ou nada). No modo privado nada vai ao disco.
+    pub async fn save_routine_variant(
+        &self,
+        base: &RoutineSpec,
+        variant: RoutineVariant,
+        is_private: bool,
+        subroutines: &BTreeMap<String, RoutineSpec>,
+        max_calls_budget: Option<i32>,
+    ) -> RoutineVariantApplication {
+        if !is_private && self.state().variants_unreadable {
+            return RoutineVariantApplication::Rejected(vec![
+                RoutineVariantError::VariantsUnreadable,
+            ]);
+        }
+        let applied = apply_routine_variant(base, &variant, subroutines, max_calls_budget);
+        let RoutineVariantApplication::Applied { ref spec, .. } = applied else {
+            return applied;
+        };
+        if is_private {
+            return applied;
+        }
+        let mut stored = variant;
+        stored.version = base.version;
+        stored.digest = routine_digest(base);
+        stored.last_valid = Some(spec.clone());
+        let next: Vec<RoutineVariant> = {
+            let state = self.state();
+            let mut list: Vec<RoutineVariant> = state
+                .variants
+                .iter()
+                .filter(|v| !(v.routine == stored.routine && v.project == stored.project))
+                .cloned()
+                .collect();
+            list.push(stored);
+            list
+        };
+        let to_save = next.clone();
+        match self
+            .on_disk(move |store| store.save_variants(&to_save))
+            .await
+        {
+            Ok(()) => {
+                self.state().variants = next;
+                self.ring();
+                applied
+            }
+            Err(_) => {
+                if self.on_disk(|store| store.load_variants()).await.is_err() {
+                    self.state().variants_unreadable = true;
+                    self.ring();
+                    RoutineVariantApplication::Rejected(vec![
+                        RoutineVariantError::VariantsUnreadable,
+                    ])
+                } else {
+                    RoutineVariantApplication::Rejected(vec![RoutineVariantError::StorageFailed])
+                }
+            }
+        }
+    }
+
+    /// Desfaz a variante do projeto. Execuções em curso mantêm seu próprio plano gravado.
+    pub async fn delete_routine_variant(
+        &self,
+        routine_id: &str,
+        project_id: &str,
+    ) -> Result<(), StorageError> {
+        if self.state().variants_unreadable {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "arquivo de variantes ilegível ou de versão mais nova",
+            )
+            .into());
+        }
+        let (changed, next) = {
+            let state = self.state();
+            let next: Vec<RoutineVariant> = state
+                .variants
+                .iter()
+                .filter(|v| !(v.routine == routine_id && v.project == project_id))
+                .cloned()
+                .collect();
+            (next.len() != state.variants.len(), next)
+        };
+        if !changed {
+            return Ok(());
+        }
+        let to_save = next.clone();
+        self.on_disk(move |store| store.save_variants(&to_save))
+            .await?;
+        self.state().variants = next;
+        self.ring();
+        Ok(())
+    }
+
     /// Lê as execuções guardadas, sem enviar nada, e apaga as vencidas. Prazo zero guarda para sempre.
     pub async fn restore(&self, retention_days: u32) -> Result<(), StorageError> {
         let load = self.on_disk(|store| store.load()).await?;
+        let variants_load = self.on_disk(|store| store.load_variants()).await;
         let limit = self.oldest_kept(retention_days);
         let mut expired = Vec::new();
         {
@@ -211,6 +392,16 @@ impl SwarmHub {
             }
             state.dropped_early.clear();
             state.unreadable = load.unreadable;
+            match variants_load {
+                Ok(variants) => {
+                    state.variants = variants;
+                    state.variants_unreadable = false;
+                }
+                Err(_) => {
+                    state.variants.clear();
+                    state.variants_unreadable = true;
+                }
+            }
             state.loaded = true;
         }
         self.ring();
@@ -273,6 +464,51 @@ impl SwarmHub {
             .await
             .flatten()
             .ok_or(SwarmStart::MaskFailed)?;
+
+        let mut reapplied_variant: Option<RoutineVariant> = None;
+        if let Some(routine) = plan.routine.as_ref()
+            && routine.isolated_step_id.is_none()
+        {
+            let (variants, variants_unreadable) = {
+                let state = self.state();
+                (state.variants.clone(), state.variants_unreadable)
+            };
+            let base = self
+                .base_routine(&routine.spec.id)
+                .unwrap_or_else(|| routine.spec.clone());
+            match resolve_project_routine(
+                &base,
+                &variants,
+                routine_variant_project_id(&plan),
+                &routine.subroutines,
+                None,
+            ) {
+                ResolvedProjectRoutine::Conflict { .. } => {
+                    return Err(SwarmStart::VariantConflict);
+                }
+                ResolvedProjectRoutine::WithVariant {
+                    spec,
+                    variant,
+                    reapplied,
+                } => {
+                    if routine.variant_conflict {
+                        return Err(SwarmStart::VariantConflict);
+                    }
+                    if !plan_matches_resolved_variant(&plan, &spec, &routine.subroutines) {
+                        return Err(SwarmStart::VariantOutdated);
+                    }
+                    if reapplied && !draft.is_private && !variants_unreadable {
+                        reapplied_variant = Some(variant);
+                    }
+                }
+                ResolvedProjectRoutine::Base { .. } => {
+                    if routine.variant_conflict {
+                        return Err(SwarmStart::VariantConflict);
+                    }
+                }
+            }
+        }
+
         if !validate_plan(&plan).is_empty() {
             return Err(SwarmStart::InvalidPlan);
         }
@@ -287,21 +523,46 @@ impl SwarmHub {
         if !ids.is_empty() && access.check_sources(&ids).await != SourceCheck::Ok {
             return Err(SwarmStart::SourceBlocked);
         }
-        let mut state = self.state();
-        // Dois toques no botão: só o primeiro encontra o plano que foi conferido.
-        if state.draft.as_ref() != Some(&draft) {
-            return Err(SwarmStart::InvalidPlan);
+        let id = {
+            let mut state = self.state();
+            // Dois toques no botão: só o primeiro encontra o plano que foi conferido.
+            if state.draft.as_ref() != Some(&draft) {
+                return Err(SwarmStart::InvalidPlan);
+            }
+            let is_private = draft.is_private;
+            let services = self.0.services.clone();
+            let engine = SwarmEngine::start(services, self.persist(is_private), plan)
+                .map_err(|_| SwarmStart::InvalidPlan)?;
+            state.draft = None;
+            let id = engine.run().id.clone();
+            state
+                .entries
+                .insert(id.clone(), Entry { engine, is_private });
+            id
+        };
+
+        if let Some(updated) = reapplied_variant {
+            let next: Vec<RoutineVariant> = {
+                let state = self.state();
+                let mut list: Vec<RoutineVariant> = state
+                    .variants
+                    .iter()
+                    .filter(|v| !(v.routine == updated.routine && v.project == updated.project))
+                    .cloned()
+                    .collect();
+                list.push(updated);
+                list
+            };
+            let to_save = next.clone();
+            if self
+                .on_disk(move |store| store.save_variants(&to_save))
+                .await
+                .is_ok()
+            {
+                self.state().variants = next;
+            }
         }
-        let is_private = draft.is_private;
-        let services = self.0.services.clone();
-        let engine = SwarmEngine::start(services, self.persist(is_private), plan)
-            .map_err(|_| SwarmStart::InvalidPlan)?;
-        state.draft = None;
-        let id = engine.run().id.clone();
-        state
-            .entries
-            .insert(id.clone(), Entry { engine, is_private });
-        drop(state);
+
         self.ring();
         Ok(id)
     }

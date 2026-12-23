@@ -15,8 +15,12 @@ use promptlens_core::context::secrets::redact_attachment_detailed;
 use promptlens_core::providers::ChatRole;
 use promptlens_core::storage::new_id;
 use promptlens_core::swarm::{
-    AccountRef, SwarmBudget, SwarmContext, SwarmDraft, SwarmMode, SwarmPlan, SwarmRole, SwarmSeat,
-    SwarmTaskSpec, crew_plan, estimate_calls, pilot_routine, routine_plan,
+    AccountRef, ResolvedProjectRoutine, RoutineSpec, RoutineValueType, RoutineVariantApplication,
+    RoutineVariantError, RoutineVariantUiState, SwarmBudget, SwarmContext, SwarmDraft, SwarmMode,
+    SwarmPlan, SwarmProject, SwarmRole, SwarmSeat, SwarmTaskSpec, crew_plan, estimate_calls,
+    isolated_step_required_inputs, pilot_routine, plan_matches_resolved_variant,
+    preview_routine_variant, privacy_review_variant, resolve_project_routine,
+    resolved_routine_plan, routine_plan, routine_variant_project_id, routine_variant_ui_state,
 };
 use std::collections::BTreeMap;
 
@@ -78,9 +82,45 @@ fn crew(l: L, base: &SwarmPlan, mode: SwarmMode, seat: &SwarmSeat) -> SwarmPlan 
     })
 }
 
+fn open_project(s: &AppState) -> Option<SwarmProject> {
+    s.project.as_ref().map(|p| SwarmProject {
+        id: p.key.clone(),
+        name: p.name.clone(),
+    })
+}
+
+fn apply_spec_to_plan(plan: SwarmPlan, spec: RoutineSpec) -> SwarmPlan {
+    let first = plan.tasks.first().cloned();
+    let seat = first.as_ref().map_or_else(
+        || SwarmSeat {
+            account: AccountRef::new("", ""),
+            model_id: String::new(),
+            account_name: String::new(),
+            model_name: String::new(),
+        },
+        logic::seat_of,
+    );
+    let subs = plan
+        .routine
+        .as_ref()
+        .map(|r| r.subroutines.clone())
+        .unwrap_or_default();
+    let vals = plan
+        .routine
+        .as_ref()
+        .map(|r| r.input_values.clone())
+        .unwrap_or_default();
+    let mut rebuilt = routine_plan(&plan, spec, &seat, subs, vals, None);
+    if first.is_none() {
+        rebuilt.tasks.clear();
+    }
+    rebuilt
+}
+
 /// Continua o plano em montagem ou começa um.
 pub(super) fn open(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
     let Some(hub) = this.agents(cx) else { return };
+    let current_project = open_project(this.st.read(cx));
     if hub.swarm().draft().is_none() {
         let s = this.st.read(cx);
         let l = s.l();
@@ -97,8 +137,8 @@ pub(super) fn open(this: &mut PromptLens, window: &mut Window, cx: &mut Context<
             },
             tasks: Vec::new(),
             context: Vec::new(),
-            project_name: s.project.as_ref().map(|p| p.name.clone()),
-            project_id: s.project.as_ref().map(|p| p.key.clone()),
+            project_name: current_project.as_ref().map(|p| p.name.clone()),
+            project_id: current_project.as_ref().map(|p| p.id.clone()),
             routine: None,
         };
         let plan = match default_seat(this, cx) {
@@ -107,6 +147,8 @@ pub(super) fn open(this: &mut PromptLens, window: &mut Window, cx: &mut Context<
         };
         hub.swarm().set_draft(Some(SwarmDraft::new(plan)));
         this.areas.swarm.task = None;
+    } else {
+        hub.swarm().set_draft_project(current_project);
     }
     go(this, Screen::Scope, window, cx);
 }
@@ -121,14 +163,20 @@ pub(super) fn prepare_roles(this: &mut PromptLens, cx: &mut Context<PromptLens>)
     {
         let l = this.st.read(cx).l();
         edit_plan(this, cx, |p| match p.routine.clone() {
-            Some(r) => routine_plan(
-                &p,
-                r.spec,
-                &seat,
-                r.subroutines,
-                r.input_values,
-                r.isolated_step_id,
-            ),
+            Some(r) => {
+                let mut rebuilt = routine_plan(
+                    &p,
+                    r.spec,
+                    &seat,
+                    r.subroutines,
+                    r.input_values,
+                    r.isolated_step_id,
+                );
+                if let Some(routine) = &mut rebuilt.routine {
+                    routine.variant_conflict = r.variant_conflict;
+                }
+                rebuilt
+            }
             None => crew(l, &p, p.mode, &seat),
         });
     }
@@ -189,6 +237,77 @@ pub(super) fn load_fields(this: &PromptLens, window: &mut Window, cx: &mut Conte
         title.update(cx, |i, cx| i.set_value(task.title.clone(), window, cx));
         set_textarea(&instructions, task.instructions.clone(), window, cx);
     }
+    load_routine_inputs(this, &current.plan, window, cx);
+}
+
+fn load_routine_inputs(
+    this: &PromptLens,
+    plan: &SwarmPlan,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let l = this.st.read(cx).l();
+    let inputs = this.areas.swarm.routine_inputs.clone();
+    let required = plan
+        .routine
+        .as_ref()
+        .map(isolated_step_required_inputs)
+        .unwrap_or_default();
+    for (idx, area) in inputs.iter().enumerate() {
+        if let Some((field, value_type)) = required.get(idx) {
+            let value = plan
+                .routine
+                .as_ref()
+                .and_then(|r| r.input_values.get(field));
+            let formatted = logic::format_routine_input(value, *value_type);
+            let placeholder = if *value_type == RoutineValueType::Lista {
+                l.t("ui.swarm_routine_isolated_list_hint").to_string()
+            } else {
+                String::new()
+            };
+            area.update(cx, |i, cx| {
+                i.set_placeholder(placeholder, window, cx);
+                i.set_value(formatted, window, cx);
+            });
+        } else {
+            area.update(cx, |i, cx| i.set_value("", window, cx));
+        }
+    }
+}
+
+pub(super) fn routine_input_changed(
+    this: &mut PromptLens,
+    index: usize,
+    _window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let Some(current) = draft(this, cx) else {
+        return;
+    };
+    let Some(routine) = current.plan.routine.as_ref() else {
+        return;
+    };
+    let required = isolated_step_required_inputs(routine);
+    let Some((field, value_type)) = required.get(index).cloned() else {
+        return;
+    };
+    let Some(input) = this.areas.swarm.routine_inputs.get(index) else {
+        return;
+    };
+    let text = input.read(cx).value().to_string();
+    let parsed = logic::parse_routine_input_draft(&text, value_type);
+    edit_draft(this, cx, |d| {
+        if let Some(r) = &mut d.plan.routine {
+            match parsed {
+                Some(v) => {
+                    r.input_values.insert(field, v);
+                }
+                None => {
+                    r.input_values.remove(&field);
+                }
+            }
+        }
+    });
 }
 
 pub(super) fn goal_changed(
@@ -405,6 +524,11 @@ fn set_mode(
 
 fn select_pilot_routine(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
     let fallback_seat = default_seat(this, cx);
+    let variants = this
+        .agents(cx)
+        .map(|h| h.swarm().variants())
+        .unwrap_or_default();
+    let base = pilot_routine();
     edit_plan(this, cx, |p| {
         let seat = p
             .tasks
@@ -418,9 +542,10 @@ fn select_pilot_routine(this: &mut PromptLens, window: &mut Window, cx: &mut Con
                 model_name: String::new(),
             });
         let had_seat = !seat.account.account.is_empty();
-        let mut next = routine_plan(
+        let mut next = resolved_routine_plan(
             &p,
-            pilot_routine(),
+            &base,
+            &variants,
             &seat,
             BTreeMap::new(),
             BTreeMap::new(),
@@ -469,10 +594,19 @@ pub(super) fn render(
     hub: &AgentHub,
     cx: &Context<PromptLens>,
 ) -> Option<(Div, Div)> {
+    let current_project = open_project(s);
+    let current_id = current_project.as_ref().map(|p| p.id.as_str());
+    if hub
+        .swarm()
+        .draft()
+        .is_some_and(|d| d.plan.project_id.as_deref() != current_id)
+    {
+        hub.swarm().set_draft_project(current_project);
+    }
     let draft = hub.swarm().draft()?;
     let main = match this.areas.swarm.screen {
         Screen::Mode => mode_step(this, ui, &draft, cx),
-        Screen::Roles => roles_step(this, ui, s, &draft, cx),
+        Screen::Roles => roles_step(this, ui, s, hub, &draft, cx),
         _ => scope_step(this, ui, s, hub, &draft, cx),
     };
     Some((side(this, ui, s, &draft, cx), main))
@@ -609,6 +743,10 @@ fn scope_step(
         .when(draft.plan.context.is_empty(), |d| {
             d.child(muted(ui, l.t("ui.swarm_context_none")))
         })
+        .when(
+            draft.plan.routine.is_some() && !draft.plan.context.is_empty(),
+            |d| d.child(area::notice(ui, l.t("ui.swarm_routine_sources_ignored"))),
+        )
         .child(div().flex().flex_col().gap(px(4.)).children(items))
         .when(!draft.left_out.is_empty(), |d| {
             d.child(area::notice(
@@ -754,6 +892,7 @@ fn roles_step(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
+    hub: &AgentHub,
     draft: &SwarmDraft,
     cx: &Context<PromptLens>,
 ) -> Div {
@@ -807,10 +946,16 @@ fn roles_step(
             );
     }
     main = main.child(section(ui, "ui.swarm_team"));
-    if let Some(isolated) = plan
-        .routine
-        .as_ref()
-        .and_then(|r| r.isolated_step_id.as_deref())
+    if plan.routine.is_some() && !plan.context.is_empty() {
+        main = main.child(area::notice(ui, l.t("ui.swarm_routine_sources_ignored")));
+    }
+    if let Some(routine) = plan.routine.as_ref()
+        && let Some(section_div) = variant_section(this, ui, s, hub, draft, routine, cx)
+    {
+        main = main.child(section_div);
+    }
+    if let Some(routine) = plan.routine.as_ref()
+        && let Some(isolated) = routine.isolated_step_id.as_deref()
     {
         main = main
             .child(area::notice(
@@ -824,11 +969,27 @@ fn roles_step(
                         l.t("ui.swarm_routine_run_full"),
                         this.focus.get("swarm-routine-full", cx),
                     )
-                    .on_activate(cx, |this, _, cx| {
+                    .on_activate(cx, |this, window, cx| {
                         edit_plan(this, cx, |p| p.with_isolated_routine_step(None));
+                        load_fields(this, window, cx);
                     }),
                 ),
             );
+        let required = isolated_step_required_inputs(routine);
+        if !required.is_empty() {
+            main = main.child(section(ui, "ui.swarm_routine_isolated_inputs_title"));
+            for (idx, (field_name, _)) in required.iter().enumerate() {
+                if let Some(area) = view.routine_inputs.get(idx) {
+                    main = main.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(ui.field_label(field_name.clone()))
+                            .child(textarea(ui, area)),
+                    );
+                }
+            }
+        }
     }
     main = main.child(div().flex().flex_col().gap(px(4.)).children(team));
     if logic::can_add_delivery(plan) {
@@ -859,7 +1020,306 @@ fn roles_step(
     main = main
         .child(section(ui, "ui.swarm_limits"))
         .child(limits(this, ui, plan, cx));
-    consent_and_start(this, ui, draft, &seats, main, cx)
+    consent_and_start(this, ui, hub, draft, &seats, main, cx)
+}
+
+fn variant_section(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    hub: &AgentHub,
+    draft: &SwarmDraft,
+    routine: &promptlens_core::swarm::SwarmRoutine,
+    cx: &Context<PromptLens>,
+) -> Option<Div> {
+    let l = ui.l;
+    let plan = &draft.plan;
+    let base = pilot_routine();
+    let variants = hub.swarm().variants();
+    let variants_unreadable = hub.swarm().variants_unreadable();
+    let ui_state = routine_variant_ui_state(plan, &base, &variants, variants_unreadable);
+    if matches!(ui_state, RoutineVariantUiState::Unavailable) {
+        return None;
+    }
+
+    let project_key = routine_variant_project_id(plan).unwrap_or_default();
+    let default_owner = plan
+        .tasks
+        .first()
+        .map(|t| format!("{} · {}", t.account_name, logic::model_of(l, t)))
+        .unwrap_or_else(|| "-".into());
+    let project_label = plan
+        .project_name
+        .as_deref()
+        .unwrap_or(project_key)
+        .to_string();
+    let routine_id = routine.spec.id.clone();
+    let project_owned = project_key.to_string();
+
+    let mut box_div = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(section(ui, "ui.swarm_variant_section"));
+
+    if let Some(notice_key) = this.areas.swarm.variant_notice
+        && !(notice_key == "ui.swarm_variant_unreadable"
+            && matches!(ui_state, RoutineVariantUiState::Unreadable))
+    {
+        box_div = box_div.child(area::notice(ui, l.t(notice_key)));
+    }
+
+    let undo_button = |is_private_only: bool| {
+        let (rid, pid) = (routine_id.clone(), project_owned.clone());
+        ui.btn_secondary(
+            "swarm-variant-undo",
+            l.t("ui.swarm_variant_undo"),
+            this.focus.get("swarm-variant-undo", cx),
+        )
+        .on_activate(cx, move |this, window, cx| {
+            this.areas.swarm.variant_notice = None;
+            if is_private_only {
+                edit_plan(this, cx, |p| apply_spec_to_plan(p, pilot_routine()));
+                load_fields(this, window, cx);
+                return;
+            }
+            let (rid, pid) = (rid.clone(), pid.clone());
+            this.run_agent(
+                window,
+                cx,
+                move |hub| async move {
+                    let ok = hub.swarm().delete_routine_variant(&rid, &pid).await.is_ok();
+                    let unreadable = hub.swarm().variants_unreadable();
+                    (ok, unreadable)
+                },
+                |this, (ok, unreadable), window, cx| {
+                    if ok {
+                        edit_plan(this, cx, |p| apply_spec_to_plan(p, pilot_routine()));
+                        load_fields(this, window, cx);
+                    } else {
+                        this.areas.swarm.variant_notice = Some(if unreadable {
+                            "ui.swarm_variant_unreadable"
+                        } else {
+                            "ui.swarm_variant_undo_failed"
+                        });
+                    }
+                },
+            );
+        })
+    };
+
+    match ui_state {
+        RoutineVariantUiState::Unavailable => return None,
+        RoutineVariantUiState::Unreadable => {
+            box_div = box_div.child(area::notice(ui, l.t("ui.swarm_variant_unreadable")));
+        }
+        RoutineVariantUiState::Conflict { last_valid } => {
+            box_div = box_div.child(area::notice(ui, l.t("ui.swarm_variant_conflict_note")));
+            if let Some(last) = last_valid {
+                let order = last
+                    .steps
+                    .iter()
+                    .map(|s| s.id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" → ");
+                box_div = box_div.child(area::notice(
+                    ui,
+                    l.f("ui.swarm_variant_last_valid", &[("order", &order)]),
+                ));
+            }
+            box_div = box_div.child(actions().child(undo_button(false)));
+        }
+        RoutineVariantUiState::Active { is_private_only } => {
+            box_div = box_div.child(area::notice(
+                ui,
+                l.f(
+                    "ui.swarm_variant_active_note",
+                    &[("project", &project_label)],
+                ),
+            ));
+            if is_private_only {
+                box_div = box_div.child(area::notice(ui, l.t("ui.swarm_variant_private_note")));
+            }
+            box_div = box_div.child(actions().child(undo_button(is_private_only)));
+        }
+        RoutineVariantUiState::Outdated { spec } => {
+            box_div = box_div
+                .child(area::notice(ui, l.t("ui.swarm_variant_outdated_note")))
+                .child(
+                    actions()
+                        .child(
+                            ui.btn_secondary(
+                                "swarm-variant-rebuild",
+                                l.t("ui.swarm_variant_rebuild"),
+                                this.focus.get("swarm-variant-rebuild", cx),
+                            )
+                            .on_activate(
+                                cx,
+                                move |this, window, cx| {
+                                    this.areas.swarm.variant_notice = None;
+                                    let spec = spec.clone();
+                                    edit_plan(this, cx, |p| apply_spec_to_plan(p, spec));
+                                    load_fields(this, window, cx);
+                                },
+                            ),
+                        )
+                        .child(undo_button(false)),
+                );
+        }
+        RoutineVariantUiState::Offer => {
+            if !this.areas.swarm.variant_preview {
+                box_div = box_div.child(
+                    actions().child(
+                        ui.btn_secondary(
+                            "swarm-variant-offer",
+                            l.t("ui.swarm_variant_privacy_offer"),
+                            this.focus.get("swarm-variant-offer", cx),
+                        )
+                        .on_activate(cx, |this, _, cx| {
+                            this.areas.swarm.variant_notice = None;
+                            this.areas.swarm.variant_preview = true;
+                            cx.notify();
+                        }),
+                    ),
+                );
+            } else {
+                let candidate = privacy_review_variant(&base, project_key, None);
+                if let Some(preview) = preview_routine_variant(
+                    &base,
+                    &candidate,
+                    |step_id| {
+                        plan.tasks
+                            .iter()
+                            .find(|t| t.id.ends_with(&format!("/{step_id}")))
+                            .map(|t| format!("{} · {}", t.account_name, logic::model_of(l, t)))
+                            .unwrap_or_else(|| default_owner.clone())
+                    },
+                    &routine.subroutines,
+                    None,
+                ) {
+                    let is_private = draft.is_private || !s.prefs.agent_history;
+                    let before_order = preview.before_order.join(" → ");
+                    let after_order = preview.after_order.join(" → ");
+                    let before_owners = preview
+                        .before_owners
+                        .iter()
+                        .map(|(id, o)| format!("{id} ({o})"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let after_owners = preview
+                        .after_owners
+                        .iter()
+                        .map(|(id, o)| format!("{id} ({o})"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let after_calls = preview.after_calls;
+                    let subs_for_apply = routine.subroutines.clone();
+                    let mut panel = area::panel(ui)
+                        .child(ui.title_md(l.t("ui.swarm_variant_preview_title")))
+                        .child(ui.body_sm(
+                            l.f("ui.swarm_variant_order_before", &[("order", &before_order)]),
+                        ))
+                        .child(ui.body_sm(
+                            l.f("ui.swarm_variant_order_after", &[("order", &after_order)]),
+                        ))
+                        .child(ui.body_sm(l.f(
+                            "ui.swarm_variant_cost_compare",
+                            &[
+                                ("before", &preview.before_calls.to_string()),
+                                ("after", &preview.after_calls.to_string()),
+                            ],
+                        )))
+                        .child(muted(
+                            ui,
+                            l.f(
+                                "ui.swarm_variant_owners_before",
+                                &[("owners", &before_owners)],
+                            ),
+                        ))
+                        .child(muted(
+                            ui,
+                            l.f(
+                                "ui.swarm_variant_owners_after",
+                                &[("owners", &after_owners)],
+                            ),
+                        ));
+                    if is_private {
+                        panel = panel.child(area::notice(ui, l.t("ui.swarm_variant_private_note")));
+                    }
+                    panel = panel.child(
+                        actions()
+                            .child(
+                                ui.btn_secondary(
+                                    "swarm-variant-apply",
+                                    l.t("ui.swarm_variant_apply"),
+                                    this.focus.get("swarm-variant-apply", cx),
+                                )
+                                .on_activate(
+                                    cx,
+                                    move |this, window, cx| {
+                                        let variant = candidate.clone();
+                                        let subs = subs_for_apply.clone();
+                                        let base_spec = pilot_routine();
+                                        this.areas.swarm.variant_notice = None;
+                                        this.run_agent(
+                                            window,
+                                            cx,
+                                            move |hub| async move {
+                                                hub.swarm()
+                                                    .save_routine_variant(
+                                                        &base_spec,
+                                                        variant,
+                                                        is_private,
+                                                        &subs,
+                                                        Some(after_calls),
+                                                    )
+                                                    .await
+                                            },
+                                            move |this, result, window, cx| match result {
+                                                RoutineVariantApplication::Applied {
+                                                    spec: composed,
+                                                    ..
+                                                } => {
+                                                    this.areas.swarm.variant_preview = false;
+                                                    edit_plan(this, cx, |p| {
+                                                        apply_spec_to_plan(p, composed)
+                                                    });
+                                                    load_fields(this, window, cx);
+                                                }
+                                                RoutineVariantApplication::Rejected(errors) => {
+                                                    this.areas.swarm.variant_notice = Some(
+                                                        if errors.contains(
+                                                            &RoutineVariantError::VariantsUnreadable,
+                                                        ) {
+                                                            "ui.swarm_variant_unreadable"
+                                                        } else {
+                                                            "ui.swarm_variant_save_failed"
+                                                        },
+                                                    );
+                                                }
+                                            },
+                                        );
+                                    },
+                                ),
+                            )
+                            .child(
+                                ui.btn_ghost(
+                                    "swarm-variant-cancel",
+                                    l.t("ui.swarm_variant_cancel"),
+                                    this.focus.get("swarm-variant-cancel", cx),
+                                )
+                                .on_activate(cx, |this, _, cx| {
+                                    this.areas.swarm.variant_preview = false;
+                                    cx.notify();
+                                }),
+                            ),
+                    );
+                    box_div = box_div.child(panel);
+                }
+            }
+        }
+    }
+    Some(box_div)
 }
 
 fn task_editor(
@@ -911,8 +1371,9 @@ fn task_editor(
                 l.t("ui.swarm_routine_run_isolated"),
                 this.focus.get("swarm-isolate", cx),
             )
-            .on_activate(cx, move |this, _, cx| {
+            .on_activate(cx, move |this, window, cx| {
                 edit_plan(this, cx, |p| p.with_isolated_routine_step(Some(id.clone())));
+                load_fields(this, window, cx);
             }),
         );
     }
@@ -1126,6 +1587,7 @@ fn limits(this: &PromptLens, ui: &Ui, plan: &SwarmPlan, cx: &Context<PromptLens>
 fn consent_and_start(
     this: &PromptLens,
     ui: &Ui,
+    hub: &AgentHub,
     draft: &SwarmDraft,
     seats: &[SwarmSeat],
     mut main: Div,
@@ -1183,14 +1645,50 @@ fn consent_and_start(
     if plan.budget.max_calls < estimate_calls(plan) {
         main = main.child(area::notice(ui, l.t("ui.swarm_limit_low")));
     }
+    let variants = hub.swarm().variants();
+    let (variant_conflict, variant_outdated) = plan
+        .routine
+        .as_ref()
+        .filter(|r| r.isolated_step_id.is_none())
+        .map(|r| {
+            let resolved = resolve_project_routine(
+                &pilot_routine(),
+                &variants,
+                routine_variant_project_id(plan),
+                &r.subroutines,
+                None,
+            );
+            match resolved {
+                ResolvedProjectRoutine::Conflict { .. } => (true, false),
+                ResolvedProjectRoutine::WithVariant { spec, .. } => {
+                    let outdated = !plan_matches_resolved_variant(plan, &spec, &r.subroutines);
+                    (r.variant_conflict, outdated)
+                }
+                ResolvedProjectRoutine::Base { .. } => (r.variant_conflict, false),
+            }
+        })
+        .unwrap_or((false, false));
     let view = &this.areas.swarm;
     let mut problems = logic::plan_problems(l, plan, seats);
+    if variant_conflict {
+        let msg = l.t("ui.swarm_routine_err_variant_conflict").to_string();
+        if !problems.contains(&msg) {
+            problems.push(msg);
+        }
+    }
+    if variant_outdated {
+        let msg = l.t("ui.swarm_refused_variant_outdated").to_string();
+        if !problems.contains(&msg) {
+            problems.push(msg);
+        }
+    }
     if let Some(reason) = view.refusal {
         problems.push(l.t(logic::refusal_key(reason)).to_string());
     }
     main = main.children(problems.into_iter().map(|p| ui.field_error(p)));
 
-    let enabled = logic::can_start(draft, seats, view.starting);
+    let enabled =
+        !variant_conflict && !variant_outdated && logic::can_start(draft, seats, view.starting);
     let label = if view.starting {
         l.t("ui.swarm_starting")
     } else {

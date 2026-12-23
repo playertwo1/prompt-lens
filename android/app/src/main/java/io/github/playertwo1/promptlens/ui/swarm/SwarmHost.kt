@@ -43,14 +43,15 @@ internal fun rememberSwarmHost(graph: AppGraph, navController: NavHostController
             openFromEditor = {
                 val draft = graph.editor.state.value.draft
                 val goal = draft.text.trim()
-                graph.openDraft("editor|$goal|${draft.attachments.map { it.id }}") {
+                val projectId = graph.agents.activeProjectId()
+                graph.openDraft("editor|$projectId|$goal|${draft.attachments.map { it.id }}") {
                     newDraft(
                         hub = graph.swarm,
                         goal = goal,
                         context = emptyList(),
                         attachments = draft.attachments,
                         projectName = graph.agents.activeProjectName(),
-                        projectId = graph.agents.activeProjectId(),
+                        projectId = projectId,
                     )
                 }
                 navigateToArea(navController, LensDestination.Agentes)

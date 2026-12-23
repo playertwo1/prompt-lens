@@ -385,5 +385,35 @@
         "dependsOn": []
       }
     ]
+  },
+  "unknown_skill": {
+    "id": "skill-inexistente",
+    "version": 1,
+    "inputs": { "pedido": "texto" },
+    "budget": { "maxCalls": 2, "maxDepth": 3 },
+    "steps": [
+      {
+        "id": "passo-1",
+        "skill": "skill_que_nao_existe",
+        "inputs": { "pedido": "input.pedido" },
+        "outputs": { "escopo": "texto" },
+        "dependsOn": []
+      }
+    ]
+  },
+  "missing_required_input": {
+    "id": "entrada-obrigatoria-ausente",
+    "version": 1,
+    "inputs": { "pedido": "texto" },
+    "budget": { "maxCalls": 2, "maxDepth": 3 },
+    "steps": [
+      {
+        "id": "planejar",
+        "skill": "planejar",
+        "inputs": {},
+        "outputs": { "plano": "texto" },
+        "dependsOn": []
+      }
+    ]
   }
 }

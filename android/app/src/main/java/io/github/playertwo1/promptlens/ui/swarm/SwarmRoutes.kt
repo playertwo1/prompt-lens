@@ -23,12 +23,15 @@ import io.github.playertwo1.promptlens.library.LibraryRepository
 import io.github.playertwo1.promptlens.navigation.LensDestination
 import io.github.playertwo1.promptlens.navigation.LensRoutes
 import io.github.playertwo1.promptlens.swarm.ArtifactRef
+import io.github.playertwo1.promptlens.swarm.RoutineVariantApplication
+import io.github.playertwo1.promptlens.swarm.RoutineVariantError
 import io.github.playertwo1.promptlens.swarm.SwarmHub
 import io.github.playertwo1.promptlens.swarm.SwarmProject
 import io.github.playertwo1.promptlens.swarm.belongsTo
 import io.github.playertwo1.promptlens.swarm.SwarmRun
 import io.github.playertwo1.promptlens.swarm.SwarmStart
 import io.github.playertwo1.promptlens.swarm.crewPlan
+import io.github.playertwo1.promptlens.swarm.pilotRoutine
 import io.github.playertwo1.promptlens.ui.agent.SendToAgentConfirm
 import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.navigation.DetailFrame
@@ -48,6 +51,16 @@ internal fun NavGraphBuilder.swarmRoutes(
 
     composable(LensRoutes.ENXAME_MODO) {
         val draft by hub.draft.collectAsStateWithLifecycle()
+        val variants by hub.variants.collectAsStateWithLifecycle()
+        val projects by graph.projects.state.collectAsStateWithLifecycle()
+        val activeProject = projects.activeProject?.let { SwarmProject(it.id, it.name) }
+        var observedProject by remember { mutableStateOf(activeProject) }
+        LaunchedEffect(activeProject) {
+            if (activeProject != observedProject) {
+                observedProject = activeProject
+                hub.project = activeProject
+            }
+        }
         // Depois da morte do processo não há plano em montagem para mostrar.
         LaunchedEffect(Unit) { if (hub.draft.value == null) navController.popBackStack() }
         DetailFrame(title = stringResource(R.string.area_agentes), onBack = back, onOpenSettings = onOpenSettings) {
@@ -58,6 +71,7 @@ internal fun NavGraphBuilder.swarmRoutes(
                     onEdit = hub::editDraft,
                     onDefine = { navController.navigate(LensRoutes.ENXAME_PLANO) { launchSingleTop = true } },
                     onBack = back,
+                    variants = variants,
                 )
             }
         }
@@ -66,9 +80,19 @@ internal fun NavGraphBuilder.swarmRoutes(
     composable(LensRoutes.ENXAME_PLANO) {
         val draft by hub.draft.collectAsStateWithLifecycle()
         val accounts = rememberSwarmAccounts(graph.agents, hub)
+        val projects by graph.projects.state.collectAsStateWithLifecycle()
+        val activeProject = projects.activeProject?.let { SwarmProject(it.id, it.name) }
+        var observedProject by remember { mutableStateOf(activeProject) }
+        LaunchedEffect(activeProject) {
+            if (activeProject != observedProject) {
+                observedProject = activeProject
+                hub.project = activeProject
+            }
+        }
         val scope = rememberCoroutineScope()
         var starting by remember { mutableStateOf(false) }
         var refusal by remember { mutableStateOf<SwarmStart?>(null) }
+        var variantNoticeRes by remember { mutableStateOf<Int?>(null) }
         LaunchedEffect(Unit) { if (hub.draft.value == null) navController.popBackStack() }
         DetailFrame(title = stringResource(R.string.area_agentes), onBack = back, onOpenSettings = onOpenSettings) {
             val current = draft ?: return@DetailFrame
@@ -76,6 +100,8 @@ internal fun NavGraphBuilder.swarmRoutes(
                 LensProgress(fraction = null)
                 return@DetailFrame
             }
+            val variants by hub.variants.collectAsStateWithLifecycle()
+            val variantsUnreadable by hub.variantsUnreadable.collectAsStateWithLifecycle()
             SwarmPlanContent(
                 draft = current,
                 accounts = accounts,
@@ -84,6 +110,7 @@ internal fun NavGraphBuilder.swarmRoutes(
                 newId = hub::newId,
                 onEdit = { change ->
                     refusal = null
+                    variantNoticeRes = null
                     hub.editDraft(change)
                 },
                 onStart = {
@@ -105,6 +132,55 @@ internal fun NavGraphBuilder.swarmRoutes(
                 },
                 onOpenAccounts = onOpenAccounts,
                 onBack = back,
+                variants = variants,
+                variantsUnreadable = variantsUnreadable,
+                variantNoticeRes = variantNoticeRes,
+                onApplyVariant = { variant, budget ->
+                    variantNoticeRes = null
+                    scope.launch(Dispatchers.Main.immediate) {
+                        val baseSpec = pilotRoutine()
+                        when (val res = hub.saveRoutineVariant(
+                            base = baseSpec,
+                            variant = variant,
+                            isPrivate = current.isPrivate,
+                            subroutines = current.plan.routine?.subroutines.orEmpty(),
+                            maxCallsBudget = budget,
+                        )) {
+                            is RoutineVariantApplication.Applied -> {
+                                hub.editDraft { it.withAppliedRoutineSpec(res.spec) }
+                            }
+                            is RoutineVariantApplication.Rejected -> {
+                                variantNoticeRes = if (RoutineVariantError.VariantsUnreadable in res.errors) {
+                                    R.string.swarm_variant_unreadable
+                                } else {
+                                    R.string.swarm_variant_save_failed
+                                }
+                            }
+                        }
+                    }
+                },
+                onUndoVariant = { routineId, proj, isPrivateOnly ->
+                    variantNoticeRes = null
+                    if (isPrivateOnly) {
+                        hub.editDraft { it.withAppliedRoutineSpec(pilotRoutine()) }
+                    } else {
+                        scope.launch(Dispatchers.Main.immediate) {
+                            if (hub.deleteRoutineVariant(routineId, proj)) {
+                                hub.editDraft { it.withAppliedRoutineSpec(pilotRoutine()) }
+                            } else {
+                                variantNoticeRes = if (hub.variantsUnreadable.value) {
+                                    R.string.swarm_variant_unreadable
+                                } else {
+                                    R.string.swarm_variant_undo_failed
+                                }
+                            }
+                        }
+                    }
+                },
+                onRebuildVariant = { spec ->
+                    variantNoticeRes = null
+                    hub.editDraft { it.withAppliedRoutineSpec(spec) }
+                },
             )
         }
     }

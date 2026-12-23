@@ -828,8 +828,155 @@ pub const TABLE: &[super::Entry] = &[
         "The call budget is too small for all steps, including child routines.",
     ),
     (
+        "ui.swarm_routine_err_unknown_skill",
+        "Uma etapa usa uma habilidade que não existe.",
+        "A step references a skill that does not exist.",
+    ),
+    (
+        "ui.swarm_routine_err_required_input",
+        "Uma etapa não declarou um campo de entrada obrigatório.",
+        "A step is missing a required input field.",
+    ),
+    (
+        "ui.swarm_routine_err_isolated_input",
+        "Preencha todas as entradas da etapa isolada antes de iniciar.",
+        "Fill in all inputs for the isolated step before starting.",
+    ),
+    (
         "ui.swarm_routine_err_invalid",
         "A rotina tem campos inválidos ou incompletos.",
         "The routine has invalid or incomplete fields.",
+    ),
+    (
+        "ui.swarm_routine_sources_ignored",
+        "Fontes anexadas ao plano não são enviadas nas etapas da rotina.",
+        "Sources attached to the plan are not sent to routine steps.",
+    ),
+    (
+        "ui.swarm_routine_isolated_inputs_title",
+        "Entradas da etapa isolada",
+        "Isolated step inputs",
+    ),
+    (
+        "ui.swarm_routine_isolated_list_hint",
+        "Um item por linha",
+        "One item per line",
+    ),
+    (
+        "ui.swarm_fail_review_rejected",
+        "A etapa anterior foi reprovada na revisão.",
+        "The previous review step rejected the delivery.",
+    ),
+    (
+        "ui.swarm_routine_err_variant_conflict",
+        "A rotina base mudou e a variante deste projeto está em conflito. Desfaça para continuar.",
+        "The base routine changed and this project variant is in conflict. Undo it to continue.",
+    ),
+    // --- variante de rotina (S18) ---
+    (
+        "ui.swarm_variant_section",
+        "Variante do projeto",
+        "Project variant",
+    ),
+    (
+        "ui.swarm_variant_privacy_offer",
+        "Inserir revisão de privacidade antes da entrega",
+        "Insert privacy review before delivery",
+    ),
+    (
+        "ui.swarm_variant_preview_title",
+        "Prévia da variante",
+        "Variant preview",
+    ),
+    (
+        "ui.swarm_variant_order_before",
+        "Ordem antes: {order}",
+        "Order before: {order}",
+    ),
+    (
+        "ui.swarm_variant_order_after",
+        "Ordem depois: {order}",
+        "Order after: {order}",
+    ),
+    (
+        "ui.swarm_variant_cost_compare",
+        "Chamadas: {before} → {after}",
+        "Calls: {before} → {after}",
+    ),
+    (
+        "ui.swarm_variant_owners_before",
+        "Responsáveis antes: {owners}",
+        "Owners before: {owners}",
+    ),
+    (
+        "ui.swarm_variant_owners_after",
+        "Responsáveis depois: {owners}",
+        "Owners after: {owners}",
+    ),
+    (
+        "ui.swarm_variant_apply",
+        "Aplicar variante",
+        "Apply variant",
+    ),
+    (
+        "ui.swarm_variant_cancel",
+        "Cancelar prévia",
+        "Cancel preview",
+    ),
+    ("ui.swarm_variant_undo", "Desfazer variante", "Undo variant"),
+    (
+        "ui.swarm_variant_active_note",
+        "Variante ativa neste projeto ({project}). Outros projetos continuam com a rotina base.",
+        "Variant active in this project ({project}). Other projects keep the base routine.",
+    ),
+    (
+        "ui.swarm_variant_private_note",
+        "Modo privado: esta variante não será gravada neste computador.",
+        "Private mode: this variant will not be saved on this computer.",
+    ),
+    (
+        "ui.swarm_variant_conflict_note",
+        "A rotina base mudou e a etapa de referência não bate mais. Disparo bloqueado até desfazer.",
+        "The base routine changed and the anchor step no longer matches. Launching is blocked until undone.",
+    ),
+    (
+        "ui.swarm_variant_last_valid",
+        "Última versão válida (consulta): {order}",
+        "Last valid version (read-only): {order}",
+    ),
+    (
+        "ui.swarm_refused_variant_conflict",
+        "A rotina base mudou e a variante deste projeto está em conflito. Desfaça para continuar.",
+        "The base routine changed and this project variant is in conflict. Undo it to continue.",
+    ),
+    (
+        "ui.swarm_refused_variant_outdated",
+        "Este projeto tem uma variante salva que não está neste plano. Refaça o plano para continuar.",
+        "This project has a saved variant that is not in this plan. Rebuild the plan to continue.",
+    ),
+    (
+        "ui.swarm_variant_unreadable",
+        "Não foi possível ler as variantes salvas. O arquivo foi mantido intacto e novas gravações foram bloqueadas.",
+        "Could not read saved variants. The file was kept intact and saving is blocked.",
+    ),
+    (
+        "ui.swarm_variant_save_failed",
+        "Não foi possível gravar a variante no disco. Nenhuma alteração foi aplicada.",
+        "Could not save the variant to disk. No changes were applied.",
+    ),
+    (
+        "ui.swarm_variant_undo_failed",
+        "Não foi possível desfazer a variante no disco. A variante continua ativa.",
+        "Could not undo the variant on disk. The variant remains active.",
+    ),
+    (
+        "ui.swarm_variant_outdated_note",
+        "Existe uma variante salva para este projeto que ainda não entrou neste plano. Atualize o plano para iniciar.",
+        "A saved variant exists for this project and is not in this plan yet. Update the plan to start.",
+    ),
+    (
+        "ui.swarm_variant_rebuild",
+        "Atualizar plano com variante",
+        "Update plan with variant",
     ),
 ];

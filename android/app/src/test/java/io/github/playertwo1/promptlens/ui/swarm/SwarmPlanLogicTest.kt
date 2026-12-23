@@ -3,6 +3,8 @@ package io.github.playertwo1.promptlens.ui.swarm
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentModel
 import io.github.playertwo1.promptlens.agent.FunctionChoice
+import io.github.playertwo1.promptlens.swarm.PRIVACY_REVIEW_STEP_ID
+import io.github.playertwo1.promptlens.swarm.RoutineValueType
 import io.github.playertwo1.promptlens.swarm.SwarmBudget
 import io.github.playertwo1.promptlens.swarm.SwarmContext
 import io.github.playertwo1.promptlens.swarm.SwarmDraft
@@ -11,7 +13,12 @@ import io.github.playertwo1.promptlens.swarm.SwarmPlan
 import io.github.playertwo1.promptlens.swarm.SwarmRole
 import io.github.playertwo1.promptlens.swarm.crewPlan
 import io.github.playertwo1.promptlens.swarm.estimateCalls
+import io.github.playertwo1.promptlens.swarm.pilotRoutine
+import io.github.playertwo1.promptlens.swarm.privacyReviewVariant
 import io.github.playertwo1.promptlens.swarm.validatePlan
+import io.github.playertwo1.promptlens.swarm.withIsolatedRoutineStep
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -116,5 +123,44 @@ class SwarmPlanLogicTest {
         assertEquals("rodar ", answerOf(added, prefix))
         assertEquals(listOf("um", "Como conferir: testar"), withAnswer(added, prefix, "testar"))
         assertEquals(listOf("um"), withAnswer(added, prefix, ""))
+    }
+
+    @Test
+    fun etapaIsoladaExigeEntradasEConverteListaPorLinha() {
+        val routineDraft = draft().withPilotRoutine()
+        val isolated = routineDraft.copy(
+            plan = routineDraft.plan.withIsolatedRoutineStep("esclarecer-planejar-revisar/planejar"),
+        )
+        assertFalse(canStart(isolated, listOf(first), starting = false))
+
+        val parsed = parseRoutineInputDraft("Item 1\n\n Item 2 ", RoutineValueType.Lista)
+        assertEquals(JsonArray(listOf(JsonPrimitive("Item 1"), JsonPrimitive("Item 2"))), parsed)
+        assertEquals("Item 1\nItem 2", formatRoutineInput(parsed, RoutineValueType.Lista))
+    }
+
+    @Test
+    fun withPilotRoutineAplicaVarianteDoProjetoEConflitoMarcaFlag() {
+        val base = pilotRoutine()
+        val variant = privacyReviewVariant(base, "proj-a")
+        val draftA = draft().let { it.copy(plan = it.plan.copy(projectId = "proj-a", projectName = "A")) }
+        val resolvedA = draftA.withPilotRoutine(listOf(variant), base)
+        assertEquals(4, resolvedA.plan.tasks.size)
+        assertTrue(resolvedA.plan.tasks.any { it.id.endsWith("/$PRIVACY_REVIEW_STEP_ID") })
+        assertFalse(resolvedA.plan.routine!!.variantConflict)
+
+        val draftB = draft().let { it.copy(plan = it.plan.copy(projectId = "proj-b", projectName = "B")) }
+        val resolvedB = draftB.withPilotRoutine(listOf(variant), base)
+        assertEquals(3, resolvedB.plan.tasks.size)
+
+        val baseNoAnchor = base.copy(version = 2, steps = base.steps.filterNot { it.id == "revisar" }, budget = base.budget.copy(maxCalls = 2))
+        val conflictDraft = draftA.withPilotRoutine(listOf(variant), baseNoAnchor)
+        assertTrue(conflictDraft.plan.routine!!.variantConflict)
+        assertFalse(canStart(conflictDraft, listOf(first), starting = false))
+
+        // Etapa isolada continua permitida mesmo em conflito.
+        val isolatedConflict = conflictDraft.copy(
+            plan = conflictDraft.plan.withIsolatedRoutineStep("esclarecer-planejar-revisar/esclarecer"),
+        )
+        assertTrue(canStart(isolatedConflict, listOf(first), starting = false))
     }
 }

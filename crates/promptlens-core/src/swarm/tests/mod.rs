@@ -90,6 +90,13 @@ impl FakeAgent {
         own.map(|(_, call)| call.message.clone()).collect()
     }
 
+    /// Prompts de sistema enviados a uma tarefa.
+    pub fn systems(&self, id: &str) -> Vec<String> {
+        let seen = self.seen.lock().unwrap();
+        let own = seen.iter().filter(|(task, _)| task == id);
+        own.map(|(_, call)| call.system.clone()).collect()
+    }
+
     pub async fn wait_calls(&self, n: usize) {
         let mut started = self.started.subscribe();
         soon(started.wait_for(|count| *count >= n)).await.unwrap();

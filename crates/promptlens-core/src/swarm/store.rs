@@ -2,11 +2,13 @@
 
 use super::codec::{decode_run, encode_run};
 use super::run::SwarmRun;
+use super::variant::{RoutineVariant, load_variants_from_file, save_variants_to_file};
 use crate::storage::{StorageError, write_json_atomic};
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
 const SUFFIX: &str = ".swarm.json";
+const VARIANTS_FILE: &str = "routine-variants.json";
 
 /// Execuções legíveis e quantas não puderam ser lidas.
 #[derive(Debug, Default)]
@@ -23,6 +25,14 @@ pub trait SwarmStore: Send + Sync {
     fn save(&self, run: &SwarmRun) -> Result<(), StorageError>;
     /// Apaga a execução e sobras de gravação interrompida.
     fn delete(&self, id: &str) -> Result<(), StorageError>;
+    /// Lê variantes locais de rotina (S18), guardadas separadas das rotinas.
+    fn load_variants(&self) -> Result<Vec<RoutineVariant>, StorageError> {
+        Ok(Vec::new())
+    }
+    /// Grava variantes locais de rotina em arquivo próprio (S18).
+    fn save_variants(&self, _variants: &[RoutineVariant]) -> Result<(), StorageError> {
+        Ok(())
+    }
 }
 
 /// [`SwarmStore`] em uma pasta.
@@ -98,5 +108,13 @@ impl SwarmStore for SwarmFileStore {
             }
         }
         Ok(())
+    }
+
+    fn load_variants(&self) -> Result<Vec<RoutineVariant>, StorageError> {
+        load_variants_from_file(&self.dir.join(VARIANTS_FILE))
+    }
+
+    fn save_variants(&self, variants: &[RoutineVariant]) -> Result<(), StorageError> {
+        save_variants_to_file(&self.dir.join(VARIANTS_FILE), variants)
     }
 }

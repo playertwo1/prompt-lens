@@ -29,6 +29,7 @@ pub struct View {
     goal: Entity<TextareaState>,
     criteria: Entity<TextareaState>,
     interview: [Entity<InputState>; 3],
+    routine_inputs: [Entity<TextareaState>; 4],
     title: Entity<InputState>,
     instructions: Entity<TextareaState>,
     model_filter: Entity<InputState>,
@@ -36,6 +37,8 @@ pub struct View {
     /// Tarefa aberta para edição no plano.
     task: Option<String>,
     picking: bool,
+    variant_preview: bool,
+    variant_notice: Option<&'static str>,
     starting: bool,
     refusal: Option<SwarmStart>,
     sources_open: bool,
@@ -51,12 +54,15 @@ impl View {
             goal: app::textarea(window, cx, &l.t("ui.swarm_goal_hint"), (3, 8)),
             criteria: app::textarea(window, cx, &l.t("ui.swarm_criteria_hint"), (2, 8)),
             interview: std::array::from_fn(|_| app::input(window, cx, "")),
+            routine_inputs: std::array::from_fn(|_| app::textarea(window, cx, "", (1, 5))),
             title: app::input(window, cx, ""),
             instructions: app::textarea(window, cx, "", (2, 6)),
             model_filter: app::input(window, cx, &l.t("ui.swarm_model_filter")),
             answer: app::textarea(window, cx, "", (2, 6)),
             task: None,
             picking: false,
+            variant_preview: false,
+            variant_notice: None,
             starting: false,
             refusal: None,
             sources_open: false,
@@ -82,6 +88,11 @@ impl View {
         for (index, input) in self.interview.iter().enumerate() {
             subs.push(on_change(input, window, cx, move |this, window, cx| {
                 plan::interview_changed(this, index, window, cx)
+            }));
+        }
+        for (index, input) in self.routine_inputs.iter().enumerate() {
+            subs.push(on_change(input, window, cx, move |this, window, cx| {
+                plan::routine_input_changed(this, index, window, cx)
             }));
         }
         subs
@@ -162,6 +173,8 @@ fn go(this: &mut PromptLens, screen: Screen, window: &mut Window, cx: &mut Conte
     let view = &mut this.areas.swarm;
     view.screen = screen;
     view.picking = false;
+    view.variant_preview = false;
+    view.variant_notice = None;
     view.refusal = None;
     view.notice = None;
     // A resposta digitada vale só para a execução em que foi escrita.

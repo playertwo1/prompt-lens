@@ -50,7 +50,12 @@ import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentModel
 import io.github.playertwo1.promptlens.agent.FunctionChoice
 import io.github.playertwo1.promptlens.swarm.PlanValidationError
+import io.github.playertwo1.promptlens.swarm.ResolvedProjectRoutine
+import io.github.playertwo1.promptlens.swarm.RoutineSpec
 import io.github.playertwo1.promptlens.swarm.RoutineValidationError
+import io.github.playertwo1.promptlens.swarm.RoutineValueType
+import io.github.playertwo1.promptlens.swarm.RoutineVariant
+import io.github.playertwo1.promptlens.swarm.RoutineVariantUiState
 import io.github.playertwo1.promptlens.swarm.SwarmDraft
 import io.github.playertwo1.promptlens.swarm.SwarmMode
 import io.github.playertwo1.promptlens.swarm.SwarmPlan
@@ -62,13 +67,24 @@ import io.github.playertwo1.promptlens.swarm.crewPlan
 import io.github.playertwo1.promptlens.swarm.deliveries
 import io.github.playertwo1.promptlens.swarm.edit
 import io.github.playertwo1.promptlens.swarm.estimateCalls
+import io.github.playertwo1.promptlens.swarm.isolatedStepRequiredInputs
 import io.github.playertwo1.promptlens.swarm.pilotRoutine
+import io.github.playertwo1.promptlens.swarm.planMatchesResolvedVariant
+import io.github.playertwo1.promptlens.swarm.previewRoutineVariant
+import io.github.playertwo1.promptlens.swarm.privacyReviewVariant
 import io.github.playertwo1.promptlens.swarm.produces
+import io.github.playertwo1.promptlens.swarm.resolveProjectRoutine
+import io.github.playertwo1.promptlens.swarm.resolvedRoutinePlan
 import io.github.playertwo1.promptlens.swarm.routinePlan
+import io.github.playertwo1.promptlens.swarm.routineVariantProjectId
+import io.github.playertwo1.promptlens.swarm.routineVariantUiState
 import io.github.playertwo1.promptlens.swarm.validatePlan
 import io.github.playertwo1.promptlens.swarm.withDelivery
 import io.github.playertwo1.promptlens.swarm.withIsolatedRoutineStep
 import io.github.playertwo1.promptlens.swarm.withoutDelivery
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
@@ -120,6 +136,7 @@ fun SwarmModeContent(
     onDefine: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    variants: List<RoutineVariant> = emptyList(),
 ) {
     val titles = rememberCrewTitles()
     val plan = draft.plan
@@ -164,7 +181,7 @@ fun SwarmModeContent(
             modifier = Modifier
                 .testTag("swarm_routine_pilot")
                 .selectable(selected = plan.routine != null, role = Role.RadioButton) {
-                    onEdit { it.withPilotRoutine() }
+                    onEdit { it.withPilotRoutine(variants) }
                 },
             horizontalPadding = 0.dp,
         )
@@ -207,6 +224,12 @@ fun SwarmPlanContent(
     onOpenAccounts: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    variants: List<RoutineVariant> = emptyList(),
+    variantsUnreadable: Boolean = false,
+    @StringRes variantNoticeRes: Int? = null,
+    onApplyVariant: ((RoutineVariant, Int) -> Unit)? = null,
+    onUndoVariant: ((String, String, Boolean) -> Unit)? = null,
+    onRebuildVariant: ((RoutineSpec) -> Unit)? = null,
 ) {
     val titles = rememberCrewTitles()
     val plan = draft.plan
@@ -266,17 +289,67 @@ fun SwarmPlanContent(
         }
 
         LensSectionTitle(stringResource(R.string.swarm_plan_tasks))
-        plan.routine?.isolatedStepId?.let { isolated ->
-            LensNote(
-                stringResource(R.string.swarm_routine_isolated_note, isolated),
-                Modifier.padding(bottom = 8.dp),
-                LensTheme.colors.accent,
-            )
-            LensSecondaryButton(
-                text = stringResource(R.string.swarm_routine_run_full),
-                onClick = { editPlan { it.withIsolatedRoutineStep(null) } },
-                modifier = Modifier.padding(bottom = 8.dp).testTag("swarm_routine_full"),
-            )
+        plan.routine?.let { routine ->
+            if (onApplyVariant != null && onUndoVariant != null) {
+                RoutineVariantSection(
+                    draft = draft,
+                    base = pilotRoutine(),
+                    variants = variants,
+                    variantsUnreadable = variantsUnreadable,
+                    variantNoticeRes = variantNoticeRes,
+                    onApplyVariant = onApplyVariant,
+                    onUndoVariant = { projectId, isPrivateOnly ->
+                        onUndoVariant(routine.spec.id, projectId, isPrivateOnly)
+                    },
+                    onRebuildVariant = { spec ->
+                        if (onRebuildVariant != null) {
+                            onRebuildVariant(spec)
+                        } else {
+                            onEdit { it.withAppliedRoutineSpec(spec) }
+                        }
+                    },
+                )
+            }
+            routine.isolatedStepId?.let { isolated ->
+                LensNote(
+                    stringResource(R.string.swarm_routine_isolated_note, isolated),
+                    Modifier.padding(bottom = 8.dp),
+                    LensTheme.colors.accent,
+                )
+                LensSecondaryButton(
+                    text = stringResource(R.string.swarm_routine_run_full),
+                    onClick = { editPlan { it.withIsolatedRoutineStep(null) } },
+                    modifier = Modifier.padding(bottom = 8.dp).testTag("swarm_routine_full"),
+                )
+                val requiredInputs = isolatedStepRequiredInputs(routine)
+                if (requiredInputs.isNotEmpty()) {
+                    LensSectionTitle(stringResource(R.string.swarm_routine_isolated_inputs_title))
+                    requiredInputs.forEach { (field, type) ->
+                        key("isolated_input_$field") {
+                            DraftField(
+                                value = formatRoutineInput(routine.inputValues[field], type),
+                                onChange = { text ->
+                                    editPlan { p ->
+                                        val r = p.routine ?: return@editPlan p
+                                        val next = r.inputValues.toMutableMap()
+                                        val parsed = parseRoutineInputDraft(text, type)
+                                        if (parsed == null) next.remove(field) else next[field] = parsed
+                                        p.copy(routine = r.copy(inputValues = next))
+                                    }
+                                },
+                                label = field,
+                                hint = if (type == RoutineValueType.Lista) {
+                                    stringResource(R.string.swarm_routine_isolated_list_hint)
+                                } else {
+                                    null
+                                },
+                                minLines = if (type == RoutineValueType.Lista) 2 else 1,
+                                modifier = Modifier.testTag("swarm_routine_input_$field"),
+                            )
+                        }
+                    }
+                }
+            }
         }
         val producers = plan.tasks.filter { it.role.produces }
         plan.tasks.forEach { task ->
@@ -300,6 +373,13 @@ fun SwarmPlanContent(
 
         if (plan.context.isNotEmpty()) {
             LensSectionTitle(stringResource(R.string.swarm_plan_context))
+            if (plan.routine != null) {
+                LensNote(
+                    stringResource(R.string.swarm_routine_sources_ignored),
+                    Modifier.padding(bottom = 8.dp).testTag("swarm_routine_sources_ignored"),
+                    LensTheme.colors.approval,
+                )
+            }
             plan.context.forEach { item ->
                 LensListRow(
                     headline = item.name,
@@ -342,10 +422,29 @@ fun SwarmPlanContent(
             LensNote(stringResource(R.string.swarm_plan_limit_low), Modifier.padding(bottom = 8.dp), LensTheme.colors.approval)
         }
 
+        val (variantConflict, variantOutdated) = plan.routine
+            ?.takeIf { it.isolatedStepId == null }
+            ?.let { r ->
+                when (val resolved = resolveProjectRoutine(pilotRoutine(), variants, routineVariantProjectId(plan), r.subroutines)) {
+                    is ResolvedProjectRoutine.Conflict -> true to false
+                    is ResolvedProjectRoutine.WithVariant -> {
+                        val outdated = !planMatchesResolvedVariant(plan, resolved.spec, r.subroutines)
+                        r.variantConflict to outdated
+                    }
+                    is ResolvedProjectRoutine.Base -> r.variantConflict to false
+                }
+            } ?: (false to false)
+
         val errors = validatePlan(plan)
         val missing = if (accounts.isEmpty()) emptyList() else missingSeat(plan, accounts)
         val messages = buildList {
             errors.map { it.message }.distinct().forEach { add(stringResource(it)) }
+            if (variantConflict && R.string.swarm_routine_err_variant_conflict !in errors.map { it.message }) {
+                add(stringResource(R.string.swarm_routine_err_variant_conflict))
+            }
+            if (variantOutdated) {
+                add(stringResource(R.string.swarm_plan_refused_variant_outdated))
+            }
             missing.forEach { add(stringResource(R.string.swarm_plan_error_seat, it.title)) }
             refusal?.let { add(stringResource(it.message)) }
         }
@@ -354,7 +453,7 @@ fun SwarmPlanContent(
         LensPrimaryButton(
             text = stringResource(if (starting) R.string.swarm_plan_starting else R.string.swarm_plan_start),
             onClick = onStart,
-            enabled = canStart(draft, accounts, starting),
+            enabled = !variantConflict && !variantOutdated && canStart(draft, accounts, starting),
             modifier = Modifier.testTag("swarm_start"),
         )
     }
@@ -622,6 +721,10 @@ private val PlanValidationError.message: Int
         is PlanValidationError.RoutineInvalid -> when (error) {
             is RoutineValidationError.RoutineCycle, is RoutineValidationError.StepCycle -> R.string.swarm_routine_err_cycle
             is RoutineValidationError.TypeMismatch -> R.string.swarm_routine_err_type
+            is RoutineValidationError.UnknownSkill -> R.string.swarm_routine_err_unknown_skill
+            is RoutineValidationError.MissingRequiredInput -> R.string.swarm_routine_err_required_input
+            is RoutineValidationError.MissingIsolatedInput -> R.string.swarm_routine_err_isolated_input
+            RoutineValidationError.VariantConflict -> R.string.swarm_routine_err_variant_conflict
             is RoutineValidationError.MissingRoutine,
             is RoutineValidationError.MissingStepDependency,
             is RoutineValidationError.MissingInputReference,
@@ -641,6 +744,8 @@ private val SwarmStart.message: Int
         SwarmStart.AccountUnavailable -> R.string.swarm_plan_refused_account
         SwarmStart.SourceBlocked -> R.string.swarm_plan_refused_source
         SwarmStart.MaskFailed -> R.string.swarm_plan_refused_mask
+        SwarmStart.VariantConflict -> R.string.swarm_plan_refused_variant_conflict
+        SwarmStart.VariantOutdated -> R.string.swarm_plan_refused_variant_outdated
     }
 
 // Regras das telas sem Compose, cobertas por SwarmPlanLogicTest.
@@ -654,15 +759,32 @@ internal fun SwarmDraft.withMode(mode: SwarmMode, newId: () -> String, titles: (
     return copy(plan = crewPlan(base, mode, seat, newId, titles))
 }
 
-/** Seleciona a rotina piloto esclarecer -> planejar -> revisar mantendo conta, modelo e objetivo. */
-internal fun SwarmDraft.withPilotRoutine(): SwarmDraft {
+/** Seleciona a rotina piloto já resolvida para o projeto atual mantendo conta, modelo e objetivo. */
+internal fun SwarmDraft.withPilotRoutine(
+    variants: List<RoutineVariant> = emptyList(),
+    base: RoutineSpec = pilotRoutine(),
+): SwarmDraft {
     val current = plan.tasks.firstOrNull()
     val seat = if (current != null) {
         SwarmSeat(current.account, current.modelId, current.accountName, current.modelName)
     } else {
         SwarmSeat(AccountRef("", ""), "")
     }
-    val next = routinePlan(plan, pilotRoutine(), seat)
+    val next = resolvedRoutinePlan(plan, base, variants, seat)
+    return copy(plan = if (current == null) next.copy(tasks = emptyList()) else next)
+}
+
+/** Aplica uma [RoutineSpec] ao plano atual preservando assento, sub-rotinas e entradas preenchidas. */
+internal fun SwarmDraft.withAppliedRoutineSpec(spec: RoutineSpec): SwarmDraft {
+    val current = plan.tasks.firstOrNull()
+    val seat = if (current != null) {
+        SwarmSeat(current.account, current.modelId, current.accountName, current.modelName)
+    } else {
+        SwarmSeat(AccountRef("", ""), "")
+    }
+    val subs = plan.routine?.subroutines.orEmpty()
+    val vals = plan.routine?.inputValues.orEmpty()
+    val next = routinePlan(plan, spec, seat, subs, vals, null)
     return copy(plan = if (current == null) next.copy(tasks = emptyList()) else next)
 }
 
@@ -687,7 +809,15 @@ internal fun SwarmDraft.withFirstCrew(
     val model = account.models.first()
     val seat = SwarmSeat(account.ref, model.id, account.name, model.name)
     val next = plan.routine?.let { routine ->
-        routinePlan(plan, routine.spec, seat, routine.subroutines, routine.inputValues, routine.isolatedStepId)
+        routinePlan(
+            base = plan,
+            spec = routine.spec,
+            seat = seat,
+            subroutines = routine.subroutines,
+            inputValues = routine.inputValues,
+            isolatedStepId = routine.isolatedStepId,
+            variantConflict = routine.variantConflict,
+        )
     } ?: crewPlan(plan, plan.mode, seat, newId, titles)
     return copy(plan = next)
 }
@@ -729,6 +859,214 @@ internal fun missingSeat(plan: SwarmPlan, accounts: List<SwarmAccount>): List<Sw
 internal fun canStart(draft: SwarmDraft, accounts: List<SwarmAccount>, starting: Boolean): Boolean =
     !starting && !draft.needsConsent() && validatePlan(draft.plan).isEmpty() &&
         accounts.isNotEmpty() && missingSeat(draft.plan, accounts).isEmpty()
+
+/** Seção da variante de rotina por projeto (S18): oferta, prévia comparativa, conflito e Desfazer. */
+@Composable
+private fun RoutineVariantSection(
+    draft: SwarmDraft,
+    base: RoutineSpec,
+    variants: List<RoutineVariant>,
+    variantsUnreadable: Boolean,
+    @StringRes variantNoticeRes: Int?,
+    onApplyVariant: (RoutineVariant, Int) -> Unit,
+    onUndoVariant: (String, Boolean) -> Unit,
+    onRebuildVariant: (RoutineSpec) -> Unit,
+) {
+    val plan = draft.plan
+    val uiState = routineVariantUiState(plan, base, variants, variantsUnreadable)
+    if (uiState is RoutineVariantUiState.Unavailable) return
+
+    val projectKey = routineVariantProjectId(plan).orEmpty()
+    var previewing by remember(projectKey, uiState) { mutableStateOf(false) }
+    val defaultOwner = plan.tasks.firstOrNull()?.let {
+        listOf(it.accountName, it.modelName.ifBlank { it.modelId }).filter { s -> s.isNotBlank() }.joinToString(" · ")
+    }.orEmpty().ifBlank { "-" }
+
+    LensSectionTitle(stringResource(R.string.swarm_variant_section))
+    variantNoticeRes
+        ?.takeUnless { it == R.string.swarm_variant_unreadable && uiState is RoutineVariantUiState.Unreadable }
+        ?.let { noticeRes ->
+            LensNote(
+                stringResource(noticeRes),
+                Modifier.padding(bottom = 8.dp).testTag("swarm_variant_notice"),
+                LensTheme.colors.error,
+            )
+        }
+    when (uiState) {
+        RoutineVariantUiState.Unavailable -> return
+        RoutineVariantUiState.Unreadable -> {
+            LensNote(
+                stringResource(R.string.swarm_variant_unreadable),
+                Modifier.padding(bottom = 8.dp).testTag("swarm_variant_unreadable"),
+                LensTheme.colors.error,
+            )
+        }
+        is RoutineVariantUiState.Conflict -> {
+            LensNote(
+                stringResource(R.string.swarm_variant_conflict_note),
+                Modifier.padding(bottom = 8.dp).testTag("swarm_variant_conflict"),
+                LensTheme.colors.error,
+            )
+            uiState.lastValid?.let { last ->
+                LensNote(
+                    stringResource(R.string.swarm_variant_last_valid, last.steps.joinToString(" → ") { it.id }),
+                    Modifier.padding(bottom = 8.dp),
+                    LensTheme.colors.accent,
+                )
+            }
+            LensSecondaryButton(
+                text = stringResource(R.string.swarm_variant_undo),
+                onClick = { onUndoVariant(projectKey, false) },
+                modifier = Modifier.padding(bottom = 8.dp).testTag("swarm_variant_undo"),
+            )
+        }
+        is RoutineVariantUiState.Active -> {
+            LensNote(
+                stringResource(R.string.swarm_variant_active_note, plan.projectName ?: projectKey),
+                Modifier.padding(bottom = 8.dp),
+                LensTheme.colors.accent,
+            )
+            if (uiState.isPrivateOnly) {
+                LensNote(
+                    stringResource(R.string.swarm_variant_private_note),
+                    Modifier.padding(bottom = 8.dp),
+                    LensTheme.colors.approval,
+                )
+            }
+            LensSecondaryButton(
+                text = stringResource(R.string.swarm_variant_undo),
+                onClick = { onUndoVariant(projectKey, uiState.isPrivateOnly) },
+                modifier = Modifier.padding(bottom = 8.dp).testTag("swarm_variant_undo"),
+            )
+        }
+        is RoutineVariantUiState.Outdated -> {
+            LensNote(
+                stringResource(R.string.swarm_variant_outdated_note),
+                Modifier.padding(bottom = 8.dp).testTag("swarm_variant_outdated"),
+                LensTheme.colors.approval,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(bottom = 8.dp),
+            ) {
+                LensSecondaryButton(
+                    text = stringResource(R.string.swarm_variant_rebuild),
+                    onClick = { onRebuildVariant(uiState.spec) },
+                    modifier = Modifier.weight(1f).testTag("swarm_variant_rebuild"),
+                )
+                LensSecondaryButton(
+                    text = stringResource(R.string.swarm_variant_undo),
+                    onClick = { onUndoVariant(projectKey, false) },
+                    modifier = Modifier.weight(1f).testTag("swarm_variant_undo"),
+                )
+            }
+        }
+        RoutineVariantUiState.Offer -> {
+            if (!previewing) {
+                LensSecondaryButton(
+                    text = stringResource(R.string.swarm_variant_privacy_offer),
+                    onClick = { previewing = true },
+                    modifier = Modifier.padding(bottom = 8.dp).testTag("swarm_variant_offer"),
+                )
+            } else {
+                val candidate = privacyReviewVariant(base, projectKey)
+                val preview = previewRoutineVariant(
+                    base = base,
+                    variant = candidate,
+                    ownerOf = { stepId ->
+                        plan.tasks.firstOrNull { it.id.endsWith("/$stepId") }?.let {
+                            listOf(it.accountName, it.modelName.ifBlank { it.modelId }).filter { s -> s.isNotBlank() }.joinToString(" · ")
+                        }.orEmpty().ifBlank { defaultOwner }
+                    },
+                )
+                if (preview != null) {
+                    LensCard(modifier = Modifier.padding(bottom = 8.dp).testTag("swarm_variant_preview")) {
+                        Text(
+                            stringResource(R.string.swarm_variant_preview_title),
+                            style = LensTheme.type.action,
+                            color = LensTheme.colors.text,
+                        )
+                        Text(
+                            stringResource(R.string.swarm_variant_order_before, preview.beforeOrder.joinToString(" → ")),
+                            style = LensTheme.type.body,
+                            color = LensTheme.colors.textSecondary,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                        Text(
+                            stringResource(R.string.swarm_variant_order_after, preview.afterOrder.joinToString(" → ")),
+                            style = LensTheme.type.body,
+                            color = LensTheme.colors.text,
+                        )
+                        Text(
+                            stringResource(R.string.swarm_variant_cost_compare, preview.beforeCalls, preview.afterCalls),
+                            style = LensTheme.type.body,
+                            color = LensTheme.colors.text,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                        Text(
+                            stringResource(
+                                R.string.swarm_variant_owners_before,
+                                preview.beforeOwners.joinToString(", ") { "${it.first} (${it.second})" },
+                            ),
+                            style = LensTheme.type.caption,
+                            color = LensTheme.colors.textSecondary,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                        Text(
+                            stringResource(
+                                R.string.swarm_variant_owners_after,
+                                preview.afterOwners.joinToString(", ") { "${it.first} (${it.second})" },
+                            ),
+                            style = LensTheme.type.caption,
+                            color = LensTheme.colors.text,
+                        )
+                        if (draft.isPrivate) {
+                            LensNote(
+                                stringResource(R.string.swarm_variant_private_note),
+                                Modifier.padding(top = 6.dp),
+                                LensTheme.colors.approval,
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 8.dp),
+                        ) {
+                            LensPrimaryButton(
+                                text = stringResource(R.string.swarm_variant_apply),
+                                onClick = {
+                                    previewing = false
+                                    onApplyVariant(candidate, preview.afterCalls)
+                                },
+                                modifier = Modifier.weight(1f).testTag("swarm_variant_apply"),
+                            )
+                            LensSecondaryButton(
+                                text = stringResource(R.string.swarm_variant_cancel),
+                                onClick = { previewing = false },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Formata um valor de `inputValues` para edição no campo da etapa isolada. */
+internal fun formatRoutineInput(value: JsonElement?, type: RoutineValueType): String = when (type) {
+    RoutineValueType.Lista -> (value as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }?.joinToString("\n").orEmpty()
+    RoutineValueType.Texto, RoutineValueType.Veredito -> (value as? JsonPrimitive)?.content.orEmpty()
+}
+
+/** Converte o texto digitado em valor tipado para `inputValues` (lista = um item por linha). */
+internal fun parseRoutineInputDraft(text: String, type: RoutineValueType): JsonElement? = when (type) {
+    RoutineValueType.Lista -> {
+        val items = text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        if (items.isEmpty()) null else JsonArray(items.map { JsonPrimitive(it) })
+    }
+    RoutineValueType.Texto -> text.trim().takeIf { it.isNotEmpty() }?.let { JsonPrimitive(it) }
+    RoutineValueType.Veredito -> text.trim().lowercase().takeIf { it.isNotEmpty() }?.let { JsonPrimitive(it) }
+}
 
 /** Linhas vazias ficam durante a digitação; o envio já as descarta. */
 internal fun criteriaLines(text: String): List<String> = if (text.isEmpty()) emptyList() else text.split("\n")

@@ -44,7 +44,15 @@ data class SwarmDraft(
     fun needsConsent(): Boolean = !consented.containsAll(transfers())
 }
 
-enum class SwarmStart { InvalidPlan, NeedsConsent, AccountUnavailable, SourceBlocked, MaskFailed }
+enum class SwarmStart {
+    InvalidPlan,
+    NeedsConsent,
+    AccountUnavailable,
+    SourceBlocked,
+    MaskFailed,
+    VariantConflict,
+    VariantOutdated,
+}
 
 /**
  * Execuções do enxame: uma por [SwarmEngine], guardadas no aparelho, menos as privadas. Nada volta a rodar
@@ -66,8 +74,31 @@ class SwarmHub(
 
     private val entries = HashMap<String, Entry>()
     private val privateIds = HashSet<String>()
-    /** Projeto aberto agora. Vale para retomar, repetir, responder e pedir outra rodada. */
+    private var baseRoutineLookup: (String) -> RoutineSpec? = { id -> if (id == PILOT_ROUTINE_ID) pilotRoutine() else null }
+
+    /** Define o resolvedor da rotina base atual (padrão: piloto embutido). */
+    fun setBaseRoutine(lookup: (String) -> RoutineSpec?) {
+        baseRoutineLookup = lookup
+    }
+
+    /** Projeto aberto agora. Vale para retomar, repetir, responder, pedir outra rodada e atualizar o rascunho. */
     var project: SwarmProject? = null
+        set(value) {
+            val changed = field != value
+            field = value
+            if (changed) syncDraftProject(value)
+        }
+
+    /** Sincroniza o projeto do plano em montagem e recalcula a rotina pela decisão única do núcleo. */
+    fun syncDraftProject(project: SwarmProject?) {
+        _draft.update { current ->
+            if (current == null) return@update null
+            if (current.plan.projectId == project?.id && current.plan.projectName == project?.name) {
+                return@update current
+            }
+            current.copy(plan = current.plan.withProject(project, _variants.value, baseRoutineLookup))
+        }
+    }
 
     /** Lido também na thread de gravação. */
     private val deleted: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -88,6 +119,64 @@ class SwarmHub(
     private val _loaded = MutableStateFlow(false)
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
 
+    private val _variants = MutableStateFlow<List<RoutineVariant>>(emptyList())
+    /** Variantes locais de rotina por projeto (S18), guardadas separadas das rotinas. */
+    val variants: StateFlow<List<RoutineVariant>> = _variants.asStateFlow()
+
+    private val _variantsUnreadable = MutableStateFlow(false)
+    /** Verdadeiro quando o arquivo de variantes está corrompido ou é de versão mais nova. */
+    val variantsUnreadable: StateFlow<Boolean> = _variantsUnreadable.asStateFlow()
+
+    fun routineVariant(routineId: String, projectId: String?): RoutineVariant? {
+        if (projectId.isNullOrBlank()) return null
+        return _variants.value.firstOrNull { it.routine == routineId && it.project == projectId }
+    }
+
+    /**
+     * Valida e salva uma variante de rotina (tudo ou nada). No modo privado nada vai ao disco.
+     */
+    suspend fun saveRoutineVariant(
+        base: RoutineSpec,
+        variant: RoutineVariant,
+        isPrivate: Boolean,
+        subroutines: Map<String, RoutineSpec> = emptyMap(),
+        maxCallsBudget: Int? = null,
+    ): RoutineVariantApplication {
+        if (!isPrivate && _variantsUnreadable.value) {
+            return RoutineVariantApplication.Rejected(listOf(RoutineVariantError.VariantsUnreadable))
+        }
+        val applied = applyRoutineVariant(base, variant, subroutines, maxCallsBudget)
+        if (applied !is RoutineVariantApplication.Applied) return applied
+        if (isPrivate) return applied
+        val stored = variant.copy(
+            version = base.version,
+            digest = routineDigest(base),
+            lastValid = applied.spec,
+        )
+        val next = _variants.value.filterNot { it.routine == stored.routine && it.project == stored.project } + stored
+        val ok = withContext(io) { store.saveVariants(next) }
+        if (ok) {
+            _variants.value = next
+            return applied
+        }
+        val unreadable = withContext(io) { store.loadVariantsResult() } is VariantLoadResult.Unreadable
+        if (unreadable) {
+            _variantsUnreadable.value = true
+            return RoutineVariantApplication.Rejected(listOf(RoutineVariantError.VariantsUnreadable))
+        }
+        return RoutineVariantApplication.Rejected(listOf(RoutineVariantError.StorageFailed))
+    }
+
+    /** Desfaz a variante do projeto. Execuções em curso mantêm seu próprio plano gravado. */
+    suspend fun deleteRoutineVariant(routineId: String, projectId: String): Boolean {
+        if (_variantsUnreadable.value) return false
+        val next = _variants.value.filterNot { it.routine == routineId && it.project == projectId }
+        if (next.size == _variants.value.size) return true
+        val ok = withContext(io) { store.saveVariants(next) }
+        if (ok) _variants.value = next
+        return ok
+    }
+
     fun isPrivate(id: String): Boolean = id in privateIds
 
     fun newId(): String = ids()
@@ -101,6 +190,7 @@ class SwarmHub(
     /** Traz as execuções guardadas. As vencidas pelo prazo de [retentionDays] são apagadas. */
     suspend fun restore(retentionDays: Int) {
         val (stored, unreadable) = withContext(io) { store.load() }
+        val variantsLoad = withContext(io) { store.loadVariantsResult() }
         withContext(scope.coroutineContext.minusKey(Job)) {
             stored.filter { it.id !in entries && it.id !in deleted }.forEach { run ->
                 val engine = open(run.id)
@@ -111,6 +201,16 @@ class SwarmHub(
             }
             droppedEarly.clear()
             _unreadable.value = unreadable
+            when (variantsLoad) {
+                is VariantLoadResult.Loaded -> {
+                    _variants.value = variantsLoad.variants
+                    _variantsUnreadable.value = false
+                }
+                VariantLoadResult.Unreadable -> {
+                    _variants.value = emptyList()
+                    _variantsUnreadable.value = true
+                }
+            }
             applyRetention(retentionDays)
             _loaded.value = true
         }
@@ -137,6 +237,33 @@ class SwarmHub(
             if (failure is kotlin.coroutines.cancellation.CancellationException) throw failure
             return Result.Refused(SwarmStart.MaskFailed)
         }
+
+        var reappliedVariant: RoutineVariant? = null
+        val routine = plan.routine
+        if (routine != null && routine.isolatedStepId == null) {
+            val base = baseRoutineLookup(routine.spec.id) ?: routine.spec
+            when (val resolved = resolveProjectRoutine(
+                base = base,
+                variants = _variants.value,
+                projectId = routineVariantProjectId(plan),
+                subroutines = routine.subroutines,
+            )) {
+                is ResolvedProjectRoutine.Conflict -> return Result.Refused(SwarmStart.VariantConflict)
+                is ResolvedProjectRoutine.WithVariant -> {
+                    if (routine.variantConflict) return Result.Refused(SwarmStart.VariantConflict)
+                    if (!planMatchesResolvedVariant(plan, resolved.spec, routine.subroutines)) {
+                        return Result.Refused(SwarmStart.VariantOutdated)
+                    }
+                    if (resolved.reapplied && !draft.isPrivate && !_variantsUnreadable.value) {
+                        reappliedVariant = resolved.variant
+                    }
+                }
+                is ResolvedProjectRoutine.Base -> {
+                    if (routine.variantConflict) return Result.Refused(SwarmStart.VariantConflict)
+                }
+            }
+        }
+
         if (validatePlan(plan).isNotEmpty()) return Result.Refused(SwarmStart.InvalidPlan)
         if (draft.needsConsent()) return Result.Refused(SwarmStart.NeedsConsent)
         if (plan.accounts().any { !isUsable(it) }) return Result.Refused(SwarmStart.AccountUnavailable)
@@ -150,6 +277,13 @@ class SwarmHub(
         val id = checkNotNull(engine.state.value).id
         if (draft.isPrivate) privateIds += id
         register(id, engine)
+
+        reappliedVariant?.let { updated ->
+            val next = _variants.value.filterNot { it.routine == updated.routine && it.project == updated.project } + updated
+            val ok = withContext(io) { store.saveVariants(next) }
+            if (ok) _variants.value = next
+        }
+
         return Result.Started(id)
     }
 
