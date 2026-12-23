@@ -29,6 +29,13 @@ impl AppState {
                     return;
                 };
                 let mut bell = hub.subscribe();
+                let shared_rules = Arc::clone(&state.shared_rules);
+                hub.set_rules_provider(Arc::new(move || {
+                    shared_rules
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                }));
                 state.agents = Some(hub);
                 // As escolhas podem ter mudado enquanto o serviço abria ou com a janela fechada.
                 state.configure_agents();
@@ -46,8 +53,9 @@ impl AppState {
         );
     }
 
-    /// Repassa perfis, consentimento e prazos ao serviço. Sem mudança, não faz nada.
+    /// Repassa perfis, regras, consentimento e prazos ao serviço. Sem mudança, não faz nada.
     pub(super) fn configure_agents(&self) {
+        *self.shared_rules.write().unwrap_or_else(|e| e.into_inner()) = self.rules.clone();
         if let Some(hub) = &self.agents {
             hub.configure(self.agent_config());
         }

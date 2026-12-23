@@ -6,6 +6,7 @@ impl AppState {
         self.live_vars = Variables::default();
         self.prefs.last_project = project.as_ref().map(|p| p.path.clone());
         self.project = project;
+        self.project_accessible = true;
         self.agent
             .sync_project(self.project.as_ref().map(|p| p.key.as_str()));
         self.omitted_context.clear();
@@ -31,23 +32,26 @@ impl AppState {
             self.run_bg(
                 cx,
                 move |b| {
+                    let accessible = std::fs::read_dir(&path).is_ok();
                     let touched = b.storage.touch_project(&path).ok();
                     let list = b.storage.projects().map_err(|e| e.to_string());
                     let stamp = FileStamp::read(&b.storage.dir().join("projects.json"));
-                    (touched, list, stamp)
+                    (accessible, touched, list, stamp)
                 },
-                move |state, (touched, list, stamp), cx| {
+                move |state, (accessible, touched, list, stamp), cx| {
                     state.sync_warm_stamps(cx, |stamps| stamps.projects = stamp);
                     if state.projects_gen != generation {
                         return;
                     }
-                    if let Some(refreshed) = touched
-                        && state
-                            .project
-                            .as_ref()
-                            .is_some_and(|cur| cur.path == selected_path)
+                    if state
+                        .project
+                        .as_ref()
+                        .is_some_and(|cur| cur.path == selected_path)
                     {
-                        state.project = Some(refreshed);
+                        state.project_accessible = accessible;
+                        if let Some(refreshed) = touched {
+                            state.project = Some(refreshed);
+                        }
                     }
                     if let Ok(projects) = list {
                         state.projects = projects;

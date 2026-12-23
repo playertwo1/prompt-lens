@@ -5,6 +5,7 @@
 
 use crate::context::secrets::{redact_secrets, redact_secrets_detailed};
 use crate::providers::{ChatMessage, ChatRole};
+use crate::skills::origins::InstructionOrigin;
 use crate::storage::now_ms;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -197,6 +198,8 @@ pub struct Conversation {
     pub turns: Vec<Turn>,
     /// Estado da skill (`skill`, `skillOnce`, `interview`), opaco para a conversa.
     pub skill_state: Option<Value>,
+    /// Registro das origens das instruções do último envio (S15).
+    pub origins: Vec<InstructionOrigin>,
     /// Execução do enxame ligada à conversa.
     pub swarm_run: Option<String>,
     pub created_ms: i64,
@@ -549,6 +552,7 @@ impl ChatStore {
             archived: false,
             turns: Vec::new(),
             skill_state: None,
+            origins: Vec::new(),
             swarm_run: None,
             created_ms: now,
             updated_ms: now,
@@ -663,6 +667,13 @@ impl ChatStore {
     pub fn set_skill_state(&self, id: &str, state: Option<Value>) -> Result<(), ChatError> {
         self.lock().edit(id, |c| {
             c.skill_state = state;
+            Ok(())
+        })
+    }
+
+    pub fn set_origins(&self, id: &str, origins: Vec<InstructionOrigin>) -> Result<(), ChatError> {
+        self.lock().edit(id, |c| {
+            c.origins = origins;
             Ok(())
         })
     }

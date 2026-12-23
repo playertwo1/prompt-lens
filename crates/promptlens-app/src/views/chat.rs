@@ -21,6 +21,7 @@ use model::{InterviewView, default_view};
 use panels::Panel;
 use promptlens_core::agent_hub::{Catalog, SendError};
 use promptlens_core::skills::interview::AssessmentVerdict;
+use promptlens_core::skills::origins::InstructionOrigin;
 use promptlens_core::skills::session::{SkillError, SkillState, Step};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -377,7 +378,7 @@ fn send(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>
     };
     let draft = hub.draft(&id);
     if !draft.attachments.is_empty() {
-        panels::open_preview(this, &id, false, window, cx);
+        panels::open_preview(this, &id, false, false, window, cx);
         return;
     }
     dispatch_send(this, id, draft.text, window, cx);
@@ -398,6 +399,33 @@ fn dispatch_send(
         cx,
         |hub| async move { hub.send(&id, &text).await },
         move |this, result, _, _| report(this, conversation, result),
+    );
+}
+
+fn dispatch_send_with_origins(
+    this: &mut PromptLens,
+    id: String,
+    text: String,
+    expected_origins: Vec<InstructionOrigin>,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    this.areas.chat.notice = None;
+    this.areas.chat.scroll.scroll_to_bottom();
+    let conversation = id.clone();
+    this.run_agent(
+        window,
+        cx,
+        move |hub| async move { hub.send_with_origins(&id, &text, &expected_origins).await },
+        move |this, result, window, cx| {
+            if matches!(result, Err(SendError::OriginsChanged))
+                && this.areas.chat.shown.as_deref() == Some(conversation.as_str())
+            {
+                panels::open_preview(this, &conversation, false, true, window, cx);
+                return;
+            }
+            report(this, conversation, result);
+        },
     );
 }
 

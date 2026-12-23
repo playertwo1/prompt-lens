@@ -174,6 +174,12 @@ pub fn context_strip(
                             }))
                             .on_activate(cx, |this, _window, cx| {
                                 this.preview_context_payload = !this.preview_context_payload;
+                                if this.preview_context_payload {
+                                    let prompt = this.composer_text(cx);
+                                    this.st.update(cx, |s, _| {
+                                        let _ = s.record_previewed_origins(&prompt);
+                                    });
+                                }
                                 cx.notify();
                             }),
                     )
@@ -246,8 +252,30 @@ pub fn context_strip(
                                 .text_color(if at_budget { p.warning() } else { p.text2() }),
                         ),
                 )
+                .child(origins_toggle_button(
+                    this,
+                    ui,
+                    "ctx-strip-origins-btn",
+                    s.origins_preview_open,
+                    |this, _window, cx| {
+                        let prompt = this.composer_text(cx);
+                        this.st
+                            .update(cx, |s, cx| s.toggle_origins_preview(&prompt, cx));
+                    },
+                    cx,
+                ))
                 .child(secrets_chip),
         )
+        .when(s.origins_preview_open, |d| {
+            let prompt = this.composer_text(cx);
+            let resolved = s.resolve_editor_instructions(&prompt);
+            d.child(origins_panel(
+                ui,
+                "floating-origins-preview",
+                &resolved.origins,
+                140.0,
+            ))
+        })
         .when(this.inspect_pre_send_secrets && secrets > 0, |d| {
             d.child(pre_send_redactions_panel(
                 ui,

@@ -7,10 +7,10 @@ use crate::theme::{RADIUS_FULL, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO,
 use crate::views::shared::{
     composer_card, copy_context_button_label, delivery_bar, dropped_attachments_banner,
     failure_view, fallback_log, format_ctx_budget_chars, level_summary, omitted_context_strip,
-    packed_context_preview_panel, paste_recovery_banner, pre_send_redactions_panel, progress_view,
-    quick_pills, render_parsed_code_preview, result_badge, result_card, secrets_banner,
-    secrets_banner_for_ab, setup_card, streaming_badge, structure_label, style_key,
-    truncation_banner,
+    origins_panel, origins_toggle_button, packed_context_preview_panel, paste_recovery_banner,
+    pre_send_redactions_panel, progress_view, quick_pills, render_parsed_code_preview,
+    result_badge, result_card, secrets_banner, secrets_banner_for_ab, setup_card, streaming_badge,
+    structure_label, style_key, truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
@@ -559,6 +559,12 @@ fn context_checklist(
                                     .on_activate(cx, |this, _window, cx| {
                                         this.preview_context_payload =
                                             !this.preview_context_payload;
+                                        if this.preview_context_payload {
+                                            let prompt = this.composer_text(cx);
+                                            this.st.update(cx, |s, _| {
+                                                let _ = s.record_previewed_origins(&prompt);
+                                            });
+                                        }
                                         cx.notify();
                                     }),
                             )
@@ -591,6 +597,18 @@ fn context_checklist(
                                     }),
                             )
                         })
+                        .child(origins_toggle_button(
+                            this,
+                            ui,
+                            "workbench-origins-btn",
+                            s.origins_preview_open,
+                            |this, _window, cx| {
+                                let prompt = this.composer_text(cx);
+                                this.st
+                                    .update(cx, |s, cx| s.toggle_origins_preview(&prompt, cx));
+                            },
+                            cx,
+                        ))
                         .when(secrets > 0, |d| {
                             let label = format!(
                                 "⚠ {} ({})",
@@ -655,6 +673,23 @@ fn context_checklist(
                         s,
                         "workbench-presend-secrets",
                         120.0,
+                    )),
+            )
+        })
+        .when(s.origins_preview_open, |d| {
+            let prompt = this.composer_text(cx);
+            let resolved = s.resolve_editor_instructions(&prompt);
+            d.child(
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(p.border())
+                    .child(origins_panel(
+                        ui,
+                        "workbench-origins-preview",
+                        &resolved.origins,
+                        180.0,
                     )),
             )
         })

@@ -10,12 +10,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::i18n::Lang;
 
-use super::catalog::{SkillCatalog, SkillFile, SkillOrigin, SkillRef, SkillResolution};
+use super::catalog::{SkillCatalog, SkillFile, SkillRef, SkillResolution};
 use super::interview::{
     AssessmentVerdict, BugReport, DecisionStatus, Interview, InterviewStatus, Proposal,
     RegressionProof,
 };
-use super::protocol::{answer_turn, parse_reply, skip_turn, system_prompt, with_open_items};
+use super::origins::resolve_conversation;
+use super::protocol::{answer_turn, parse_reply, skip_turn, with_open_items};
 
 /// O que fazer depois de uma ação.
 #[derive(Clone, PartialEq, Eq)]
@@ -474,13 +475,7 @@ impl SkillState {
 
     /// Prompt de sistema do envio; `None` na conversa comum. `mark` é um valor aleatório novo.
     pub fn system<F: SkillFile>(&self, catalog: &SkillCatalog<F>, mark: &str) -> Option<String> {
-        let mut skill = catalog
-            .usable(self.skill.as_ref()?, self.skill_pinned)?
-            .clone();
-        if skill.origin == SkillOrigin::Imported {
-            skill.instructions = catalog.mask(&skill.instructions);
-        }
-        Some(system_prompt(&skill, self.interview.as_ref(), mark))
+        resolve_conversation(self, catalog, &[], None, None, &[], mark).system
     }
 
     /// Aplica a resposta completa do modelo. Fora do formato, nenhuma decisão muda.

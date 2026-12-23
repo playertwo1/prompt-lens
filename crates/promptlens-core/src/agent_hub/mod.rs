@@ -20,6 +20,7 @@ use crate::remote::{
     ProjectSources, RandomSource, RemoteConfig, RemoteDeps, SourceAttachmentId, SourceCheck,
     SourceCipher, TokenVault,
 };
+use crate::rules::Rule;
 use crate::skills::catalog::{DiskSkillFile, FILE_NAME as SKILLS_FILE, SkillCatalog};
 use crate::skills::session::SkillState;
 use crate::swarm::{
@@ -36,6 +37,9 @@ pub type Catalog = SkillCatalog<DiskSkillFile>;
 
 /// Chave de um perfil. Pode bloquear (cofre do sistema): roda fora do executor.
 pub type KeyLookup = Arc<dyn Fn(&Profile) -> Option<String> + Send + Sync>;
+
+/// Fornecedor de regras da biblioteca para a resolução das instruções da conversa (S15).
+pub type RulesProvider = Arc<dyn Fn() -> Vec<Rule> + Send + Sync>;
 
 /// O que a plataforma fornece.
 pub struct HubDeps {
@@ -152,6 +156,7 @@ pub struct AgentHub {
     completer: Arc<dyn Completer>,
     chat: ChatStore,
     catalog: Mutex<Catalog>,
+    rules_provider: RwLock<RulesProvider>,
     /// Estado vivo das skills: guarda também o "desfazer", que não vai para o disco.
     skills: Mutex<HashMap<String, SkillState>>,
     drafts: Mutex<HashMap<String, ChatDraft>>,
@@ -207,6 +212,7 @@ impl AgentHub {
                     DiskSkillFile(deps.dir.join(SKILLS_FILE)),
                     redact_secrets,
                 )),
+                rules_provider: RwLock::new(Arc::new(Vec::new)),
                 skills: Mutex::default(),
                 drafts: Mutex::default(),
                 swarm: SwarmHub::new(
@@ -261,6 +267,22 @@ impl AgentHub {
     /// Lê ou altera o catálogo de skills. Importar e remover gravam em disco: fora da thread da interface.
     pub fn catalog<R>(&self, use_it: impl FnOnce(&mut Catalog) -> R) -> R {
         use_it(&mut lock(&self.catalog))
+    }
+
+    /// Liga o fornecedor de regras da biblioteca do app para a resolução de instruções das conversas (S15).
+    pub fn set_rules_provider(&self, provider: RulesProvider) {
+        *self
+            .rules_provider
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = provider;
+    }
+
+    pub(super) fn rules(&self) -> Vec<Rule> {
+        let provider = self
+            .rules_provider
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        provider()
     }
 
     /// Avisa as janelas de uma mudança feita por fora, como uma skill importada ou uma fonte vinculada.

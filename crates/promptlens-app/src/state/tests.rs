@@ -5881,3 +5881,168 @@ fn mcp_import_removal_and_workspace_disable_persist_across_reload_and_restart() 
     let _ = std::fs::remove_dir_all(&proj_dir);
     let _ = std::fs::remove_file(&import_file);
 }
+
+#[test]
+fn s15_editor_origins_preview_blocks_once_on_project_or_rule_change_and_allows_mode_change() {
+    use promptlens_core::skills::origins::{OriginKind, OriginSource};
+
+    let mut state = AppState::new();
+    let alpha = Project {
+        key: "c:/work/alpha".into(),
+        path: r"C:\work\alpha".into(),
+        name: "Alpha".into(),
+        pinned: false,
+        last_used_ms: 1,
+    };
+    let beta = Project {
+        key: "c:/work/beta".into(),
+        path: r"C:\work\beta".into(),
+        name: "Beta".into(),
+        pinned: false,
+        last_used_ms: 2,
+    };
+    state.project = Some(alpha.clone());
+    state.rules = vec![
+        Rule {
+            id: "r-alpha".into(),
+            text: "Use testes determinísticos no Alpha".into(),
+            scope: project_scope(&alpha.key),
+            enabled: true,
+        },
+        Rule {
+            id: "r-beta".into(),
+            text: "Use CSV no Beta".into(),
+            scope: project_scope(&beta.key),
+            enabled: true,
+        },
+    ];
+
+    // 1. Prévia e envio usam a mesma resolução.
+    let previewed = state.record_previewed_origins("Escrever especificação");
+    let resolved = state
+        .check_editor_origins("Escrever especificação")
+        .expect("mesmas origens devem liberar envio");
+    assert_eq!(resolved.origins, previewed);
+    assert!(
+        resolved
+            .system
+            .contains("Use testes determinísticos no Alpha")
+    );
+    assert!(!resolved.system.contains("Use CSV no Beta"));
+
+    // 2. Trocar modo ou estrutura depois da prévia não pede revisão.
+    state.quick = QuickSel::Style(Style::Bugfix);
+    assert!(
+        state
+            .check_editor_origins("Escrever especificação")
+            .is_some()
+    );
+    state.quick = QuickSel::Structure("spec".into());
+    assert!(
+        state
+            .check_editor_origins("Escrever especificação")
+            .is_some()
+    );
+
+    // 3. Trocar projeto depois da prévia recusa uma vez; repetir envia com as origens atuais.
+    state.project = Some(beta);
+    assert!(
+        state
+            .check_editor_origins("Escrever especificação")
+            .is_none()
+    );
+    let second = state
+        .check_editor_origins("Escrever especificação")
+        .expect("repetir deve enviar com origens atuais");
+    assert!(second.system.contains("Use CSV no Beta"));
+    assert!(second.origins.iter().any(|o| {
+        o.kind == OriginKind::RegraProjeto
+            && o.id == "r-beta"
+            && o.project.as_deref() == Some("Beta")
+    }));
+
+    // 4. Alterar regra depois da prévia recusa uma vez.
+    let _ = state.record_previewed_origins("Escrever especificação");
+    state.rules[1].enabled = false;
+    assert!(
+        state
+            .check_editor_origins("Escrever especificação")
+            .is_none()
+    );
+    assert!(
+        state
+            .check_editor_origins("Escrever especificação")
+            .is_some()
+    );
+
+    // 5. Pasta do projeto inacessível aparece como indisponível, fora dos ativos e fora do prompt.
+    state.project_accessible = false;
+    let blocked = state.resolve_editor_instructions("Escrever especificação");
+    let folder = blocked
+        .origins
+        .iter()
+        .find(|o| o.id == "project-folder")
+        .expect("project-folder");
+    assert_eq!(folder.source, OriginSource::Indisponivel);
+    assert!(!folder.is_active());
+    assert!(!blocked.system.contains("project-folder"));
+
+    // 6. `configure_agents` mantém `shared_rules` sincronizado com `state.rules`.
+    state.configure_agents();
+    assert_eq!(*state.shared_rules.read().unwrap(), state.rules);
+}
+
+#[test]
+fn s15_editor_enhance_refuses_once_with_zero_calls_and_notice_when_origins_changed() {
+    let data_dir = std::env::temp_dir().join(format!(
+        "promptlens-s15-editor-gate-{}",
+        promptlens_core::storage::new_id()
+    ));
+    let storage = Storage::open(&data_dir).unwrap();
+    let backend = Backend::for_test(storage);
+    let alpha = Project {
+        key: "c:/work/alpha".into(),
+        path: r"C:\work\alpha".into(),
+        name: "Alpha".into(),
+        pinned: false,
+        last_used_ms: 1,
+    };
+    let beta = Project {
+        key: "c:/work/beta".into(),
+        path: r"C:\work\beta".into(),
+        name: "Beta".into(),
+        pinned: false,
+        last_used_ms: 2,
+    };
+
+    run_headless_gpui_test(move |mut cx| async move {
+        let entity = cx.new(|_| AppState::new());
+        cx.update(|cx| {
+            entity.update(cx, |state, cx| {
+                state.backend = Some(backend.clone());
+                state.loaded = true;
+                state.profiles = vec![Profile::from_preset("p1", "openai")];
+                state.project = Some(alpha.clone());
+                state.rules = vec![Rule {
+                    id: "r-alpha".into(),
+                    text: "Regra Alpha".into(),
+                    scope: project_scope(&alpha.key),
+                    enabled: true,
+                }];
+                let _ = state.record_previewed_origins("Melhorar este texto");
+                // Projeto muda depois da prévia -> enhance recusa sem iniciar chamada.
+                state.project = Some(beta);
+                let before_gen = state.enhance_gen();
+                state.enhance("Melhorar este texto".into(), cx);
+                assert_eq!(state.enhance_gen(), before_gen);
+                assert_eq!(state.phase, Phase::Idle);
+                assert_eq!(
+                    state.notice.as_deref(),
+                    Some(tx(state.lang, "ui.origins_changed_review"))
+                );
+            });
+        });
+    });
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+}

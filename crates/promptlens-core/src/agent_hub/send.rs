@@ -1,6 +1,6 @@
 //! Envio de uma conversa ao modelo escolhido, sem substituto e sem repetição automática.
 
-use super::{AgentHub, Catalog, DraftAttachment, check_sources, lock};
+use super::{AgentHub, Catalog, DraftAttachment, SkillLocked, check_sources, lock};
 use crate::agent_chat::{ChatError, Outgoing, Ticket, TurnAttachment, TurnFailure};
 use crate::context::CancellationToken;
 use crate::context::secrets::redact_secrets;
@@ -8,6 +8,7 @@ use crate::fallback::CompletionRequest;
 use crate::presets::ProviderKind;
 use crate::providers::ChatRole;
 use crate::remote::SourceCheck;
+use crate::skills::origins::{InstructionOrigin, ResolvedPrompt, resolve_conversation};
 use crate::skills::session::{SkillError, SkillState, Step};
 use crate::storage::new_id;
 use crate::swarm::{SwarmCallError, call_profile};
@@ -28,6 +29,8 @@ pub enum SendError {
     SourceUnconfirmed,
     /// O disco recusou a gravação que antecede o pedido.
     SaveFailed,
+    /// Projeto, regra ou skill mudou depois da prévia. Nada foi enviado até revisar.
+    OriginsChanged,
 }
 
 impl From<ChatError> for SendError {
@@ -98,10 +101,48 @@ fn failure_of(error: SwarmCallError) -> Option<TurnFailure> {
 }
 
 impl AgentHub {
+    /// Resolve o prompt de sistema e o registro `origins` da conversa na mesma função (S15).
+    pub fn resolve_prompt(&self, id: &str, mark: &str) -> Result<ResolvedPrompt, SkillLocked> {
+        let conversation = self.chat.get(id);
+        let state = self.skill(id)?;
+        let rules = self.rules();
+        let catalog = lock(&self.catalog);
+        let (project_key, project_name) = conversation.as_ref().map_or((None, None), |c| {
+            (c.project_key.as_deref(), c.project_name.as_deref())
+        });
+        Ok(resolve_conversation(
+            &state,
+            &catalog,
+            &rules,
+            project_key,
+            project_name,
+            &[],
+            mark,
+        ))
+    }
+
+    /// Origens atuais da conversa, resolvidas pela mesma função do envio (S15).
+    pub fn preview_origins(&self, id: &str) -> Result<Vec<InstructionOrigin>, SkillLocked> {
+        Ok(self.resolve_prompt(id, "preview")?.origins)
+    }
+
     /// Envia o texto com os anexos do rascunho. O rascunho só é limpo depois que o pedido foi registrado.
     /// Precisa do runtime compartilhado.
     pub async fn send(self: &Arc<Self>, id: &str, text: &str) -> Result<(), SendError> {
-        self.send_turn(id, text, self.draft(id).attachments).await
+        self.send_turn(id, text, self.draft(id).attachments, None)
+            .await
+    }
+
+    /// Envia confirmando que as origens resolvidas ainda coincidem com a prévia vista pela pessoa (S15).
+    /// Se projeto, regra ou skill mudou, recusa com [`SendError::OriginsChanged`] e zero chamadas.
+    pub async fn send_with_origins(
+        self: &Arc<Self>,
+        id: &str,
+        text: &str,
+        expected_origins: &[InstructionOrigin],
+    ) -> Result<(), SendError> {
+        self.send_turn(id, text, self.draft(id).attachments, Some(expected_origins))
+            .await
     }
 
     async fn send_turn(
@@ -109,8 +150,17 @@ impl AgentHub {
         id: &str,
         text: &str,
         attachments: Vec<DraftAttachment>,
+        expected_origins: Option<&[InstructionOrigin]>,
     ) -> Result<(), SendError> {
         self.check(id, &attachments).await?;
+        let resolved = self
+            .resolve_prompt(id, &new_id())
+            .map_err(|_| SendError::SkillLocked)?;
+        if let Some(expected) = expected_origins
+            && resolved.origins != expected
+        {
+            return Err(SendError::OriginsChanged);
+        }
         let refs = attachments
             .iter()
             .map(|a| TurnAttachment {
@@ -120,7 +170,9 @@ impl AgentHub {
             .collect();
         let mut out = self.chat.send(id, text, refs)?;
         out.user = payload_of(text, &attachments);
-        self.launch(out).await?;
+        let _ = self.chat.set_origins(id, resolved.origins);
+        self.launch(out, resolved.system.unwrap_or_default())
+            .await?;
         self.edit_draft(id, |draft| {
             // O que foi digitado ou anexado durante a conferência fica para o próximo envio.
             if draft.text.trim() == text.trim() {
@@ -134,8 +186,12 @@ impl AgentHub {
     /// Repete, por ação da pessoa, a última resposta incerta, interrompida ou com falha.
     pub async fn resend(self: &Arc<Self>, id: &str) -> Result<(), SendError> {
         self.check(id, &[]).await?;
+        let resolved = self
+            .resolve_prompt(id, &new_id())
+            .map_err(|_| SendError::SkillLocked)?;
         let out = self.chat.resend(id)?;
-        self.launch(out).await
+        let _ = self.chat.set_origins(id, resolved.origins);
+        self.launch(out, resolved.system.unwrap_or_default()).await
     }
 
     /// Ação da skill que pode pedir a próxima resposta. A decisão fica guardada mesmo quando o envio não sai.
@@ -152,7 +208,7 @@ impl AgentHub {
             .edit_skill(id, action)
             .map_err(|_| SendError::SkillLocked)??;
         match step {
-            Step::Ask(turn) => self.send_turn(id, &turn, Vec::new()).await,
+            Step::Ask(turn) => self.send_turn(id, &turn, Vec::new(), None).await,
             Step::LocalOnly => Ok(()),
         }
     }
@@ -183,7 +239,7 @@ impl AgentHub {
     }
 
     /// Grava o pedido e só então chama o modelo.
-    async fn launch(self: &Arc<Self>, out: Outgoing) -> Result<(), SendError> {
+    async fn launch(self: &Arc<Self>, out: Outgoing, system: String) -> Result<(), SendError> {
         self.ring();
         // Registrado antes da gravação: um cancelamento nesse intervalo também impede a rede.
         let cancel = CancellationToken::new();
@@ -199,13 +255,13 @@ impl AgentHub {
             return Err(SendError::SaveFailed);
         }
         let hub = Arc::clone(self);
-        crate::runtime::shared().spawn(async move { hub.run(out, cancel).await });
+        crate::runtime::shared().spawn(async move { hub.run(out, system, cancel).await });
         Ok(())
     }
 
-    async fn run(self: Arc<Self>, out: Outgoing, cancel: CancellationToken) {
+    async fn run(self: Arc<Self>, out: Outgoing, system: String, cancel: CancellationToken) {
         let ticket = out.ticket.clone();
-        let result = self.call(out, &cancel).await;
+        let result = self.call(out, system, &cancel).await;
         lock(&self.calls).remove(&ticket.request_id);
         match result {
             Ok(text) => {
@@ -227,6 +283,7 @@ impl AgentHub {
     async fn call(
         self: &Arc<Self>,
         out: Outgoing,
+        system: String,
         cancel: &CancellationToken,
     ) -> Result<String, SwarmCallError> {
         let ticket = out.ticket;
@@ -242,11 +299,6 @@ impl AgentHub {
             .flatten()
             .ok_or(SwarmCallError::AccountUnavailable)?;
         entry.profile.model = conversation.model_id;
-        let system = self
-            .skill(&ticket.conversation_id)
-            .ok()
-            .and_then(|state| state.system(&lock(&self.catalog), &new_id()))
-            .unwrap_or_default();
         let request = CompletionRequest {
             system,
             history: out.history,

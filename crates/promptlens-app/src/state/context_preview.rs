@@ -238,6 +238,7 @@ impl AppState {
         let generation = self.ctx_gen;
         self.preview = None;
         let request = self.context_request(&prompt);
+        let root_check = request.root.clone();
         cx.spawn(async move |this, cx| {
             // Pequena espera: digitar rápido não dispara uma coleta nem redesenha por tecla.
             cx.background_executor()
@@ -259,12 +260,21 @@ impl AppState {
             if !alive {
                 return;
             }
+            let accessible = cx
+                .background_executor()
+                .spawn(async move {
+                    root_check
+                        .as_ref()
+                        .is_none_or(|path| std::fs::read_dir(path).is_ok())
+                })
+                .await;
             let outcome = backend.engine.gather_async(request, cancel).await;
             let _ = this.update(cx, |state, cx| {
                 if state.ctx_gen != generation {
                     return;
                 }
                 state.context_busy = false;
+                state.project_accessible = accessible;
                 if let Ok(block) = outcome {
                     state.apply_block(&block);
                     state.preview = Some((prompt, block));
@@ -407,5 +417,54 @@ impl AppState {
             .filter(|c| c.masked && !self.excluded.contains(&c.id))
             .map(|c| c.label.clone())
             .collect()
+    }
+
+    /// Resolve o prompt de sistema, as regras ativas e o registro `origins` do editor na mesma função (S15).
+    pub fn resolve_editor_instructions(&self, prompt: &str) -> ResolvedEditor {
+        let structure = match &self.quick {
+            QuickSel::Structure(id) => find_structure(id, &self.structures),
+            _ => None,
+        };
+        let (style, custom_instructions) = self.resolve_active_style_and_custom();
+        let mode_id = match &self.quick {
+            QuickSel::Auto => "auto",
+            QuickSel::Style(s) => s.as_str(),
+            QuickSel::CustomStyle(id) => id.as_str(),
+            QuickSel::Structure(_) => style.as_str(),
+        };
+        let project_key = self.project_key();
+        let project_name = self.project.as_ref().map(|p| p.name.as_str());
+        let workspace = project_name.unwrap_or("");
+        resolve_editor(&EditorResolutionInput {
+            rules: &self.rules,
+            workspace,
+            project_key: project_key.as_deref(),
+            project_name,
+            project_accessible: self.project_accessible,
+            mode_id,
+            style,
+            structure: structure.as_ref(),
+            agent: self.settings.agent.as_deref(),
+            output_language: &self.settings.output_language,
+            request_for_lang: prompt,
+            custom_instructions: &custom_instructions,
+            mask_rule_texts: self.prefs.mask_secrets,
+        })
+    }
+
+    /// Registra as origens vistas na prévia do editor para conferir antes do envio (S15.3).
+    pub fn record_previewed_origins(&mut self, prompt: &str) -> Vec<InstructionOrigin> {
+        let resolved = self.resolve_editor_instructions(prompt);
+        self.previewed_origins = Some((self.project_key(), resolved.origins.clone()));
+        resolved.origins
+    }
+
+    /// Abre ou recolhe o painel "Ver origem" do editor; ao abrir, fixa as origens vistas.
+    pub fn toggle_origins_preview(&mut self, prompt: &str, cx: &mut Context<Self>) {
+        self.origins_preview_open = !self.origins_preview_open;
+        if self.origins_preview_open {
+            let _ = self.record_previewed_origins(prompt);
+        }
+        cx.notify();
     }
 }

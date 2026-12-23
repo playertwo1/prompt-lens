@@ -4,6 +4,7 @@
 mod banners;
 mod composer;
 mod context_preview;
+mod origins;
 mod popover_data;
 mod popover_overlay;
 mod popover_pickers;
@@ -14,6 +15,7 @@ mod topbar;
 pub use banners::*;
 pub use composer::*;
 pub use context_preview::*;
+pub use origins::*;
 pub use popover_data::*;
 pub use popover_overlay::*;
 pub use popover_pickers::*;

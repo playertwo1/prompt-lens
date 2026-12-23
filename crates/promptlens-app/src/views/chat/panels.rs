@@ -8,6 +8,7 @@ use super::{area, eid, focus_composer};
 use crate::app::PromptLens;
 use crate::state::{AppState, Tab, ago};
 use crate::theme::TEXT_SMALL;
+use crate::views::shared::{origins_panel, origins_toggle_button};
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{Context, Div, ParentElement, Styled, Window, div, prelude::*, px};
 use gpui_component::input::Textarea;
@@ -19,6 +20,7 @@ use promptlens_core::remote::{
     join_excerpts,
 };
 use promptlens_core::skills::catalog::SkillCapability;
+use promptlens_core::skills::origins::InstructionOrigin;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -32,12 +34,18 @@ pub(super) enum Panel {
     /// Guardar conversas e prazo.
     Settings,
     /// O último pedido, antes de repetir.
-    Review,
+    Review {
+        origins: Vec<InstructionOrigin>,
+        origins_expanded: bool,
+    },
     /// O que será enviado, fixado no momento em que a pessoa pediu para ver.
     Preview {
         draft: Box<ChatDraft>,
         payload: String,
+        origins: Vec<InstructionOrigin>,
+        origins_expanded: bool,
         changed: bool,
+        origins_changed: bool,
     },
     Switch {
         profile: String,
@@ -110,23 +118,44 @@ pub(super) fn open_review(
     window: &mut Window,
     cx: &mut Context<PromptLens>,
 ) {
-    open(this, Panel::Review, "chat-repeat", window, cx);
+    let origins = this
+        .agents(cx)
+        .and_then(|hub| {
+            let id = hub.chat().current_id()?;
+            hub.preview_origins(&id).ok()
+        })
+        .unwrap_or_default();
+    open(
+        this,
+        Panel::Review {
+            origins,
+            origins_expanded: false,
+        },
+        "chat-repeat",
+        window,
+        cx,
+    );
 }
 
 pub(super) fn open_preview(
     this: &mut PromptLens,
     id: &str,
     changed: bool,
+    origins_changed: bool,
     window: &mut Window,
     cx: &mut Context<PromptLens>,
 ) {
     let Some(hub) = this.agents(cx) else { return };
     let draft = hub.draft(id);
     let payload = payload_of(&draft.text, &draft.attachments);
+    let origins = hub.preview_origins(id).unwrap_or_default();
     let panel = Panel::Preview {
         draft: Box::new(draft),
         payload,
+        origins,
+        origins_expanded: false,
         changed,
+        origins_changed,
     };
     open(this, panel, "chat-preview-confirm", window, cx);
 }
@@ -214,7 +243,7 @@ pub(super) fn confirm(this: &mut PromptLens, window: &mut Window, cx: &mut Conte
     match &this.areas.chat.panel {
         Panel::None => {}
         Panel::Settings => apply_retention(this, window, cx),
-        Panel::Review => repeat(this, window, cx),
+        Panel::Review { .. } => repeat(this, window, cx),
         Panel::Preview { .. } => send_previewed(this, window, cx),
         Panel::Switch { .. } => apply_switch(this, window, cx),
         Panel::Sources(_) => use_excerpts(this, window, cx),
@@ -288,18 +317,19 @@ fn send_previewed(this: &mut PromptLens, window: &mut Window, cx: &mut Context<P
     let Some(id) = this.areas.chat.shown.clone() else {
         return;
     };
-    let Panel::Preview { draft, .. } = &this.areas.chat.panel else {
+    let Panel::Preview { draft, origins, .. } = &this.areas.chat.panel else {
         return;
     };
     // Um trecho pode ter saído por perda de acesso: a pessoa confere de novo.
     if hub.draft(&id) != **draft {
-        open_preview(this, &id, true, window, cx);
+        open_preview(this, &id, true, false, window, cx);
         return;
     }
     let text = draft.text.clone();
+    let expected_origins = origins.clone();
     this.areas.chat.panel = Panel::None;
     focus_composer(this, window, cx);
-    super::dispatch_send(this, id, text, window, cx);
+    super::dispatch_send_with_origins(this, id, text, expected_origins, window, cx);
 }
 
 fn apply_switch(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
@@ -515,15 +545,35 @@ pub(super) fn render(
 ) -> Div {
     let body = match (&this.areas.chat.panel, conversation) {
         (Panel::Settings, _) => settings(this, ui, s, hub, cx),
-        (Panel::Review, Some(c)) => review(this, ui, c, cx),
+        (
+            Panel::Review {
+                origins,
+                origins_expanded,
+            },
+            Some(c),
+        ) => review(this, ui, c, origins, *origins_expanded, cx),
         (
             Panel::Preview {
                 draft,
                 payload,
+                origins,
+                origins_expanded,
                 changed,
+                origins_changed,
             },
             Some(c),
-        ) => preview(this, ui, c, draft, payload, *changed, cx),
+        ) => preview(
+            this,
+            ui,
+            c,
+            draft,
+            payload,
+            origins,
+            *origins_expanded,
+            *changed,
+            *origins_changed,
+            cx,
+        ),
         (Panel::Switch { profile, model }, Some(c)) => switch(this, ui, s, c, profile, model, cx),
         (Panel::Sources(sources), Some(c)) => sources_view(this, ui, hub, c, sources, cx),
         (Panel::Start { skill }, Some(c)) => start_view(this, ui, hub, c, skill, cx),
@@ -628,7 +678,14 @@ fn settings(
     )
 }
 
-fn review(this: &PromptLens, ui: &Ui, c: &Conversation, cx: &Context<PromptLens>) -> Div {
+fn review(
+    this: &PromptLens,
+    ui: &Ui,
+    c: &Conversation,
+    origins: &[InstructionOrigin],
+    origins_expanded: bool,
+    cx: &Context<PromptLens>,
+) -> Div {
     let (text, attachments) = last_request(c).unwrap_or_default();
     let mut out = div()
         .child(area::main_title(ui, ui.l.t("ui.chat_review_request")))
@@ -636,6 +693,30 @@ fn review(this: &PromptLens, ui: &Ui, c: &Conversation, cx: &Context<PromptLens>
         .child(area::panel(ui).child(ui.text(text.clone())));
     for name in &attachments {
         out = out.child(ui.micro(format!("⎘ {name}")));
+    }
+    out = out.child(div().flex().child(origins_toggle_button(
+        this,
+        ui,
+        "chat-review-origins-btn",
+        origins_expanded,
+        |this, _, cx| {
+            if let Panel::Review {
+                origins_expanded, ..
+            } = &mut this.areas.chat.panel
+            {
+                *origins_expanded = !*origins_expanded;
+                cx.notify();
+            }
+        },
+        cx,
+    )));
+    if origins_expanded {
+        out = out.child(origins_panel(
+            ui,
+            "chat-review-origins-panel",
+            origins,
+            200.0,
+        ));
     }
     out = out.child(area::notice(ui, ui.l.t("ui.chat_repeat_warning")));
     if attachments.is_empty() {
@@ -669,13 +750,20 @@ fn review(this: &PromptLens, ui: &Ui, c: &Conversation, cx: &Context<PromptLens>
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "chat send preview renders frozen draft, payload, origins state, and change flags"
+)]
 fn preview(
     this: &PromptLens,
     ui: &Ui,
     c: &Conversation,
     draft: &ChatDraft,
     payload: &str,
+    origins: &[InstructionOrigin],
+    origins_expanded: bool,
     changed: bool,
+    origins_changed: bool,
     cx: &Context<PromptLens>,
 ) -> Div {
     let shown: String = payload.chars().take(PREVIEW_CHARS).collect();
@@ -689,6 +777,33 @@ fn preview(
         .child(ui.body_sm(ui.l.t("ui.chat_preview_masked")));
     if changed {
         out = out.child(area::notice(ui, ui.l.t("ui.chat_preview_changed")));
+    }
+    if origins_changed {
+        out = out.child(area::notice(ui, ui.l.t("ui.origins_changed_review")));
+    }
+    out = out.child(div().flex().child(origins_toggle_button(
+        this,
+        ui,
+        "chat-preview-origins-btn",
+        origins_expanded,
+        |this, _, cx| {
+            if let Panel::Preview {
+                origins_expanded, ..
+            } = &mut this.areas.chat.panel
+            {
+                *origins_expanded = !*origins_expanded;
+                cx.notify();
+            }
+        },
+        cx,
+    )));
+    if origins_expanded {
+        out = out.child(origins_panel(
+            ui,
+            "chat-preview-origins-panel",
+            origins,
+            200.0,
+        ));
     }
     out = out.child(area::panel(ui).child(ui.mono(shown, TEXT_SMALL)));
     if cut {

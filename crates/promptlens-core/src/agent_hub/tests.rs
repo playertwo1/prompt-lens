@@ -457,3 +457,204 @@ fn s11_s13_s14_private_mode_writes_nothing_to_disk() {
         "private S11/S13/S14 sessions must not write to disk: {files:?}"
     );
 }
+
+#[test]
+fn s15_conversation_origins_match_captured_system_persist_and_reject_stale_preview() {
+    use crate::rules::project_scope;
+    use crate::skills::catalog::skill_digest;
+    use crate::skills::origins::{OriginKind, OriginSource, reason};
+
+    let dir = tempfile::tempdir().unwrap();
+    let seen = Arc::new(model(&["ok alpha", "ok beta", "ok refreshed"]));
+    let hub = open(dir.path(), &seen, config(true));
+
+    let guide = hub.catalog(|c| {
+        let p = c
+            .preview(
+                "---\nname: Guia Local\n---\nSempre valide contratos antes de alterar.",
+                Some("local"),
+            )
+            .unwrap();
+        assert!(c.install(&p));
+        p.skill
+    });
+
+    let win_alpha = r"C:\Users\pessoa\projetos\alpha";
+    let win_beta = r"C:\Users\pessoa\projetos\beta";
+    let rules_state = Arc::new(Mutex::new(vec![
+        Rule {
+            id: "r-alpha".into(),
+            text: "Use Rust idiomático no Alpha".into(),
+            scope: project_scope(win_alpha),
+            enabled: true,
+        },
+        Rule {
+            id: "r-beta".into(),
+            text: "Exporte em CSV simples no Beta".into(),
+            scope: project_scope(win_beta),
+            enabled: true,
+        },
+        Rule {
+            id: "r-global".into(),
+            text: "Responda em português objetivo".into(),
+            scope: String::new(),
+            enabled: true,
+        },
+        Rule {
+            id: "r-off".into(),
+            text: "Regra desativada nunca entra".into(),
+            scope: String::new(),
+            enabled: false,
+        },
+        Rule {
+            id: "r-legado".into(),
+            text: "Regra antiga ligada pelo nome Beta".into(),
+            scope: "Beta".into(),
+            enabled: true,
+        },
+    ]));
+    let rules_reader = Arc::clone(&rules_state);
+    hub.set_rules_provider(Arc::new(move || lock(&rules_reader).clone()));
+
+    let mut conv_alpha = new_chat(&hub);
+    conv_alpha.project_key = Some(win_alpha.into());
+    conv_alpha.project_name = Some(win_alpha.into());
+    let id_alpha = hub.edit(|chat| chat.create(conv_alpha));
+    hub.edit_skill(&id_alpha, |s, c| s.guide(c, &guide.id, false))
+        .unwrap()
+        .unwrap();
+
+    let preview_alpha = hub.preview_origins(&id_alpha).unwrap();
+    shared()
+        .block_on(hub.send_with_origins(&id_alpha, "Revisar módulo", &preview_alpha))
+        .unwrap();
+    assert_eq!(settle(&hub, &id_alpha), TurnState::Completed);
+
+    let captured_alpha = lock(&seen.seen)[0].1.system.clone();
+    assert!(captured_alpha.contains("Sempre valide contratos antes de alterar."));
+    assert!(captured_alpha.contains("Use Rust idiomático no Alpha"));
+    assert!(captured_alpha.contains("Responda em português objetivo"));
+    assert!(!captured_alpha.contains("Exporte em CSV simples no Beta"));
+    assert!(!captured_alpha.contains("Regra desativada nunca entra"));
+
+    let saved_alpha = hub.chat().get(&id_alpha).unwrap();
+    assert_eq!(saved_alpha.origins, preview_alpha);
+    let proj_origin = saved_alpha
+        .origins
+        .iter()
+        .find(|o| o.kind == OriginKind::RegraProjeto)
+        .unwrap();
+    assert_eq!(proj_origin.id, "r-alpha");
+    assert_eq!(proj_origin.project.as_deref(), Some("alpha"));
+    assert_eq!(
+        proj_origin.revision,
+        skill_digest("Use Rust idiomático no Alpha")
+    );
+    assert!(
+        proj_origin
+            .discarded
+            .iter()
+            .any(|d| d.id == "r-beta" && d.reason == reason::OUTRO_PROJETO)
+    );
+    let global_origin = saved_alpha
+        .origins
+        .iter()
+        .find(|o| o.kind == OriginKind::AlteracaoUsuario)
+        .unwrap();
+    assert_eq!(global_origin.source, OriginSource::Usuario);
+    assert!(
+        global_origin
+            .discarded
+            .iter()
+            .any(|d| d.id == "r-off" && d.reason == reason::DESATIVADA)
+    );
+
+    // Segundo projeto com a mesma skill exibe origens e prompt distintos.
+    let mut conv_beta = new_chat(&hub);
+    conv_beta.project_key = Some(win_beta.into());
+    conv_beta.project_name = Some("Beta".into());
+    let id_beta = hub.edit(|chat| chat.create(conv_beta));
+    hub.edit_skill(&id_beta, |s, c| s.guide(c, &guide.id, false))
+        .unwrap()
+        .unwrap();
+    shared()
+        .block_on(hub.send(&id_beta, "Revisar módulo"))
+        .unwrap();
+    assert_eq!(settle(&hub, &id_beta), TurnState::Completed);
+    let saved_beta = hub.chat().get(&id_beta).unwrap();
+    assert_ne!(saved_alpha.origins, saved_beta.origins);
+    assert!(
+        lock(&seen.seen)[1]
+            .1
+            .system
+            .contains("Exporte em CSV simples no Beta")
+    );
+    assert!(
+        !lock(&seen.seen)[1]
+            .1
+            .system
+            .contains("Use Rust idiomático no Alpha")
+    );
+    // Regra antiga, com escopo pelo nome do projeto, vale só no Beta, igual ao editor.
+    let legacy = "Regra antiga ligada pelo nome Beta";
+    assert!(!captured_alpha.contains(legacy));
+    assert!(lock(&seen.seen)[1].1.system.contains(legacy));
+
+    // Regra muda depois da prévia -> OriginsChanged e zero novas chamadas.
+    let before_change = hub.preview_origins(&id_alpha).unwrap();
+    lock(&rules_state)[0].text = "Regra alterada depois da prévia".into();
+    assert_eq!(
+        shared().block_on(hub.send_with_origins(&id_alpha, "Segundo envio", &before_change)),
+        Err(SendError::OriginsChanged)
+    );
+    assert_eq!(lock(&seen.seen).len(), 2);
+
+    // Nova prévia + envio funciona e grava as origens atualizadas.
+    let refreshed = hub.preview_origins(&id_alpha).unwrap();
+    shared()
+        .block_on(hub.send_with_origins(&id_alpha, "Segundo envio", &refreshed))
+        .unwrap();
+    assert_eq!(settle(&hub, &id_alpha), TurnState::Completed);
+    assert_eq!(lock(&seen.seen).len(), 3);
+    assert!(
+        lock(&seen.seen)[2]
+            .1
+            .system
+            .contains("Regra alterada depois da prévia")
+    );
+
+    // Persiste e sobrevive à reabertura sem vazar caminho Windows.
+    assert!(hub.save_now());
+    drop(hub);
+    let reopened = open(dir.path(), &Arc::new(model(&[])), config(true));
+    let loaded = reopened.chat().get(&id_alpha).unwrap();
+    assert_eq!(loaded.origins, refreshed);
+    let json = serde_json::to_string(&loaded.origins).unwrap();
+    assert!(!json.to_ascii_lowercase().contains(r"c:\users"));
+}
+
+#[test]
+fn s15_private_conversation_keeps_origins_in_memory_without_disk_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = Arc::new(model(&["ok privado"]));
+    let hub = open(dir.path(), &seen, config(true));
+    hub.set_rules_provider(Arc::new(|| {
+        vec![Rule {
+            id: "r-priv".into(),
+            text: "Regra global privada".into(),
+            scope: String::new(),
+            enabled: true,
+        }]
+    }));
+
+    let id = hub.edit(|chat| chat.create_private(new_chat(&hub)));
+    shared().block_on(hub.send(&id, "Oi privado")).unwrap();
+    assert_eq!(settle(&hub, &id), TurnState::Completed);
+    assert_eq!(hub.chat().get(&id).unwrap().origins.len(), 1);
+    assert!(hub.save_now());
+    let db = dir.path().join(crate::storage::agent_history::FILE_NAME);
+    if db.exists() {
+        let bytes = std::fs::read(db).unwrap();
+        assert!(!bytes.windows(6).any(|w| w == b"r-priv"));
+    }
+}

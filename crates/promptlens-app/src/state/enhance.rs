@@ -482,6 +482,26 @@ impl AppState {
         (request, preview)
     }
 
+    /// Confere se projeto ou regra mudou depois da última prévia vista no editor (S15.3).
+    /// Recusa uma vez (`None`) limpando a marca; repetir envia com as origens atuais.
+    /// Modo e estrutura são escolhas do rascunho e não pedem revisão.
+    pub(crate) fn check_editor_origins(&mut self, prompt: &str) -> Option<ResolvedEditor> {
+        let resolved = self.resolve_editor_instructions(prompt);
+        let current_project = self.project_key();
+        if let Some((prev_project, prev_origins)) = &self.previewed_origins
+            && editor_origins_changed(
+                prev_project.as_deref(),
+                prev_origins,
+                current_project.as_deref(),
+                &resolved.origins,
+            )
+        {
+            self.previewed_origins = None;
+            return None;
+        }
+        Some(resolved)
+    }
+
     pub(super) fn enhance_inner(
         &mut self,
         prompt: String,
@@ -502,6 +522,11 @@ impl AppState {
             return;
         };
         if !self.guard_provider_setup(cx) {
+            return;
+        }
+        if self.check_editor_origins(&prompt).is_none() {
+            let text = tx(self.lang, "ui.origins_changed_review").to_string();
+            self.notify_user(text, cx);
             return;
         }
         let original_prompt = prompt.clone();
@@ -549,8 +574,8 @@ impl AppState {
             _ => None,
         };
         let (style, custom_instructions) = self.resolve_active_style_and_custom();
-        let project_key = self.project_key();
-        let rules = applicable_rules(&self.rules, &request.workspace_name, project_key.as_deref());
+        let resolved = self.resolve_editor_instructions(&prompt);
+        let rules = resolved.raw_active_rules;
         let (var_root, var_workspace) = (request.root.clone(), request.workspace_name.clone());
         let (settings, prefs, profiles, clis, attachments) = (
             self.settings.clone(),

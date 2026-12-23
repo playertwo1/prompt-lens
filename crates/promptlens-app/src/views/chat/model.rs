@@ -278,6 +278,7 @@ pub fn send_error_key(error: SendError) -> &'static str {
         SendError::SourceBlocked => "ui.chat_source_blocked",
         SendError::SourceUnconfirmed => "ui.chat_source_unconfirmed",
         SendError::SaveFailed => "ui.chat_failed_storage",
+        SendError::OriginsChanged => "ui.origins_changed_review",
     }
 }
 
@@ -496,6 +497,10 @@ mod tests {
         assert_eq!(
             send_error_key(SendError::Skill(SkillError::SkillVersionChanged)),
             "ui.chat_skill_version_changed"
+        );
+        assert_eq!(
+            send_error_key(SendError::OriginsChanged),
+            "ui.origins_changed_review"
         );
         assert_eq!(impact_key(3), "ui.chat_impact_high");
         assert_eq!(impact_key(2), "ui.chat_impact_medium");

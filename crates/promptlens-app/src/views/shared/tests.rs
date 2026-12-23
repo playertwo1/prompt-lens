@@ -977,3 +977,148 @@ fn sdd_preview_text_informs_goal_and_missing_inputs_without_side_effects() {
         .expect("comando plan com spec presente");
     assert_eq!(plan, "Plano técnico");
 }
+
+#[test]
+fn s15_origins_view_model_localizes_all_kinds_and_never_exposes_paths_secrets_or_body() {
+    use promptlens_core::context::secrets::redact_secrets;
+    use promptlens_core::rules::{Rule, project_scope};
+    use promptlens_core::skills::origins::{
+        DiscardedOrigin, InstructionOrigin, OriginKind, OriginSource, reason, resolve_rules,
+    };
+
+    let secret_token = "sk-proj-1234567890abcdef1234567890abcdef";
+    let secret_body = "CORPO_SENSIVEL_TELA_NAO_PODE_VAZAR";
+    let win_path = r"C:\Users\pessoa\segredos\meu-projeto";
+    let unix_path = "/home/pessoa/privado/regras.md";
+
+    let rules = vec![Rule {
+        id: format!("{unix_path}-{secret_token}"),
+        text: format!("{secret_body} {secret_token}"),
+        scope: project_scope(win_path),
+        enabled: true,
+    }];
+    let resolved = resolve_rules(
+        &rules,
+        "",
+        Some(win_path),
+        Some(win_path),
+        &[r"C:\Users\pessoa\segredos\removido.md".into()],
+        redact_secrets,
+    );
+
+    let mut origins = vec![
+        InstructionOrigin {
+            id: "editor:auto".into(),
+            kind: OriginKind::InstrucaoInterna,
+            source: OriginSource::Embutida,
+            revision: "aaaaaaaaaaaaaaaa".into(),
+            project: Some(win_path.into()),
+            reason: reason::PADRAO_EMBUTIDO.into(),
+            discarded: Vec::new(),
+        },
+        InstructionOrigin {
+            id: "guia-local".into(),
+            kind: OriginKind::Skill,
+            source: OriginSource::Importada,
+            revision: "0123456789abcdef".into(),
+            project: Some("Alpha".into()),
+            reason: reason::SKILL_ATIVA.into(),
+            discarded: vec![DiscardedOrigin {
+                id: "guia-local".into(),
+                source: OriginSource::Importada,
+                reason: reason::VERSAO_ANTERIOR.into(),
+            }],
+        },
+        InstructionOrigin {
+            id: "r-global".into(),
+            kind: OriginKind::AlteracaoUsuario,
+            source: OriginSource::Usuario,
+            revision: "1122334455667788".into(),
+            project: None,
+            reason: reason::REGRA_GLOBAL.into(),
+            discarded: Vec::new(),
+        },
+    ];
+    origins.extend(resolved.origins);
+
+    for lang in [Lang::PtBr, Lang::En] {
+        let l = L(lang);
+        let vm = build_origins_view_model(l, &origins);
+        // 4 ativos (interna, skill importada, alteração do usuário, regra do projeto) e 1 indisponível fora dos ativos.
+        assert_eq!(vm.active.len(), 4);
+        assert_eq!(vm.unavailable_lines.len(), 1);
+
+        let all_screen_text = vm
+            .active
+            .iter()
+            .flat_map(|c| {
+                [
+                    c.id.clone(),
+                    c.kind_label.to_string(),
+                    c.source_label.to_string(),
+                    c.reason_label.clone(),
+                ]
+                .into_iter()
+                .chain(c.revision_line.clone())
+                .chain(c.project_line.clone())
+                .chain(c.discarded_lines.clone())
+            })
+            .chain(vm.unavailable_lines.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            !all_screen_text.to_ascii_lowercase().contains(r"c:\users"),
+            "vazou caminho Windows na tela ({lang:?}): {all_screen_text}"
+        );
+        assert!(
+            !all_screen_text.contains("/home/pessoa"),
+            "vazou caminho Unix na tela ({lang:?}): {all_screen_text}"
+        );
+        assert!(
+            !all_screen_text.contains(secret_token),
+            "vazou credencial na tela ({lang:?}): {all_screen_text}"
+        );
+        assert!(
+            !all_screen_text.contains(secret_body),
+            "vazou corpo na tela ({lang:?}): {all_screen_text}"
+        );
+        assert!(all_screen_text.contains("meu-projeto"));
+        assert!(vm.unavailable_lines[0].contains("removido.md"));
+        assert!(
+            !all_screen_text.contains('{') && !all_screen_text.contains('}'),
+            "placeholder sem substituição em {lang:?}: {all_screen_text}"
+        );
+        assert_ne!(vm.active[0].kind_label, vm.active[1].kind_label);
+        assert_ne!(vm.active[1].kind_label, vm.active[2].kind_label);
+        assert_ne!(vm.active[2].kind_label, vm.active[3].kind_label);
+    }
+
+    // Todos os códigos de motivo traduzem nos dois idiomas sem cair em chave crua.
+    for code in [
+        reason::PADRAO_EMBUTIDO,
+        reason::ESTRUTURA_SELECIONADA,
+        reason::SKILL_ATIVA,
+        reason::VERSAO_FIXADA,
+        reason::REGRA_PROJETO,
+        reason::REGRA_GLOBAL,
+        reason::ALTERACAO_USUARIO,
+        reason::FONTE_INDISPONIVEL,
+        reason::ARQUIVO_REMOVIDO,
+        reason::VERSAO_ANTERIOR,
+        reason::VERSAO_MAIS_NOVA_IGNORADA,
+        reason::DESATIVADA,
+        reason::OUTRO_PROJETO,
+        reason::INCOMPATIVEL,
+    ] {
+        for lang in [Lang::PtBr, Lang::En] {
+            let l = L(lang);
+            let text = origin_reason_label(l, code);
+            let fallback = l.f("ui.origins_reason_outro", &[("code", code)]);
+            assert!(
+                !text.is_empty() && text != fallback && !text.contains('{'),
+                "{code} em {lang:?}: {text}"
+            );
+        }
+    }
+}

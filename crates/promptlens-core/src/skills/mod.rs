@@ -5,10 +5,12 @@
 //! - [`protocol`]: prompt de sistema e leitura da resposta do modelo.
 //! - [`session`]: ações da pessoa em uma conversa; diz quando chamar o modelo.
 //! - [`export`]: Markdown e diferença por linha.
+//! - [`origins`]: registro único de origem das instruções (S15).
 
 pub mod catalog;
 pub mod export;
 pub mod interview;
+pub mod origins;
 pub mod protocol;
 pub mod session;
 

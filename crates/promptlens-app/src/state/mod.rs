@@ -83,6 +83,10 @@ use promptlens_core::quick::{
 use promptlens_core::rules::{
     Rule, Structure, applicable_rules, built_in_structures, find_structure, project_scope,
 };
+use promptlens_core::skills::origins::{
+    EditorResolutionInput, InstructionOrigin, ResolvedEditor, editor_origins_changed,
+    resolve_editor,
+};
 use promptlens_core::storage::history::{Entry, EntrySummary, History, NewEntry, Query};
 use promptlens_core::storage::{
     CustomStyle, Project, ProjectFilters, SecretGuardTarget, Settings, Storage, StorageError,
@@ -274,6 +278,8 @@ pub struct AppState {
     pub agent: AgentHubState,
     agents: Option<Arc<promptlens_core::agent_hub::AgentHub>>,
     agents_failed: bool,
+    /// Cópia compartilhada das regras da biblioteca lida pelo fornecedor do `AgentHub` (S15).
+    shared_rules: Arc<std::sync::RwLock<Vec<Rule>>>,
 
     pub backend: Option<Arc<Backend>>,
     pub loaded: bool,
@@ -315,6 +321,9 @@ pub struct AppState {
     pub capabilities: Vec<Capability>,
     pub ignore_files: IgnoreFilesInfo,
     pub project_files: Vec<String>,
+    pub project_accessible: bool,
+    pub origins_preview_open: bool,
+    previewed_origins: Option<(Option<String>, Vec<InstructionOrigin>)>,
     pub context_busy: bool,
     preview: Option<(String, ContextBlock)>,
     ctx_gen: u64,
@@ -585,6 +594,7 @@ impl AppState {
             agent: AgentHubState::new(),
             agents: None,
             agents_failed: false,
+            shared_rules: Arc::new(std::sync::RwLock::new(Vec::new())),
             backend: None,
             loaded: false,
             notice: None,
@@ -618,6 +628,9 @@ impl AppState {
             capabilities: Vec::new(),
             ignore_files: IgnoreFilesInfo::default(),
             project_files: Vec::new(),
+            project_accessible: true,
+            origins_preview_open: false,
+            previewed_origins: None,
             context_busy: false,
             preview: None,
             ctx_gen: 0,

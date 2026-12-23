@@ -452,6 +452,11 @@ fn encode(c: &Conversation) -> Value {
     if let Some(state) = &c.skill_state {
         record["skillState"] = masked(state);
     }
+    if !c.origins.is_empty()
+        && let Ok(origins) = serde_json::to_value(&c.origins)
+    {
+        record["origins"] = masked(&origins);
+    }
     if let Some(run) = &c.swarm_run {
         record["swarmRun"] = run.as_str().into();
     }
@@ -546,6 +551,10 @@ fn read_record(root: &Value) -> Option<Conversation> {
                 .collect();
         (!fields.is_empty()).then_some(Value::Object(fields))
     });
+    let origins = match root.get("origins") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => serde_json::from_value(value.clone()).ok()?,
+    };
     Some(Conversation {
         id: text(root, "id")?,
         title: text(root, "title")?,
@@ -564,6 +573,7 @@ fn read_record(root: &Value) -> Option<Conversation> {
         archived: flag(root, "archived"),
         turns: messages.into_iter().map(|(_, turn)| turn).collect(),
         skill_state,
+        origins,
         swarm_run: text(root, "swarmRun"),
         created_ms: number(root, "createdAt")?,
         updated_ms: number(root, "updatedAt")?,
@@ -955,5 +965,83 @@ mod tests {
             session.skill_state,
             Some(json!({"skill": {"id": "grill-me", "version": 1}}))
         );
+    }
+
+    #[test]
+    fn shared_s15_origens_fixture_decodes_round_trips_and_keeps_corrupt_intact() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/qa/spec-kit/fixtures/origens.json");
+        let root: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let cases = root["cases"].as_array().unwrap();
+        let mut session_cases = 0;
+        for case in cases {
+            if case["contract"] != "session_meta" {
+                continue;
+            }
+            session_cases += 1;
+            let Decoded::Ok(session) = decode(&case["value"]) else {
+                panic!("falhou ao decodificar {}", case["name"]);
+            };
+            let reencoded = encode(&session);
+            let Decoded::Ok(again) = decode(&reencoded) else {
+                panic!("falhou no round-trip de {}", case["name"]);
+            };
+            assert_eq!(session.origins, again.origins, "{}", case["name"]);
+            if case["name"] == "s15-conversa-com-origens-completas" {
+                assert_eq!(session.origins.len(), 3);
+                assert_eq!(reencoded.get("origins"), case["value"].get("origins"));
+            } else if case["name"] == "s15-sessao-antiga-sem-origins" {
+                assert!(session.origins.is_empty());
+                assert!(reencoded.get("origins").is_none());
+            }
+        }
+        assert_eq!(session_cases, 2);
+
+        // Registro com `origins` ilegível não vira vazio e a gravação é recusada.
+        let dir = tempdir().unwrap();
+        let history = open(&dir);
+        let corrupt = json!({
+            "schema": 1,
+            "id": "corrupt-origins",
+            "title": "Quebrada",
+            "createdAt": 1000,
+            "updatedAt": 2000,
+            "projectId": null,
+            "projectName": null,
+            "account": {"provider": "simulado", "account": "a", "organization": null},
+            "accountName": "a",
+            "modelId": "m",
+            "modelName": "M",
+            "favorite": false,
+            "origins": [{"id": "x", "kind": "desconhecido", "source": "projeto", "revision": "", "reason": "r"}]
+        })
+        .to_string();
+        raw(&dir)
+            .execute(
+                "INSERT INTO conversations (id, project_key, updated_ms, pinned, archived, search_fold, data)
+                 VALUES (?1, NULL, 2000, 0, 0, 'quebrada', ?2)",
+                params!["corrupt-origins", corrupt],
+            )
+            .unwrap();
+        assert_eq!(
+            history.load("corrupt-origins"),
+            Err(HistoryError::Unreadable)
+        );
+        let chat = ChatStore::new();
+        let temp_id = chat.create(new(None, "a"));
+        let mut replacement = talk(&chat, &temp_id, "x", "y");
+        replacement.id = "corrupt-origins".into();
+        assert_eq!(
+            history.save(&replacement, OPT_IN),
+            Err(HistoryError::Unreadable)
+        );
+        let still_there: String = raw(&dir)
+            .query_row(
+                "SELECT data FROM conversations WHERE id = 'corrupt-origins'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(still_there, corrupt);
     }
 }
