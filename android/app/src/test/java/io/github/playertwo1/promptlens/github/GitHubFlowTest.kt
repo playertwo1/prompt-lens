@@ -920,6 +920,196 @@ class GitHubFlowTest {
         assertTrue("Expected PolicyViolation for HTTP scheme, got $insecureErr", insecureErr is GitHubError.PolicyViolation)
     }
 
+    @Test
+    fun `19_multi_file_commit_timeout_recovery_retries_missing_and_skips_already_committed`() = runTest {
+        connectAndSelectRepo()
+        val twoFileChangeset = ProjectChangeset(
+            id = "cs-multi",
+            projectId = "octocat/demo",
+            sessionId = "sess-multi",
+            changes = listOf(
+                FileChange(
+                    relativePath = "src/A.kt",
+                    originalContent = "a0",
+                    newContent = "a1",
+                    originalHash = sha256Hex("a0"),
+                    rationale = "Update A",
+                    selected = true,
+                    rejected = false,
+                ),
+                FileChange(
+                    relativePath = "src/B.kt",
+                    originalContent = "b0",
+                    newContent = "b1",
+                    originalHash = sha256Hex("b0"),
+                    rationale = "Update B",
+                    selected = true,
+                    rejected = false,
+                ),
+            ),
+        )
+
+        // Case A: file 2 times out BEFORE reaching GitHub -> remote HEAD is still file 1 SHA -> retries file 2
+        val proposalA = repo.prepareCommitProposal(
+            changeset = twoFileChangeset,
+            workingBranch = "feat/multi-retry",
+            commitMessage = "Multi retry",
+        )
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"base_sha_123"}}""")) // revalidate base
+        server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/feat/multi-retry","object":{"sha":"base_sha_123"}}""")) // create branch
+        server.enqueue(MockResponse().setResponseCode(404)) // getFileSha A
+        server.enqueue(MockResponse().setBody("""{"commit":{"sha":"sha_file_1"}}""")) // commit A
+        server.enqueue(MockResponse().setResponseCode(404)) // getFileSha B
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)) // commit B times out
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"sha_file_1"}}""")) // recovery check HEAD == previousHeadSha (sha_file_1)
+        server.enqueue(MockResponse().setBody("""{"commit":{"sha":"sha_file_2_retried"}}""")) // retry commit B
+
+        val resultA = repo.approveAndPublishProposal(proposalA.pushApprovalBindingHash)
+        assertEquals("sha_file_2_retried", resultA.commitSha)
+
+        // Case B: file 2 times out AFTER reaching GitHub -> remote HEAD advanced past file 1 SHA -> avoids duplicate commit
+        val proposalB = repo.prepareCommitProposal(
+            changeset = twoFileChangeset,
+            workingBranch = "feat/multi-dedup",
+            commitMessage = "Multi dedup",
+        )
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"base_sha_123"}}""")) // revalidate base
+        server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/feat/multi-dedup","object":{"sha":"base_sha_123"}}""")) // create branch
+        server.enqueue(MockResponse().setResponseCode(404)) // getFileSha A
+        server.enqueue(MockResponse().setBody("""{"commit":{"sha":"sha_file_1b"}}""")) // commit A
+        server.enqueue(MockResponse().setResponseCode(404)) // getFileSha B
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)) // commit B times out
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"sha_file_2_already_landed"}}""")) // recovery check HEAD != sha_file_1b
+
+        val resultB = repo.approveAndPublishProposal(proposalB.pushApprovalBindingHash)
+        assertEquals("sha_file_2_already_landed", resultB.commitSha)
+    }
+
+    @Test
+    fun `20_disconnect_between_file_commits_aborts_remaining_writes_and_keeps_publish_result_null`() = runTest {
+        connectAndSelectRepo()
+        val twoFileChangeset = ProjectChangeset(
+            id = "cs-disc",
+            projectId = "octocat/demo",
+            sessionId = "sess-disc",
+            changes = listOf(
+                FileChange("src/A.kt", "a0", "a1", sha256Hex("a0"), "A", selected = true, rejected = false),
+                FileChange("src/B.kt", "b0", "b1", sha256Hex("b0"), "B", selected = true, rejected = false),
+            ),
+        )
+        val proposal = repo.prepareCommitProposal(twoFileChangeset, "feat/mid-disconnect", "Mid disconnect")
+
+        val file2Commits = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("/git/ref/heads/main") -> MockResponse().setBody("""{"object":{"sha":"base_sha_123"}}""")
+                    path.endsWith("/git/refs") && request.method == "POST" -> MockResponse().setBody("""{"ref":"refs/heads/feat/mid-disconnect"}""")
+                    path.contains("/contents/src/A.kt") && request.method == "GET" -> MockResponse().setResponseCode(404)
+                    path.contains("/contents/src/A.kt") && request.method == "PUT" -> {
+                        // Disconnect right after file 1 commits
+                        repo.disconnect()
+                        MockResponse().setBody("""{"commit":{"sha":"sha_a_only"}}""")
+                    }
+                    path.contains("/contents/src/B.kt") && request.method == "PUT" -> {
+                        file2Commits.incrementAndGet()
+                        MockResponse().setBody("""{"commit":{"sha":"sha_b_should_not_run"}}""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val err = runCatching {
+            repo.approveAndPublishProposal(
+                approvedPushHash = proposal.pushApprovalBindingHash,
+                createPrTitle = "Should not open",
+            )
+        }.exceptionOrNull()
+
+        assertTrue(
+            "Expected AccessRevoked or CancellationException, got $err",
+            err is GitHubError.AccessRevoked || err is kotlinx.coroutines.CancellationException,
+        )
+        assertEquals("File 2 must never be committed after disconnect", 0, file2Commits.get())
+        assertNull("publishResult must remain null after disconnect", repo.workspace.value.publishResult)
+    }
+
+    @Test
+    fun `21_cancelling_coroutine_immediately_cancels_blocked_okhttp_call_without_releasing_server_latch`() = runTest {
+        val localServer = MockWebServer()
+        val requestArrived = CountDownLatch(1)
+        val neverReleased = CountDownLatch(1)
+        localServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requestArrived.countDown()
+                neverReleased.await(10, TimeUnit.SECONDS)
+                return MockResponse().setBody("""{"login":"octocat"}""")
+            }
+        }
+        localServer.start()
+        try {
+            val slowClient = OkHttpClient.Builder()
+                .readTimeout(10, TimeUnit.SECONDS)
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .build()
+            val baseUrl = localServer.url("/").toString().trimEnd('/')
+            val slowApi = OkHttpGitHubApiClient(client = slowClient, apiBaseUrl = baseUrl, oauthBaseUrl = baseUrl)
+
+            val job = launch(Dispatchers.Default) {
+                slowApi.fetchUser("ghp_tok")
+            }
+            assertTrue("Server must receive request", requestArrived.await(2, TimeUnit.SECONDS))
+            val startNanos = System.nanoTime()
+            job.cancel()
+            job.join()
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+            assertTrue("Expected immediate OkHttp cancellation (<2000ms), took ${elapsedMs}ms", elapsedMs < 2_000)
+        } finally {
+            neverReleased.countDown()
+            localServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `22_cancelling_repository_operations_rethrows_cancellation_and_leaves_last_error_null`() = runTest {
+        connectAndSelectRepo()
+        val selectedRepo = accountStore.state.value.authorizedRepos.first()
+        val requestArrived = CountDownLatch(1)
+        val neverReleased = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requestArrived.countDown()
+                neverReleased.await(5, TimeUnit.SECONDS)
+                return MockResponse().setBody("""[]""")
+            }
+        }
+        try {
+            var caught: Throwable? = null
+            val job = launch(Dispatchers.Default) {
+                try {
+                    repo.selectRepository(selectedRepo)
+                } catch (t: Throwable) {
+                    caught = t
+                    throw t
+                }
+            }
+            assertTrue(requestArrived.await(2, TimeUnit.SECONDS))
+            job.cancel()
+            job.join()
+
+            assertTrue(
+                "Expected CancellationException, got $caught",
+                caught is kotlinx.coroutines.CancellationException,
+            )
+            assertNull("Cancellation must not populate lastError", repo.workspace.value.lastError)
+            assertFalse("isLoading must reset on cancellation", repo.workspace.value.isLoading)
+        } finally {
+            neverReleased.countDown()
+        }
+    }
+
     private suspend fun connectAndSelectRepo() {
         server.enqueue(MockResponse().setBody("""{"login":"octocat"}"""))
         server.enqueue(MockResponse().setBody("""[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]"""))

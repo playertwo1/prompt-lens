@@ -3,6 +3,7 @@ package io.github.playertwo1.promptlens.github
 import io.github.playertwo1.promptlens.project.ProjectChangeset
 import io.github.playertwo1.promptlens.project.sha256Hex
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 
 /**
  * Proposta local de commit para o GitHub (A8b.3), reutilizando [ProjectChangeset] de A8a.
@@ -126,45 +127,44 @@ class GitHubPublishService(
             throw GitHubError.PolicyViolation("Push approval hash mismatch")
         }
 
-        val token = accountStore.currentToken()
-            ?: throw GitHubError.AccessRevoked("No active GitHub token")
-
         // 1. Revalidar revisão remota antes de publicar
-        val remoteHeadSha = api.fetchBranchHeadSha(token, proposal.owner, proposal.repo, proposal.baseBranch)
+        val initialToken = requireValidToken(operationEpoch)
+        val remoteHeadSha = api.fetchBranchHeadSha(initialToken, proposal.owner, proposal.repo, proposal.baseBranch)
         if (remoteHeadSha != proposal.baseSha) {
             throw GitHubError.Divergence(expectedSha = proposal.baseSha, actualSha = remoteHeadSha)
         }
 
         // 2. Criar branch de trabalho (com consulta remota em caso de timeout)
-        ensureWorkingBranch(token, proposal)
+        ensureWorkingBranch(operationEpoch, proposal)
 
         // 3. Enviar somente as alterações aprovadas
-        var expectedParentSha = proposal.baseSha
+        var previousHeadSha = proposal.baseSha
         var lastCommitSha = ""
         for (change in proposal.changeset.selectedChanges) {
+            val fileToken = requireValidToken(operationEpoch)
             val existingSha = api.getFileSha(
-                token = token,
+                token = fileToken,
                 owner = proposal.owner,
                 repo = proposal.repo,
                 path = change.relativePath,
                 ref = proposal.workingBranch,
             )
             lastCommitSha = commitWithTimeoutRecovery(
-                token = token,
+                operationEpoch = operationEpoch,
                 proposal = proposal,
                 path = change.relativePath,
                 content = change.newContent,
                 existingSha = existingSha,
-                expectedParentSha = expectedParentSha,
+                previousHeadSha = previousHeadSha,
             )
-            expectedParentSha = lastCommitSha
+            previousHeadSha = lastCommitSha
         }
 
         // 4. Criar PR se solicitado (sem merge automático; consulta PR existente em timeout)
         val pr = if (!createPrTitle.isNullOrBlank()) {
             val targetBase = createPrBaseBranch?.takeIf { it.isNotBlank() } ?: proposal.baseBranch
             createOrReusePullRequest(
-                token = token,
+                operationEpoch = operationEpoch,
                 proposal = proposal,
                 title = createPrTitle.trim(),
                 body = createPrBody.orEmpty(),
@@ -181,7 +181,16 @@ class GitHubPublishService(
         )
     }
 
-    private suspend fun ensureWorkingBranch(token: String, proposal: GitHubCommitProposal) {
+    private fun requireValidToken(operationEpoch: Long): String {
+        if (!accountStore.isEpochValid(operationEpoch)) {
+            throw GitHubError.AccessRevoked("Operation invalidated because GitHub account disconnected")
+        }
+        return accountStore.currentToken()
+            ?: throw GitHubError.AccessRevoked("No active GitHub token")
+    }
+
+    private suspend fun ensureWorkingBranch(operationEpoch: Long, proposal: GitHubCommitProposal) {
+        val token = requireValidToken(operationEpoch)
         try {
             api.createBranch(
                 token = token,
@@ -191,12 +200,18 @@ class GitHubPublishService(
                 fromSha = proposal.baseSha,
             )
         } catch (e: GitHubError.NetworkTimeout) {
-            val existingSha = runCatching {
-                api.fetchBranchHeadSha(token, proposal.owner, proposal.repo, proposal.workingBranch)
-            }.getOrNull()
+            val recoveryToken = requireValidToken(operationEpoch)
+            val existingSha = try {
+                api.fetchBranchHeadSha(recoveryToken, proposal.owner, proposal.repo, proposal.workingBranch)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
             if (existingSha == null) {
+                val retryToken = requireValidToken(operationEpoch)
                 api.createBranch(
-                    token = token,
+                    token = retryToken,
                     owner = proposal.owner,
                     repo = proposal.repo,
                     branchName = proposal.workingBranch,
@@ -207,13 +222,14 @@ class GitHubPublishService(
     }
 
     private suspend fun commitWithTimeoutRecovery(
-        token: String,
+        operationEpoch: Long,
         proposal: GitHubCommitProposal,
         path: String,
         content: String,
         existingSha: String?,
-        expectedParentSha: String,
+        previousHeadSha: String,
     ): String {
+        val token = requireValidToken(operationEpoch)
         return try {
             api.commitFile(
                 token = token,
@@ -226,14 +242,20 @@ class GitHubPublishService(
                 existingFileSha = existingSha,
             )
         } catch (e: GitHubError.NetworkTimeout) {
-            val remoteHead = runCatching {
-                api.fetchBranchHeadSha(token, proposal.owner, proposal.repo, proposal.workingBranch)
-            }.getOrNull()
-            if (remoteHead != null && remoteHead != expectedParentSha) {
+            val recoveryToken = requireValidToken(operationEpoch)
+            val remoteHead = try {
+                api.fetchBranchHeadSha(recoveryToken, proposal.owner, proposal.repo, proposal.workingBranch)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (remoteHead != null && remoteHead != previousHeadSha) {
                 remoteHead
             } else {
+                val retryToken = requireValidToken(operationEpoch)
                 api.commitFile(
-                    token = token,
+                    token = retryToken,
                     owner = proposal.owner,
                     repo = proposal.repo,
                     branch = proposal.workingBranch,
@@ -247,12 +269,13 @@ class GitHubPublishService(
     }
 
     private suspend fun createOrReusePullRequest(
-        token: String,
+        operationEpoch: Long,
         proposal: GitHubCommitProposal,
         title: String,
         body: String,
         baseBranch: String,
     ): GitHubPullRequest {
+        val token = requireValidToken(operationEpoch)
         return try {
             api.createPullRequest(
                 token = token,
@@ -264,22 +287,28 @@ class GitHubPublishService(
                 baseBranch = baseBranch,
             )
         } catch (e: GitHubError.NetworkTimeout) {
+            val recoveryToken = requireValidToken(operationEpoch)
             val existing = api.findOpenPullRequest(
-                token = token,
+                token = recoveryToken,
                 owner = proposal.owner,
                 repo = proposal.repo,
                 headBranch = proposal.workingBranch,
                 baseBranch = baseBranch,
             )
-            existing ?: api.createPullRequest(
-                token = token,
-                owner = proposal.owner,
-                repo = proposal.repo,
-                title = title,
-                body = body,
-                headBranch = proposal.workingBranch,
-                baseBranch = baseBranch,
-            )
+            if (existing != null) {
+                existing
+            } else {
+                val retryToken = requireValidToken(operationEpoch)
+                api.createPullRequest(
+                    token = retryToken,
+                    owner = proposal.owner,
+                    repo = proposal.repo,
+                    title = title,
+                    body = body,
+                    headBranch = proposal.workingBranch,
+                    baseBranch = baseBranch,
+                )
+            }
         }
     }
 }

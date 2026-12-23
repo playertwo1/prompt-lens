@@ -81,7 +81,10 @@ import io.github.playertwo1.promptlens.navigation.LensDestination
 import io.github.playertwo1.promptlens.navigation.LensRoutes
 import io.github.playertwo1.promptlens.ui.components.LensBrandHeader
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
+import io.github.playertwo1.promptlens.ui.components.LensListRow
+import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensSubHeader
+import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.project.ProjectRepositoryState
 import io.github.playertwo1.promptlens.ui.editor.ContextContent
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
@@ -96,7 +99,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.ui.project.ProjectSelectorSection
-import io.github.playertwo1.promptlens.ui.github.GitHubOriginBadge
 import io.github.playertwo1.promptlens.ui.github.GitHubPanel
 import io.github.playertwo1.promptlens.ui.library.libraryRoutes
 import kotlinx.coroutines.launch
@@ -318,6 +320,7 @@ private fun LensNavHost(
                         onSelectNone = { graph.projects.clearActiveProject() },
                         onSelectRecent = { graph.projects.selectRecentProject(it) },
                         onForgetProject = { graph.projects.forgetProject(it) },
+                        onOpenGitHub = { openGitHub(navController) },
                     )
                 }
             }
@@ -344,54 +347,32 @@ private fun LensNavHost(
                 }
             }
             composable(LensRoutes.GITHUB) {
-                val githubRepo = graph.github
-                val accountState by githubRepo.accountStore.state.collectAsStateWithLifecycle()
-                val workspaceState by githubRepo.workspace.collectAsStateWithLifecycle()
-                val scope = rememberCoroutineScope()
+                val githubController = graph.githubController
+                val accountState by githubController.accountState.collectAsStateWithLifecycle()
+                val workspaceState by githubController.workspaceState.collectAsStateWithLifecycle()
                 DetailFrame(
                     title = stringResource(R.string.github_title),
                     onBack = { navController.popBackStack() },
                     onOpenSettings = openSettings,
                 ) {
-                    workspaceState.activeContext?.let { activeContext ->
-                        GitHubOriginBadge(
-                            context = activeContext,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        )
-                    }
                     GitHubPanel(
                         accountState = accountState,
                         workspaceState = workspaceState,
-                        deviceFlowEnabled = githubRepo.isDeviceFlowConfigured,
-                        onStartDeviceFlow = {
-                            scope.launch {
-                                runCatching { githubRepo.signInWithDeviceFlow() }
-                            }
-                        },
-                        onConnectToken = { token ->
-                            scope.launch {
-                                runCatching { githubRepo.connectWithPersonalToken(token) }
-                            }
-                        },
-                        onDisconnect = { githubRepo.disconnect() },
-                        onSelectRepo = { repoSummary ->
-                            scope.launch {
-                                runCatching { githubRepo.selectRepository(repoSummary) }
-                            }
-                        },
+                        deviceFlowEnabled = githubController.isDeviceFlowConfigured,
+                        onStartDeviceFlow = { githubController.startDeviceFlow() },
+                        onCancelDeviceFlow = { githubController.cancelDeviceFlow() },
+                        onConnectToken = { token -> githubController.connectWithPersonalToken(token) },
+                        onDisconnect = { githubController.disconnect() },
+                        onSelectRepo = { repoSummary -> githubController.selectRepository(repoSummary) },
                         onApproveAndPublish = { pushHash, prTitle, prBody, prBase ->
-                            scope.launch {
-                                runCatching {
-                                    githubRepo.approveAndPublishProposal(
-                                        approvedPushHash = pushHash,
-                                        createPrTitle = prTitle,
-                                        createPrBody = prBody,
-                                        createPrBaseBranch = prBase,
-                                    )
-                                }
-                            }
+                            githubController.approveAndPublishProposal(
+                                approvedPushHash = pushHash,
+                                createPrTitle = prTitle,
+                                createPrBody = prBody,
+                                createPrBaseBranch = prBase,
+                            )
                         },
-                        onCancelProposal = { githubRepo.cancelProposal() },
+                        onCancelProposal = { githubController.cancelProposal() },
                     )
                 }
             }
@@ -433,6 +414,12 @@ private fun LensNavHost(
 private fun openAccounts(navController: NavHostController) {
     navigateToArea(navController, LensDestination.Configuracoes)
     navController.navigate(LensRoutes.CONTAS) { launchSingleTop = true }
+}
+
+/** Abre a integração GitHub, dentro de Configurações, com a pilha de Configurações. */
+private fun openGitHub(navController: NavHostController) {
+    navigateToArea(navController, LensDestination.Configuracoes)
+    navController.navigate(LensRoutes.GITHUB) { launchSingleTop = true }
 }
 
 /**
@@ -481,6 +468,7 @@ internal fun ProjetosContent(
     onSelectRecent: (String) -> Unit,
     onForgetProject: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenGitHub: (() -> Unit)? = null,
 ) {
     Column(
         modifier = modifier
@@ -497,6 +485,24 @@ internal fun ProjetosContent(
             onSelectRecent = onSelectRecent,
             onForgetProject = onForgetProject,
         )
+        if (onOpenGitHub != null) {
+            LensSectionTitle(text = stringResource(R.string.github_title))
+            LensListRow(
+                headline = stringResource(R.string.github_projects_entry),
+                supporting = stringResource(R.string.github_projects_entry_supporting),
+                leading = { LensTile(icon = R.drawable.ic_nav_folder) },
+                trailing = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_arrow_right),
+                        contentDescription = null,
+                        tint = LensTheme.colors.textSecondary,
+                        modifier = Modifier.height(16.dp),
+                    )
+                },
+                onClick = onOpenGitHub,
+                horizontalPadding = 0.dp,
+            )
+        }
     }
 }
 
@@ -689,6 +695,7 @@ internal fun resolvePendingRoute(route: String): PendingRouteTarget? = when {
     // "Expandir" do balão na aba Agente: abre a conversa certa (sessão do processo).
     route.startsWith(LensRoutes.CONVERSA_PREFIX) -> PendingRouteTarget(LensDestination.Agentes, route)
     route == LensRoutes.CONTAS -> PendingRouteTarget(LensDestination.Configuracoes, LensRoutes.CONTAS)
+    route == LensRoutes.GITHUB -> PendingRouteTarget(LensDestination.Configuracoes, LensRoutes.GITHUB)
     else -> LensDestination.fromId(route)?.let { PendingRouteTarget(it) }
 }
 

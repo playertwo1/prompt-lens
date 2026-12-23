@@ -6,7 +6,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
@@ -223,5 +225,54 @@ class InicioScreenTest {
             1,
             graph.sessions.sessions.value.count { it.id == sentSessionId },
         )
+    }
+
+    @Test
+    fun nonBlankDraftRendersNoDisabledPlaceholdersAndKeepsActiveControlsInteractive() {
+        val improver = object : PromptImprover {
+            override val source: ResultSource = ResultSource.Provider("Codex")
+            override suspend fun improve(payload: PreparedPayload): ImprovedText = ImprovedText("ok", source)
+        }
+        val session = EditorSession(scope = testScope, improver = improver)
+        session.updateText("refatorar módulo de autenticação")
+        var modesOpened = false
+        var accountsOpened = false
+
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                InicioScreen(
+                    session = session,
+                    expanded = false,
+                    onOpenSettings = {},
+                    onOpenContext = {},
+                    onOpenModes = { modesOpened = true },
+                    onOpenResult = {},
+                    onOpenAccounts = { accountsOpened = true },
+                )
+            }
+        }
+
+        // No disabled placeholder controls should render anywhere in the screen.
+        rule.onAllNodes(isNotEnabled()).assertCountEquals(0)
+
+        // Active attachment, account, modes, and Improve controls remain interactive.
+        rule.onNode(hasContentDescription(str(R.string.action_add_attachment_cd)) and hasClickAction())
+            .assertIsDisplayed()
+            .assertIsEnabled()
+        rule.onNode(hasText("Codex") and hasClickAction())
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performClick()
+        assertTrue(accountsOpened)
+
+        rule.onNode(hasContentDescription(str(R.string.action_modes)) and hasClickAction())
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performClick()
+        assertTrue(modesOpened)
+
+        rule.onNode(hasText(str(R.string.action_improve)) and hasClickAction())
+            .assertIsDisplayed()
+            .assertIsEnabled()
     }
 }

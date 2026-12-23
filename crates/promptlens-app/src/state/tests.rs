@@ -6126,3 +6126,91 @@ fn mcp_import_removal_and_workspace_disable_persist_across_reload_and_restart() 
     let _ = std::fs::remove_dir_all(&proj_dir);
     let _ = std::fs::remove_file(&import_file);
 }
+
+#[test]
+fn save_history_entry_respects_private_mode_and_resumes_when_disabled() {
+    let (dir, storage) = make_test_storage("private-mode-history");
+    let backend = Backend::new_for_test(storage);
+    let backend_check = backend.clone();
+    run_headless_gpui_test(move |cx| async move {
+        let entity = cx.update(|cx| {
+            cx.new(|_| {
+                let mut state = AppState::new();
+                state.loaded = true;
+                state.backend = Some(backend.clone());
+                state.prefs.save_history = true;
+                state.settings.style = "concise".into();
+                state.agent.private_mode = true;
+                state
+            })
+        });
+
+        let private_out = EnhanceOutput {
+            text: "Private enhanced output".into(),
+            truncated: false,
+            profile_id: Some("p1".into()),
+            model: Some("gpt-4o".into()),
+            bypassed: false,
+            attempts: Vec::new(),
+            ms: 10,
+        };
+
+        cx.update(|cx| {
+            entity.update(cx, |s, cx| {
+                s.save_history_entry_with_style(
+                    &private_out,
+                    "secret private prompt",
+                    "concise".into(),
+                    cx,
+                );
+            });
+        });
+
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+        assert_eq!(
+            backend_check.storage.history().unwrap().count().unwrap(),
+            0,
+            "private_mode must block SQLite history writes"
+        );
+
+        let public_out = EnhanceOutput {
+            text: "Public enhanced output".into(),
+            truncated: false,
+            profile_id: Some("p1".into()),
+            model: Some("gpt-4o".into()),
+            bypassed: false,
+            attempts: Vec::new(),
+            ms: 12,
+        };
+
+        cx.update(|cx| {
+            entity.update(cx, |s, cx| {
+                s.agent.private_mode = false;
+                s.save_history_entry_with_style(
+                    &public_out,
+                    "normal saved prompt",
+                    "concise".into(),
+                    cx,
+                );
+            });
+        });
+
+        let mut saved_count = 0;
+        for _ in 0..200 {
+            saved_count = backend_check.storage.history().unwrap().count().unwrap();
+            if saved_count == 1 {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        assert_eq!(
+            saved_count, 1,
+            "disabling private_mode must resume SQLite history writes"
+        );
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}

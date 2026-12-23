@@ -207,18 +207,6 @@ fun EditorPanel(
                         )
                     }
                 }
-                LensIconButton(
-                    painter = painterResource(R.drawable.ic_scan),
-                    contentDescription = stringResource(R.string.action_capture_unavailable),
-                    onClick = {},
-                    enabled = false,
-                )
-                LensIconButton(
-                    painter = painterResource(R.drawable.ic_bolt),
-                    contentDescription = stringResource(R.string.action_skills_unavailable),
-                    onClick = {},
-                    enabled = false,
-                )
             },
             trailing = {
                 Box(

@@ -4,8 +4,14 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -18,11 +24,14 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 
 /**
  * Cliente da API REST do GitHub (sem segredo embarcado).
@@ -739,18 +748,20 @@ class OkHttpGitHubApiClient(
             .header("Accept", "application/octet-stream")
             .get()
             .build()
-        val response = try {
-            client.newCall(req).execute()
-        } catch (e: SocketTimeoutException) {
-            throw GitHubError.NetworkTimeout(e.message ?: "timeout")
-        } catch (e: IOException) {
-            throw GitHubError.ApiFailure(0, e.message ?: "io_error")
-        }
+        val response = client.newCall(req).awaitResponse()
         response.use { res ->
             if (!res.isSuccessful) {
                 throw GitHubError.ApiFailure(res.code, "Failed to download artifact: HTTP ${res.code}")
             }
-            res.body?.bytes() ?: ByteArray(0)
+            try {
+                res.body?.bytes() ?: ByteArray(0)
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (e is SocketTimeoutException) {
+                    throw GitHubError.NetworkTimeout(e.message ?: "timeout")
+                }
+                throw GitHubError.ApiFailure(0, e.message ?: "io_error")
+            }
         }
     }
 
@@ -847,20 +858,22 @@ class OkHttpGitHubApiClient(
     private fun encodePath(segment: String): String =
         URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
 
-    private fun executeForBody(request: Request, branch: String?): String =
+    private suspend fun executeForBody(request: Request, branch: String?): String =
         executeWithHeaders(request, branch).first
 
-    private fun executeWithHeaders(request: Request, branch: String?): Pair<String, String?> {
-        val response = try {
-            client.newCall(request).execute()
-        } catch (e: SocketTimeoutException) {
-            throw GitHubError.NetworkTimeout(e.message ?: "timeout")
-        } catch (e: IOException) {
-            throw GitHubError.ApiFailure(0, e.message ?: "io_error")
-        }
+    private suspend fun executeWithHeaders(request: Request, branch: String?): Pair<String, String?> {
+        val response = client.newCall(request).awaitResponse()
 
         response.use { res ->
-            val body = res.body?.string().orEmpty()
+            val body = try {
+                res.body?.string().orEmpty()
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (e is SocketTimeoutException) {
+                    throw GitHubError.NetworkTimeout(e.message ?: "timeout")
+                }
+                throw GitHubError.ApiFailure(0, e.message ?: "io_error")
+            }
             if (res.isSuccessful) {
                 return body to res.header("X-OAuth-Scopes")
             }
@@ -897,5 +910,40 @@ class OkHttpGitHubApiClient(
                 else -> throw GitHubError.ApiFailure(res.code, message)
             }
         }
+    }
+
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation {
+            cancel()
+        }
+        enqueue(
+            object : Callback {
+                override fun onResponse(call: Call, response: Response) {
+                    if (continuation.isActive) {
+                        continuation.resume(response)
+                    } else {
+                        response.close()
+                    }
+                }
+
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isCancelled || call.isCanceled()) {
+                        if (continuation.isActive) {
+                            continuation.cancel(CancellationException("GitHub HTTP request cancelled", e))
+                        }
+                        return
+                    }
+                    if (!continuation.isActive) {
+                        return
+                    }
+                    val mapped = if (e is SocketTimeoutException) {
+                        GitHubError.NetworkTimeout(e.message ?: "timeout")
+                    } else {
+                        GitHubError.ApiFailure(0, e.message ?: "io_error")
+                    }
+                    continuation.resumeWithException(mapped)
+                }
+            },
+        )
     }
 }
