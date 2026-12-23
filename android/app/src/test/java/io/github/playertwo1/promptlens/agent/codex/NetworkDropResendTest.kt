@@ -14,6 +14,7 @@ import io.github.playertwo1.promptlens.codex.CodexEndpoints
 import io.github.playertwo1.promptlens.codex.CodexTokens
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.editor.AttachmentKind
+import java.net.InetAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,9 +43,9 @@ class NetworkDropResendTest {
 
     @Before
     fun setUp() {
-        server = MockWebServer().apply { start() }
+        server = MockWebServer().apply { start(InetAddress.getByName("127.0.0.1"), 0) }
         vault = MemoryVault()
-        val base = server.url("/").toString().trimEnd('/')
+        val base = "http://127.0.0.1:${server.port}"
         val endpoints = CodexEndpoints(
             authorize = "$base/authorize",
             token = "$base/token",

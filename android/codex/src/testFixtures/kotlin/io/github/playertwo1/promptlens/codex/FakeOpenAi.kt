@@ -1,5 +1,6 @@
 package io.github.playertwo1.promptlens.codex
 
+import java.net.InetAddress
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
@@ -72,10 +73,10 @@ class FakeOpenAi(val clock: FakeClock) {
         dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = route(request)
         }
-        start()
+        start(InetAddress.getByName("127.0.0.1"), 0)
     }
 
-    val base: String get() = server.url("/").toString()
+    val base: String get() = "http://127.0.0.1:${server.port}/"
 
     fun endpoints(): CodexEndpoints = CodexEndpoints(
         authorize = base + "api/accounts/authorize",
