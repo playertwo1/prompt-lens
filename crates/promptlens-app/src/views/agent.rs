@@ -852,9 +852,9 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                                 .child(ui.micro(status_label).text_color(status_fg))
                         });
 
-                        let is_remote = server.transport == McpTransport::HttpsRemote;
+                        let is_local = server.transport == McpTransport::LocalRestricted;
                         let is_connected = server.state == McpServerState::Connected;
-                        let can_connect = is_remote && !is_disabled && !server.is_connecting;
+                        let can_connect = !is_disabled && !server.is_connecting;
                         let connect_id = server_id.clone();
                         let disconnect_id = server_id.clone();
 
@@ -871,26 +871,60 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                                 });
                             })
                             .into_any_element()
+                        } else if is_local {
+                            let connect_label = if server.state == McpServerState::Error {
+                                ui.l.t("ui.agent_mcp_reconnect")
+                            } else {
+                                ui.l.t("ui.agent_mcp_connect")
+                            };
+                            let confirm_key = format!("mcp-connect:{server_id}");
+                            let armed = this.is_armed(&confirm_key);
+                            let label = if armed {
+                                ui.l.t("ui.agent_mcp_confirm_launch")
+                            } else {
+                                connect_label
+                            };
+                            let tip = ui.l.t("ui.agent_mcp_stdio_confirm_tip");
+                            let btn = ui
+                                .btn_secondary_state(
+                                    ("agent-mcp-connect", i),
+                                    label,
+                                    can_connect,
+                                    this.focus.get(format!("agent-mcp-connect:{i}"), cx),
+                                )
+                                .when(armed && can_connect, |d| {
+                                    d.bg(p.warning())
+                                        .border_color(p.warning())
+                                        .text_color(p.on_semantic())
+                                        .hover(move |s| {
+                                            s.bg(p.warning())
+                                                .border_color(p.warning())
+                                                .text_color(p.on_semantic())
+                                        })
+                                })
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(tip.clone())
+                                        .build(window, cx)
+                                });
+                            btn.when(can_connect, |d| {
+                                d.on_activate(cx, move |this, _window, cx| {
+                                    this.connect_local_mcp_server_confirmed(&connect_id, cx);
+                                })
+                            })
+                            .into_any_element()
                         } else {
                             let connect_label = if server.state == McpServerState::Error {
                                 ui.l.t("ui.agent_mcp_reconnect")
                             } else {
                                 ui.l.t("ui.agent_mcp_connect")
                             };
-                            let mut btn = ui.btn_secondary_state(
+                            ui.btn_secondary_state(
                                 ("agent-mcp-connect", i),
                                 connect_label,
                                 can_connect,
                                 this.focus.get(format!("agent-mcp-connect:{i}"), cx),
-                            );
-                            if !is_remote {
-                                let tip = ui.l.t("ui.agent_mcp_stdio_unsupported_tip");
-                                btn = btn.tooltip(move |window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(tip.clone())
-                                        .build(window, cx)
-                                });
-                            }
-                            btn.when(can_connect, |d| {
+                            )
+                            .when(can_connect, |d| {
                                 d.on_activate(cx, move |this, _window, cx| {
                                     let id = connect_id.clone();
                                     this.st.update(cx, |s, cx| {

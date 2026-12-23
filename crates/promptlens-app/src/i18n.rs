@@ -956,9 +956,14 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Disconnected",
     ),
     (
-        "ui.agent_mcp_stdio_unsupported_tip",
-        "Servidores stdio locais ainda não suportam conexão HTTP ao vivo",
-        "Local stdio servers do not support live HTTP connection yet",
+        "ui.agent_mcp_confirm_launch",
+        "Confirmar execução?",
+        "Confirm launch?",
+    ),
+    (
+        "ui.agent_mcp_stdio_confirm_tip",
+        "Clique novamente para confirmar a execução deste comando MCP local",
+        "Click again to confirm launching this local MCP command",
     ),
     (
         "ui.agent_mcp_tools_toggle",

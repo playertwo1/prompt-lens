@@ -2932,6 +2932,14 @@ fn persistent_entity_deletes_use_confirm_buttons_and_centralized_helpers() {
     assert!(!agent_src.contains("s.remove_mcp_server("));
 }
 
+#[test]
+fn local_stdio_mcp_connect_requires_explicit_confirmation() {
+    let agent_src = include_str!("../views/agent.rs");
+    assert!(agent_src.contains("this.connect_local_mcp_server_confirmed(&connect_id, cx)"));
+    assert!(agent_src.contains("ui.agent_mcp_confirm_launch"));
+    assert!(agent_src.contains("ui.agent_mcp_stdio_confirm_tip"));
+}
+
 fn make_ctx_entry(
     id: &str,
     kind: &str,
