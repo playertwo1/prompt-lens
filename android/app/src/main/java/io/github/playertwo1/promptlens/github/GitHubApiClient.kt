@@ -1068,7 +1068,9 @@ class OkHttpGitHubApiClient(
                     }
                     if (message.contains("already exists", ignoreCase = true) ||
                         message.contains("conflict", ignoreCase = true) ||
-                        message.contains("does not match", ignoreCase = true)
+                        message.contains("does not match", ignoreCase = true) ||
+                        message.contains("fast forward", ignoreCase = true) ||
+                        message.contains("fast-forward", ignoreCase = true)
                     ) {
                         throw GitHubError.Divergence("expected", message)
                     }
