@@ -442,11 +442,18 @@ pub fn step_model_highlight(current: usize, len: usize, down: bool) -> usize {
     }
 }
 
-/// Nomes curtos que a CLI aceita (chips). Não confirmam acesso: isso depende da conta conectada.
+/// Nomes que a CLI aceita (chips): os apelidos e os IDs que o próprio Claude Code informa para as
+/// versões atuais. Não confirmam acesso: isso depende da conta conectada.
 /// Codex e Agy não têm apelidos conhecidos; o ID vai em "Outro…" (Editar).
 fn suggested_models(preset: &str) -> &'static [&'static str] {
     match preset {
-        "claude-code" => &["haiku", "sonnet", "opus"],
+        "claude-code" => &[
+            "haiku",
+            "sonnet",
+            "opus",
+            "claude-sonnet-5-6",
+            "claude-opus-5-6",
+        ],
         _ => &[],
     }
 }
@@ -2577,7 +2584,16 @@ mod tests {
 
     #[test]
     fn suggested_models_per_cli() {
-        assert_eq!(suggested_models("claude-code"), ["haiku", "sonnet", "opus"]);
+        assert_eq!(
+            suggested_models("claude-code"),
+            [
+                "haiku",
+                "sonnet",
+                "opus",
+                "claude-sonnet-5-6",
+                "claude-opus-5-6"
+            ]
+        );
         // Sem ID presumido: nada de equivalência entre Claude Code e Antigravity.
         assert!(suggested_models("codex").is_empty());
         assert!(suggested_models("agy-cli").is_empty());
