@@ -1,20 +1,14 @@
 package io.github.playertwo1.promptlens
 
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.SharedPreferences
 import android.graphics.Bitmap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -27,7 +21,6 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.playertwo1.promptlens.agent.AccountRef
@@ -70,7 +63,7 @@ class SwarmFlowTest {
     val rule = createComposeRule()
 
     private val base = InstrumentationRegistry.getInstrumentation().targetContext
-    private val context = Isolated(base)
+    private val context = IsolatedContext(base, "enxame")
     private val agent = FakeAgent()
     private var theme by mutableStateOf(ThemeMode.Dark)
     private var graph by mutableStateOf<AppGraph?>(null)
@@ -367,25 +360,7 @@ class SwarmFlowTest {
     private fun assertNoText(text: String) =
         assertTrue(text, rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isEmpty())
 
-    /** O que o leitor de tela anuncia: todo controle tem nome e, se não estiver cortado pela rolagem, 48 dp de toque. */
-    private fun audit() {
-        rule.waitForIdle()
-        val min = with(rule.density) { 48.dp.toPx() } - 1f
-        val problems = rule.onAllNodes(hasClickAction()).fetchSemanticsNodes().mapNotNull { node ->
-            val config = node.config
-            val names = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
-                config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
-                listOfNotNull(config.getOrNull(SemanticsProperties.EditableText)?.text)
-            val whole = node.boundsInRoot.height >= node.size.height - 1f && node.boundsInRoot.width >= node.size.width - 1f
-            val touch = node.touchBoundsInRoot
-            when {
-                names.all { it.isBlank() } -> "sem nome: $config"
-                whole && (touch.height < min || touch.width < min) -> "alvo pequeno ${touch.width}x${touch.height}: $names"
-                else -> null
-            }
-        }
-        assertTrue(problems.joinToString("\n"), problems.isEmpty())
-    }
+    private fun audit() = rule.auditControls()
 
     /** Capturas das telas A14 a A18 nos dois temas, com dados que imitam a referência. */
     @Test
@@ -515,27 +490,6 @@ class SwarmFlowTest {
             File(out, "$name-$label.png").outputStream().use {
                 rule.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)
             }
-        }
-    }
-
-    /** Arquivos e preferências só do teste; o app instalado não é tocado. */
-    private class Isolated(base: Context) : ContextWrapper(base) {
-        private val root = File(base.cacheDir, "swarm-flow-test")
-        private val prefs = mutableSetOf<String>()
-
-        override fun getApplicationContext(): Context = this
-        override fun getFilesDir(): File = File(root, "files").apply { mkdirs() }
-        override fun getNoBackupFilesDir(): File = File(root, "no_backup").apply { mkdirs() }
-        override fun getCacheDir(): File = File(root, "cache").apply { mkdirs() }
-
-        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
-            prefs += "teste_swarm_$name"
-            return super.getSharedPreferences("teste_swarm_$name", mode)
-        }
-
-        fun clear() {
-            prefs.forEach { baseContext.deleteSharedPreferences(it) }
-            root.deleteRecursively()
         }
     }
 
