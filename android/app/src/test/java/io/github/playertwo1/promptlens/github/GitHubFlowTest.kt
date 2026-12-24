@@ -965,6 +965,267 @@ class GitHubFlowTest {
     }
 
     @Test
+    fun `17b_pat_signin_disconnect_after_http_response_blocks_setConnected_and_token_persistence`() = runTest {
+        server.enqueue(MockResponse().setBody("""{"login":"octocat"}"""))
+        server.enqueue(
+            MockResponse().setBody(
+                """[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]""",
+            ),
+        )
+
+        val sharedStorage = InMemoryGitHubTokenStorage()
+        val localStore = GitHubAccountStore(sharedStorage)
+        val localCache = GitHubProjectCache(tempFolder.newFolder("github_cache_pat_post_response_race"))
+        lateinit var localRepo: GitHubRepository
+        val interceptingApi = object : GitHubApiClient by api {
+            override suspend fun fetchRepositories(token: String): List<GitHubRepoSummary> {
+                val repos = api.fetchRepositories(token)
+                // Simulate disconnect firing after the HTTP response returns and before setConnected runs.
+                localRepo.disconnect()
+                return repos
+            }
+        }
+        localRepo = GitHubRepository(localStore, interceptingApi, localCache)
+
+        val err = runCatching {
+            localRepo.connectWithPersonalToken("ghp_late_pat_token")
+        }.exceptionOrNull()
+
+        assertTrue("Expected CancellationException, got $err", err is kotlinx.coroutines.CancellationException)
+        assertFalse("Store must stay disconnected", localStore.state.value.isConnected)
+        assertNull("Current token must remain null", localStore.currentToken())
+        assertNull("Account storage must stay empty", sharedStorage.loadAccount())
+        assertNull("Token storage must stay empty", sharedStorage.loadToken("octocat"))
+        assertEquals("Workspace must stay cleared", GitHubWorkspaceState(), localRepo.workspace.value)
+
+        val restartedStore = GitHubAccountStore(sharedStorage)
+        assertFalse("New GitHubAccountStore instance must remain disconnected", restartedStore.state.value.isConnected)
+        assertNull("New GitHubAccountStore instance must have no token", restartedStore.currentToken())
+    }
+
+    @Test
+    fun `17c_device_flow_disconnect_after_http_response_blocks_setConnected_and_token_persistence`() = runTest {
+        // Case 1: pollDeviceFlowOnce
+        server.enqueue(MockResponse().setBody("""{"access_token":"gho_poll_late_token","scope":"repo,read:user"}"""))
+        server.enqueue(MockResponse().setBody("""{"login":"octocat"}"""))
+        server.enqueue(
+            MockResponse().setBody(
+                """[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]""",
+            ),
+        )
+
+        val pollStorage = InMemoryGitHubTokenStorage()
+        val pollStore = GitHubAccountStore(pollStorage)
+        val pollCache = GitHubProjectCache(tempFolder.newFolder("github_cache_poll_post_response_race"))
+        lateinit var pollRepo: GitHubRepository
+        val pollApi = object : GitHubApiClient by api {
+            override suspend fun fetchRepositories(token: String): List<GitHubRepoSummary> {
+                val repos = api.fetchRepositories(token)
+                pollRepo.disconnect()
+                return repos
+            }
+        }
+        pollRepo = GitHubRepository(
+            accountStore = pollStore,
+            api = pollApi,
+            cache = pollCache,
+            oauthClientId = "Iv1.testclientid",
+        )
+
+        val pollErr = runCatching {
+            pollRepo.pollDeviceFlowOnce(deviceCode = "dev_code_1")
+        }.exceptionOrNull()
+
+        assertTrue("Expected CancellationException for pollDeviceFlowOnce, got $pollErr", pollErr is kotlinx.coroutines.CancellationException)
+        assertFalse(pollStore.state.value.isConnected)
+        assertNull(pollStorage.loadAccount())
+        assertNull(pollStorage.loadToken("octocat"))
+        assertFalse(GitHubAccountStore(pollStorage).state.value.isConnected)
+        assertEquals(GitHubWorkspaceState(), pollRepo.workspace.value)
+
+        // Case 2: awaitDeviceFlowAuthorization
+        server.enqueue(MockResponse().setBody("""{"access_token":"gho_await_late_token","scope":"repo,read:user"}"""))
+        server.enqueue(MockResponse().setBody("""{"login":"octocat"}"""))
+        server.enqueue(
+            MockResponse().setBody(
+                """[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]""",
+            ),
+        )
+
+        val awaitStorage = InMemoryGitHubTokenStorage()
+        val awaitStore = GitHubAccountStore(awaitStorage)
+        val awaitCache = GitHubProjectCache(tempFolder.newFolder("github_cache_await_post_response_race"))
+        lateinit var awaitRepo: GitHubRepository
+        val awaitApi = object : GitHubApiClient by api {
+            override suspend fun fetchRepositories(token: String): List<GitHubRepoSummary> {
+                val repos = api.fetchRepositories(token)
+                awaitRepo.disconnect()
+                return repos
+            }
+        }
+        awaitRepo = GitHubRepository(
+            accountStore = awaitStore,
+            api = awaitApi,
+            cache = awaitCache,
+            oauthClientId = "Iv1.testclientid",
+            delayMillis = {},
+        )
+
+        val prompt = GitHubDeviceCodePrompt(
+            deviceCode = "dev_code_2",
+            userCode = "ABCD-1234",
+            verificationUri = "https://github.com/login/device",
+            expiresInSeconds = 60,
+            intervalSeconds = 1,
+        )
+        val awaitErr = runCatching {
+            awaitRepo.awaitDeviceFlowAuthorization(prompt)
+        }.exceptionOrNull()
+
+        assertTrue("Expected CancellationException for awaitDeviceFlowAuthorization, got $awaitErr", awaitErr is kotlinx.coroutines.CancellationException)
+        assertFalse(awaitStore.state.value.isConnected)
+        assertNull(awaitStorage.loadAccount())
+        assertNull(awaitStorage.loadToken("octocat"))
+        assertFalse(GitHubAccountStore(awaitStorage).state.value.isConnected)
+        assertEquals(GitHubWorkspaceState(), awaitRepo.workspace.value)
+    }
+
+    @Test
+    fun `17d_disconnect_after_http_response_blocks_repo_refresh_and_workspace_updates`() = runTest {
+        val sampleRepo = GitHubRepoSummary(
+            id = 1L,
+            owner = "octocat",
+            name = "demo",
+            fullName = "octocat/demo",
+            defaultBranch = "main",
+            isPrivate = false,
+        )
+        val sampleBranch = GitHubBranch(name = "main", headSha = "base_sha_123", isProtected = true)
+
+        // 1. refreshRepositories: disconnect after fetchRepositories returns and before updateAuthorizedRepos runs
+        server.enqueue(
+            MockResponse().setBody(
+                """[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]""",
+            ),
+        )
+        val refreshStorage = InMemoryGitHubTokenStorage()
+        val refreshStore = GitHubAccountStore(refreshStorage)
+        refreshStore.setConnected(GitHubAccount(login = "octocat", scopes = listOf("repo")), "ghp_refresh_tok")
+        lateinit var refreshRepo: GitHubRepository
+        val refreshApi = object : GitHubApiClient by api {
+            override suspend fun fetchRepositories(token: String): List<GitHubRepoSummary> {
+                val repos = api.fetchRepositories(token)
+                refreshRepo.disconnect()
+                return repos
+            }
+        }
+        refreshRepo = GitHubRepository(
+            refreshStore,
+            refreshApi,
+            GitHubProjectCache(tempFolder.newFolder("github_cache_refresh_post_response_race")),
+        )
+
+        val refreshErr = runCatching { refreshRepo.refreshRepositories() }.exceptionOrNull()
+        assertTrue("Expected CancellationException, got $refreshErr", refreshErr is kotlinx.coroutines.CancellationException)
+        assertFalse(refreshStore.state.value.isConnected)
+        assertTrue("authorizedRepos must stay empty after disconnect", refreshStore.state.value.authorizedRepos.isEmpty())
+        assertNull(refreshStorage.loadAccount())
+        assertNull(refreshStorage.loadToken("octocat"))
+        assertFalse(GitHubAccountStore(refreshStorage).state.value.isConnected)
+        assertEquals(GitHubWorkspaceState(), refreshRepo.workspace.value)
+
+        // 2. selectRepository: disconnect after fetchBranches returns and before _workspace.update runs
+        server.enqueue(MockResponse().setBody("""[{"name":"main","commit":{"sha":"base_sha_123"},"protected":true}]"""))
+        val selectStorage = InMemoryGitHubTokenStorage()
+        val selectStore = GitHubAccountStore(selectStorage)
+        selectStore.setConnected(GitHubAccount(login = "octocat", scopes = listOf("repo")), "ghp_select_tok")
+        lateinit var selectRepo: GitHubRepository
+        val selectApi = object : GitHubApiClient by api {
+            override suspend fun fetchBranches(token: String, owner: String, repo: String): List<GitHubBranch> {
+                val branches = api.fetchBranches(token, owner, repo)
+                selectRepo.disconnect()
+                return branches
+            }
+        }
+        selectRepo = GitHubRepository(
+            selectStore,
+            selectApi,
+            GitHubProjectCache(tempFolder.newFolder("github_cache_select_post_response_race")),
+        )
+
+        val selectErr = runCatching { selectRepo.selectRepository(sampleRepo) }.exceptionOrNull()
+        assertTrue("Expected CancellationException, got $selectErr", selectErr is kotlinx.coroutines.CancellationException)
+        assertFalse(selectStore.state.value.isConnected)
+        assertNull(selectStorage.loadAccount())
+        assertNull(selectStorage.loadToken("octocat"))
+        assertFalse(GitHubAccountStore(selectStorage).state.value.isConnected)
+        assertEquals("Workspace must stay cleared after selectRepository race", GitHubWorkspaceState(), selectRepo.workspace.value)
+
+        // 3. loadBranchTree: disconnect after fetchTree returns and before _workspace.update runs
+        server.enqueue(MockResponse().setBody("""{"tree":[{"path":"src/Main.kt","type":"blob","sha":"111","size":10}]}"""))
+        val treeStorage = InMemoryGitHubTokenStorage()
+        val treeStore = GitHubAccountStore(treeStorage)
+        treeStore.setConnected(GitHubAccount(login = "octocat", scopes = listOf("repo")), "ghp_tree_tok")
+        lateinit var treeRepo: GitHubRepository
+        val treeApi = object : GitHubApiClient by api {
+            override suspend fun fetchTree(token: String, owner: String, repo: String, sha: String): List<GitHubTreeEntry> {
+                val entries = api.fetchTree(token, owner, repo, sha)
+                treeRepo.disconnect()
+                return entries
+            }
+        }
+        treeRepo = GitHubRepository(
+            treeStore,
+            treeApi,
+            GitHubProjectCache(tempFolder.newFolder("github_cache_tree_post_response_race")),
+        )
+
+        val treeErr = runCatching { treeRepo.loadBranchTree(sampleRepo, sampleBranch) }.exceptionOrNull()
+        assertTrue("Expected CancellationException, got $treeErr", treeErr is kotlinx.coroutines.CancellationException)
+        assertFalse(treeStore.state.value.isConnected)
+        assertNull(treeStorage.loadAccount())
+        assertNull(treeStorage.loadToken("octocat"))
+        assertFalse(GitHubAccountStore(treeStorage).state.value.isConnected)
+        assertEquals("Workspace must stay cleared after loadBranchTree race", GitHubWorkspaceState(), treeRepo.workspace.value)
+    }
+
+    @Test
+    fun `17e_account_store_rejects_stale_epoch_mutations_and_cancels_stale_pending_job`() = runTest {
+        val sharedStorage = InMemoryGitHubTokenStorage()
+        val store = GitHubAccountStore(sharedStorage)
+        val staleEpoch = store.currentEpoch()
+        val account = GitHubAccount(login = "octocat", scopes = listOf("repo"))
+        val sampleRepo = GitHubRepoSummary(1L, "octocat", "demo", "octocat/demo", "main", false)
+        val prompt = GitHubDeviceCodePrompt("dev", "CODE", "https://github.com/login/device", 60, 5)
+
+        var cleanupRan = false
+        store.disconnect { cleanupRan = true }
+        assertTrue("Disconnect cleanup callback must run", cleanupRan)
+
+        assertFalse(store.setConnected(account, "ghp_stale", listOf(sampleRepo), expectedEpoch = staleEpoch))
+        assertFalse(store.updateAuthorizedRepos(listOf(sampleRepo), expectedEpoch = staleEpoch))
+        assertFalse(store.setConnecting(true, expectedEpoch = staleEpoch))
+        assertFalse(store.setDeviceCodePrompt(prompt, expectedEpoch = staleEpoch))
+        assertFalse(store.setRefreshingRepos(true, expectedEpoch = staleEpoch))
+        assertFalse(store.setError("stale error", expectedEpoch = staleEpoch))
+        assertFalse(store.setDeviceFlowError(GitHubDeviceFlowError.EXPIRED, "stale", expectedEpoch = staleEpoch))
+
+        var blockRan = false
+        assertFalse(store.runIfEpochValid(staleEpoch) { blockRan = true })
+        assertFalse(blockRan)
+
+        val staleJob = kotlinx.coroutines.Job()
+        assertFalse(store.registerPendingJob(staleJob, expectedEpoch = staleEpoch))
+        assertTrue("Stale job must be cancelled immediately", staleJob.isCancelled)
+        assertEquals("Stale job must not leak in pendingJobs", 0, store.pendingJobCount())
+
+        assertFalse(store.state.value.isConnected)
+        assertNull(sharedStorage.loadAccount())
+        assertNull(sharedStorage.loadToken("octocat"))
+        assertFalse(GitHubAccountStore(sharedStorage).state.value.isConnected)
+    }
+
+    @Test
     fun `18_download_bytes_rejects_untrusted_host_and_insecure_http_scheme`() = runTest {
         val untrustedErr = runCatching {
             api.downloadBytes("ghp_secret_token", "https://evil.example.com/artifact.zip")
