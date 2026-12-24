@@ -4,6 +4,8 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.UnknownHostException
+import java.util.Collections
+import java.util.IdentityHashMap
 import kotlinx.coroutines.runInterruptible
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -42,10 +44,10 @@ internal class RemoteHttp(
     ): RemoteResult<T> = try {
         fetch(url, headers + extraHeaders, onSuccess)
     } catch (error: IOException) {
-        when (error) {
-            is TokenOfflineException, is UnknownHostException, is ConnectException, is NoRouteToHostException ->
-                RemoteResult.Failure(SourceState.Offline(copiaDe = null))
-            else -> failed(reason = NETWORK)
+        if (isOfflineFailure(error)) {
+            RemoteResult.Failure(SourceState.Offline(copiaDe = null))
+        } else {
+            failed(reason = NETWORK)
         }
     }
 
@@ -100,6 +102,35 @@ internal class RemoteHttp(
         }
         return failed(reason = "too_many_redirects")
     }
+
+    /**
+     * Só considera falta de rede quando a falha final e todas as tentativas suprimidas pelo OkHttp
+     * são de conexão/DNS. Se uma tentativa anterior chegou a falar com o servidor (ex.: queda ou
+     * timeout) antes de o OkHttp tentar outro endereço IP, não é offline.
+     */
+    private fun isOfflineFailure(
+        error: Throwable,
+        seen: MutableSet<Throwable> = Collections.newSetFromMap(IdentityHashMap()),
+    ): Boolean {
+        if (!seen.add(error)) return true
+        if (!isOfflineException(error)) return false
+        var current: Throwable? = error
+        while (current != null) {
+            for (suppressed in current.suppressed) {
+                if (!isOfflineFailure(suppressed, seen)) return false
+            }
+            val next = current.cause ?: break
+            if (!seen.add(next)) break
+            current = next
+        }
+        return true
+    }
+
+    private fun isOfflineException(error: Throwable): Boolean =
+        error is TokenOfflineException ||
+            error is UnknownHostException ||
+            error is ConnectException ||
+            error is NoRouteToHostException
 
     private fun failed(code: Int? = null, reason: String) = RemoteResult.Failure(SourceState.Failed(code, reason))
 
