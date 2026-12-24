@@ -442,9 +442,9 @@ pub fn step_model_highlight(current: usize, len: usize, down: bool) -> usize {
     }
 }
 
-/// Nomes que a CLI aceita (chips): os apelidos e os IDs que o próprio Claude Code informa para as
+/// Nomes que a CLI aceita (chips): os apelidos e os IDs confirmados pela própria CLI para as
 /// versões atuais. Não confirmam acesso: isso depende da conta conectada.
-/// Codex e Agy não têm apelidos conhecidos; o ID vai em "Outro…" (Editar).
+/// O Codex não tem apelidos conhecidos; o ID vai em "Outro…" (Editar).
 fn suggested_models(preset: &str) -> &'static [&'static str] {
     match preset {
         "claude-code" => &[
@@ -453,6 +453,14 @@ fn suggested_models(preset: &str) -> &'static [&'static str] {
             "opus",
             "claude-sonnet-5-6",
             "claude-opus-5-6",
+        ],
+        "agy-cli" | "gemini-cli" => &[
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-helium",
+            "gemini-4-hydrogen",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
         ],
         _ => &[],
     }
@@ -2594,10 +2602,20 @@ mod tests {
                 "claude-opus-5-6"
             ]
         );
-        // Sem ID presumido: nada de equivalência entre Claude Code e Antigravity.
+        // Codex e custom-cli ficam sem sugestão fixa; Agy lista os IDs confirmados na CLI.
         assert!(suggested_models("codex").is_empty());
-        assert!(suggested_models("agy-cli").is_empty());
-        assert!(suggested_models("gemini-cli").is_empty());
+        assert_eq!(
+            suggested_models("agy-cli"),
+            [
+                "gemini-4-neon",
+                "gemini-4-carbon",
+                "gemini-helium",
+                "gemini-4-hydrogen",
+                "claude-opus-5-5",
+                "claude-sonnet-5-5",
+            ]
+        );
+        assert_eq!(suggested_models("gemini-cli"), suggested_models("agy-cli"));
         assert!(suggested_models("custom-cli").is_empty());
     }
 

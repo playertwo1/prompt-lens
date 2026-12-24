@@ -78,6 +78,7 @@ import io.github.playertwo1.promptlens.agent.PrepareOutcome
 import io.github.playertwo1.promptlens.agent.PreparedChatSend
 import io.github.playertwo1.promptlens.agent.anthropic.AnthropicApiAdapter
 import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
+import io.github.playertwo1.promptlens.agent.gemini.GeminiApiAdapter
 import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.FunctionChoice
 import io.github.playertwo1.promptlens.agent.SendOutcome
@@ -540,10 +541,12 @@ private fun ProviderSection(
     onDisconnect: (AgentAccount) -> Unit,
     onOpenCatalog: (AccountRef) -> Unit,
 ) {
-    // A API da Anthropic conecta por chave, sem navegador nem LoginCoordinator.
+    // APIs da Anthropic e do Gemini conectam por chave, sem navegador nem LoginCoordinator.
     val keyAdapter = adapter as? AnthropicApiAdapter
+    val geminiKeyAdapter = adapter as? GeminiApiAdapter
+    val usesApiKey = keyAdapter != null || geminiKeyAdapter != null
     var enteringKey by rememberSaveable(adapter.providerId) { mutableStateOf(false) }
-    val connect: (AccountRef?) -> Unit = if (keyAdapter != null) ({ enteringKey = true }) else onConnect
+    val connect: (AccountRef?) -> Unit = if (usesApiKey) ({ enteringKey = true }) else onConnect
     val accounts by adapter.accounts.collectAsStateWithLifecycle()
     val isCodex = adapter.providerId == CodexAdapter.PROVIDER_ID
     val title = if (isCodex) stringResource(R.string.contas_codex_label) else adapter.displayName
@@ -567,6 +570,15 @@ private fun ProviderSection(
             onConnected = { ref ->
                 enteringKey = false
                 onOpenCatalog(ref)
+            },
+            onCancel = { enteringKey = false },
+        )
+    }
+    if (geminiKeyAdapter != null && enteringKey) {
+        GeminiKeyCard(
+            adapter = geminiKeyAdapter,
+            onConnected = {
+                enteringKey = false
             },
             onCancel = { enteringKey = false },
         )

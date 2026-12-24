@@ -780,6 +780,9 @@
     <string name="claude_key_label">Chave da API</string>
     <string name="claude_key_use">Conectar com a chave</string>
     <string name="claude_key_rejected">A Anthropic não aceitou esta chave. Confira e cole de novo.</string>
+    <string name="gemini_key_body">Crie uma chave da API Gemini no Google AI Studio e cole aqui. A chave fica cifrada neste aparelho.</string>
+    <string name="gemini_key_open">Abrir Google AI Studio</string>
+    <string name="gemini_key_rejected">O Google AI Studio não aceitou esta chave. Confira e cole de novo.</string>
     <string name="conversa_swarm">Abrir enxame com esta conversa</string>
     <string name="agents_filter_swarms">Enxames</string>
     <string name="claude_selected_swarm">Selecionado para o enxame</string>

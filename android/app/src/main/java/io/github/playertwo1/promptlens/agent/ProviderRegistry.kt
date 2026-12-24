@@ -5,6 +5,8 @@ import io.github.playertwo1.promptlens.agent.anthropic.AnthropicApiAdapter
 import io.github.playertwo1.promptlens.agent.anthropic.KeystoreAnthropicKeyVault
 import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
 import io.github.playertwo1.promptlens.agent.codex.KeystoreCodexVault
+import io.github.playertwo1.promptlens.agent.gemini.GeminiApiAdapter
+import io.github.playertwo1.promptlens.agent.gemini.KeystoreGeminiKeyVault
 import java.io.File
 import okhttp3.OkHttpClient
 
@@ -37,7 +39,7 @@ object ProviderRegistry {
         UnavailableProvider(
             providerId = "antigravity",
             displayName = "Antigravity",
-            reason = "Sem OAuth nem SDK para Android nesta versão.",
+            reason = "Sem OAuth nem SDK para Android nesta versão. Use Gemini (API) com a sua chave.",
         ),
     )
 
@@ -53,6 +55,10 @@ object ProviderRegistry {
             AnthropicApiAdapter(
                 vault = KeystoreAnthropicKeyVault(noBackupFilesDir),
                 catalogDir = File(noBackupFilesDir, "anthropic_catalog"),
+                http = sharedHttpClient,
+            ),
+            GeminiApiAdapter(
+                vault = KeystoreGeminiKeyVault(noBackupFilesDir),
                 http = sharedHttpClient,
             ),
         )

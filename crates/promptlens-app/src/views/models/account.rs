@@ -107,9 +107,48 @@ fn account(
             }),
         );
     if profile.provider == ProviderKind::Cli {
+        let conn = s.conn.get(&profile.id);
+        let testing = matches!(conn, Some(Conn::Testing));
+        let sign_in_needed = matches!(conn, Some(Conn::AuthRequired(_)));
+        let login_cmd = CliKind::from_preset(&profile.preset)
+            .map(cli_login_command)
+            .unwrap_or("");
+        let test = profile.clone();
         return head
             .child(ui.body_sm(ui.l.t("ui.models_cli_note")))
-            .child(model_controls(this, ui, index, profile, cx));
+            .child(model_controls(this, ui, index, profile, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .pt(px(8.))
+                    .child(
+                        ui.btn_secondary_state(
+                            "account-cli-test",
+                            ui.l.t("ui.test"),
+                            !testing,
+                            this.focus
+                                .get(format!("account-cli-test:{}", profile.id), cx),
+                        )
+                        .when(!testing, |d| {
+                            d.on_activate(cx, move |this, _window, cx| {
+                                let profile = test.clone();
+                                this.st.update(cx, |s, cx| {
+                                    s.test_profile(profile, None, false, true, cx)
+                                });
+                            })
+                        }),
+                    )
+                    .children(conn_label("account-cli-conn", ui, conn)),
+            )
+            .when(sign_in_needed && !login_cmd.is_empty(), |d| {
+                d.child(
+                    ui.micro(ui.l.f("ui.cli_sign_in_cmd", &[("cmd", login_cmd)]))
+                        .text_color(ui.p.warning()),
+                )
+            });
     }
     let model = effective_model(profile);
     let catalog = s.catalog(&profile.id, &profile.preset, &profile.base_url);

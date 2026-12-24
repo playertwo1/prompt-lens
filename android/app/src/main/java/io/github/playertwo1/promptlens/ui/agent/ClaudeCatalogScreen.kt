@@ -41,6 +41,7 @@ import io.github.playertwo1.promptlens.agent.LoginFlow
 import io.github.playertwo1.promptlens.agent.ProviderRegistry
 import io.github.playertwo1.promptlens.agent.anthropic.AnthropicApiAdapter
 import io.github.playertwo1.promptlens.agent.anthropic.CatalogState
+import io.github.playertwo1.promptlens.agent.gemini.GeminiApiAdapter
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensFilterChip
 import io.github.playertwo1.promptlens.ui.components.LensListRow
@@ -263,6 +264,57 @@ internal fun ClaudeKeyCard(
             LineField(key, { key = it }, stringResource(R.string.claude_key_label), secret = true)
             failure?.let {
                 val message = if (it == AgentFailure.ReauthRequired) R.string.claude_key_rejected else agentFailureMessage(it)
+                LensNote(stringResource(message), Modifier.padding(top = 12.dp), LensTheme.colors.error)
+            }
+            if (checking) LensProgress(fraction = null, modifier = Modifier.padding(top = 12.dp))
+            LensPrimaryButton(
+                text = stringResource(R.string.claude_key_use),
+                onClick = {
+                    val typed = key
+                    key = ""
+                    failure = null
+                    checking = true
+                    scope.launch {
+                        when (val result = adapter.connectKey(typed)) {
+                            is ConnectResult.Connected -> onConnected(result.account.ref)
+                            is ConnectResult.Failed -> failure = result.failure
+                            else -> Unit
+                        }
+                        checking = false
+                    }
+                },
+                enabled = key.isNotBlank() && !checking,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+            Row { TextButton(onClick = onCancel, contentPadding = PaddingValues(0.dp)) { Text(stringResource(R.string.action_cancel)) } }
+        }
+    }
+}
+
+/**
+ * Entrada da chave da API Gemini (Google AI Studio). A chave fica só na memória desta tela: nunca vai
+ * ao estado salvo, e o campo é limpo assim que ela é entregue para validação.
+ */
+@Composable
+internal fun GeminiKeyCard(
+    adapter: GeminiApiAdapter,
+    onConnected: (AccountRef) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var key by remember { mutableStateOf("") }
+    var checking by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<AgentFailure?>(null) }
+    LensCard(modifier = Modifier.padding(vertical = 8.dp)) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.gemini_key_body), style = LensTheme.type.body, color = LensTheme.colors.text)
+            TextButton(shape = RectangleShape, contentPadding = PaddingValues(0.dp), onClick = {
+                if (!LoginFlow.openBrowser(context, GeminiApiAdapter.AI_STUDIO_KEYS_URL)) failure = AgentFailure.BrowserUnavailable
+            }) { Text(stringResource(R.string.gemini_key_open)) }
+            LineField(key, { key = it }, stringResource(R.string.claude_key_label), secret = true)
+            failure?.let {
+                val message = if (it == AgentFailure.ReauthRequired) R.string.gemini_key_rejected else agentFailureMessage(it)
                 LensNote(stringResource(message), Modifier.padding(top = 12.dp), LensTheme.colors.error)
             }
             if (checking) LensProgress(fraction = null, modifier = Modifier.padding(top = 12.dp))
