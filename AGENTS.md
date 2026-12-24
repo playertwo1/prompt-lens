@@ -57,6 +57,7 @@ cargo clippy -p promptlens-core -p promptlens-platform --all-targets --locked --
 cargo test --locked -p promptlens-core -p promptlens-platform
 cargo test --locked -p promptlens-core --examples
 cargo run --locked -p promptlens-core --example avaliar
+python3 -B -m unittest discover -s scripts -p "test_*.py" -v
 ```
 
 ### Windows — Workspace Checks (`windows-test`)
@@ -68,6 +69,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo test --locked -p promptlens-core --examples
 cargo run --locked -p promptlens-core --example avaliar
+python -B -m unittest discover -s scripts -p "test_*.py" -v
 ```
 
 ### Windows — Release Build (`windows-release-build`)
@@ -84,7 +86,25 @@ To also produce the release ZIP, standalone EXE and `SHA256SUMS.txt` locally (un
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-windows.ps1
 ```
 
-Tagging `vX.Y.Z` runs `.github/workflows/release.yml`, which verifies `[workspace.package] version` parity in `Cargo.toml`, builds and packages the Windows release binary, and gates publication on the reusable `ci.yml` (skipping the duplicate `windows-release-build`), `lint.yml`, and `hygiene.yml` workflows. Run the local verification commands in [Local Verification Commands (CI Parity)](#local-verification-commands-ci-parity) before tagging a release.
+Tagging `windows-vX.Y.Z` runs `.github/workflows/release.yml`, which verifies `[workspace.package] version` parity in `Cargo.toml`, normalizes the tag to `vX.Y.Z` for `scripts/package-windows.ps1` artifact filenames, builds and packages the Windows release binary, and gates publication on the reusable `ci.yml` (skipping the duplicate `windows-release-build`), `lint.yml`, and `hygiene.yml` workflows. Publishing is idempotent: if a GitHub Release already exists for the tag (for example, a draft release or a re-run), it updates assets via `gh release upload --clobber`; otherwise it creates a new release with `gh release create --generate-notes`. Run the local verification commands in [Local Verification Commands (CI Parity)](#local-verification-commands-ci-parity) before tagging a release.
+
+### Android — Gradle Checks (`android-check`)
+
+Run the Android unit tests across all three Gradle modules (`:core`, `:codex`, `:app`), Android lint, debug APK, and minified release APK build with JDK 21 from `android/`:
+
+```bash
+cd android
+./gradlew :core:test :codex:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --console=plain
+```
+
+On Windows PowerShell, invoke the batch wrapper instead:
+
+```powershell
+cd android
+.\gradlew.bat :core:test :codex:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --console=plain
+```
+
+Tagging `android-vX.Y.Z` runs `.github/workflows/android-release.yml`, which verifies `versionName` parity in `android/app/build.gradle.kts`, runs Android unit tests, `:app:lintDebug`, `:app:lintRelease`, and the reusable `hygiene.yml` workflow, decodes the release keystore from GitHub Actions secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), signs the release APK, generates and verifies `SHA256SUMS.txt`, attests build provenance, and publishes the GitHub Release idempotently. Local `:app:assembleRelease` builds produce an unsigned APK when `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` are not provided.
 
 ## Lint Hygiene Rules
 
@@ -101,4 +121,4 @@ Tagging `vX.Y.Z` runs `.github/workflows/release.yml`, which verifies `[workspac
 ## Notes
 
 - The `avaliar` example (`crates/promptlens-core/examples/avaliar.rs`) runs completely offline with synthetic test cases and requires no network access or API keys.
-- CI runs `linux-core-check`, `windows-test`, and `windows-release-build` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress pull request runs for the same ref. `lint.yml` (fmt + Clippy) and `hygiene.yml` (no tracked binaries, files over 500 KB, or crate-wide `#![allow(...)]` suppressions) run alongside it. All three workflows also expose `workflow_call` so `release.yml` runs the same CI, lint, and hygiene gates on `vX.Y.Z` tags before attesting and publishing a GitHub Release.
+- CI runs `linux-core-check`, `windows-test`, `windows-release-build`, and `android-check` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress pull request runs for the same ref. `lint.yml` (fmt + Clippy) and `hygiene.yml` (no tracked binaries, files over 500 KB, or crate-wide `#![allow(...)]` suppressions) run alongside it. All three workflows also expose `workflow_call` so `release.yml` runs the same CI, lint, and hygiene gates on `windows-vX.Y.Z` tags before attesting and publishing a GitHub Release.

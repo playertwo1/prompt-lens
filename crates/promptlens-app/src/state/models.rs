@@ -380,9 +380,9 @@ impl AppState {
                         d.conn = Some(conn.clone());
                         if let Ok(Ok(res)) = &outcome {
                             if res.online_models_skipped {
-                                d.models.clear();
+                                d.clear_models();
                             } else {
-                                d.models = res.models.clone();
+                                d.set_models(res.models.clone());
                             }
                             d.model_highlight = 0;
                         }
@@ -682,6 +682,7 @@ mod tests {
             effort: None,
             conn: None,
             models,
+            models_revision: 0,
             model_highlight: 0,
             url_error: None,
             key_error: None,

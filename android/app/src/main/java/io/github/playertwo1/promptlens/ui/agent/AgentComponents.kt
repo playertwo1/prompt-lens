@@ -25,6 +25,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +37,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
@@ -43,10 +47,13 @@ import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AgentRole
 import io.github.playertwo1.promptlens.agent.ChatMessage
+import io.github.playertwo1.promptlens.agent.ChatSession
 import io.github.playertwo1.promptlens.agent.AgentFailure
 import io.github.playertwo1.promptlens.agent.MessageState
+import io.github.playertwo1.promptlens.agent.PrepareOutcome
 import io.github.playertwo1.promptlens.agent.PreparedChatSend
 import io.github.playertwo1.promptlens.agent.SendOutcome
+import io.github.playertwo1.promptlens.agent.canResend
 import io.github.playertwo1.promptlens.agent.SessionStore.AttachmentFeedbackReason
 import io.github.playertwo1.promptlens.agent.formatAttachmentBytes
 import io.github.playertwo1.promptlens.agent.toFailureReason
@@ -68,6 +75,7 @@ import io.github.playertwo1.promptlens.ui.editor.clipFor
 import io.github.playertwo1.promptlens.ui.screens.failureMessage
 import io.github.playertwo1.promptlens.ui.keyboardFillsWindow
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import kotlinx.coroutines.delay
 
 /**
  * Bolha de uma mensagem. O estado aparece como texto, não só como cor. Resposta Incerta mostra "Reenviar"
@@ -138,11 +146,28 @@ fun MessageBubble(
             MessageState.Streaming -> LensCaption(stringResource(R.string.conversa_state_streaming))
             MessageState.Cancelling -> LensCaption(stringResource(R.string.conversa_cancelling))
             MessageState.Completed -> if (answer.isNotEmpty()) {
-                TextButton(onClick = {
-                    val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(clipFor(copyLabel, answer, sensitive = false))
-                }) {
-                    Text(text = stringResource(R.string.conversa_copy), style = LensTheme.type.caption, color = colors.accent)
+                var copied by remember(message.id, answer) { mutableStateOf(false) }
+                LaunchedEffect(copied) {
+                    if (copied) {
+                        delay(COPY_CONFIRM_MS)
+                        copied = false
+                    }
+                }
+                TextButton(
+                    onClick = {
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        if (clipboard != null) {
+                            clipboard.setPrimaryClip(clipFor(copyLabel, answer, sensitive = false))
+                            copied = true
+                        }
+                    },
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                ) {
+                    Text(
+                        text = stringResource(if (copied) R.string.action_copied else R.string.conversa_copy),
+                        style = LensTheme.type.caption,
+                        color = colors.accent,
+                    )
                 }
             }
             is MessageState.Failed -> {
@@ -231,6 +256,63 @@ fun sendFailureNotice(outcome: SendOutcome): Int = when (outcome) {
     SendOutcome.OriginsChanged -> R.string.origins_changed_review
     else -> R.string.contas_new_conversation_failed
 }
+
+/** Aviso para falha ao preparar envio com anexos, ou 0 quando não há aviso a exibir. */
+fun prepareFailureNotice(outcome: PrepareOutcome): Int = when (outcome) {
+    PrepareOutcome.EmptyText -> R.string.conversa_empty_send
+    PrepareOutcome.TooLarge -> R.string.conversa_too_large
+    PrepareOutcome.AccountUnavailable -> R.string.conversa_account_unavailable
+    PrepareOutcome.RedactionFailed -> R.string.send_dialog_redaction
+    PrepareOutcome.Stale -> R.string.conversa_preview_stale
+    PrepareOutcome.AttachNotSupported -> R.string.conversa_attach_unsupported
+    PrepareOutcome.ModelRetired -> R.string.contas_model_removed
+    PrepareOutcome.SourceBlocked -> R.string.source_send_blocked
+    PrepareOutcome.SourceUnconfirmed -> R.string.source_send_unconfirmed
+    is PrepareOutcome.Ready, PrepareOutcome.Busy, PrepareOutcome.SessionMissing -> 0
+}
+
+/** Aviso para falha de envio direto (sem prévia), ou 0 quando o estado não deve exibir aviso. */
+fun directSendFailureNotice(outcome: SendOutcome): Int = when (outcome) {
+    SendOutcome.EmptyText -> R.string.conversa_empty_send
+    SendOutcome.TooLarge -> R.string.conversa_too_large
+    SendOutcome.AccountUnavailable -> R.string.conversa_account_unavailable
+    SendOutcome.RedactionFailed -> R.string.send_dialog_redaction
+    SendOutcome.AttachNotSupported -> R.string.conversa_attach_unsupported
+    SendOutcome.ModelRetired -> R.string.contas_model_removed
+    SendOutcome.SkillUnavailable -> R.string.skill_unavailable
+    SendOutcome.SkillVersionChanged -> R.string.skill_version_changed
+    SendOutcome.ReviewPending -> R.string.skill_review_pending
+    SendOutcome.OriginsChanged -> R.string.origins_changed_review
+    is SendOutcome.Started,
+    SendOutcome.Busy,
+    SendOutcome.SessionMissing,
+    SendOutcome.NothingToResend,
+    SendOutcome.PreviewInvalidated,
+    SendOutcome.AttachmentsNeedReattach,
+    SendOutcome.LocalOnly,
+    SendOutcome.SourceBlocked,
+    SendOutcome.SourceUnconfirmed,
+    -> 0
+}
+
+/** Retorna true quando a prévia preparada não corresponde mais à sessão ou ao rascunho atuais. */
+fun isPreparedSendStale(
+    prepared: PreparedChatSend,
+    session: ChatSession?,
+    draft: String,
+): Boolean = session == null ||
+    prepared.draftRevision != session.draftRevision ||
+    prepared.rawText != draft.trim() ||
+    prepared.account != session.account ||
+    prepared.modelId != session.modelId
+
+/** Retorna true quando a última mensagem da sessão pode ser reenviada. */
+fun canRetryMessage(session: ChatSession, message: ChatMessage): Boolean =
+    session.activeRequestId == null &&
+        message.id == session.messages.lastOrNull()?.id &&
+        message.state.canResend()
+
+private const val COPY_CONFIRM_MS = 2_000L
 
 fun attachmentFeedbackMessage(reason: AttachmentFeedbackReason): Int = when (reason) {
     AttachmentFeedbackReason.UnsupportedUri -> R.string.attach_error_unsupported

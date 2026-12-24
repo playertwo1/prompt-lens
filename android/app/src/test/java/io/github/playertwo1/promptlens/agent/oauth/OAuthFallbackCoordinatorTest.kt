@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.agent.oauth
 
 import com.collectiveidea.oauth.OAuthService
+import com.collectiveidea.oauth.PKCEFlow
 import com.collectiveidea.oauth.PlatformPKCEFlow
 import com.collectiveidea.oauth.TokenResponse
 import io.github.playertwo1.promptlens.agent.AccountRef
@@ -18,12 +19,22 @@ import io.github.playertwo1.promptlens.codex.CodexAccount
 import io.github.playertwo1.promptlens.codex.CodexEndpoints
 import io.github.playertwo1.promptlens.codex.CodexTokens
 import io.github.playertwo1.promptlens.codex.CodexVault
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
@@ -197,7 +208,8 @@ class OAuthFallbackCoordinatorTest {
                 completionHandler: (String?, String?) -> Unit,
             ) {
                 capturedSignInUrl = signInUrl
-                completionHandler("$redirectUrl?code=kmp_code_123", null)
+                val state = parseQueryParams(URI(signInUrl).rawQuery).getValue("state")
+                completionHandler("$redirectUrl?code=kmp_code_123&state=$state", null)
             }
         }
         val fakeService = object : OAuthService {
@@ -455,6 +467,312 @@ class OAuthFallbackCoordinatorTest {
     }
 
     @Test
+    fun `redirect callback missing state fails with invalid_oauth_state without exchanging token`() = runTest {
+        var exchangeCalled = false
+        var tokenSaved = false
+        val platformFlow = object : PlatformPKCEFlow {
+            override fun startSignIn(
+                signInUrl: String,
+                redirectUrl: String,
+                completionHandler: (String?, String?) -> Unit,
+            ) {
+                completionHandler("$redirectUrl?code=forged_code", null)
+            }
+        }
+        val fakeService = object : OAuthService {
+            override val clientId: String = "test-client"
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse {
+                exchangeCalled = true
+                error("must not exchange token when state is missing")
+            }
+            override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+        }
+
+        val authenticator = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = CodexAdapter.PROVIDER_ID,
+                clientId = "test-client",
+                oauthBaseUrl = "https://auth.example.com/",
+                redirectUrl = "promptlens://oauth/codex/callback",
+            ),
+            platformPKCEFlow = platformFlow,
+            oauthService = fakeService,
+            onTokenExchanged = { _, _ ->
+                tokenSaved = true
+                account(CodexAdapter.PROVIDER_ID, "unexpected")
+            },
+            externalScope = this,
+            ioDispatcher = Dispatchers.Unconfined,
+            useLoopbackListener = false,
+        )
+
+        val result = authenticator.authenticate(reauth = null)
+
+        assertTrue("Expected Failed but got $result", result is OAuthAttemptResult.Failed)
+        assertEquals("invalid_oauth_state", (result as OAuthAttemptResult.Failed).sanitizedReason)
+        assertFalse(exchangeCalled)
+        assertFalse(tokenSaved)
+    }
+
+    @Test
+    fun `redirect callback with blank or mismatched state fails with invalid_oauth_state without exchanging token`() = runTest {
+        for (callbackQuery in listOf("code=forged&state=", "code=forged&state=%20%20", "code=forged&state=wrong_state")) {
+            var exchangeCalled = false
+            val platformFlow = object : PlatformPKCEFlow {
+                override fun startSignIn(
+                    signInUrl: String,
+                    redirectUrl: String,
+                    completionHandler: (String?, String?) -> Unit,
+                ) {
+                    completionHandler("$redirectUrl?$callbackQuery", null)
+                }
+            }
+            val fakeService = object : OAuthService {
+                override val clientId: String = "test-client"
+                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse {
+                    exchangeCalled = true
+                    error("must not exchange token for invalid state")
+                }
+                override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+            }
+
+            val authenticator = OAuthKmpAuthenticator(
+                config = OAuthKmpProviderConfig(
+                    providerId = CodexAdapter.PROVIDER_ID,
+                    clientId = "test-client",
+                    oauthBaseUrl = "https://auth.example.com/",
+                    redirectUrl = "promptlens://oauth/codex/callback",
+                ),
+                platformPKCEFlow = platformFlow,
+                oauthService = fakeService,
+                onTokenExchanged = { _, _ -> account(CodexAdapter.PROVIDER_ID, "unexpected") },
+                externalScope = this,
+                ioDispatcher = Dispatchers.Unconfined,
+                useLoopbackListener = false,
+            )
+
+            val result = authenticator.authenticate(reauth = null)
+
+            assertTrue("Expected Failed for $callbackQuery but got $result", result is OAuthAttemptResult.Failed)
+            assertEquals("invalid_oauth_state", (result as OAuthAttemptResult.Failed).sanitizedReason)
+            assertFalse(exchangeCalled)
+        }
+    }
+
+    @Test
+    fun `unsolicited handleRedirectCallback when no login is active is ignored`() = runTest {
+        var exchangeCalled = false
+        val fakeService = object : OAuthService {
+            override val clientId: String = "test-client"
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse {
+                exchangeCalled = true
+                error("must not exchange token for unsolicited callback")
+            }
+            override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+        }
+        val platformFlow = object : PlatformPKCEFlow {
+            override fun startSignIn(
+                signInUrl: String,
+                redirectUrl: String,
+                completionHandler: (String?, String?) -> Unit,
+            ) {
+                error("startSignIn should not be called")
+            }
+        }
+
+        val authenticator = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = CodexAdapter.PROVIDER_ID,
+                clientId = "test-client",
+                oauthBaseUrl = "https://auth.example.com/",
+                redirectUrl = "promptlens://oauth/codex/callback",
+            ),
+            platformPKCEFlow = platformFlow,
+            oauthService = fakeService,
+            onTokenExchanged = { _, _ -> account(CodexAdapter.PROVIDER_ID, "unexpected") },
+            externalScope = this,
+            ioDispatcher = Dispatchers.Unconfined,
+            useLoopbackListener = false,
+        )
+
+        val initialState = authenticator.pkceFlow.authState.value
+        assertFalse(initialState.state == PKCEFlow.PKCEAuthState.State.FINISHED)
+
+        authenticator.handleRedirectCallback("promptlens://oauth/codex/callback?code=unsolicited_code&state=forged")
+
+        assertEquals(initialState, authenticator.pkceFlow.authState.value)
+        assertEquals(null, authenticator.pkceFlow.authState.value.errorMessage)
+        assertEquals(null, authenticator.pkceFlow.authState.value.tokenResponse)
+        assertFalse(exchangeCalled)
+    }
+
+    @Test
+    fun `cancelling authenticate coroutine rethrows CancellationException closes loopback socket and skips fallback`() = runBlocking {
+        val port = findFreePort()
+        val startedLatch = CountDownLatch(1)
+        val platformFlow = object : PlatformPKCEFlow {
+            override fun startSignIn(
+                signInUrl: String,
+                redirectUrl: String,
+                completionHandler: (String?, String?) -> Unit,
+            ) {
+                startedLatch.countDown()
+            }
+        }
+        val fakeService = object : OAuthService {
+            override val clientId: String = "test-client"
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
+                error("should not exchange on cancel")
+            override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+        }
+
+        val authenticator = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = CodexAdapter.PROVIDER_ID,
+                clientId = "test-client",
+                oauthBaseUrl = "https://auth.example.com/",
+                redirectUrl = "http://127.0.0.1:$port/auth/callback",
+                timeoutMs = 30_000L,
+            ),
+            platformPKCEFlow = platformFlow,
+            oauthService = fakeService,
+            onTokenExchanged = { _, _ -> account(CodexAdapter.PROVIDER_ID, "unexpected") },
+            externalScope = this,
+            ioDispatcher = Dispatchers.IO,
+            useLoopbackListener = true,
+        )
+        val coordinator = OAuthFallbackCoordinator(
+            providerId = CodexAdapter.PROVIDER_ID,
+            primary = authenticator,
+        )
+
+        var loopbackFallbackCalled = false
+        var caughtCancellation = false
+        val job = launch(Dispatchers.Default) {
+            try {
+                coordinator.authenticate {
+                    loopbackFallbackCalled = true
+                    ConnectResult.Failed(AgentFailure.Unexpected)
+                }
+            } catch (cancelled: CancellationException) {
+                caughtCancellation = true
+                throw cancelled
+            }
+        }
+
+        assertTrue("Sign-in did not start in time", startedLatch.await(5, TimeUnit.SECONDS))
+        job.cancelAndJoin()
+
+        assertTrue("Expected CancellationException to propagate", caughtCancellation)
+        assertFalse("loopbackFallback must not be invoked on cancellation", loopbackFallbackCalled)
+
+        // Verify loopback socket was closed in finally by rebinding the same port
+        assertPortReleased(port)
+    }
+
+    @Test
+    fun `user-cancel error string maps to Cancelled without invoking loopback fallback`() = runTest {
+        for (cancelError in listOf("oauth_cancelled", "user_cancelled", "User canceled sign-in")) {
+            val platformFlow = object : PlatformPKCEFlow {
+                override fun startSignIn(
+                    signInUrl: String,
+                    redirectUrl: String,
+                    completionHandler: (String?, String?) -> Unit,
+                ) {
+                    completionHandler(null, cancelError)
+                }
+            }
+            val fakeService = object : OAuthService {
+                override val clientId: String = "test-client"
+                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
+                    error("should not exchange on cancel")
+                override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+            }
+
+            val authenticator = OAuthKmpAuthenticator(
+                config = OAuthKmpProviderConfig(
+                    providerId = CodexAdapter.PROVIDER_ID,
+                    clientId = "test-client",
+                    oauthBaseUrl = "https://auth.example.com/",
+                    redirectUrl = "promptlens://oauth/codex/callback",
+                ),
+                platformPKCEFlow = platformFlow,
+                oauthService = fakeService,
+                onTokenExchanged = { _, _ -> account(CodexAdapter.PROVIDER_ID, "unexpected") },
+                externalScope = this,
+                ioDispatcher = Dispatchers.Unconfined,
+                useLoopbackListener = false,
+            )
+            val coordinator = OAuthFallbackCoordinator(
+                providerId = CodexAdapter.PROVIDER_ID,
+                primary = authenticator,
+            )
+
+            var loopbackFallbackCalled = false
+            val result = coordinator.authenticate {
+                loopbackFallbackCalled = true
+                ConnectResult.Failed(AgentFailure.Unexpected)
+            }
+
+            assertEquals("Expected Cancelled for '$cancelError'", ConnectResult.Cancelled, result)
+            assertFalse("loopbackFallback must not run for '$cancelError'", loopbackFallbackCalled)
+        }
+    }
+
+    @Test
+    fun `primary timeout maps to LoginTimedOut and allows loopback fallback`() = runBlocking {
+        val platformFlow = object : PlatformPKCEFlow {
+            override fun startSignIn(
+                signInUrl: String,
+                redirectUrl: String,
+                completionHandler: (String?, String?) -> Unit,
+            ) {
+                // Never completes -> triggers withTimeout(config.timeoutMs)
+            }
+        }
+        val fakeService = object : OAuthService {
+            override val clientId: String = "test-client"
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
+                error("should not exchange on timeout")
+            override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+        }
+
+        val authenticator = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = CodexAdapter.PROVIDER_ID,
+                clientId = "test-client",
+                oauthBaseUrl = "https://auth.example.com/",
+                redirectUrl = "promptlens://oauth/codex/callback",
+                timeoutMs = 50L,
+            ),
+            platformPKCEFlow = platformFlow,
+            oauthService = fakeService,
+            onTokenExchanged = { _, _ -> account(CodexAdapter.PROVIDER_ID, "unexpected") },
+            externalScope = this,
+            ioDispatcher = Dispatchers.IO,
+            useLoopbackListener = false,
+        )
+
+        val attempt = authenticator.authenticate(reauth = null)
+        assertTrue("Expected Failed(LoginTimedOut) but got $attempt", attempt is OAuthAttemptResult.Failed)
+        assertEquals(AgentFailure.LoginTimedOut, (attempt as OAuthAttemptResult.Failed).failure)
+        assertEquals("oauth_kmp_timeout", attempt.sanitizedReason)
+
+        val fallbackAccount = account(CodexAdapter.PROVIDER_ID, "codex-fallback-after-timeout")
+        val coordinator = OAuthFallbackCoordinator(
+            providerId = CodexAdapter.PROVIDER_ID,
+            primary = authenticator,
+        )
+        var fallbackCalls = 0
+        val coordResult = coordinator.authenticate {
+            fallbackCalls++
+            ConnectResult.Connected(fallbackAccount)
+        }
+        assertEquals(1, fallbackCalls)
+        assertEquals(ConnectResult.Connected(fallbackAccount), coordResult)
+    }
+
+    @Test
     fun `codex wired oauth-kmp sign-in and reauth immediately update adapter accounts and SessionStore`() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"access_token":"codex-tok-1","refresh_token":"codex-ref-1","expires_in":3600}"""))
         server.enqueue(MockResponse().setBody("""{"access_token":"codex-tok-2","refresh_token":"codex-ref-2","expires_in":3600}"""))
@@ -537,6 +855,398 @@ class OAuthFallbackCoordinatorTest {
         assertEquals(0, codexVault.accountsCalls)
     }
 
+    @Test
+    fun `cancelling oauth-kmp coroutine propagates CancellationException without loopback fallback`() = runBlocking {
+        val port = findFreePort()
+        val started = CountDownLatch(1)
+        val logs = mutableListOf<LogEntry>()
+        val logger = OAuthStrategyLogger { p, s, e, d -> logs += LogEntry(p, s, e, d) }
+        val platformFlow = object : PlatformPKCEFlow {
+            override fun startSignIn(
+                signInUrl: String,
+                redirectUrl: String,
+                completionHandler: (String?, String?) -> Unit,
+            ) {
+                started.countDown()
+            }
+        }
+        val authenticator = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = CodexAdapter.PROVIDER_ID,
+                clientId = "test-client",
+                oauthBaseUrl = "https://auth.example.com/",
+                redirectUrl = "http://localhost:$port/auth/callback",
+                timeoutMs = 30_000L,
+            ),
+            platformPKCEFlow = platformFlow,
+            oauthService = object : OAuthService {
+                override val clientId: String = "test-client"
+                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
+                    error("should not exchange when cancelled")
+                override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+            },
+            onTokenExchanged = { _, _ -> error("should not save tokens when cancelled") },
+            externalScope = this,
+            ioDispatcher = Dispatchers.Unconfined,
+            useLoopbackListener = true,
+        )
+        val coordinator = OAuthFallbackCoordinator(
+            providerId = CodexAdapter.PROVIDER_ID,
+            primary = authenticator,
+            logger = logger,
+        )
+
+        var loopbackCalled = false
+        var caughtCancellation: CancellationException? = null
+        val job = launch(Dispatchers.Default) {
+            try {
+                coordinator.authenticate {
+                    loopbackCalled = true
+                    ConnectResult.Connected(account(CodexAdapter.PROVIDER_ID, "unexpected-fallback"))
+                }
+            } catch (cancelled: CancellationException) {
+                caughtCancellation = cancelled
+                throw cancelled
+            }
+        }
+
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        job.cancel()
+        job.join()
+
+        assertNotNull(caughtCancellation)
+        assertFalse(loopbackCalled)
+        assertFalse(logs.any { it.event == "AUTH_FAILED_FALLBACK" })
+        // Loopback socket must be closed by finally block on cancellation.
+        assertPortReleased(port)
+    }
+
+    @Test
+    fun `oauth-kmp inner timeout maps to LoginTimedOut`() = runBlocking {
+        val platformFlow = object : PlatformPKCEFlow {
+            override fun startSignIn(
+                signInUrl: String,
+                redirectUrl: String,
+                completionHandler: (String?, String?) -> Unit,
+            ) {
+                // Intentionally never completes to trigger inner timeout.
+            }
+        }
+        val authenticator = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = CodexAdapter.PROVIDER_ID,
+                clientId = "test-client",
+                oauthBaseUrl = "https://auth.example.com/",
+                redirectUrl = OAuthKmpProviderConfig.CODEX_REDIRECT_URL,
+                timeoutMs = 50L,
+            ),
+            platformPKCEFlow = platformFlow,
+            oauthService = object : OAuthService {
+                override val clientId: String = "test-client"
+                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
+                    error("should not exchange on timeout")
+                override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+            },
+            onTokenExchanged = { _, _ -> error("should not save tokens on timeout") },
+            externalScope = this,
+            ioDispatcher = Dispatchers.Unconfined,
+            useLoopbackListener = false,
+        )
+
+        val result = authenticator.authenticate(reauth = null)
+
+        assertTrue(result is OAuthAttemptResult.Failed)
+        val failed = result as OAuthAttemptResult.Failed
+        assertEquals(AgentFailure.LoginTimedOut, failed.failure)
+        assertEquals("oauth_kmp_timeout", failed.sanitizedReason)
+    }
+
+    @Test
+    fun `oauth kmp authenticator returns Cancelled on loopback cancel and skips loopback fallback`() = runBlocking {
+        val port = findFreePort()
+        var fallbackCalled = false
+        val unusedService = object : OAuthService {
+            override val clientId: String = "client-id"
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
+                error("unexpected token exchange")
+            override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+        }
+        val authenticator = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = "codex",
+                clientId = "client-id",
+                oauthBaseUrl = server.url("/").toString().trimEnd('/') + "/",
+                redirectUrl = "http://localhost:$port/auth/callback",
+                scopes = listOf("openid"),
+                timeoutMs = 5_000L,
+            ),
+            platformPKCEFlow = object : PlatformPKCEFlow {
+                override fun startSignIn(
+                    signInUrl: String,
+                    redirectUrl: String,
+                    completionHandler: (String?, String?) -> Unit,
+                ) {
+                    thread(isDaemon = true) {
+                        val conn = URL("http://127.0.0.1:$port/cancel").openConnection() as HttpURLConnection
+                        conn.connectTimeout = 2_000
+                        conn.readTimeout = 2_000
+                        runCatching { conn.responseCode }
+                        conn.disconnect()
+                    }
+                }
+            },
+            oauthService = unusedService,
+            onTokenExchanged = { _, _ -> error("unexpected token exchange") },
+            isReadyCheck = { true },
+            useLoopbackListener = true,
+        )
+        val coordinator = OAuthFallbackCoordinator(
+            providerId = "codex",
+            primary = authenticator,
+        )
+        val result = coordinator.authenticate(reauth = null) {
+            fallbackCalled = true
+            ConnectResult.Failed(AgentFailure.Unexpected)
+        }
+        assertEquals(ConnectResult.Cancelled, result)
+        assertFalse("Loopback fallback must not run after /cancel", fallbackCalled)
+    }
+
+    @Test
+    fun `oauth kmp authenticator maps platform cancel error to Cancelled without fallback`() = runBlocking {
+        var fallbackCalled = false
+        val unusedService = object : OAuthService {
+            override val clientId: String = "client-id"
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
+                error("unexpected token exchange")
+            override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+        }
+        val authenticator = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = "claude",
+                clientId = "client-id",
+                oauthBaseUrl = server.url("/").toString().trimEnd('/') + "/",
+                redirectUrl = "http://localhost:${findFreePort()}/callback",
+                scopes = listOf("openid"),
+                timeoutMs = 5_000L,
+            ),
+            platformPKCEFlow = object : PlatformPKCEFlow {
+                override fun startSignIn(
+                    signInUrl: String,
+                    redirectUrl: String,
+                    completionHandler: (String?, String?) -> Unit,
+                ) {
+                    completionHandler(null, "user_cancelled")
+                }
+            },
+            oauthService = unusedService,
+            onTokenExchanged = { _, _ -> error("unexpected token exchange") },
+            isReadyCheck = { true },
+            useLoopbackListener = false,
+        )
+        val coordinator = OAuthFallbackCoordinator(
+            providerId = "claude",
+            primary = authenticator,
+        )
+        val result = coordinator.authenticate(reauth = null) {
+            fallbackCalled = true
+            ConnectResult.Failed(AgentFailure.Unexpected)
+        }
+        assertEquals(ConnectResult.Cancelled, result)
+        assertFalse("Loopback fallback must not run after platform cancel", fallbackCalled)
+    }
+
+    @Test
+    fun `loopback cancel endpoint returns Cancelled without invoking loopback fallback`() = runBlocking {
+        val port = findFreePort()
+        val platformFlow = object : PlatformPKCEFlow {
+            override fun startSignIn(
+                signInUrl: String,
+                redirectUrl: String,
+                completionHandler: (String?, String?) -> Unit,
+            ) {
+                thread(isDaemon = true) {
+                    val conn = URL("http://127.0.0.1:$port/cancel").openConnection() as HttpURLConnection
+                    conn.connectTimeout = 2000
+                    conn.readTimeout = 2000
+                    conn.responseCode
+                    conn.disconnect()
+                }
+            }
+        }
+        val fakeService = object : OAuthService {
+            override val clientId: String = "test-client"
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
+                error("should not exchange on /cancel")
+            override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+        }
+
+        val authenticator = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = CodexAdapter.PROVIDER_ID,
+                clientId = "test-client",
+                oauthBaseUrl = "https://auth.example.com/",
+                redirectUrl = "http://127.0.0.1:$port/callback",
+                timeoutMs = 5_000L,
+            ),
+            platformPKCEFlow = platformFlow,
+            oauthService = fakeService,
+            onTokenExchanged = { _, _ -> account(CodexAdapter.PROVIDER_ID, "unexpected") },
+            externalScope = this,
+            ioDispatcher = Dispatchers.IO,
+            useLoopbackListener = true,
+        )
+        val logs = mutableListOf<LogEntry>()
+        val coordinator = OAuthFallbackCoordinator(
+            providerId = CodexAdapter.PROVIDER_ID,
+            primary = authenticator,
+            logger = OAuthStrategyLogger { p, s, e, d -> logs += LogEntry(p, s, e, d) },
+        )
+
+        var loopbackFallbackCalled = false
+        val result = coordinator.authenticate {
+            loopbackFallbackCalled = true
+            ConnectResult.Failed(AgentFailure.Unexpected)
+        }
+
+        assertEquals(ConnectResult.Cancelled, result)
+        assertFalse("loopbackFallback must not be invoked on /cancel", loopbackFallbackCalled)
+        assertTrue(logs.any { it.strategy == OAuthAuthStrategy.OAUTH_KMP && it.event == "AUTH_CANCELLED" })
+        assertFalse(logs.any { it.event == "AUTH_FAILED_FALLBACK" })
+    }
+
+    @Test
+    fun `loopback cancel returns Cancelled without invoking loopback fallback`() = runBlocking {
+        val port = findFreePort()
+        val logs = mutableListOf<LogEntry>()
+        val logger = OAuthStrategyLogger { p, s, e, d -> logs += LogEntry(p, s, e, d) }
+        val platformFlow = object : PlatformPKCEFlow {
+            override fun startSignIn(
+                signInUrl: String,
+                redirectUrl: String,
+                completionHandler: (String?, String?) -> Unit,
+            ) {
+                thread(isDaemon = true) {
+                    val conn = URL("http://127.0.0.1:$port/cancel").openConnection() as HttpURLConnection
+                    conn.responseCode
+                    conn.disconnect()
+                }
+            }
+        }
+        val authenticator = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = CodexAdapter.PROVIDER_ID,
+                clientId = "test-client",
+                oauthBaseUrl = "https://auth.example.com/",
+                redirectUrl = "http://localhost:$port/callback",
+                timeoutMs = 5_000L,
+            ),
+            platformPKCEFlow = platformFlow,
+            oauthService = object : OAuthService {
+                override val clientId: String = "test-client"
+                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
+                    error("should not exchange on cancel")
+                override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+            },
+            onTokenExchanged = { _, _ -> error("should not save tokens on cancel") },
+            externalScope = this,
+            ioDispatcher = Dispatchers.Unconfined,
+            useLoopbackListener = true,
+        )
+        val coordinator = OAuthFallbackCoordinator(
+            providerId = CodexAdapter.PROVIDER_ID,
+            primary = authenticator,
+            logger = logger,
+        )
+
+        var loopbackCalled = false
+        val result = coordinator.authenticate {
+            loopbackCalled = true
+            ConnectResult.Connected(account(CodexAdapter.PROVIDER_ID, "unexpected-fallback"))
+        }
+
+        assertEquals(ConnectResult.Cancelled, result)
+        assertFalse(loopbackCalled)
+        assertTrue(logs.any { it.strategy == OAuthAuthStrategy.OAUTH_KMP && it.event == "AUTH_CANCELLED" })
+        assertFalse(logs.any { it.event == "AUTH_FAILED_FALLBACK" })
+    }
+
+    @Test
+    fun `oauth kmp authenticator rethrows CancellationException and preserves fallback on provider error`() = runBlocking {
+        val launched = java.util.concurrent.CountDownLatch(1)
+        val unusedService = object : OAuthService {
+            override val clientId: String = "client-id"
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
+                error("unexpected token exchange")
+            override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
+        }
+        val cancellingAuth = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = "codex",
+                clientId = "client-id",
+                oauthBaseUrl = server.url("/").toString().trimEnd('/') + "/",
+                redirectUrl = "http://localhost:${findFreePort()}/auth/callback",
+                scopes = listOf("openid"),
+                timeoutMs = 10_000L,
+            ),
+            platformPKCEFlow = object : PlatformPKCEFlow {
+                override fun startSignIn(
+                    signInUrl: String,
+                    redirectUrl: String,
+                    completionHandler: (String?, String?) -> Unit,
+                ) {
+                    launched.countDown()
+                }
+            },
+            oauthService = unusedService,
+            onTokenExchanged = { _, _ -> error("unexpected token exchange") },
+            isReadyCheck = { true },
+            useLoopbackListener = false,
+        )
+        val deferred = async(Dispatchers.Default) {
+            cancellingAuth.authenticate(reauth = null)
+        }
+        assertTrue(launched.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        deferred.cancel()
+        val cancelThrown = runCatching { deferred.await() }.exceptionOrNull()
+        assertTrue("Expected CancellationException, got $cancelThrown", cancelThrown is CancellationException)
+
+        var fallbackCalled = false
+        val failingAuth = OAuthKmpAuthenticator(
+            config = OAuthKmpProviderConfig(
+                providerId = "codex",
+                clientId = "client-id",
+                oauthBaseUrl = server.url("/").toString().trimEnd('/') + "/",
+                redirectUrl = "http://localhost:${findFreePort()}/auth/callback",
+                scopes = listOf("openid"),
+                timeoutMs = 5_000L,
+            ),
+            platformPKCEFlow = object : PlatformPKCEFlow {
+                override fun startSignIn(
+                    signInUrl: String,
+                    redirectUrl: String,
+                    completionHandler: (String?, String?) -> Unit,
+                ) {
+                    completionHandler(null, "oauth_provider_error")
+                }
+            },
+            oauthService = unusedService,
+            onTokenExchanged = { _, _ -> error("unexpected token exchange") },
+            isReadyCheck = { true },
+            useLoopbackListener = false,
+        )
+        val coordinator = OAuthFallbackCoordinator(
+            providerId = "codex",
+            primary = failingAuth,
+        )
+        val fallbackResult = coordinator.authenticate(reauth = null) {
+            fallbackCalled = true
+            ConnectResult.Failed(AgentFailure.LoginTimedOut)
+        }
+        assertEquals(ConnectResult.Failed(AgentFailure.LoginTimedOut), fallbackResult)
+        assertTrue("Non-cancel provider errors must still fall back to loopback", fallbackCalled)
+    }
+
     private fun parseQueryParams(rawQuery: String): Map<String, String> {
         if (rawQuery.isBlank()) return emptyMap()
         return rawQuery.split("&").mapNotNull { pair ->
@@ -548,6 +1258,23 @@ class OAuthFallbackCoordinatorTest {
     }
 
     private fun findFreePort(): Int = ServerSocket(0).use { it.localPort }
+
+    /** close() returns before the OS frees the port while a thread is still in accept(), so retry briefly. */
+    private fun assertPortReleased(port: Int) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (true) {
+            try {
+                ServerSocket().use { socket ->
+                    socket.reuseAddress = true
+                    socket.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port))
+                }
+                return
+            } catch (error: java.net.BindException) {
+                if (System.nanoTime() >= deadline) throw error
+                Thread.sleep(20)
+            }
+        }
+    }
 
     private class CountingCodexVault(private val delegate: CodexVault) : CodexVault by delegate {
         var accountsCalls = 0

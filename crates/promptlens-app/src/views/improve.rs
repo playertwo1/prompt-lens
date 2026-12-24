@@ -1127,6 +1127,146 @@ fn ab_model_pair_bar(
                     Pop::AbModelB,
                 )),
         )
+        .child({
+            let preset_label = s
+                .ab_assertions_case_id
+                .as_deref()
+                .and_then(|id| s.eval_cases.iter().find(|c| c.id == id))
+                .map(|c| {
+                    if c.name.trim().is_empty() {
+                        c.request.trim().to_string()
+                    } else {
+                        c.name.trim().to_string()
+                    }
+                })
+                .unwrap_or_else(|| {
+                    if s.ab_assertions.is_empty() {
+                        ui.l.t("improve.ab_assertions_none").to_string()
+                    } else {
+                        ui.l.t("improve.ab_assertions_custom").to_string()
+                    }
+                });
+            let json_on = s.ab_assertions.must_be_json;
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .pt(px(6.))
+                .border_t_1()
+                .border_color(p.border())
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .min_w_0()
+                                .child(
+                                    ui.micro(ui.l.t("improve.ab_assertions_label"))
+                                        .text_color(p.muted())
+                                        .flex_none(),
+                                )
+                                .child(
+                                    div()
+                                        .id("ab-assertion-case")
+                                        .focusable_ring(this.focus.get("ab-assertion-case", cx), p)
+                                        .cursor_pointer()
+                                        .h(px(24.))
+                                        .px(px(8.))
+                                        .rounded(px(RADIUS_SM))
+                                        .border_1()
+                                        .border_color(p.border())
+                                        .bg(p.surface())
+                                        .hover(move |s| s.border_color(p.border_control()))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .min_w_0()
+                                        .max_w(px(200.))
+                                        .child(
+                                            ui.micro(preset_label)
+                                                .text_color(p.text())
+                                                .min_w_0()
+                                                .truncate(),
+                                        )
+                                        .child(ui.micro("▾").text_color(p.muted()).flex_none())
+                                        .on_activate(cx, |this, window, cx| {
+                                            this.open_pop(Pop::AbAssertionCase, window, cx)
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("ab-assert-json-toggle")
+                                .focusable_ring(this.focus.get("ab-assert-json-toggle", cx), p)
+                                .role(Role::CheckBox)
+                                .aria_toggled(Toggled::from(json_on))
+                                .cursor_pointer()
+                                .h(px(24.))
+                                .px(px(8.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .border_color(if json_on { p.primary() } else { p.border() })
+                                .bg(if json_on {
+                                    p.alpha(p.primary, 24)
+                                } else {
+                                    p.surface()
+                                })
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(
+                                    ui.micro(format!(
+                                        "{} {}",
+                                        if json_on { "☑" } else { "☐" },
+                                        ui.l.t("rules.eval_out_json_label")
+                                    ))
+                                    .text_color(if json_on { p.primary() } else { p.text2() }),
+                                )
+                                .on_activate(cx, |this, _, cx| {
+                                    this.st.update(cx, |s, cx| {
+                                        let mut next = s.ab_assertions.clone();
+                                        next.must_be_json = !next.must_be_json;
+                                        s.set_ab_assertions(next, cx);
+                                    });
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(140.))
+                                .child(Input::new(&this.inp.ab_assert_contains)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(140.))
+                                .child(Input::new(&this.inp.ab_assert_forbidden)),
+                        )
+                        .child(
+                            div()
+                                .w(px(100.))
+                                .child(Input::new(&this.inp.ab_assert_max_chars)),
+                        )
+                        .child(
+                            div()
+                                .w(px(110.))
+                                .child(Input::new(&this.inp.ab_assert_max_latency)),
+                        ),
+                )
+        })
         .child(
             div()
                 .flex()
@@ -1853,6 +1993,7 @@ mod tests {
                 profile_id: "a".into(),
                 label: "Model A".into(),
                 variant_label: "Balanced".into(),
+                quick: QuickSel::Auto,
                 phase: phase_a,
                 cancel: CancellationToken::new(),
             },
@@ -1861,6 +2002,7 @@ mod tests {
                 profile_id: "b".into(),
                 label: "Model B".into(),
                 variant_label: "Balanced".into(),
+                quick: QuickSel::Auto,
                 phase: phase_b,
                 cancel: CancellationToken::new(),
             },
@@ -1872,7 +2014,7 @@ mod tests {
             gather_cancel: CancellationToken::new(),
             prepared: None,
             context_block: None,
-            quick: QuickSel::Auto,
+            assertions: promptlens_core::eval_structure::OutputAssertions::default(),
         };
 
         let done_slot = || AbSlotPhase::Done {
@@ -1894,6 +2036,7 @@ mod tests {
                 dropped_attachments: vec![],
             }),
             raw_model: Some("model-a".into()),
+            assertion_report: None,
         };
 
         let ab_busy = make_ab(AbSlotPhase::Gathering, done_slot());

@@ -2068,6 +2068,11 @@ mod tests {
             expected_lead_command: None,
             max_chars: Some(12000),
             enabled: true,
+            output_assertions: crate::eval_structure::OutputAssertions {
+                contains: vec!["src/auth.rs".into()],
+                max_chars: Some(4000),
+                ..Default::default()
+            },
         };
         let leaky = EvalCase {
             id: "leaky".into(),
@@ -2079,6 +2084,7 @@ mod tests {
             expected_lead_command: None,
             max_chars: None,
             enabled: true,
+            output_assertions: Default::default(),
         };
         s.save_eval_cases(vec![custom.clone(), leaky]).unwrap();
         assert_eq!(s.eval_cases().unwrap().len(), 2);

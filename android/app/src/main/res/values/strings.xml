@@ -5,16 +5,18 @@
     <string name="action_apply_context">Aplicar contexto</string>
     <string name="action_back">Voltar</string>
     <string name="action_cancel">Cancelar</string>
-    <string name="action_capture_unavailable">Capturar: indisponível nesta versão</string>
     <string name="action_connect_account">Conectar uma conta</string>
     <string name="action_copy_and_back">Copiar e voltar</string>
     <string name="action_use_result">Usar</string>
     <string name="action_copy">Copiar</string>
+    <string name="action_copied">Copiado</string>
     <string name="action_back_to_original">Voltar ao original</string>
     <string name="action_improve">Melhorar prompt</string>
     <string name="action_modes">Modos de melhoria</string>
+    <string name="action_open_accounts">Contas e modelos</string>
     <string name="action_open_settings">Abrir configurações</string>
     <string name="action_send_to_agent">Enviar ao agente</string>
+    <string name="action_try_again">Tentar de novo</string>
     <string name="agents_empty_title">Nenhuma conversa ainda</string>
     <string name="app_name">PromptLens</string>
     <string name="appearance_title">Aparência</string>
@@ -88,11 +90,8 @@
     <string name="settings_section_appearance">Aparência</string>
     <string name="settings_theme">Tema</string>
     <string name="settings_title">Configurações</string>
-    <string name="shortcut_capture">Capturar</string>
     <string name="shortcut_skills">Skills</string>
     <string name="shortcut_swarm">Enxame</string>
-    <string name="shortcut_unavailable_note">Capturar chega em outra entrega.</string>
-    <string name="shortcut_unavailable_reason">indisponível nesta versão</string>
     <string name="start_balloon">Ativar balão</string>
     <string name="start_balloon_detail">Mostra a lente sobre outros apps para abrir o editor</string>
     <string name="start_select_project">Selecionar projeto</string>
@@ -162,9 +161,6 @@
     <string name="library_rules_title">Regras</string>
     <string name="library_rules_detail">%1$d ativas</string>
     <string name="library_skills_title">Skills</string>
-    <string name="library_profiles_title">Perfis de agente</string>
-    <string name="library_mcp_title">MCP</string>
-    <string name="library_soon_detail">Em breve</string>
     <string name="library_notice_read_failed">Não foi possível ler a biblioteca. A edição fica desativada até reabrir o app.</string>
     <string name="library_notice_unsupported">Esta biblioteca é de uma versão mais nova do app. A edição fica desativada para não sobrescrever os dados.</string>
     <string name="library_notice_recovered">O arquivo da biblioteca estava corrompido. Ele foi preservado como .corrupt e começou uma biblioteca nova.</string>
@@ -175,6 +171,7 @@
     <string name="quick_slot_label">Slot %1$02d</string>
     <string name="quick_others">Outros prompts</string>
     <string name="quick_others_empty">Nenhum outro prompt salvo.</string>
+    <string name="quick_edit_prompt_cd">Editar %1$s</string>
     <string name="quick_new">Novo prompt</string>
     <string name="library_prompt_title">Prompt rápido</string>
     <string name="prompt_missing">Este prompt não existe mais.</string>
@@ -183,6 +180,9 @@
     <string name="prompt_text_label">Texto</string>
     <string name="prompt_text_placeholder">Texto que será inserido no editor</string>
     <string name="prompt_counter">%1$d/%2$d</string>
+    <string name="prompt_error_title_too_long">O título passa do limite de %1$d caracteres.</string>
+    <string name="prompt_error_text_too_long">O texto passa do limite de %1$d caracteres.</string>
+    <string name="prompt_error_limits_exceeded">O título (máximo de %1$d caracteres) e o texto (máximo de %2$d caracteres) passam do limite.</string>
     <string name="prompt_slot_title">Slot de atalho</string>
     <string name="prompt_slot_none">Sem slot</string>
     <string name="prompt_save">Salvar</string>
@@ -199,7 +199,10 @@
     <string name="rules_empty_body">Regras globais valem em todos os envios de melhoria.</string>
     <string name="rules_placeholder">Ex.: Responda em português</string>
     <string name="rules_save">Salvar regra</string>
-    <string name="rules_delete_cd">Excluir regra</string>
+    <string name="rules_delete">Excluir regra</string>
+    <string name="rules_delete_title">Excluir regra?</string>
+    <string name="rules_delete_body">A regra sai da biblioteca. Esta ação não pode ser desfeita.</string>
+    <string name="rules_delete_confirm">Excluir</string>
     <string name="failure_reauth">A conta precisa ser conectada de novo em Contas e modelos. Seu rascunho continua aqui.</string>
     <string name="failure_usage_limit">Limite de uso atingido. Tente de novo mais tarde. Seu rascunho continua aqui.</string>
     <string name="failure_offline">Sem conexão. Tente de novo quando a rede voltar.</string>
@@ -350,7 +353,22 @@
     <string name="github_proposal_approve_push">Aprovar envio e publicar</string>
     <string name="github_proposal_cancel">Cancelar envio</string>
     <string name="github_pr_create_title">Criar Pull Request</string>
+    <string name="github_pr_body_label">Descrição do Pull Request</string>
     <string name="github_pr_confirmed">PR #%1$d confirmado: %2$s</string>
+    <string name="github_commit_confirmed">Commit %1$s (%2$s)</string>
+    <string name="github_disconnect_title">Desconectar %1$s?</string>
+    <string name="github_disconnect_body">O token do GitHub será removido deste aparelho e as operações pendentes serão canceladas.</string>
+    <string name="github_disconnect_confirm">Desconectar</string>
+    <string name="github_repos_section_title">Repositórios autorizados</string>
+    <string name="github_repos_refresh">Atualizar</string>
+    <string name="github_repos_empty_title">Nenhum repositório autorizado</string>
+    <string name="github_repos_empty_body">Conceda acesso a pelo menos um repositório na sua conta GitHub para selecioná-lo aqui.</string>
+    <string name="github_repo_selected_cd">Repositório ativo</string>
+    <string name="github_token_show_cd">Mostrar token</string>
+    <string name="github_token_hide_cd">Ocultar token</string>
+    <string name="github_device_url_label">Endereço: %1$s</string>
+    <string name="github_projects_entry">Repositórios GitHub</string>
+    <string name="github_projects_entry_supporting">Conectar conta, escolher repositório e publicar Pull Requests</string>
 
     <!-- Marco 4: Integração Android (A2a, A2b, A3b) -->
     <string name="cap_attach_image">Anexar imagem</string>

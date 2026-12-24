@@ -653,7 +653,7 @@ pub fn overlay(
             (320.0, if mode == Mode::Mini { 240.0 } else { 300.0 })
         }
         Pop::CompareBase => (340.0, if mode == Mode::Mini { 258.0 } else { 320.0 }),
-        Pop::EvalStructureA | Pop::EvalStructureB => {
+        Pop::EvalStructureA | Pop::EvalStructureB | Pop::EvalProfile | Pop::AbAssertionCase => {
             (320.0, if mode == Mode::Mini { 258.0 } else { 300.0 })
         }
         Pop::Attachments => (224.0, if mode == Mode::Mini { 220.0 } else { 280.0 }),
@@ -696,6 +696,8 @@ pub fn overlay(
             (Mode::Workbench, Pop::CompareBase) => (None, Some(120.), Some(24.), None),
             (Mode::Workbench, Pop::EvalStructureA) => (Some(280.), Some(220.), None, None),
             (Mode::Workbench, Pop::EvalStructureB) => (Some(460.), Some(220.), None, None),
+            (Mode::Workbench, Pop::EvalProfile) => (Some(640.), Some(220.), None, None),
+            (Mode::Workbench, Pop::AbAssertionCase) => (Some(240.), Some(290.), None, None),
             (Mode::Mini, Pop::Model) => (Some(10.), None, None, Some(56.)),
             (Mode::Workbench, Pop::Style | Pop::Level) => (Some(240.), Some(90.), None, None),
             (Mode::Workbench, Pop::Projects) => (Some(216.), Some(44.), None, None),

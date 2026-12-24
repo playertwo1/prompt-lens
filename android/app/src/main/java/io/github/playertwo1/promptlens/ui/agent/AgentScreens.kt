@@ -17,6 +17,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -145,20 +147,16 @@ fun ConversaContent(
     }
     var loadFailed by remember(sessionId) { mutableStateOf(false) }
     LaunchedEffect(sessionId, session.loaded) { loadFailed = !store.load(sessionId) }
-    var notice by remember { mutableIntStateOf(0) }
-    var preparing by remember(sessionId) { mutableStateOf(false) }
     var pendingAttachSessionId by rememberSaveable(sessionId) { mutableStateOf<String?>(null) }
     var pendingAttachRevision by rememberSaveable(sessionId) { mutableStateOf(-1L) }
-    var pendingPreview by remember(sessionId) { mutableStateOf<PreparedChatSend?>(null) }
-    var confirming by remember { mutableStateOf<Job?>(null) }
+    val chatController = rememberAgentChatController(store = store, sessionKey = sessionId)
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val feedback by store.attachmentFeedback.collectAsStateWithLifecycle()
     val importer = remember(context) { (context.applicationContext as PromptLensApp).graph.attachmentImporter }
     LaunchedEffect(feedback) {
         val item = feedback ?: return@LaunchedEffect
         if (item.sessionId == sessionId) {
-            notice = attachmentFeedbackMessage(item.reason)
+            chatController.showNotice(attachmentFeedbackMessage(item.reason))
         }
         store.clearAttachmentFeedback()
     }
@@ -168,18 +166,11 @@ fun ConversaContent(
         pendingAttachSessionId = null
         pendingAttachRevision = -1L
         if (uri == null || targetId == null || targetRev < 0L) return@rememberLauncherForActivityResult
-        notice = 0
+        chatController.clearNotice()
         importer.importFromUri(targetId, targetRev, uri.toString())
     }
     LaunchedEffect(session.draftRevision, draft, session.account, session.modelId) {
-        val current = pendingPreview ?: return@LaunchedEffect
-        if (current.draftRevision != session.draftRevision ||
-            current.rawText != draft.trim() ||
-            current.account != session.account ||
-            current.modelId != session.modelId
-        ) {
-            pendingPreview = null
-        }
+        chatController.invalidatePreviewIfStale(session, draft)
     }
     val listState = rememberLazyListState()
     val lastIndex = session.messages.lastIndex
@@ -187,56 +178,8 @@ fun ConversaContent(
         if (lastIndex >= 0) listState.animateScrollToItem(lastIndex)
     }
     val busy = session.activeRequestId != null
-
-    fun submit() {
-        if (preparing || !session.loaded) return
-        // O aviso e a troca já estão na tela; nada sai para um modelo que o provedor retirou.
-        if (retired) return
-        if (session.draftAttachments.isEmpty()) {
-            when (store.send(sessionId, draft)) {
-                is SendOutcome.Started -> {
-                    draft = ""
-                    notice = 0
-                }
-                SendOutcome.EmptyText -> notice = R.string.conversa_empty_send
-                SendOutcome.TooLarge -> notice = R.string.conversa_too_large
-                SendOutcome.AccountUnavailable -> notice = R.string.conversa_account_unavailable
-                SendOutcome.ModelRetired -> notice = R.string.contas_model_removed
-                SendOutcome.RedactionFailed -> notice = R.string.send_dialog_redaction
-                SendOutcome.AttachNotSupported -> notice = R.string.conversa_attach_unsupported
-                SendOutcome.Busy, SendOutcome.SessionMissing, SendOutcome.NothingToResend, SendOutcome.PreviewInvalidated, SendOutcome.AttachmentsNeedReattach, SendOutcome.LocalOnly,
-                SendOutcome.SourceBlocked, SendOutcome.SourceUnconfirmed -> Unit
-                SendOutcome.SkillUnavailable -> notice = R.string.skill_unavailable
-                SendOutcome.SkillVersionChanged -> notice = R.string.skill_version_changed
-                SendOutcome.ReviewPending -> notice = R.string.skill_review_pending
-                SendOutcome.OriginsChanged -> notice = R.string.origins_changed_review
-            }
-            return
-        }
-        preparing = true
-        scope.launch {
-            try {
-                when (val prepared = store.prepareSend(sessionId, draft)) {
-                    is PrepareOutcome.Ready -> {
-                        pendingPreview = prepared.prepared
-                        notice = 0
-                    }
-                    PrepareOutcome.EmptyText -> notice = R.string.conversa_empty_send
-                    PrepareOutcome.TooLarge -> notice = R.string.conversa_too_large
-                    PrepareOutcome.AccountUnavailable -> notice = R.string.conversa_account_unavailable
-                    PrepareOutcome.ModelRetired -> notice = R.string.contas_model_removed
-                    PrepareOutcome.RedactionFailed -> notice = R.string.send_dialog_redaction
-                    PrepareOutcome.Stale -> notice = R.string.conversa_preview_stale
-                    PrepareOutcome.AttachNotSupported -> notice = R.string.conversa_attach_unsupported
-                    PrepareOutcome.SourceBlocked -> notice = R.string.source_send_blocked
-                    PrepareOutcome.SourceUnconfirmed -> notice = R.string.source_send_unconfirmed
-                    PrepareOutcome.Busy, PrepareOutcome.SessionMissing -> Unit
-                }
-            } finally {
-                preparing = false
-            }
-        }
-    }
+    val notice = chatController.notice
+    val preparing = chatController.preparing
 
     var showAutonomy by rememberSaveable(sessionId) { mutableStateOf(false) }
     var showSwitch by rememberSaveable(sessionId) { mutableStateOf(false) }
@@ -310,7 +253,7 @@ fun ConversaContent(
                 },
             )
         }
-        val activePreview = pendingPreview.takeUnless { retired }
+        val activePreview = chatController.pendingPreview.takeUnless { retired }
         if (showAutonomy) {
             // Ocupa o espaço da conversa: o conteúdo rola e "Usar nesta sessão" fica fixo na base.
             AutonomyPanel(
@@ -332,20 +275,8 @@ fun ConversaContent(
         } else if (activePreview != null) {
             AttachmentSendPreviewPanel(
                 prepared = activePreview,
-                onConfirm = {
-                    if (confirming?.isActive != true) {
-                        confirming = scope.launch {
-                            val outcome = store.confirmPreparedSend(activePreview)
-                            pendingPreview = null
-                            if (outcome is SendOutcome.Started) draft = ""
-                            notice = if (outcome is SendOutcome.Started) 0 else sendFailureNotice(outcome)
-                        }
-                    }
-                },
-                onCancel = {
-                    confirming?.cancel()
-                    pendingPreview = null
-                },
+                onConfirm = { chatController.confirmPreview(onDraftCleared = { draft = "" }) },
+                onCancel = { chatController.dismissPreview() },
                 modifier = Modifier.weight(1f),
             )
         } else if (sectionEditorOpen && skillHost != null) {
@@ -415,23 +346,12 @@ fun ConversaContent(
                         TimeHeader(message.createdAt)
                         Spacer(Modifier.height(10.dp))
                     }
-                    val canRetry = !busy && !retired &&
-                        message.id == session.messages.lastOrNull()?.id &&
-                        message.state.canResend()
+                    val canRetry = !retired && canRetryMessage(session, message)
                     MessageBubble(
                         message = message,
                         request = session.messages.getOrNull(index - 1),
                         structured = session.interview != null,
-                        onRetry = if (canRetry) {
-                            {
-                                val outcome = store.resend(sessionId)
-                                if (outcome !is SendOutcome.Started) {
-                                    notice = sendFailureNotice(outcome)
-                                }
-                            }
-                        } else {
-                            null
-                        },
+                        onRetry = if (canRetry) ({ chatController.retry(sessionId) }) else null,
                     )
                 }
             }
@@ -483,7 +403,8 @@ fun ConversaContent(
                 busy = busy,
                 preparing = preparing,
                 loading = !session.loaded,
-                onSend = ::submit,
+                // O aviso e a troca já estão na tela; nada sai para um modelo que o provedor retirou.
+                onSend = { if (!retired) chatController.submit(session, draft, onDraftCleared = { draft = "" }) },
                 onCancel = { store.cancel(sessionId) },
                 attachments = session.draftAttachments,
                 onAttach = {
@@ -494,7 +415,7 @@ fun ConversaContent(
                     } catch (missing: ActivityNotFoundException) {
                         pendingAttachSessionId = null
                         pendingAttachRevision = -1L
-                        notice = R.string.conversa_attach_picker_unavailable
+                        chatController.showNotice(R.string.conversa_attach_picker_unavailable)
                     }
                 },
                 attachEnabled = attachSupported,
@@ -606,6 +527,7 @@ fun ContasContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProviderSection(
     adapter: AgentAdapter,
@@ -678,8 +600,9 @@ private fun ProviderSection(
             trailing = if (keyAdapter != null) ({ RowArrow() }) else null,
             onClick = if (keyAdapter != null) ({ onOpenCatalog(account.ref) }) else null,
         )
-        Row(
+        FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
         ) {
             if (account.status == AccountStatus.ReauthRequired && !loginBusy) {

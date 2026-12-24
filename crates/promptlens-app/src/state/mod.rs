@@ -29,6 +29,7 @@ use models::attempt_reason;
 #[cfg(test)]
 use models::model_line;
 pub use models::{ago, format_warnings};
+pub use rules::{EvalMode, LiveEvalRunState};
 pub use types::*;
 
 use crate::app::set_capture_selection;
@@ -57,11 +58,16 @@ use promptlens_core::cli_runner::{CliKind, DetectedCli};
 use promptlens_core::context::secrets::RedactionEntry;
 use promptlens_core::context::{
     CancellationToken, Capability, ContextBlock, ContextFormat, ContextFormatOptions,
-    DEFAULT_EXCLUDES, IgnoreFilesInfo, Level, OmittedItem, Request, discover_workspace_mcp_configs,
+    DEFAULT_EXCLUDES, EphemeralMention, IgnoreFilesInfo, Level, OmittedItem, Request,
+    discover_workspace_mcp_configs,
+};
+use promptlens_core::eval_live::{
+    LiveEvalOptions, LiveEvalProgress, LiveStructureEvalReport, compare_structures_live,
 };
 use promptlens_core::eval_structure::{
-    EvalCase, EvalContext, StructureEvalReport, compare_structures, default_eval_cases,
-    merge_eval_cases, reference_eval_cases,
+    EvalCase, EvalContext, OutputAssertionReport, OutputAssertions, StructureEvalReport,
+    compare_structures, default_eval_cases, evaluate_output_assertions, merge_eval_cases,
+    reference_eval_cases,
 };
 use promptlens_core::fallback::{
     Attempt, ErrorClass, FallbackOn, StreamEvent, Telemetry, classify_error,
@@ -94,13 +100,13 @@ use promptlens_core::storage::{
     write_text_atomic,
 };
 use promptlens_core::stream::stream_channel;
-use promptlens_core::tools_mcp::{McpConfigStore, McpImportWarning, McpServerScope};
+use promptlens_core::tools_mcp::{McpConfigStore, McpImportWarning, McpServerScope, McpTransport};
 use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
 use promptlens_platform::autostart::{AutostartError, is_autostart_enabled, set_autostart};
 use promptlens_platform::opener::OpenRequest;
 use promptlens_platform::traits::{FileOpener as _, PasteError, SecretError, SecretStore};
 use promptlens_platform::windows::{RegistryRunKey, WindowsFileOpener};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -313,6 +319,8 @@ pub struct AppState {
     pub level: Level,
     pub quick: QuickSel,
     pub attachments: Vec<SavedAttachment>,
+    /// Menções `@` efêmeras anexadas apenas ao prompt atual (nunca persistidas em `always_include`).
+    pub ephemeral_mentions: Vec<EphemeralMention>,
     pub context: Vec<CtxEntry>,
     pub omitted_context: Vec<OmittedItem>,
     pub excluded: HashSet<String>,
@@ -324,6 +332,10 @@ pub struct AppState {
     pub project_accessible: bool,
     pub origins_preview_open: bool,
     previewed_origins: Option<(Option<String>, Vec<InstructionOrigin>)>,
+    pub project_mention_index: ProjectMentionIndex,
+    pub project_files_status: ProjectFilesLoadStatus,
+    project_files_gen: u64,
+    project_files_cancel: Option<CancellationToken>,
     pub context_busy: bool,
     preview: Option<(String, ContextBlock)>,
     ctx_gen: u64,
@@ -384,6 +396,7 @@ pub struct AppState {
     live_vars_gen: u64,
     mcp_discovery_gen: u64,
     mcp_config_gen: u64,
+    mcp_connect_gens: BTreeMap<String, u64>,
     /// Última seleção capturada de outra janela para expandir `{{selection}}`.
     pub captured_selection: Option<String>,
     /// Marca quando a sessão em memória já restaurou projeto/nível/modo rápido antes do `load()` terminar.
@@ -406,18 +419,101 @@ pub struct AppState {
     pub ab_struct_b: Option<String>,
     /// Estado da comparação A/B ativa (dois slots paralelos com cancelamento independente).
     pub ab_compare: Option<AbCompareState>,
+    /// Asserções determinísticas de saída ativas para a próxima comparação A/B.
+    pub ab_assertions: OutputAssertions,
+    /// ID de um `EvalCase` selecionado como preset de asserções no A/B (`None` = manual/nenhum).
+    pub ab_assertions_case_id: Option<String>,
     /// Entradas do histórico SQLite com o mesmo prompt original para o seletor de base de comparação.
     pub compare_history_matches: Vec<Entry>,
     pub compare_history_for: Option<String>,
     compare_history_gen: u64,
     /// Base ativa no painel "Ver alterações".
     pub compare_base: CompareBase,
-    /// Estruturas selecionadas para avaliação offline em Regras & Estruturas -> Estruturas.
+    /// Estruturas selecionadas para avaliação em Regras & Estruturas -> Estruturas.
+    pub eval_mode: EvalMode,
+    pub eval_profile_id: Option<String>,
     pub eval_struct_a: Option<String>,
     pub eval_struct_b: Option<String>,
     pub eval_cases: Vec<EvalCase>,
     eval_cases_gen: u64,
     pub eval_report: Option<(StructureEvalReport, StructureEvalReport)>,
+    pub eval_live_run: Option<LiveEvalRunState>,
+    eval_live_gen: u64,
+}
+
+/// Estado do carregamento assíncrono da lista de arquivos do projeto para `@`-menções.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProjectFilesLoadStatus {
+    #[default]
+    Idle,
+    Loading,
+    Loaded,
+}
+
+/// Parâmetros de uma varredura assíncrona de arquivos do projeto iniciada por `begin_project_files_scan`.
+pub(crate) struct ProjectFilesScanRequest {
+    pub(crate) generation: u64,
+    pub(crate) cancel: CancellationToken,
+    pub(crate) root: PathBuf,
+    pub(crate) expected_key: Option<String>,
+    pub(crate) excludes: Vec<String>,
+}
+
+/// Pasta ancestral pré-normalizada para autocomplete de `@`-menções.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MentionFolderEntry {
+    pub path: String,
+    pub lower: String,
+}
+
+/// Arquivo do workspace pré-normalizado para autocomplete de `@`-menções.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MentionFileEntry {
+    pub path: String,
+    pub lower: String,
+    pub basename_offset: usize,
+}
+
+/// Índice pré-normalizado de pastas e arquivos do projeto para busca rápida de `@`-menções.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectMentionIndex {
+    pub version: u64,
+    pub folders: Vec<MentionFolderEntry>,
+    pub files: Vec<MentionFileEntry>,
+}
+
+impl ProjectMentionIndex {
+    pub fn from_files(files: &[String], version: u64) -> Self {
+        let mut folder_set = std::collections::BTreeSet::new();
+        let mut indexed_files = Vec::with_capacity(files.len());
+        for file in files {
+            let mut rest = file.as_str();
+            while let Some((dir, _)) = rest.rsplit_once('/') {
+                if !dir.is_empty() {
+                    folder_set.insert(dir);
+                }
+                rest = dir;
+            }
+            let basename_offset = file.rfind('/').map_or(0, |idx| idx + 1);
+            indexed_files.push(MentionFileEntry {
+                path: file.clone(),
+                lower: file.to_ascii_lowercase(),
+                basename_offset,
+            });
+        }
+        let folders = folder_set
+            .into_iter()
+            .map(|dir| MentionFolderEntry {
+                path: dir.to_owned(),
+                lower: dir.to_ascii_lowercase(),
+            })
+            .collect();
+        Self {
+            version,
+            folders,
+            files: indexed_files,
+        }
+    }
 }
 
 /// Overscan vertical (px) usado pela lista virtualizada do Histórico.
@@ -620,6 +716,7 @@ impl AppState {
             level: Level::Standard,
             quick: QuickSel::Auto,
             attachments: Vec::new(),
+            ephemeral_mentions: Vec::new(),
             context: Vec::new(),
             omitted_context: Vec::new(),
             excluded: HashSet::new(),
@@ -631,6 +728,10 @@ impl AppState {
             project_accessible: true,
             origins_preview_open: false,
             previewed_origins: None,
+            project_mention_index: ProjectMentionIndex::default(),
+            project_files_status: ProjectFilesLoadStatus::Idle,
+            project_files_gen: 0,
+            project_files_cancel: None,
             context_busy: false,
             preview: None,
             ctx_gen: 0,
@@ -686,6 +787,7 @@ impl AppState {
             live_vars_gen: 0,
             mcp_discovery_gen: 0,
             mcp_config_gen: 0,
+            mcp_connect_gens: BTreeMap::new(),
             captured_selection: None,
             session_hydrated: false,
             paste_recovery: None,
@@ -700,15 +802,21 @@ impl AppState {
             ab_struct_a: None,
             ab_struct_b: None,
             ab_compare: None,
+            ab_assertions: OutputAssertions::default(),
+            ab_assertions_case_id: None,
             compare_history_matches: Vec::new(),
             compare_history_for: None,
             compare_history_gen: 0,
             compare_base: CompareBase::Original,
+            eval_mode: EvalMode::Offline,
+            eval_profile_id: None,
             eval_struct_a: None,
             eval_struct_b: None,
             eval_cases: default_eval_cases(),
             eval_cases_gen: 0,
             eval_report: None,
+            eval_live_run: None,
+            eval_live_gen: 0,
         }
     }
 

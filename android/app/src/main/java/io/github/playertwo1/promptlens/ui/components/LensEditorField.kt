@@ -47,6 +47,7 @@ fun LensEditorField(
     placeholder: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    isError: Boolean = false,
     minHeight: androidx.compose.ui.unit.Dp = 120.dp,
     counter: String? = null,
     chips: (@Composable RowScope.() -> Unit)? = null,
@@ -60,6 +61,7 @@ fun LensEditorField(
     var focused by remember { mutableStateOf(false) }
     val borderColor = when {
         !enabled -> colors.divider
+        isError -> colors.error
         focused -> colors.accent
         else -> colors.divider
     }
@@ -101,7 +103,7 @@ fun LensEditorField(
                         text = counter,
                         style = type.caption,
                         fontWeight = FontWeight.SemiBold,
-                        color = colors.textSecondary,
+                        color = if (isError) colors.error else colors.textSecondary,
                     )
                 }
             }

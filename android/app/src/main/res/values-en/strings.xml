@@ -5,16 +5,18 @@
     <string name="action_apply_context">Apply context</string>
     <string name="action_back">Back</string>
     <string name="action_cancel">Cancel</string>
-    <string name="action_capture_unavailable">Capture: not available in this version</string>
     <string name="action_connect_account">Connect an account</string>
     <string name="action_copy_and_back">Copy and go back</string>
     <string name="action_use_result">Use</string>
     <string name="action_copy">Copy</string>
+    <string name="action_copied">Copied</string>
     <string name="action_back_to_original">Back to original</string>
     <string name="action_improve">Improve prompt</string>
     <string name="action_modes">Improvement modes</string>
+    <string name="action_open_accounts">Accounts and models</string>
     <string name="action_open_settings">Open settings</string>
     <string name="action_send_to_agent">Send to agent</string>
+    <string name="action_try_again">Try again</string>
     <string name="agents_empty_title">No conversation yet</string>
     <string name="app_name">PromptLens</string>
     <string name="appearance_title">Appearance</string>
@@ -88,11 +90,8 @@
     <string name="settings_section_appearance">Appearance</string>
     <string name="settings_theme">Theme</string>
     <string name="settings_title">Settings</string>
-    <string name="shortcut_capture">Capture</string>
     <string name="shortcut_skills">Skills</string>
     <string name="shortcut_swarm">Swarm</string>
-    <string name="shortcut_unavailable_note">Capture is coming in a later release.</string>
-    <string name="shortcut_unavailable_reason">not available in this version</string>
     <string name="start_balloon">Turn on bubble</string>
     <string name="start_balloon_detail">Shows the lens over other apps to open the editor</string>
     <string name="start_select_project">Select project</string>
@@ -162,9 +161,6 @@
     <string name="library_rules_title">Rules</string>
     <string name="library_rules_detail">%1$d active</string>
     <string name="library_skills_title">Skills</string>
-    <string name="library_profiles_title">Agent profiles</string>
-    <string name="library_mcp_title">MCP</string>
-    <string name="library_soon_detail">Coming soon</string>
     <string name="library_notice_read_failed">Could not read the library. Editing stays off until you reopen the app.</string>
     <string name="library_notice_unsupported">This library comes from a newer app version. Editing stays off so the data is not overwritten.</string>
     <string name="library_notice_recovered">The library file was corrupt. It was kept as .corrupt and a new library was started.</string>
@@ -175,6 +171,7 @@
     <string name="quick_slot_label">Slot %1$02d</string>
     <string name="quick_others">Other prompts</string>
     <string name="quick_others_empty">No other saved prompts.</string>
+    <string name="quick_edit_prompt_cd">Edit %1$s</string>
     <string name="quick_new">New prompt</string>
     <string name="library_prompt_title">Quick prompt</string>
     <string name="prompt_missing">This prompt no longer exists.</string>
@@ -183,6 +180,9 @@
     <string name="prompt_text_label">Text</string>
     <string name="prompt_text_placeholder">Text that will be inserted into the editor</string>
     <string name="prompt_counter">%1$d/%2$d</string>
+    <string name="prompt_error_title_too_long">The title exceeds the %1$d-character limit.</string>
+    <string name="prompt_error_text_too_long">The text exceeds the %1$d-character limit.</string>
+    <string name="prompt_error_limits_exceeded">The title (limit %1$d characters) and text (limit %2$d characters) exceed their limits.</string>
     <string name="prompt_slot_title">Shortcut slot</string>
     <string name="prompt_slot_none">No slot</string>
     <string name="prompt_save">Save</string>
@@ -199,7 +199,10 @@
     <string name="rules_empty_body">Global rules apply to every improvement request.</string>
     <string name="rules_placeholder">E.g.: Answer in English</string>
     <string name="rules_save">Save rule</string>
-    <string name="rules_delete_cd">Delete rule</string>
+    <string name="rules_delete">Delete rule</string>
+    <string name="rules_delete_title">Delete rule?</string>
+    <string name="rules_delete_body">The rule leaves the library. This cannot be undone.</string>
+    <string name="rules_delete_confirm">Delete</string>
     <string name="failure_reauth">The account must be connected again in Accounts and models. Your draft stays here.</string>
     <string name="failure_usage_limit">Usage limit reached. Try again later. Your draft stays here.</string>
     <string name="failure_offline">No connection. Try again when the network returns.</string>
@@ -548,28 +551,17 @@
         <item quantity="other">%1$d decisions included</item>
     </plurals>
     <string name="interview_none_decided">No decisions recorded</string>
+
+    <!-- GitHub integration -->
     <string name="github_title">GitHub (separate account)</string>
     <string name="github_sign_in_browser">Sign in with GitHub</string>
     <string name="github_use_pat_fallback">Use a personal access token</string>
-    <string name="github_device_code_instructions">Copy the code below and authorize in the browser to connect your GitHub account.</string>
-    <string name="github_device_code_waiting">Waiting for authorization in the browser…</string>
+    <string name="github_device_code_instructions">Copy the code below and authorize in your browser to connect your GitHub account.</string>
+    <string name="github_device_code_waiting">Waiting for browser authorization…</string>
     <string name="github_device_copy_code">Copy code</string>
     <string name="github_device_code_copied">Code copied</string>
     <string name="github_device_open_browser">Open browser</string>
     <string name="github_device_cancel">Cancel sign-in</string>
-    <string name="github_device_expired">The code expired. Tap Sign in with GitHub to get a new one.</string>
-    <string name="github_device_denied">GitHub declined the authorization. Try again if you want to connect.</string>
-    <string name="github_device_invalid_url">The verification address returned by GitHub is not secure (HTTPS required).</string>
-    <string name="github_connect_pat">Connect with a personal token</string>
-    <string name="github_disconnect">Disconnect</string>
-    <string name="github_account_label">Account: %1$s</string>
-    <string name="github_scopes_label">Permissions: %1$s</string>
-    <string name="github_origin_label">Source: %1$s</string>
-    <string name="github_proposal_title">Local commit proposal</string>
-    <string name="github_proposal_approve_push">Approve and push</string>
-    <string name="github_proposal_cancel">Cancel push</string>
-    <string name="github_pr_create_title">Create Pull Request</string>
-    <string name="github_pr_confirmed">PR #%1$d confirmed: %2$s</string>
     <string name="sources_open">Project sources</string>
     <string name="project_create">New project</string>
     <string name="project_create_title">New project</string>
@@ -771,4 +763,32 @@
         <item quantity="one">%1$d saved swarm could not be read. It stays on the device.</item>
         <item quantity="other">%1$d saved swarms could not be read. They stay on the device.</item>
     </plurals>
+    <string name="github_device_expired">The code expired. Tap Sign in with GitHub to generate a new code.</string>
+    <string name="github_device_denied">GitHub authorization was denied. Try again if you want to connect.</string>
+    <string name="github_device_invalid_url">The verification URL returned by GitHub is not secure (HTTPS required).</string>
+    <string name="github_connect_pat">Connect with personal token</string>
+    <string name="github_disconnect">Disconnect</string>
+    <string name="github_account_label">Account: %1$s</string>
+    <string name="github_scopes_label">Scopes: %1$s</string>
+    <string name="github_origin_label">Origin: %1$s</string>
+    <string name="github_proposal_title">Local commit proposal</string>
+    <string name="github_proposal_approve_push">Approve push and publish</string>
+    <string name="github_proposal_cancel">Cancel push</string>
+    <string name="github_pr_create_title">Create Pull Request</string>
+    <string name="github_pr_body_label">Pull Request description</string>
+    <string name="github_pr_confirmed">PR #%1$d confirmed: %2$s</string>
+    <string name="github_commit_confirmed">Commit %1$s (%2$s)</string>
+    <string name="github_disconnect_title">Disconnect %1$s?</string>
+    <string name="github_disconnect_body">Your GitHub token will be removed from this device and any pending operations will be cancelled.</string>
+    <string name="github_disconnect_confirm">Disconnect</string>
+    <string name="github_repos_section_title">Authorized repositories</string>
+    <string name="github_repos_refresh">Refresh</string>
+    <string name="github_repos_empty_title">No authorized repositories</string>
+    <string name="github_repos_empty_body">Grant access to at least one repository on your GitHub account to select it here.</string>
+    <string name="github_repo_selected_cd">Active repository</string>
+    <string name="github_token_show_cd">Show token</string>
+    <string name="github_token_hide_cd">Hide token</string>
+    <string name="github_device_url_label">URL: %1$s</string>
+    <string name="github_projects_entry">GitHub repositories</string>
+    <string name="github_projects_entry_supporting">Connect account, pick a repository, and publish Pull Requests</string>
 </resources>

@@ -5,7 +5,7 @@
 
 use crate::app::PromptLens;
 use crate::i18n::L;
-use crate::state::{AgentSubTab, AppState};
+use crate::state::{AgentSubTab, AppState, Tab};
 use crate::theme::{RADIUS_FULL, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
@@ -14,7 +14,7 @@ use gpui::{
 };
 use promptlens_core::agent_session::{TurnRole, TurnState};
 use promptlens_core::autonomy::AutonomyMode;
-use promptlens_core::tools_mcp::{McpServerScope, McpTransport};
+use promptlens_core::tools_mcp::{McpServerScope, McpServerState, McpTransport};
 
 fn sub_tab_label(ui: &Ui, tab: AgentSubTab) -> SharedString {
     match tab {
@@ -257,6 +257,8 @@ fn render_session(
                     .flex_col()
                     .gap(px(8.))
                     .children(turns.iter().enumerate().map(|(i, turn)| {
+                        let turn_content = turn.content.clone();
+                        let can_copy_turn = !turn_content.trim().is_empty();
                         div()
                             .id(("agent-turn", i))
                             .flex()
@@ -286,7 +288,27 @@ fn render_session(
                                         )
                                         .text_color(p.muted()),
                                     )
-                                    .child(turn_state_badge(ui, turn.state)),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(turn_state_badge(ui, turn.state))
+                                            .child(
+                                                ui.btn_secondary_state(
+                                                    ("agent-turn-copy", i),
+                                                    ui.l.t("ui.copy"),
+                                                    can_copy_turn,
+                                                    this.focus
+                                                        .get(format!("agent-turn-copy-{i}"), cx),
+                                                )
+                                                .when(can_copy_turn, |el| {
+                                                    el.on_activate(cx, move |this, _window, cx| {
+                                                        this.copy_text(turn_content.clone(), cx);
+                                                    })
+                                                }),
+                                            ),
+                                    ),
                             )
                             .child(ui.body_sm(turn.content.clone()))
                     }))
@@ -422,6 +444,21 @@ fn render_session(
         .flex()
         .flex_col()
         .gap(px(12.))
+        .when(agent.private_mode, |el| {
+            el.child(
+                div()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(RADIUS_SM))
+                    .bg(p.surface())
+                    .border_1()
+                    .border_color(p.border())
+                    .child(
+                        ui.body_sm(ui.l.t("ui.agent_private_mode_active_note"))
+                            .text_color(p.text2()),
+                    ),
+            )
+        })
         .child(
             ui.card()
                 .p(px(14.))
@@ -483,6 +520,14 @@ fn render_memory(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
     let agent = &s.agent;
     let lang = ui.l.lang();
 
+    let handoff_text = agent
+        .last_handoff_preview
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .map(str::to_owned);
+    let has_handoff = handoff_text.is_some();
+    let copy_handoff = handoff_text.clone();
+    let send_handoff = handoff_text;
     let preview = agent
         .last_handoff_preview
         .clone()
@@ -502,18 +547,55 @@ fn render_memory(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
                 .gap(px(8.))
                 .child(ui.headline_md(ui.l.t("ui.agent_tab_memory")))
                 .child(
-                    ui.btn_primary(
-                        "agent-build-handoff",
-                        ui.l.t("ui.agent_build_handoff"),
-                        None,
-                        this.focus.get("agent-build-handoff", cx),
-                    )
-                    .on_activate(cx, move |this, _window, cx| {
-                        this.st.update(cx, |s, cx| {
-                            let _ = s.agent.build_sanitized_handoff(lang);
-                            cx.notify();
-                        });
-                    }),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            ui.btn_primary(
+                                "agent-build-handoff",
+                                ui.l.t("ui.agent_build_handoff"),
+                                None,
+                                this.focus.get("agent-build-handoff", cx),
+                            )
+                            .on_activate(
+                                cx,
+                                move |this, _window, cx| {
+                                    this.st.update(cx, |s, cx| {
+                                        let _ = s.agent.build_sanitized_handoff(lang);
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        )
+                        .child(
+                            ui.btn_secondary_state(
+                                "agent-copy-handoff",
+                                ui.l.t("ui.agent_copy_handoff"),
+                                has_handoff,
+                                this.focus.get("agent-copy-handoff", cx),
+                            )
+                            .when_some(copy_handoff, |el, text| {
+                                el.on_activate(cx, move |this, _window, cx| {
+                                    this.copy_text(text.clone(), cx);
+                                })
+                            }),
+                        )
+                        .child(
+                            ui.btn_secondary_state(
+                                "agent-send-to-improve",
+                                ui.l.t("ui.agent_send_to_improve"),
+                                has_handoff,
+                                this.focus.get("agent-send-to-improve", cx),
+                            )
+                            .when_some(send_handoff, |el, text| {
+                                el.on_activate(cx, move |this, window, cx| {
+                                    this.set_composer(&text, window, cx);
+                                    this.set_tab(Tab::Improve, window, cx);
+                                })
+                            }),
+                        ),
                 ),
         )
         .child(
@@ -525,6 +607,12 @@ fn render_memory(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
             ))
             .text_color(p.text2()),
         )
+        .when(agent.private_mode, |el| {
+            el.child(
+                ui.body_sm(ui.l.t("ui.agent_private_mode_active_note"))
+                    .text_color(p.muted()),
+            )
+        })
         .child(
             div()
                 .p(px(10.))
@@ -776,6 +864,124 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                                 )
                         });
 
+                        let (status_label, status_bg, status_fg) = if server.is_connecting {
+                            (
+                                ui.l.t("ui.agent_mcp_status_connecting"),
+                                p.primary_tint(),
+                                p.primary(),
+                            )
+                        } else {
+                            match server.state {
+                                McpServerState::Connected => (
+                                    ui.l.t("ui.agent_mcp_status_connected"),
+                                    p.success_tint(),
+                                    p.success(),
+                                ),
+                                McpServerState::Error => (
+                                    ui.l.t("ui.agent_mcp_status_error"),
+                                    p.danger_tint(),
+                                    p.danger(),
+                                ),
+                                McpServerState::Disabled | McpServerState::Paused => (
+                                    ui.l.t("ui.agent_mcp_status_disconnected"),
+                                    p.hover(),
+                                    p.muted(),
+                                ),
+                            }
+                        };
+
+                        let status_badge = (!is_disabled).then(|| {
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(RADIUS_FULL))
+                                .bg(status_bg)
+                                .child(ui.micro(status_label).text_color(status_fg))
+                        });
+
+                        let is_local = server.transport == McpTransport::LocalRestricted;
+                        let is_connected = server.state == McpServerState::Connected;
+                        let can_connect = !is_disabled && !server.is_connecting;
+                        let connect_id = server_id.clone();
+                        let disconnect_id = server_id.clone();
+
+                        let connection_btn = if is_connected || server.is_connecting {
+                            ui.btn_secondary(
+                                ("agent-mcp-disconnect", i),
+                                ui.l.t("ui.agent_mcp_disconnect"),
+                                this.focus.get(format!("agent-mcp-disconnect:{i}"), cx),
+                            )
+                            .on_activate(cx, move |this, _window, cx| {
+                                let id = disconnect_id.clone();
+                                this.st.update(cx, |s, cx| {
+                                    s.disconnect_mcp_server(&id, cx);
+                                });
+                            })
+                            .into_any_element()
+                        } else if is_local {
+                            let connect_label = if server.state == McpServerState::Error {
+                                ui.l.t("ui.agent_mcp_reconnect")
+                            } else {
+                                ui.l.t("ui.agent_mcp_connect")
+                            };
+                            let confirm_key = format!("mcp-connect:{server_id}");
+                            let armed = this.is_armed(&confirm_key);
+                            let label = if armed {
+                                ui.l.t("ui.agent_mcp_confirm_launch")
+                            } else {
+                                connect_label
+                            };
+                            let tip = ui.l.t("ui.agent_mcp_stdio_confirm_tip");
+                            let btn = ui
+                                .btn_secondary_state(
+                                    ("agent-mcp-connect", i),
+                                    label,
+                                    can_connect,
+                                    this.focus.get(format!("agent-mcp-connect:{i}"), cx),
+                                )
+                                .when(armed && can_connect, |d| {
+                                    d.bg(p.warning())
+                                        .border_color(p.warning())
+                                        .text_color(p.on_semantic())
+                                        .hover(move |s| {
+                                            s.bg(p.warning())
+                                                .border_color(p.warning())
+                                                .text_color(p.on_semantic())
+                                        })
+                                })
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(tip.clone())
+                                        .build(window, cx)
+                                });
+                            btn.when(can_connect, |d| {
+                                d.on_activate(cx, move |this, _window, cx| {
+                                    this.connect_local_mcp_server_confirmed(&connect_id, cx);
+                                })
+                            })
+                            .into_any_element()
+                        } else {
+                            let connect_label = if server.state == McpServerState::Error {
+                                ui.l.t("ui.agent_mcp_reconnect")
+                            } else {
+                                ui.l.t("ui.agent_mcp_connect")
+                            };
+                            ui.btn_secondary_state(
+                                ("agent-mcp-connect", i),
+                                connect_label,
+                                can_connect,
+                                this.focus.get(format!("agent-mcp-connect:{i}"), cx),
+                            )
+                            .when(can_connect, |d| {
+                                d.on_activate(cx, move |this, _window, cx| {
+                                    let id = connect_id.clone();
+                                    this.st.update(cx, |s, cx| {
+                                        s.connect_mcp_server(&id, cx);
+                                    });
+                                })
+                            })
+                            .into_any_element()
+                        };
+
                         let action_btn = if is_workspace {
                             let label = if is_disabled {
                                 ui.l.t("ui.agent_mcp_enable")
@@ -809,6 +1015,109 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                             .into_any_element()
                         };
 
+                        let tools_section = (!server.tools.is_empty()).then(|| {
+                            let count_str = server.tools.len().to_string();
+                            let toggle_label =
+                                ui.l.f("ui.agent_mcp_tools_toggle", &[("count", &count_str)]);
+                            let toggle_id = server.id.clone();
+                            let expanded = server.tools_expanded;
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(
+                                    div().flex().items_center().child(
+                                        ui.btn_ghost(
+                                            ("agent-mcp-tools-toggle", i),
+                                            toggle_label,
+                                            this.focus
+                                                .get(format!("agent-mcp-tools-toggle:{i}"), cx),
+                                        )
+                                        .on_activate(
+                                            cx,
+                                            move |this, _window, cx| {
+                                                let id = toggle_id.clone();
+                                                this.st.update(cx, |s, cx| {
+                                                    s.toggle_mcp_tools_expanded(&id, cx);
+                                                });
+                                            },
+                                        ),
+                                    ),
+                                )
+                                .when(expanded, |d| {
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.))
+                                            .pl(px(8.))
+                                            .border_l_2()
+                                            .border_color(p.border())
+                                            .children(server.tools.iter().enumerate().map(
+                                                |(ti, tool)| {
+                                                    let (rw_label, rw_bg, rw_fg) =
+                                                        if tool.is_write_operation {
+                                                            (
+                                                                ui.l.t("ui.agent_mcp_tool_write"),
+                                                                p.warning_tint(),
+                                                                p.warning(),
+                                                            )
+                                                        } else {
+                                                            (
+                                                                ui.l.t("ui.agent_mcp_tool_read"),
+                                                                p.hover(),
+                                                                p.text2(),
+                                                            )
+                                                        };
+                                                    div()
+                                                        .id(("agent-mcp-tool", i * 1000 + ti))
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(2.))
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_wrap()
+                                                                .items_center()
+                                                                .gap(px(6.))
+                                                                .child(
+                                                                    ui.mono(
+                                                                        tool.name.clone(),
+                                                                        TEXT_SMALL,
+                                                                    )
+                                                                    .text_color(p.text()),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .px(px(5.))
+                                                                        .py(px(1.))
+                                                                        .rounded(px(RADIUS_SM))
+                                                                        .bg(rw_bg)
+                                                                        .child(
+                                                                            ui.micro(rw_label)
+                                                                                .text_color(rw_fg),
+                                                                        ),
+                                                                ),
+                                                        )
+                                                        .when(!tool.description.is_empty(), |td| {
+                                                            td.child(
+                                                                ui.body_sm(
+                                                                    tool.description.clone(),
+                                                                )
+                                                                .text_color(p.muted()),
+                                                            )
+                                                        })
+                                                },
+                                            )),
+                                    )
+                                })
+                        });
+
+                        let error_line = server
+                            .last_error
+                            .as_ref()
+                            .map(|err| ui.mono(err.clone(), TEXT_SMALL).text_color(p.danger()));
+
                         div()
                             .id(("agent-mcp-server", i))
                             .p(px(10.))
@@ -839,18 +1148,28 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                                             )
                                             .child(transport_badge)
                                             .child(scope_badge)
+                                            .when_some(status_badge, |d, badge| d.child(badge))
                                             .when_some(disabled_badge, |d, badge| d.child(badge))
                                             .child(
                                                 ui.micro(server.origin_label.clone())
                                                     .text_color(p.muted()),
                                             ),
                                     )
-                                    .child(action_btn),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(connection_btn)
+                                            .child(action_btn),
+                                    ),
                             )
                             .child(
                                 ui.mono(server.redacted_preview.clone(), TEXT_SMALL)
                                     .text_color(p.text2()),
                             )
+                            .when_some(error_line, |d, line| d.child(line))
+                            .when_some(tools_section, |d, sec| d.child(sec))
                     }))
                     .into_any_element()
             });
@@ -917,5 +1236,22 @@ mod tests {
         assert_eq!(format_retention_ttl(en, Some(86_400_000)), "1 day");
         assert_eq!(format_retention_ttl(pt, Some(7 * 86_400_000)), "7 dias");
         assert_eq!(format_retention_ttl(en, Some(7 * 86_400_000)), "7 days");
+    }
+
+    #[test]
+    fn handoff_and_turn_copy_labels_localize_in_both_languages() {
+        for lang in [Lang::PtBr, Lang::En] {
+            let l = L(lang);
+            for key in [
+                "ui.agent_copy_handoff",
+                "ui.agent_send_to_improve",
+                "ui.copy",
+                "ui.copied",
+            ] {
+                let text = l.t(key);
+                assert_ne!(text, key, "missing translation for {key} in {lang:?}");
+                assert!(!text.is_empty());
+            }
+        }
     }
 }

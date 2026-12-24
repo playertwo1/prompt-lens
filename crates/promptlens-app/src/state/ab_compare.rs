@@ -33,6 +33,7 @@ pub enum AbSlotPhase {
     Done {
         enhanced: Box<Enhanced>,
         raw_model: Option<String>,
+        assertion_report: Option<OutputAssertionReport>,
     },
     Failed {
         message: String,
@@ -184,6 +185,7 @@ pub struct AbSlot {
     pub profile_id: String,
     pub label: String,
     pub variant_label: String,
+    pub quick: QuickSel,
     pub phase: AbSlotPhase,
     pub cancel: CancellationToken,
 }
@@ -205,7 +207,7 @@ pub struct AbCompareState {
     pub gather_cancel: CancellationToken,
     pub prepared: Option<Arc<PreparedAbJob>>,
     pub context_block: Option<ContextBlock>,
-    pub quick: QuickSel,
+    pub assertions: OutputAssertions,
 }
 
 impl AbCompareState {
@@ -324,6 +326,30 @@ impl AppState {
             })
             .or_else(|| struct_a.clone());
         (struct_a, struct_b)
+    }
+
+    /// Atualiza as asserções determinísticas de saída usadas na próxima comparação A/B.
+    pub fn set_ab_assertions(&mut self, assertions: OutputAssertions, cx: &mut Context<Self>) {
+        self.ab_assertions = assertions.sanitize();
+        self.ab_assertions_case_id = None;
+        cx.notify();
+    }
+
+    /// Seleciona um `EvalCase` existente como preset de asserções de saída para o A/B (`None` limpa).
+    pub fn select_ab_assertion_case(&mut self, case_id: Option<String>, cx: &mut Context<Self>) {
+        match case_id {
+            Some(id) => {
+                if let Some(case) = self.eval_cases.iter().find(|c| c.id == id) {
+                    self.ab_assertions = case.output_assertions.clone().sanitize();
+                    self.ab_assertions_case_id = Some(id);
+                }
+            }
+            None => {
+                self.ab_assertions = OutputAssertions::default();
+                self.ab_assertions_case_id = None;
+            }
+        }
+        cx.notify();
     }
 
     /// Atualiza o modelo escolhido para o slot A ou B.
@@ -531,8 +557,6 @@ impl AppState {
         let cancel_a = CancellationToken::new();
         let cancel_b = CancellationToken::new();
 
-        let quick = self.quick.clone();
-
         self.ab_compare = Some(AbCompareState {
             generation,
             mode,
@@ -543,6 +567,7 @@ impl AppState {
                 profile_id: model_a.clone(),
                 label: label_a,
                 variant_label: variant_label_a,
+                quick: quick_a.clone(),
                 phase: AbSlotPhase::Gathering,
                 cancel: cancel_a.clone(),
             },
@@ -551,6 +576,7 @@ impl AppState {
                 profile_id: model_b.clone(),
                 label: label_b,
                 variant_label: variant_label_b,
+                quick: quick_b.clone(),
                 phase: AbSlotPhase::Gathering,
                 cancel: cancel_b.clone(),
             },
@@ -562,7 +588,7 @@ impl AppState {
             gather_cancel: gather_cancel.clone(),
             prepared: None,
             context_block: None,
-            quick: quick.clone(),
+            assertions: self.ab_assertions.clone().sanitize(),
         });
 
         let live_vars_gen = self.live_vars_gen;
@@ -826,7 +852,7 @@ impl AppState {
             .map_or_else(|| target_profile_id.clone(), |p| p.label.clone());
         let generation = ab.generation;
         let original_prompt = ab.original_prompt.clone();
-        let quick = ab.quick.clone();
+        let quick = ab.slot(slot_id).quick.clone();
 
         if let Some(ab) = &mut self.ab_compare {
             if ab.adopted == Some(slot_id) {
@@ -992,15 +1018,25 @@ impl AppState {
             self.sync_process_cache(cx);
         }
         let lang = self.lang;
+        let active_assertions = self
+            .ab_compare
+            .as_ref()
+            .filter(|ab| ab.generation == generation)
+            .map(|ab| ab.assertions.clone())
+            .unwrap_or_default();
         let built = match &outcome.result {
             Ok(out) => {
                 if let Some(pid) = &out.profile_id {
                     self.conn.insert(pid.clone(), Conn::Ok(out.ms));
                 }
                 let enhanced = self.build_enhanced(out, block, &outcome, original, quick, lang);
+                let assertion_report = (!active_assertions.is_empty()).then(|| {
+                    evaluate_output_assertions(&enhanced.text, enhanced.ms, &active_assertions)
+                });
                 AbSlotPhase::Done {
                     enhanced: Box::new(enhanced),
                     raw_model: out.model.clone(),
+                    assertion_report,
                 }
             }
             Err(error) => {
@@ -1015,6 +1051,7 @@ impl AppState {
             && ab.generation == generation
             && ab.slot(slot_id).phase != AbSlotPhase::Cancelled
         {
+            ab.dropped_attachments = outcome.dropped_attachments;
             ab.slot_mut(slot_id).phase = built;
             cx.notify();
         }
@@ -1063,6 +1100,7 @@ impl AppState {
         let AbSlotPhase::Done {
             enhanced,
             raw_model,
+            ..
         } = &ab.slot(slot_id).phase
         else {
             return None;

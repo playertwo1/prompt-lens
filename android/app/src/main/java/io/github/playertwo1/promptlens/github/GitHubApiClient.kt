@@ -1,13 +1,22 @@
 package io.github.playertwo1.promptlens.github
 
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
@@ -18,10 +27,14 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 
 /**
  * Cliente da API REST do GitHub (sem segredo embarcado).
@@ -37,6 +50,34 @@ interface GitHubApiClient {
     suspend fun fetchTree(token: String, owner: String, repo: String, sha: String): List<GitHubTreeEntry>
     suspend fun fetchFileContent(token: String, owner: String, repo: String, path: String, ref: String): String
     suspend fun createBranch(token: String, owner: String, repo: String, branchName: String, fromSha: String)
+    suspend fun getCommitTreeSha(token: String, owner: String, repo: String, commitSha: String): String
+    suspend fun createBlob(token: String, owner: String, repo: String, content: String): String
+    suspend fun createTree(
+        token: String,
+        owner: String,
+        repo: String,
+        baseTreeSha: String,
+        entries: List<GitHubTreeInput>,
+    ): String
+
+    suspend fun createCommit(
+        token: String,
+        owner: String,
+        repo: String,
+        message: String,
+        treeSha: String,
+        parentSha: String,
+    ): String
+
+    suspend fun updateBranchRef(
+        token: String,
+        owner: String,
+        repo: String,
+        branchName: String,
+        sha: String,
+        force: Boolean = false,
+    )
+
     suspend fun getFileSha(token: String, owner: String, repo: String, path: String, ref: String): String?
     suspend fun commitFile(
         token: String,
@@ -147,7 +188,11 @@ class OkHttpGitHubApiClient(
     private val client: OkHttpClient = OkHttpClient(),
     private val apiBaseUrl: String = "https://api.github.com",
     private val oauthBaseUrl: String = "https://github.com",
+    private val maxDownloadBytes: Long = DEFAULT_MAX_DOWNLOAD_BYTES,
 ) : GitHubApiClient {
+    init {
+        require(maxDownloadBytes > 0L) { "maxDownloadBytes must be positive" }
+    }
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val jsonParser = Json { ignoreUnknownKeys = true }
@@ -287,6 +332,7 @@ class OkHttpGitHubApiClient(
                 type = item.str("type"),
                 sha = item.str("sha"),
                 size = item["size"]?.jsonPrimitive?.longOrNull ?: 0L,
+                mode = item.optStr("mode") ?: "100644",
             )
         }
     }
@@ -320,6 +366,112 @@ class OkHttpGitHubApiClient(
             }
             val req = apiRequest("/repos/$owner/$repo/git/refs", token)
                 .post(payload.toString().toRequestBody(jsonMedia))
+                .build()
+            executeForBody(req, branch = branchName)
+        }
+    }
+
+    override suspend fun getCommitTreeSha(
+        token: String,
+        owner: String,
+        repo: String,
+        commitSha: String,
+    ): String = withContext(Dispatchers.IO) {
+        val req = apiRequest("/repos/$owner/$repo/git/commits/${encodePath(commitSha)}", token)
+            .get()
+            .build()
+        val obj = jsonParser.parseToJsonElement(executeForBody(req, branch = null)).jsonObject
+        obj["tree"]!!.jsonObject.str("sha")
+    }
+
+    override suspend fun createBlob(
+        token: String,
+        owner: String,
+        repo: String,
+        content: String,
+    ): String = withContext(Dispatchers.IO) {
+        val base64Content = Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8))
+        val payload = buildJsonObject {
+            put("content", base64Content)
+            put("encoding", "base64")
+        }
+        val req = apiRequest("/repos/$owner/$repo/git/blobs", token)
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .build()
+        val obj = jsonParser.parseToJsonElement(executeForBody(req, branch = null)).jsonObject
+        obj.str("sha")
+    }
+
+    override suspend fun createTree(
+        token: String,
+        owner: String,
+        repo: String,
+        baseTreeSha: String,
+        entries: List<GitHubTreeInput>,
+    ): String = withContext(Dispatchers.IO) {
+        val treeArray = JsonArray(
+            entries.map { entry ->
+                buildJsonObject {
+                    put("path", entry.path)
+                    put("mode", entry.mode)
+                    put("type", entry.type)
+                    if (entry.sha != null) {
+                        put("sha", entry.sha)
+                    } else if (entry.content != null) {
+                        put("content", entry.content)
+                    }
+                }
+            },
+        )
+        val payload = buildJsonObject {
+            put("base_tree", baseTreeSha)
+            put("tree", treeArray)
+        }
+        val req = apiRequest("/repos/$owner/$repo/git/trees", token)
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .build()
+        val obj = jsonParser.parseToJsonElement(executeForBody(req, branch = null)).jsonObject
+        obj.str("sha")
+    }
+
+    override suspend fun createCommit(
+        token: String,
+        owner: String,
+        repo: String,
+        message: String,
+        treeSha: String,
+        parentSha: String,
+    ): String = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("message", message)
+            put("tree", treeSha)
+            put("parents", JsonArray(listOf(JsonPrimitive(parentSha))))
+        }
+        val req = apiRequest("/repos/$owner/$repo/git/commits", token)
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .build()
+        val obj = jsonParser.parseToJsonElement(executeForBody(req, branch = null)).jsonObject
+        obj.str("sha")
+    }
+
+    override suspend fun updateBranchRef(
+        token: String,
+        owner: String,
+        repo: String,
+        branchName: String,
+        sha: String,
+        force: Boolean,
+    ) {
+        if (force) {
+            throw GitHubError.PolicyViolation("Force push is strictly forbidden (force must be false)")
+        }
+        withContext(Dispatchers.IO) {
+            val payload = buildJsonObject {
+                put("sha", sha)
+                put("force", false)
+            }
+            val req = apiRequest("/repos/$owner/$repo/git/refs/heads/${encodePath(branchName)}", token)
+                .patch(payload.toString().toRequestBody(jsonMedia))
                 .build()
             executeForBody(req, branch = branchName)
         }
@@ -732,24 +884,74 @@ class OkHttpGitHubApiClient(
     }
 
     override suspend fun downloadBytes(token: String, url: String): ByteArray = withContext(Dispatchers.IO) {
+        validateDownloadUrl(url)
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/octet-stream")
             .get()
             .build()
-        val response = try {
-            client.newCall(req).execute()
-        } catch (e: SocketTimeoutException) {
-            throw GitHubError.NetworkTimeout(e.message ?: "timeout")
-        } catch (e: IOException) {
-            throw GitHubError.NetworkTimeout(e.message ?: "io_error")
-        }
+        val response = client.newCall(req).awaitResponse()
         response.use { res ->
             if (!res.isSuccessful) {
                 throw GitHubError.ApiFailure(res.code, "Failed to download artifact: HTTP ${res.code}")
             }
-            res.body?.bytes() ?: ByteArray(0)
+            val body = res.body ?: return@withContext ByteArray(0)
+            val contentLength = body.contentLength()
+            if (contentLength > maxDownloadBytes) {
+                throw GitHubError.PolicyViolation(
+                    "Artifact size ($contentLength bytes) exceeds limit ($maxDownloadBytes bytes)",
+                )
+            }
+            try {
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+                var totalRead = 0L
+                body.byteStream().use { input ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        totalRead += read
+                        if (totalRead > maxDownloadBytes) {
+                            throw GitHubError.PolicyViolation(
+                                "Artifact download exceeded limit ($maxDownloadBytes bytes)",
+                            )
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                }
+                out.toByteArray()
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (e is SocketTimeoutException) {
+                    throw GitHubError.NetworkTimeout(e.message ?: "timeout")
+                }
+                throw GitHubError.ApiFailure(0, e.message ?: "io_error")
+            }
+        }
+    }
+
+    private fun validateDownloadUrl(url: String) {
+        val parsed = url.toHttpUrlOrNull()
+            ?: throw GitHubError.PolicyViolation("Invalid artifact download URL")
+        val configuredApi = apiBaseUrl.toHttpUrlOrNull()
+        if (configuredApi != null &&
+            parsed.scheme.equals(configuredApi.scheme, ignoreCase = true) &&
+            parsed.host.equals(configuredApi.host, ignoreCase = true) &&
+            parsed.port == configuredApi.port
+        ) {
+            return
+        }
+        val host = parsed.host.lowercase()
+        val allowedHost = host == "github.com" ||
+            host == "api.github.com" ||
+            host == "codeload.github.com" ||
+            host == "uploads.github.com" ||
+            host == "githubusercontent.com" ||
+            host.endsWith(".githubusercontent.com")
+        if (!parsed.isHttps || !allowedHost) {
+            throw GitHubError.PolicyViolation("Artifact download blocked for untrusted host or insecure scheme")
         }
     }
 
@@ -823,20 +1025,22 @@ class OkHttpGitHubApiClient(
     private fun encodePath(segment: String): String =
         URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
 
-    private fun executeForBody(request: Request, branch: String?): String =
+    private suspend fun executeForBody(request: Request, branch: String?): String =
         executeWithHeaders(request, branch).first
 
-    private fun executeWithHeaders(request: Request, branch: String?): Pair<String, String?> {
-        val response = try {
-            client.newCall(request).execute()
-        } catch (e: SocketTimeoutException) {
-            throw GitHubError.NetworkTimeout(e.message ?: "timeout")
-        } catch (e: IOException) {
-            throw GitHubError.NetworkTimeout(e.message ?: "io_error")
-        }
+    private suspend fun executeWithHeaders(request: Request, branch: String?): Pair<String, String?> {
+        val response = client.newCall(request).awaitResponse()
 
         response.use { res ->
-            val body = res.body?.string().orEmpty()
+            val body = try {
+                res.body?.string().orEmpty()
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive()
+                if (e is SocketTimeoutException) {
+                    throw GitHubError.NetworkTimeout(e.message ?: "timeout")
+                }
+                throw GitHubError.ApiFailure(0, e.message ?: "io_error")
+            }
             if (res.isSuccessful) {
                 return body to res.header("X-OAuth-Scopes")
             }
@@ -873,5 +1077,46 @@ class OkHttpGitHubApiClient(
                 else -> throw GitHubError.ApiFailure(res.code, message)
             }
         }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation {
+            cancel()
+        }
+        enqueue(
+            object : Callback {
+                override fun onResponse(call: Call, response: Response) {
+                    if (continuation.isActive) {
+                        continuation.resume(response) { _, value, _ -> value.close() }
+                    } else {
+                        response.close()
+                    }
+                }
+
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isCancelled || call.isCanceled()) {
+                        if (continuation.isActive) {
+                            continuation.cancel(CancellationException("GitHub HTTP request cancelled", e))
+                        }
+                        return
+                    }
+                    if (!continuation.isActive) {
+                        return
+                    }
+                    val mapped = if (e is SocketTimeoutException) {
+                        GitHubError.NetworkTimeout(e.message ?: "timeout")
+                    } else {
+                        GitHubError.ApiFailure(0, e.message ?: "io_error")
+                    }
+                    continuation.resumeWithException(mapped)
+                }
+            },
+        )
+    }
+
+    companion object {
+        const val DEFAULT_MAX_DOWNLOAD_BYTES: Long = 10L * 1024L * 1024L
+        private const val DOWNLOAD_BUFFER_BYTES: Int = 8 * 1024
     }
 }

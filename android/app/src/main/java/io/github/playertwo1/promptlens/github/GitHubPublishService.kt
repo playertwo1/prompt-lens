@@ -3,6 +3,12 @@ package io.github.playertwo1.promptlens.github
 import io.github.playertwo1.promptlens.project.ProjectChangeset
 import io.github.playertwo1.promptlens.project.sha256Hex
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 /**
  * Proposta local de commit para o GitHub (A8b.3), reutilizando [ProjectChangeset] de A8a.
@@ -70,7 +76,14 @@ data class GitHubPublishResult(
 class GitHubPublishService(
     private val api: GitHubApiClient,
     private val accountStore: GitHubAccountStore,
+    private val inlinePayloadLimitBytes: Int = DEFAULT_INLINE_PAYLOAD_LIMIT_BYTES,
+    private val maxConcurrentBlobUploads: Int = DEFAULT_MAX_CONCURRENT_BLOB_UPLOADS,
 ) {
+    init {
+        require(inlinePayloadLimitBytes > 0) { "inlinePayloadLimitBytes must be positive" }
+        require(maxConcurrentBlobUploads > 0) { "maxConcurrentBlobUploads must be positive" }
+    }
+
     fun prepareProposal(
         context: GitHubProjectContext,
         changeset: ProjectChangeset,
@@ -110,6 +123,7 @@ class GitHubPublishService(
         createPrTitle: String? = null,
         createPrBody: String? = null,
         createPrBaseBranch: String? = null,
+        fileModes: Map<String, String> = emptyMap(),
     ): GitHubPublishResult {
         if (force) {
             throw GitHubError.PolicyViolation("Force push is strictly forbidden (force must be false)")
@@ -126,42 +140,80 @@ class GitHubPublishService(
             throw GitHubError.PolicyViolation("Push approval hash mismatch")
         }
 
-        val token = accountStore.currentToken()
-            ?: throw GitHubError.AccessRevoked("No active GitHub token")
-
         // 1. Revalidar revisão remota antes de publicar
-        val remoteHeadSha = api.fetchBranchHeadSha(token, proposal.owner, proposal.repo, proposal.baseBranch)
+        val initialToken = requireValidToken(operationEpoch)
+        val remoteHeadSha = api.fetchBranchHeadSha(initialToken, proposal.owner, proposal.repo, proposal.baseBranch)
         if (remoteHeadSha != proposal.baseSha) {
             throw GitHubError.Divergence(expectedSha = proposal.baseSha, actualSha = remoteHeadSha)
         }
 
-        // 2. Criar branch de trabalho (com consulta remota em caso de timeout)
-        ensureWorkingBranch(token, proposal)
+        // 2. Obter tree SHA do commit base
+        val commitTreeToken = requireValidToken(operationEpoch)
+        val baseTreeSha = api.getCommitTreeSha(commitTreeToken, proposal.owner, proposal.repo, proposal.baseSha)
 
-        // 3. Enviar somente as alterações aprovadas
-        var lastCommitSha = ""
-        for (change in proposal.changeset.selectedChanges) {
-            val existingSha = api.getFileSha(
-                token = token,
-                owner = proposal.owner,
-                repo = proposal.repo,
-                path = change.relativePath,
-                ref = proposal.workingBranch,
-            )
-            lastCommitSha = commitWithTimeoutRecovery(
-                token = token,
-                proposal = proposal,
-                path = change.relativePath,
-                content = change.newContent,
-                existingSha = existingSha,
-            )
+        // 3. Criar nova tree atômica com todas as alterações aprovadas (com fallback de blobs para payloads grandes)
+        val changes = proposal.changeset.selectedChanges
+        val totalPayloadBytes = changes.sumOf { it.newContent.toByteArray(Charsets.UTF_8).size }
+        val treeInputs = if (totalPayloadBytes <= inlinePayloadLimitBytes) {
+            changes.map { change ->
+                GitHubTreeInput(
+                    path = change.relativePath,
+                    mode = fileModes[change.relativePath] ?: DEFAULT_FILE_MODE,
+                    content = change.newContent,
+                )
+            }
+        } else {
+            val semaphore = Semaphore(maxConcurrentBlobUploads)
+            coroutineScope {
+                changes.map { change ->
+                    async {
+                        semaphore.withPermit {
+                            val blobToken = requireValidToken(operationEpoch)
+                            val blobSha = api.createBlob(
+                                token = blobToken,
+                                owner = proposal.owner,
+                                repo = proposal.repo,
+                                content = change.newContent,
+                            )
+                            GitHubTreeInput(
+                                path = change.relativePath,
+                                mode = fileModes[change.relativePath] ?: DEFAULT_FILE_MODE,
+                                sha = blobSha,
+                            )
+                        }
+                    }
+                }.awaitAll()
+            }
         }
 
-        // 4. Criar PR se solicitado (sem merge automático; consulta PR existente em timeout)
+        val createTreeToken = requireValidToken(operationEpoch)
+        val newTreeSha = api.createTree(
+            token = createTreeToken,
+            owner = proposal.owner,
+            repo = proposal.repo,
+            baseTreeSha = baseTreeSha,
+            entries = treeInputs,
+        )
+
+        // 4. Criar um único commit atômico sobre o commit base
+        val createCommitToken = requireValidToken(operationEpoch)
+        val newCommitSha = api.createCommit(
+            token = createCommitToken,
+            owner = proposal.owner,
+            repo = proposal.repo,
+            message = proposal.commitMessage,
+            treeSha = newTreeSha,
+            parentSha = proposal.baseSha,
+        )
+
+        // 5. Apontar a branch de trabalho diretamente para o novo commit (force = false sempre)
+        ensureWorkingBranchAt(operationEpoch, proposal, newCommitSha)
+
+        // 6. Criar PR se solicitado (sem merge automático; consulta PR existente em timeout)
         val pr = if (!createPrTitle.isNullOrBlank()) {
             val targetBase = createPrBaseBranch?.takeIf { it.isNotBlank() } ?: proposal.baseBranch
             createOrReusePullRequest(
-                token = token,
+                operationEpoch = operationEpoch,
                 proposal = proposal,
                 title = createPrTitle.trim(),
                 body = createPrBody.orEmpty(),
@@ -173,82 +225,77 @@ class GitHubPublishService(
 
         return GitHubPublishResult(
             workingBranch = proposal.workingBranch,
-            commitSha = lastCommitSha,
+            commitSha = newCommitSha,
             pullRequest = pr,
         )
     }
 
-    private suspend fun ensureWorkingBranch(token: String, proposal: GitHubCommitProposal) {
+    private fun requireValidToken(operationEpoch: Long): String {
+        if (!accountStore.isEpochValid(operationEpoch)) {
+            throw GitHubError.AccessRevoked("Operation invalidated because GitHub account disconnected")
+        }
+        return accountStore.currentToken()
+            ?: throw GitHubError.AccessRevoked("No active GitHub token")
+    }
+
+    private suspend fun ensureWorkingBranchAt(
+        operationEpoch: Long,
+        proposal: GitHubCommitProposal,
+        targetSha: String,
+    ) {
+        val token = requireValidToken(operationEpoch)
         try {
             api.createBranch(
                 token = token,
                 owner = proposal.owner,
                 repo = proposal.repo,
                 branchName = proposal.workingBranch,
-                fromSha = proposal.baseSha,
+                fromSha = targetSha,
             )
         } catch (e: GitHubError.NetworkTimeout) {
-            val existingSha = runCatching {
-                api.fetchBranchHeadSha(token, proposal.owner, proposal.repo, proposal.workingBranch)
-            }.getOrNull()
-            if (existingSha == null) {
-                api.createBranch(
-                    token = token,
-                    owner = proposal.owner,
-                    repo = proposal.repo,
-                    branchName = proposal.workingBranch,
-                    fromSha = proposal.baseSha,
-                )
+            val recoveryToken = requireValidToken(operationEpoch)
+            val existingSha = try {
+                api.fetchBranchHeadSha(recoveryToken, proposal.owner, proposal.repo, proposal.workingBranch)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
             }
-        }
-    }
-
-    private suspend fun commitWithTimeoutRecovery(
-        token: String,
-        proposal: GitHubCommitProposal,
-        path: String,
-        content: String,
-        existingSha: String?,
-    ): String {
-        return try {
-            api.commitFile(
-                token = token,
-                owner = proposal.owner,
-                repo = proposal.repo,
-                branch = proposal.workingBranch,
-                path = path,
-                content = content,
-                message = proposal.commitMessage,
-                existingFileSha = existingSha,
-            )
-        } catch (e: GitHubError.NetworkTimeout) {
-            val remoteHead = runCatching {
-                api.fetchBranchHeadSha(token, proposal.owner, proposal.repo, proposal.workingBranch)
-            }.getOrNull()
-            if (remoteHead != null && remoteHead != proposal.baseSha) {
-                remoteHead
-            } else {
-                api.commitFile(
-                    token = token,
-                    owner = proposal.owner,
-                    repo = proposal.repo,
-                    branch = proposal.workingBranch,
-                    path = path,
-                    content = content,
-                    message = proposal.commitMessage,
-                    existingFileSha = existingSha,
-                )
+            when (existingSha) {
+                targetSha -> Unit
+                null -> {
+                    val retryToken = requireValidToken(operationEpoch)
+                    api.createBranch(
+                        token = retryToken,
+                        owner = proposal.owner,
+                        repo = proposal.repo,
+                        branchName = proposal.workingBranch,
+                        fromSha = targetSha,
+                    )
+                }
+                else -> {
+                    val updateToken = requireValidToken(operationEpoch)
+                    api.updateBranchRef(
+                        token = updateToken,
+                        owner = proposal.owner,
+                        repo = proposal.repo,
+                        branchName = proposal.workingBranch,
+                        sha = targetSha,
+                        force = false,
+                    )
+                }
             }
         }
     }
 
     private suspend fun createOrReusePullRequest(
-        token: String,
+        operationEpoch: Long,
         proposal: GitHubCommitProposal,
         title: String,
         body: String,
         baseBranch: String,
     ): GitHubPullRequest {
+        val token = requireValidToken(operationEpoch)
         return try {
             api.createPullRequest(
                 token = token,
@@ -260,22 +307,34 @@ class GitHubPublishService(
                 baseBranch = baseBranch,
             )
         } catch (e: GitHubError.NetworkTimeout) {
+            val recoveryToken = requireValidToken(operationEpoch)
             val existing = api.findOpenPullRequest(
-                token = token,
+                token = recoveryToken,
                 owner = proposal.owner,
                 repo = proposal.repo,
                 headBranch = proposal.workingBranch,
                 baseBranch = baseBranch,
             )
-            existing ?: api.createPullRequest(
-                token = token,
-                owner = proposal.owner,
-                repo = proposal.repo,
-                title = title,
-                body = body,
-                headBranch = proposal.workingBranch,
-                baseBranch = baseBranch,
-            )
+            if (existing != null) {
+                existing
+            } else {
+                val retryToken = requireValidToken(operationEpoch)
+                api.createPullRequest(
+                    token = retryToken,
+                    owner = proposal.owner,
+                    repo = proposal.repo,
+                    title = title,
+                    body = body,
+                    headBranch = proposal.workingBranch,
+                    baseBranch = baseBranch,
+                )
+            }
         }
+    }
+
+    companion object {
+        const val DEFAULT_FILE_MODE = "100644"
+        const val DEFAULT_INLINE_PAYLOAD_LIMIT_BYTES = 512 * 1024
+        const val DEFAULT_MAX_CONCURRENT_BLOB_UPLOADS = 4
     }
 }

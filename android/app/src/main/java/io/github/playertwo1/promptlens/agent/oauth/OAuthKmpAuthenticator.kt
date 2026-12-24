@@ -27,13 +27,13 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Configuração de um provedor OAuth PKCE para o fluxo `collectiveidea/oauth-kmp` (0.1.2).
@@ -260,17 +260,13 @@ class OAuthKmpAuthenticator(
             complete(callbackUrl, null)
             return
         }
-        val expectedState = stateRef.get()
-        if (!expectedState.isNullOrBlank()) {
-            val validated = validateAndNormalizeCallback(callbackUrl, expectedState)
-            if (validated.error != null) {
-                pkceFlow.continueSignInWithCallbackOrError(callbackUrl = null, errorMessage = validated.error)
-                return
-            }
-            pkceFlow.continueSignInWithCallbackOrError(callbackUrl = validated.callbackUrl, errorMessage = null)
-        } else {
-            pkceFlow.continueSignInWithCallbackOrError(callbackUrl = callbackUrl, errorMessage = null)
+        val expectedState = stateRef.get()?.takeIf { it.isNotBlank() } ?: return
+        val validated = validateAndNormalizeCallback(callbackUrl, expectedState)
+        if (validated.error != null) {
+            pkceFlow.continueSignInWithCallbackOrError(callbackUrl = null, errorMessage = validated.error)
+            return
         }
+        pkceFlow.continueSignInWithCallbackOrError(callbackUrl = validated.callbackUrl, errorMessage = null)
     }
 
     /**
@@ -332,9 +328,13 @@ class OAuthKmpAuthenticator(
         pkceFlow.resetState()
         return try {
             pkceFlow.startSignIn()
-            val finishedState = withTimeout(config.timeoutMs) {
+            val finishedState = withTimeoutOrNull(config.timeoutMs) {
                 pkceFlow.authState.first { it.state == PKCEFlow.PKCEAuthState.State.FINISHED }
-            }
+            } ?: return OAuthAttemptResult.Failed(
+                failure = AgentFailure.LoginTimedOut,
+                strategy = OAuthAuthStrategy.OAUTH_KMP,
+                sanitizedReason = "oauth_kmp_timeout",
+            )
 
             val tokenResponse = finishedState.tokenResponse
             if (tokenResponse != null) {
@@ -342,19 +342,19 @@ class OAuthKmpAuthenticator(
                 OAuthAttemptResult.Success(account, OAuthAuthStrategy.OAUTH_KMP)
             } else {
                 val rawError = finishedState.errorMessage.orEmpty()
-                val sanitized = OAuthStrategyLogger.sanitizeReason(rawError.ifBlank { "oauth_kmp_empty_response" })
-                OAuthAttemptResult.Failed(
-                    failure = mapFailure(rawError),
-                    strategy = OAuthAuthStrategy.OAUTH_KMP,
-                    sanitizedReason = sanitized,
-                )
+                if (isCancellationError(rawError)) {
+                    OAuthAttemptResult.Cancelled
+                } else {
+                    val sanitized = OAuthStrategyLogger.sanitizeReason(rawError.ifBlank { "oauth_kmp_empty_response" })
+                    OAuthAttemptResult.Failed(
+                        failure = mapFailure(rawError),
+                        strategy = OAuthAuthStrategy.OAUTH_KMP,
+                        sanitizedReason = sanitized,
+                    )
+                }
             }
-        } catch (_: TimeoutCancellationException) {
-            OAuthAttemptResult.Failed(
-                failure = AgentFailure.LoginTimedOut,
-                strategy = OAuthAuthStrategy.OAUTH_KMP,
-                sanitizedReason = "oauth_kmp_timeout",
-            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Throwable) {
             val sanitized = OAuthStrategyLogger.sanitizeReason(
                 error.message ?: error::class.simpleName.orEmpty(),
@@ -533,15 +533,14 @@ class OAuthKmpAuthenticator(
         val rawCode = params["code"]
         val cleanCode = rawCode?.substringBefore('#')
         val receivedState = params["state"] ?: rawCode?.takeIf { it.contains('#') }?.substringAfter('#')
-        if (receivedState != null && receivedState != expectedState) {
+        if (expectedState.isBlank() || receivedState.isNullOrBlank() || receivedState != expectedState) {
             return CallbackValidation(callbackUrl = null, error = "invalid_oauth_state")
         }
         if (cleanCode.isNullOrBlank()) {
             return CallbackValidation(callbackUrl = null, error = "oauth_code_missing")
         }
         val base = callbackUrl.substringBefore('?')
-        val normalized = "$base?code=${encodeQueryComponent(cleanCode)}" +
-            (receivedState?.let { "&state=${encodeQueryComponent(it)}" }.orEmpty())
+        val normalized = "$base?code=${encodeQueryComponent(cleanCode)}&state=${encodeQueryComponent(receivedState)}"
         return CallbackValidation(callbackUrl = normalized, error = null)
     }
 
@@ -605,6 +604,24 @@ class OAuthKmpAuthenticator(
                 AgentFailure.BrowserUnavailable
             else -> AgentFailure.Unexpected
         }
+    }
+
+    private fun isCancellationError(rawError: String): Boolean {
+        val normalized = rawError.trim().lowercase()
+        if (normalized.isEmpty()) return false
+        return normalized == "oauth_cancelled" ||
+            normalized == "oauth_canceled" ||
+            normalized == "cancelled" ||
+            normalized == "canceled" ||
+            normalized == "user_cancelled" ||
+            normalized == "user_canceled" ||
+            normalized == "login_cancelled" ||
+            normalized == "login_canceled" ||
+            "user cancel" in normalized ||
+            "auth cancelled" in normalized ||
+            "auth canceled" in normalized ||
+            "authentication cancelled" in normalized ||
+            "authentication canceled" in normalized
     }
 
     private data class CallbackValidation(

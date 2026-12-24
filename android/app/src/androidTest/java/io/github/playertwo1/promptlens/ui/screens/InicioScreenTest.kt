@@ -6,7 +6,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
@@ -17,7 +19,11 @@ import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.FakeAgent
 import io.github.playertwo1.promptlens.agent.FunctionChoice
 import io.github.playertwo1.promptlens.editor.EditorSession
+import io.github.playertwo1.promptlens.editor.FailureReason
+import io.github.playertwo1.promptlens.editor.ImproveFailedException
+import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.editor.ImprovedText
+import io.github.playertwo1.promptlens.editor.NoProviderException
 import io.github.playertwo1.promptlens.editor.PreparedPayload
 import io.github.playertwo1.promptlens.editor.PromptImprover
 import io.github.playertwo1.promptlens.editor.ResultSource
@@ -223,5 +229,130 @@ class InicioScreenTest {
             1,
             graph.sessions.sessions.value.count { it.id == sentSessionId },
         )
+    }
+
+    @Test
+    fun nonBlankDraftRendersNoDisabledPlaceholdersAndKeepsActiveControlsInteractive() {
+        val improver = object : PromptImprover {
+            override val source: ResultSource = ResultSource.Provider("Codex")
+            override suspend fun improve(payload: PreparedPayload): ImprovedText = ImprovedText("ok", source)
+        }
+        val session = EditorSession(scope = testScope, improver = improver)
+        session.updateText("refatorar módulo de autenticação")
+        var modesOpened = false
+        var accountsOpened = false
+
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                InicioScreen(
+                    session = session,
+                    expanded = false,
+                    onOpenSettings = {},
+                    onOpenContext = {},
+                    onOpenModes = { modesOpened = true },
+                    onOpenResult = {},
+                    onOpenAccounts = { accountsOpened = true },
+                )
+            }
+        }
+
+        // No disabled placeholder controls should render anywhere in the screen.
+        rule.onAllNodes(isNotEnabled()).assertCountEquals(0)
+
+        // Active attachment, account, modes, and Improve controls remain interactive.
+        rule.onNode(hasContentDescription(str(R.string.action_add_attachment_cd)) and hasClickAction())
+            .assertIsDisplayed()
+            .assertIsEnabled()
+        rule.onNode(hasText("Codex") and hasClickAction())
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performClick()
+        assertTrue(accountsOpened)
+
+        rule.onNode(hasContentDescription(str(R.string.action_modes)) and hasClickAction())
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performClick()
+        assertTrue(modesOpened)
+
+        rule.onNode(hasText(str(R.string.action_improve)) and hasClickAction())
+            .assertIsDisplayed()
+            .assertIsEnabled()
+    }
+
+    @Test
+    fun failedImprovementShowsContextualRecoveryActionsAndConnectAccountWithDraft() {
+        var failNext = true
+        val gate = CompletableDeferred<Unit>()
+        val improver = object : PromptImprover {
+            override val source: ResultSource = ResultSource.Provider("Codex")
+            override suspend fun improve(payload: PreparedPayload): ImprovedText {
+                if (failNext) {
+                    failNext = false
+                    throw ImproveFailedException(FailureReason.Offline)
+                }
+                gate.await()
+                return ImprovedText("ok", source)
+            }
+        }
+        val session = EditorSession(scope = testScope, improver = improver)
+        session.updateText("rascunho preservado")
+        session.improve()
+
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                InicioScreen(
+                    session = session,
+                    expanded = false,
+                    onOpenSettings = {},
+                    onOpenContext = {},
+                    onOpenModes = {},
+                    onOpenResult = {},
+                    onOpenAccounts = {},
+                )
+            }
+        }
+
+        rule.waitUntil(timeoutMillis = 5_000) {
+            rule.onAllNodesWithText(str(R.string.action_try_again)).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNode(hasText(str(R.string.action_try_again)) and hasClickAction()).performClick()
+        rule.waitUntil(timeoutMillis = 5_000) { session.state.value.operation is ImproveState.Running }
+        assertEquals("rascunho preservado", session.state.value.draft.text)
+        gate.complete(Unit)
+    }
+
+    @Test
+    fun noProviderFailureShowsOpenAccountsRecoveryAndConnectAccountWithText() {
+        val improver = object : PromptImprover {
+            override val source: ResultSource = ResultSource.Provider("")
+            override suspend fun improve(payload: PreparedPayload): ImprovedText = throw NoProviderException()
+        }
+        val session = EditorSession(scope = testScope, improver = improver)
+        session.updateText("texto digitado sem conta")
+        session.improve()
+        var accountsOpened = false
+
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                InicioScreen(
+                    session = session,
+                    expanded = false,
+                    onOpenSettings = {},
+                    onOpenContext = {},
+                    onOpenModes = {},
+                    onOpenResult = {},
+                    onOpenAccounts = { accountsOpened = true },
+                )
+            }
+        }
+
+        rule.waitUntil(timeoutMillis = 5_000) {
+            rule.onAllNodesWithText(str(R.string.action_open_accounts)).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNode(hasText(str(R.string.action_connect_account)) and hasClickAction()).assertIsDisplayed()
+        rule.onNode(hasText(str(R.string.action_open_accounts)) and hasClickAction()).performClick()
+        assertTrue(accountsOpened)
+        assertEquals("texto digitado sem conta", session.state.value.draft.text)
     }
 }

@@ -20,6 +20,7 @@ pub mod autonomy;
 pub mod cli_runner;
 pub mod context;
 pub mod error;
+pub mod eval_live;
 pub mod eval_structure;
 pub mod fallback;
 pub mod handoff;
@@ -39,6 +40,9 @@ pub mod stream;
 pub mod swarm;
 pub mod tools_mcp;
 pub mod variables;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 #[cfg(test)]
 mod evals;

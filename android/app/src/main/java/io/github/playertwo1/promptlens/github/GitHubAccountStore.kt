@@ -14,6 +14,7 @@ data class GitHubAccountState(
     val deviceCodePrompt: GitHubDeviceCodePrompt? = null,
     val deviceFlowError: GitHubDeviceFlowError? = null,
     val isConnecting: Boolean = false,
+    val isRefreshingRepos: Boolean = false,
     val lastError: String? = null,
     val operationEpoch: Long = 0L,
 ) {
@@ -31,7 +32,7 @@ data class GitHubAccountState(
 class GitHubAccountStore(
     private val tokenStorage: GitHubTokenStorage,
 ) {
-    private val _state = MutableStateFlow(GitHubAccountState())
+    private val _state = MutableStateFlow(restoreInitialState(tokenStorage))
     val state: StateFlow<GitHubAccountState> = _state.asStateFlow()
 
     private val epochCounter = AtomicLong(0L)
@@ -50,6 +51,7 @@ class GitHubAccountStore(
     fun forget(key: String) {
         if (_state.value.account?.vaultKey == key) {
             endPending { GitHubAccountState(operationEpoch = it) }
+            tokenStorage.clearAccount()
         }
         tokenStorage.clearToken(key)
     }
@@ -81,6 +83,14 @@ class GitHubAccountStore(
         }
     }
 
+    fun unregisterPendingJob(job: Job) {
+        synchronized(pendingJobs) {
+            pendingJobs.remove(job)
+        }
+    }
+
+    internal fun pendingJobCount(): Int = synchronized(pendingJobs) { pendingJobs.size }
+
     fun setConnecting(connecting: Boolean) {
         _state.update { it.copy(isConnecting = connecting, lastError = null, deviceFlowError = null) }
     }
@@ -89,12 +99,22 @@ class GitHubAccountStore(
         _state.update { it.copy(deviceCodePrompt = prompt) }
     }
 
+    fun setRefreshingRepos(refreshing: Boolean) {
+        _state.update {
+            it.copy(
+                isRefreshingRepos = refreshing,
+                lastError = if (refreshing) null else it.lastError,
+            )
+        }
+    }
+
     fun setConnected(
         account: GitHubAccount,
         token: String,
         repos: List<GitHubRepoSummary> = emptyList(),
     ) {
         tokenStorage.saveToken(account.vaultKey, token)
+        tokenStorage.saveAccount(account)
         _state.update {
             it.copy(
                 account = account,
@@ -102,17 +122,25 @@ class GitHubAccountStore(
                 deviceCodePrompt = null,
                 deviceFlowError = null,
                 isConnecting = false,
+                isRefreshingRepos = false,
                 lastError = null,
             )
         }
     }
 
     fun updateAuthorizedRepos(repos: List<GitHubRepoSummary>) {
-        _state.update { it.copy(authorizedRepos = repos) }
+        _state.update { it.copy(authorizedRepos = repos, isRefreshingRepos = false, lastError = null) }
     }
 
     fun setError(message: String?) {
-        _state.update { it.copy(isConnecting = false, lastError = message, deviceFlowError = null) }
+        _state.update {
+            it.copy(
+                isConnecting = false,
+                isRefreshingRepos = false,
+                lastError = message,
+                deviceFlowError = null,
+            )
+        }
     }
 
     fun setDeviceFlowError(error: GitHubDeviceFlowError, message: String) {
@@ -121,17 +149,19 @@ class GitHubAccountStore(
                 deviceCodePrompt = null,
                 deviceFlowError = error,
                 isConnecting = false,
+                isRefreshingRepos = false,
                 lastError = message,
             )
         }
     }
 
     /**
-     * Desconecta a conta GitHub, limpa o token e invalida todas as operações pendentes.
+     * Desconecta a conta ativa, limpa o token dela e invalida todas as operações pendentes.
+     * Os tokens das outras contas, ligadas a fontes de projetos, ficam.
      */
     fun disconnect() {
         _state.value.account?.let { tokenStorage.clearToken(it.vaultKey) }
-        tokenStorage.clearAll()
+        tokenStorage.clearAccount()
 
         endPending { GitHubAccountState(operationEpoch = it) }
     }
@@ -139,6 +169,19 @@ class GitHubAccountStore(
     fun isOperationEpochCurrent(epoch: Long): Boolean = epoch == epochCounter.get()
 
     fun isEpochValid(epoch: Long): Boolean = epoch == epochCounter.get() && _state.value.isConnected
+
+    private companion object {
+        fun restoreInitialState(tokenStorage: GitHubTokenStorage): GitHubAccountState {
+            val savedAccount = tokenStorage.loadAccount() ?: return GitHubAccountState()
+            val token = tokenStorage.loadToken(savedAccount.vaultKey)
+            return if (!token.isNullOrBlank()) {
+                GitHubAccountState(account = savedAccount)
+            } else {
+                tokenStorage.clearAccount()
+                GitHubAccountState()
+            }
+        }
+    }
 }
 
 /** Chave do token no cofre. O login pode mudar de dono; o id não. */

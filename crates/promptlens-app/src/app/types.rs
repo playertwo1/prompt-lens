@@ -461,9 +461,10 @@ pub(super) fn session_draft_from_snapshot(snap: &SessionSnapshot) -> SessionDraf
 
 pub(super) fn disk_draft_for_snapshot(
     draft_delivered: bool,
+    private_mode: bool,
     snap: &SessionSnapshot,
 ) -> Option<SessionDraft> {
-    (!draft_delivered && !snap.composer.trim().is_empty())
+    (!draft_delivered && !private_mode && !snap.composer.trim().is_empty())
         .then(|| session_draft_from_snapshot(snap))
 }
 
@@ -541,6 +542,15 @@ impl PromptLens {
             eval_case_lead_cmd: input(window, cx, &lang.t("rules.eval_case_cmd_ph")),
             eval_case_language: input(window, cx, &lang.t("rules.eval_case_lang_ph")),
             eval_case_max_chars: input(window, cx, &lang.t("rules.eval_case_max_ph")),
+            eval_case_out_contains: input(window, cx, &lang.t("rules.eval_out_contains_ph")),
+            eval_case_out_forbidden: input(window, cx, &lang.t("rules.eval_out_forbidden_ph")),
+            eval_case_out_sections: input(window, cx, &lang.t("rules.eval_out_sections_ph")),
+            eval_case_out_max_chars: input(window, cx, &lang.t("rules.eval_case_max_ph")),
+            eval_case_out_max_latency: input(window, cx, &lang.t("rules.eval_out_max_latency_ph")),
+            ab_assert_contains: input(window, cx, &lang.t("improve.ab_assert_contains_ph")),
+            ab_assert_forbidden: input(window, cx, &lang.t("improve.ab_assert_forbidden_ph")),
+            ab_assert_max_chars: input(window, cx, &lang.t("improve.ab_assert_max_chars_ph")),
+            ab_assert_max_latency: input(window, cx, &lang.t("improve.ab_assert_max_ms_ph")),
             quick_title: input(window, cx, &lang.t("ui.quick_title_label")),
             quick_trigger: input(window, cx, &lang.t("ui.quick_trigger_placeholder")),
             quick_text: textarea(window, cx, "", (6, 12)),
@@ -585,6 +595,13 @@ impl PromptLens {
             }
             if s.omitted_context.is_empty() {
                 this.show_omitted_context = false;
+            }
+            let mention_index_changed = this.inline_triggers.kind == InlineTriggerKind::Mention
+                && this.inline_triggers.token.is_some()
+                && this.inline_triggers.cached_mention_index_version
+                    != s.project_mention_index.version;
+            if mention_index_changed {
+                this.sync_inline_triggers(cx);
             }
             cx.notify();
         }));
@@ -780,6 +797,9 @@ impl PromptLens {
             ("eval_case_request", &inp.eval_case_request),
             ("eval_case_forbidden", &inp.eval_case_forbidden),
             ("eval_case_max_chars", &inp.eval_case_max_chars),
+            ("eval_case_out_forbidden", &inp.eval_case_out_forbidden),
+            ("eval_case_out_max_chars", &inp.eval_case_out_max_chars),
+            ("eval_case_out_max_latency", &inp.eval_case_out_max_latency),
             ("quick_trigger", &inp.quick_trigger),
             ("quick_folder", &inp.quick_folder),
             ("prov_url", &inp.prov_url),
@@ -930,6 +950,7 @@ impl PromptLens {
             diff_cache: RefCell::new(VecDeque::with_capacity(DIFF_CACHE_CAPACITY)),
             packed_preview_cache: RefCell::new(None),
             item_preview_cache: RefCell::new(None),
+            model_picker_cache: RefCell::new(None),
             result_scroll: ScrollHandle::new(),
             last_result_text: None,
             result_scroll_layout_key: None,

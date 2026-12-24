@@ -3,15 +3,11 @@ package io.github.playertwo1.promptlens
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.ComposeTestRule
-import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import java.io.File
 import org.junit.Assert.assertTrue
@@ -59,37 +55,3 @@ internal fun ComposeTestRule.auditControls() {
     }
     assertTrue(problems.joinToString("\n"), problems.isEmpty())
 }
-
-/**
- * Nada passa da largura da tela nem tem letra cortada. Conteúdo dentro de rolagem horizontal pode
- * passar da borda; texto que termina em reticências é devolvido para conferência, não reprovado.
- */
-internal fun ComposeTestRule.auditWidth(): List<String> {
-    waitForIdle()
-    val width = onRoot().fetchSemanticsNode().size.width
-    val all = onAllNodes(SemanticsMatcher("todos") { true }, useUnmergedTree = true).fetchSemanticsNodes()
-    val shortened = mutableListOf<String>()
-    val problems = all.mapNotNull { node ->
-        val x = node.positionInRoot.x
-        val layout = node.textLayout()
-        when {
-            node.size.width == 0 || node.scrollsSideways() -> null
-            x < -1f || x + node.size.width > width + 1f -> "fora da tela ($x a ${x + node.size.width} de $width): ${node.spokenNames()}"
-            layout == null -> null
-            (0 until layout.lineCount).any(layout::isLineEllipsized) -> null.also { shortened += node.spokenNames() }
-            layout.hasVisualOverflow -> "letra cortada: ${node.spokenNames()}"
-            else -> null
-        }
-    }
-    assertTrue(problems.joinToString("\n"), problems.isEmpty())
-    return shortened
-}
-
-private fun SemanticsNode.textLayout(): TextLayoutResult? {
-    val out = mutableListOf<TextLayoutResult>()
-    config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(out)
-    return out.firstOrNull()
-}
-
-private fun SemanticsNode.scrollsSideways(): Boolean =
-    generateSequence(this) { it.parent }.any { it.config.getOrNull(SemanticsProperties.HorizontalScrollAxisRange) != null }

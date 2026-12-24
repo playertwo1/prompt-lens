@@ -24,6 +24,7 @@ import io.github.playertwo1.promptlens.editor.ContentResolverAttachmentSource
 import io.github.playertwo1.promptlens.editor.EditorSession
 import io.github.playertwo1.promptlens.editor.PayloadBuilder
 import io.github.playertwo1.promptlens.github.GitHubAccountStore
+import io.github.playertwo1.promptlens.github.GitHubController
 import io.github.playertwo1.promptlens.github.GitHubProjectCache
 import io.github.playertwo1.promptlens.github.GitHubRepository
 import io.github.playertwo1.promptlens.github.KeystoreGitHubTokenStorage
@@ -82,6 +83,9 @@ class AppGraph(
             oauthClientId = BuildConfig.GITHUB_OAUTH_CLIENT_ID,
         )
     }
+
+    /** Controlador GitHub no escopo do processo: OAuth Device Flow sobrevive a rotação e troca de app. */
+    val githubController: GitHubController by lazy { GitHubController(github, appScope) }
     val library: LibraryRepository = LibraryRepository(
         store = LibraryStore(AndroidLibraryFile(File(context.filesDir, AndroidLibraryFile.FILE_NAME))),
         scope = appScope,

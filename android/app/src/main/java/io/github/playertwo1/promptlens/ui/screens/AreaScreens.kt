@@ -22,9 +22,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AgentUseCases
+import io.github.playertwo1.promptlens.github.GitHubAccountState
 import io.github.playertwo1.promptlens.overlay.OverlayPermissions
 import io.github.playertwo1.promptlens.overlay.OverlayService
 import io.github.playertwo1.promptlens.settings.SettingsStore
@@ -72,16 +75,31 @@ fun SettingsScreen(
     agents: AgentUseCases? = null,
     onOpenAccounts: () -> Unit = {},
     swarm: SwarmHub? = null,
+    onOpenGitHub: () -> Unit = {},
+    githubAccountState: GitHubAccountState = GitHubAccountState(),
 ) {
     val readyCount by (agents?.readyAccounts() ?: kotlinx.coroutines.flow.flowOf(emptyList()))
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val mode by settings.themeMode.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
+    var canDrawOverlays by remember { mutableStateOf(OverlayPermissions.canDrawOverlays(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        canDrawOverlays = OverlayPermissions.canDrawOverlays(context)
+    }
     val bubbleRunning by OverlayService.isRunning.collectAsStateWithLifecycle()
     val bubbleSupporting = when {
-        !OverlayPermissions.canDrawOverlays(context) -> stringResource(R.string.settings_bubble_denied)
+        !canDrawOverlays -> stringResource(R.string.settings_bubble_denied)
         bubbleRunning -> stringResource(R.string.settings_bubble_on)
         else -> stringResource(R.string.settings_bubble_off)
+    }
+    val githubSupporting = when {
+        githubAccountState.isConnected -> stringResource(
+            R.string.github_account_label,
+            githubAccountState.account?.login.orEmpty(),
+        )
+        githubAccountState.deviceCodePrompt != null || githubAccountState.isConnecting ->
+            stringResource(R.string.github_device_code_waiting)
+        else -> stringResource(R.string.github_sign_in_browser)
     }
     Column(
         modifier = modifier
@@ -117,6 +135,13 @@ fun SettingsScreen(
             leading = { LensTile(icon = R.drawable.ic_user) },
             trailing = { ChevronIcon() },
             onClick = onOpenAccounts,
+        )
+        LensListRow(
+            headline = stringResource(R.string.github_title),
+            supporting = githubSupporting,
+            leading = { LensTile(icon = R.drawable.ic_nav_folder) },
+            trailing = { ChevronIcon() },
+            onClick = onOpenGitHub,
         )
         Spacer(Modifier.height(4.dp))
         LensCaption(stringResource(R.string.settings_accounts_note))
@@ -172,11 +197,9 @@ fun AppearanceScreen(
     modifier: Modifier = Modifier,
 ) {
     val mode by settings.themeMode.collectAsStateWithLifecycle()
-    // Tela empilhada: a rolagem é do DetailFrame. Outro verticalScroll aqui recebe altura infinita e falha.
+    // Tela empilhada: rolagem e margem externa vêm do DetailFrame.
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
+        modifier = modifier.fillMaxWidth(),
     ) {
         LensScreenTitle(text = stringResource(R.string.appearance_title))
         ThemeMode.entries.forEachIndexed { index, option ->

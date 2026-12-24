@@ -13,8 +13,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,14 +31,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
@@ -50,7 +45,6 @@ import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.editor.ReceivedChoice
 import io.github.playertwo1.promptlens.ui.components.LensBrandHeader
 import io.github.playertwo1.promptlens.ui.components.LensCaption
-import io.github.playertwo1.promptlens.ui.components.LARGE_FONT_SCALE
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
 import io.github.playertwo1.promptlens.ui.components.LensNote
@@ -59,11 +53,13 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.EditorPanel
+import io.github.playertwo1.promptlens.ui.editor.ImproveErrorBanner
 import io.github.playertwo1.promptlens.ui.editor.LensContextStrip
 import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.editor.ReceivedTextContent
 import io.github.playertwo1.promptlens.ui.editor.ResultContent
+import io.github.playertwo1.promptlens.ui.editor.improveFailureMessage
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 /**
@@ -215,11 +211,15 @@ private fun InicioEditorColumn(
         compact = false,
         onOpenModes = onOpenModes,
         onOpenAccounts = onOpenAccounts,
-        connectFirst = firstAccess,
+        connectFirst = true,
     )
     if (operation is ImproveState.Failed) {
         Spacer(Modifier.height(12.dp))
-        LensNote(stringResource(failureMessage(operation.reason)))
+        ImproveErrorBanner(
+            reason = operation.reason,
+            onOpenAccounts = onOpenAccounts,
+            onRetry = session::improve,
+        )
     }
     if (showResultLink && operation is ImproveState.Done) {
         Spacer(Modifier.height(12.dp))
@@ -321,81 +321,38 @@ private fun ActionRow(icon: Int, title: String, supporting: String, onClick: () 
     }
 }
 
-/** Capturar ainda não existe: desabilitado, com o motivo no nome acessível. */
+/** Atalhos para o que já funciona; some quando a tela não tem os hosts de skills e enxame. */
 @Composable
 private fun ShortcutsRow() {
-    val colors = LensTheme.colors
-    val reason = stringResource(R.string.shortcut_unavailable_reason)
-    Column {
-        Spacer(Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
-            ShortcutButton(stringResource(R.string.shortcut_capture), R.drawable.ic_scan, reason)
-            val host = LocalSkillHost.current
-            ShortcutButton(stringResource(R.string.shortcut_skills), R.drawable.ic_bolt, reason, onClick = host?.openCatalog)
-            val swarm = LocalSwarmHost.current
-            ShortcutButton(stringResource(R.string.shortcut_swarm), R.drawable.ic_grid, reason, onClick = swarm?.openFromEditor)
-        }
-        Spacer(Modifier.height(8.dp))
-        LensCaption(stringResource(R.string.shortcut_unavailable_note), color = colors.textSecondary)
+    val skills = LocalSkillHost.current?.openCatalog
+    val swarm = LocalSwarmHost.current?.openFromEditor
+    if (skills == null && swarm == null) return
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        skills?.let { ShortcutButton(stringResource(R.string.shortcut_skills), R.drawable.ic_bolt, it) }
+        swarm?.let { ShortcutButton(stringResource(R.string.shortcut_swarm), R.drawable.ic_grid, it) }
     }
 }
 
 @Composable
-private fun RowScope.ShortcutButton(label: String, icon: Int, reason: String, onClick: (() -> Unit)? = null) {
+private fun RowScope.ShortcutButton(label: String, icon: Int, onClick: () -> Unit) {
     val colors = LensTheme.colors
-    val tint = if (onClick == null) colors.control else colors.text
-    val largeFont = LocalConfiguration.current.fontScale >= LARGE_FONT_SCALE
-    val modifier = Modifier
-        .weight(1f)
-        .heightIn(min = 49.dp)
-        .clip(RoundedCornerShape(14.dp))
-        .background(colors.surface)
-        .then(
-            if (onClick == null) {
-                Modifier.semantics { contentDescription = "$label. $reason"; disabled() }
-            } else {
-                Modifier.clickable(role = Role.Button, onClick = onClick)
-            },
-        )
-        .padding(horizontal = 8.dp, vertical = 6.dp)
-    val iconView: @Composable () -> Unit = {
-        Icon(
-            painter = painterResource(icon),
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(18.dp),
-        )
-    }
-    // Com fonte grande o rótulo empilha sob o ícone e pode quebrar em duas linhas, sem cortar palavras.
-    if (largeFont) {
-        Column(
-            modifier = modifier,
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            iconView()
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = label,
-                style = LensTheme.type.caption,
-                color = tint,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-            )
-        }
-    } else {
-        Row(
-            modifier = modifier.height(49.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            iconView()
-            Spacer(Modifier.width(6.dp))
-            Text(text = label, style = LensTheme.type.caption, color = tint, maxLines = 1)
-        }
+    Row(
+        modifier = Modifier
+            .weight(1f)
+            .heightIn(min = 49.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surface)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(painter = painterResource(icon), contentDescription = null, tint = colors.text, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text = label, style = LensTheme.type.caption, color = colors.text)
     }
 }
 
@@ -423,21 +380,4 @@ private fun ResultPane(
     }
 }
 
-internal fun failureMessage(reason: FailureReason): Int = when (reason) {
-    FailureReason.NoProvider -> R.string.failure_no_provider
-    FailureReason.Unexpected -> R.string.failure_unexpected
-    FailureReason.RedactionFailed -> R.string.failure_redaction
-    FailureReason.ReauthRequired -> R.string.failure_reauth
-    FailureReason.UsageLimit -> R.string.failure_usage_limit
-    FailureReason.Offline -> R.string.failure_offline
-    FailureReason.Forbidden -> R.string.failure_forbidden
-    FailureReason.ServiceUnavailable -> R.string.failure_service
-    FailureReason.ModelRemoved -> R.string.contas_model_removed
-    FailureReason.Refused -> R.string.failure_refused
-    FailureReason.OutputLimit -> R.string.failure_output_limit
-    FailureReason.RequestTooLarge -> R.string.failure_request_too_large
-    FailureReason.ChosenUnavailable -> R.string.failure_chosen_unavailable
-    FailureReason.SourceBlocked -> R.string.source_send_blocked
-    FailureReason.SourceUnconfirmed -> R.string.source_send_unconfirmed
-    FailureReason.OriginsChanged -> R.string.origins_changed_review
-}
+internal fun failureMessage(reason: FailureReason): Int = improveFailureMessage(reason)

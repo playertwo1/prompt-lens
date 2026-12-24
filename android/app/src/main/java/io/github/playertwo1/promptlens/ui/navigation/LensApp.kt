@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,7 +84,10 @@ import io.github.playertwo1.promptlens.navigation.LensRoutes
 import io.github.playertwo1.promptlens.ui.components.LensBrandHeader
 import io.github.playertwo1.promptlens.ui.components.LocalOpenHistory
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
+import io.github.playertwo1.promptlens.ui.components.LensListRow
+import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensSubHeader
+import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.project.ProjectRepositoryState
 import io.github.playertwo1.promptlens.ui.editor.ContextContent
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
@@ -101,7 +105,9 @@ import io.github.playertwo1.promptlens.ui.project.ProjectSelectorSection
 import io.github.playertwo1.promptlens.ui.project.ProjectSourcesContent
 import io.github.playertwo1.promptlens.ui.project.SourcePreviewContent
 import io.github.playertwo1.promptlens.ui.project.rememberSourcesBack
+import io.github.playertwo1.promptlens.ui.github.GitHubPanel
 import io.github.playertwo1.promptlens.ui.library.libraryRoutes
+import kotlinx.coroutines.launch
 import io.github.playertwo1.promptlens.ui.overlay.BUBBLE_ROUTE
 import io.github.playertwo1.promptlens.ui.overlay.BubbleSettingsScreen
 import io.github.playertwo1.promptlens.ui.screens.AppearanceScreen
@@ -143,23 +149,12 @@ fun LensApp(
 
     LaunchedEffect(pendingRoute) {
         val route = pendingRoute ?: return@LaunchedEffect
-        when {
-            // "Expandir" do balão com resultado: a mesma tela de resultado do app, sobre a área Início.
-            route == LensRoutes.RESULT -> {
-                navigateToArea(navController, LensDestination.Inicio)
-                navController.navigate(LensRoutes.RESULT) { launchSingleTop = true }
+        if (route == LensRoutes.BIBLIOTECA_SKILLS) openSkillCatalog(navController)
+        resolvePendingRoute(route)?.let { target ->
+            navigateToArea(navController, target.area)
+            target.detailRoute?.let { detail ->
+                navController.navigate(detail) { launchSingleTop = true }
             }
-            // "Expandir" do balão na aba Agente: abre a conversa certa (sessão do processo).
-            route.startsWith(LensRoutes.CONVERSA_PREFIX) -> {
-                navigateToArea(navController, LensDestination.Agentes)
-                navController.navigate(route) { launchSingleTop = true }
-            }
-            route == LensRoutes.CONTAS -> {
-                navigateToArea(navController, LensDestination.Configuracoes)
-                navController.navigate(LensRoutes.CONTAS) { launchSingleTop = true }
-            }
-            route == LensRoutes.BIBLIOTECA_SKILLS -> openSkillCatalog(navController)
-            else -> LensDestination.fromId(route)?.let { navigateToArea(navController, it) }
         }
         onRouteConsumed()
     }
@@ -375,6 +370,7 @@ private fun LensNavHost(
                         },
                         onCreateProject = { graph.projects.createProject(it) },
                         onOpenSources = { navController.navigate(LensRoutes.projectSourcesRoute(it)) { launchSingleTop = true } },
+                        onOpenGitHub = { openGitHub(navController) },
                     )
                 }
             }
@@ -434,6 +430,7 @@ private fun LensNavHost(
         }
         navigation(startDestination = LensDestination.Configuracoes.id, route = LensDestination.Configuracoes.graphRoute) {
             composable(LensDestination.Configuracoes.id) {
+                val githubAccountState by graph.githubController.accountState.collectAsStateWithLifecycle()
                 AreaFrame(onOpenSettings = openSettings) {
                     SettingsScreen(
                         onOpenAppearance = { navController.navigate(LensRoutes.APPEARANCE) },
@@ -442,6 +439,39 @@ private fun LensNavHost(
                         agents = graph.agents,
                         onOpenAccounts = { navController.navigate(LensRoutes.CONTAS) },
                         swarm = graph.swarm,
+                        onOpenGitHub = { navController.navigate(LensRoutes.GITHUB) },
+                        githubAccountState = githubAccountState,
+                    )
+                }
+            }
+            composable(LensRoutes.GITHUB) {
+                val githubController = graph.githubController
+                val accountState by githubController.accountState.collectAsStateWithLifecycle()
+                val workspaceState by githubController.workspaceState.collectAsStateWithLifecycle()
+                DetailFrame(
+                    title = stringResource(R.string.github_title),
+                    onBack = { navController.popBackStack() },
+                    onOpenSettings = openSettings,
+                ) {
+                    GitHubPanel(
+                        accountState = accountState,
+                        workspaceState = workspaceState,
+                        deviceFlowEnabled = githubController.isDeviceFlowConfigured,
+                        onStartDeviceFlow = { githubController.startDeviceFlow() },
+                        onCancelDeviceFlow = { githubController.cancelDeviceFlow() },
+                        onConnectToken = { token -> githubController.connectWithPersonalToken(token) },
+                        onDisconnect = { githubController.disconnect() },
+                        onRefreshRepos = { githubController.refreshRepositories() },
+                        onSelectRepo = { repoSummary -> githubController.selectRepository(repoSummary) },
+                        onApproveAndPublish = { pushHash, prTitle, prBody, prBase ->
+                            githubController.approveAndPublishProposal(
+                                approvedPushHash = pushHash,
+                                createPrTitle = prTitle,
+                                createPrBody = prBody,
+                                createPrBaseBranch = prBase,
+                            )
+                        },
+                        onCancelProposal = { githubController.cancelProposal() },
                     )
                 }
             }
@@ -522,6 +552,12 @@ private fun openAccounts(navController: NavHostController) {
     navController.navigate(LensRoutes.CONTAS) { launchSingleTop = true }
 }
 
+/** Abre a integração GitHub, dentro de Configurações, com a pilha de Configurações. */
+private fun openGitHub(navController: NavHostController) {
+    navigateToArea(navController, LensDestination.Configuracoes)
+    navController.navigate(LensRoutes.GITHUB) { launchSingleTop = true }
+}
+
 /**
  * Moldura da conversa: a lista rola sozinha e o campo sobe com o teclado. Não usa rolagem externa,
  * porque uma lista dentro de rolagem vertical recebe altura infinita.
@@ -571,6 +607,7 @@ internal fun ProjetosContent(
     modifier: Modifier = Modifier,
     onCreateProject: ((String) -> Unit)? = null,
     onOpenSources: ((String) -> Unit)? = null,
+    onOpenGitHub: (() -> Unit)? = null,
 ) {
     Column(
         modifier = modifier
@@ -589,6 +626,24 @@ internal fun ProjetosContent(
             onCreateProject = onCreateProject,
             onOpenSources = onOpenSources,
         )
+        if (onOpenGitHub != null) {
+            LensSectionTitle(text = stringResource(R.string.github_title))
+            LensListRow(
+                headline = stringResource(R.string.github_projects_entry),
+                supporting = stringResource(R.string.github_projects_entry_supporting),
+                leading = { LensTile(icon = R.drawable.ic_nav_folder) },
+                trailing = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_arrow_right),
+                        contentDescription = null,
+                        tint = LensTheme.colors.textSecondary,
+                        modifier = Modifier.height(16.dp),
+                    )
+                },
+                onClick = onOpenGitHub,
+                horizontalPadding = 0.dp,
+            )
+        }
     }
 }
 
@@ -764,6 +819,25 @@ private fun AreaPill(dest: LensDestination, selected: Boolean) {
 private fun LensDestination.shortLabelRes(): Int = when (this) {
     LensDestination.Configuracoes -> R.string.area_configuracoes_short
     else -> labelRes
+}
+
+/** Destino resolvido para uma rota recebida por Intent extra ([LensDestination.EXTRA_ROUTE]). */
+internal data class PendingRouteTarget(
+    val area: LensDestination,
+    val detailRoute: String? = null,
+)
+
+/** Mapeia rotas internas do balão e deep links para a área base e tela empilhada opcional. */
+internal fun resolvePendingRoute(route: String): PendingRouteTarget? = when {
+    // "Expandir" do balão com resultado: a mesma tela de resultado do app, sobre a área Início.
+    route == LensRoutes.RESULT -> PendingRouteTarget(LensDestination.Inicio, LensRoutes.RESULT)
+    // "Modos" do balão: abre a tela de modos sobre a área Início.
+    route == LensRoutes.MODES -> PendingRouteTarget(LensDestination.Inicio, LensRoutes.MODES)
+    // "Expandir" do balão na aba Agente: abre a conversa certa (sessão do processo).
+    route.startsWith(LensRoutes.CONVERSA_PREFIX) -> PendingRouteTarget(LensDestination.Agentes, route)
+    route == LensRoutes.CONTAS -> PendingRouteTarget(LensDestination.Configuracoes, LensRoutes.CONTAS)
+    route == LensRoutes.GITHUB -> PendingRouteTarget(LensDestination.Configuracoes, LensRoutes.GITHUB)
+    else -> LensDestination.fromId(route)?.let { PendingRouteTarget(it) }
 }
 
 /** Navegação entre áreas: cada uma guarda sua pilha ao sair e a restaura ao voltar. */

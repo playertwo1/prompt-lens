@@ -45,6 +45,7 @@ impl AppState {
         self.persist_and_sync(SyncDomain::ProjectFilters, cx, move |b| {
             b.storage.save_project_filters_by_key(&key, clean)
         });
+        self.reset_project_files_scan();
         self.refresh_context(prompt, cx);
     }
 
@@ -155,19 +156,150 @@ impl AppState {
         }
     }
 
-    pub fn load_project_files_if_needed(&mut self, cx: &mut Context<Self>) {
-        if !self.project_files.is_empty() {
-            return;
+    /// Anexa uma menção `@` efêmera apenas ao prompt atual (nunca modifica `ProjectFilters.always_include`).
+    pub fn add_ephemeral_mention(
+        &mut self,
+        mention: EphemeralMention,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.project.is_none() {
+            return false;
         }
-        let Some(root) = self.project_path() else {
-            return;
+        let normalized = match mention {
+            EphemeralMention::File(raw) => {
+                let cleaned = raw.trim().replace('\\', "/");
+                let cleaned = cleaned.trim_start_matches("./").trim_start_matches('/');
+                if cleaned.is_empty()
+                    || cleaned.contains("..")
+                    || promptlens_core::context::files::is_sensitive(cleaned)
+                    || promptlens_core::context::files::is_agent_config(cleaned)
+                    || promptlens_core::context::files::is_personal_notes(cleaned)
+                    || promptlens_core::context::files::is_binary_path(cleaned)
+                {
+                    let msg = self.l().t("ui.pin_file_blocked").to_string();
+                    self.notify_user(msg, cx);
+                    return false;
+                }
+                EphemeralMention::File(cleaned.to_owned())
+            }
+            EphemeralMention::Folder(raw) => {
+                let cleaned = raw.trim().replace('\\', "/");
+                let cleaned = cleaned
+                    .trim_start_matches("./")
+                    .trim_start_matches('/')
+                    .trim_end_matches('/');
+                if cleaned.is_empty()
+                    || cleaned.contains("..")
+                    || promptlens_core::context::files::is_sensitive(cleaned)
+                    || promptlens_core::context::files::is_agent_config(cleaned)
+                    || promptlens_core::context::files::is_personal_notes(cleaned)
+                {
+                    let msg = self.l().t("ui.pin_file_blocked").to_string();
+                    self.notify_user(msg, cx);
+                    return false;
+                }
+                EphemeralMention::Folder(cleaned.to_owned())
+            }
+            EphemeralMention::GitDiff => EphemeralMention::GitDiff,
         };
+        if !self.ephemeral_mentions.contains(&normalized) {
+            self.ephemeral_mentions.push(normalized);
+            self.refresh_context(prompt, cx);
+            cx.notify();
+        }
+        true
+    }
+
+    /// Remove uma menção `@` efêmera pelo índice e atualiza o preview de contexto.
+    pub fn remove_ephemeral_mention(
+        &mut self,
+        index: usize,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        if index < self.ephemeral_mentions.len() {
+            self.ephemeral_mentions.remove(index);
+            self.refresh_context(prompt, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_project_files(&mut self, files: Vec<String>) {
+        self.project_files = files;
+        let next_version = self.project_mention_index.version.wrapping_add(1);
+        self.project_mention_index =
+            ProjectMentionIndex::from_files(&self.project_files, next_version);
+        self.project_files_status = ProjectFilesLoadStatus::Loaded;
+    }
+
+    pub(crate) fn reset_project_files_scan(&mut self) {
+        if let Some(prev) = self.project_files_cancel.take() {
+            prev.cancel();
+        }
+        self.project_files_gen = self.project_files_gen.wrapping_add(1);
+        self.project_files.clear();
+        self.project_files_status = ProjectFilesLoadStatus::Idle;
+        let next_version = self.project_mention_index.version.wrapping_add(1);
+        self.project_mention_index = ProjectMentionIndex {
+            version: next_version,
+            folders: Vec::new(),
+            files: Vec::new(),
+        };
+    }
+
+    pub(crate) fn begin_project_files_scan(&mut self) -> Option<ProjectFilesScanRequest> {
+        if self.project_files_status != ProjectFilesLoadStatus::Idle {
+            return None;
+        }
+        let root = self.project_path()?;
+        if let Some(prev) = self.project_files_cancel.take() {
+            prev.cancel();
+        }
+        self.project_files_gen = self.project_files_gen.wrapping_add(1);
+        let generation = self.project_files_gen;
+        let cancel = CancellationToken::new();
+        self.project_files_cancel = Some(cancel.clone());
+        self.project_files_status = ProjectFilesLoadStatus::Loading;
         let expected_key = self.project_key();
         let excludes = self.effective_exclude_patterns();
+        Some(ProjectFilesScanRequest {
+            generation,
+            cancel,
+            root,
+            expected_key,
+            excludes,
+        })
+    }
+
+    pub(crate) fn finish_project_files_scan(
+        &mut self,
+        generation: u64,
+        expected_key: Option<&str>,
+        files: Vec<String>,
+    ) -> bool {
+        if self.project_files_gen != generation || self.project_key().as_deref() != expected_key {
+            return false;
+        }
+        self.project_files_cancel = None;
+        self.set_project_files(files);
+        true
+    }
+
+    pub fn load_project_files_if_needed(&mut self, cx: &mut Context<Self>) {
+        let Some(ProjectFilesScanRequest {
+            generation,
+            cancel,
+            root,
+            expected_key,
+            excludes,
+        }) = self.begin_project_files_scan()
+        else {
+            return;
+        };
         self.run_bg(
             cx,
             move |_b| {
-                let cancel = CancellationToken::new();
                 let compiled = promptlens_core::context::files::Excludes::compile(&excludes);
                 let listed = promptlens_core::context::files::walk_files(
                     &root,
@@ -176,6 +308,9 @@ impl AppState {
                     &cancel,
                 )
                 .unwrap_or_default();
+                if cancel.is_cancelled() {
+                    return Vec::new();
+                }
                 listed
                     .into_iter()
                     .filter(|f| {
@@ -188,8 +323,7 @@ impl AppState {
                     .collect::<Vec<_>>()
             },
             move |state, files, cx| {
-                if state.project_key() == expected_key && state.project_files.is_empty() {
-                    state.project_files = files;
+                if state.finish_project_files_scan(generation, expected_key.as_deref(), files) {
                     cx.notify();
                 }
             },
@@ -210,6 +344,7 @@ impl AppState {
         req.options.always_include = filters.always_include;
         req.options.exclude_patterns = self.effective_exclude_patterns();
         req.options.exclude_ids = self.excluded.clone();
+        req.ephemeral_mentions = self.ephemeral_mentions.clone();
 
         req
     }
@@ -327,8 +462,10 @@ impl AppState {
         }
         self.capabilities = block.capabilities.clone();
         self.ignore_files = block.ignore_files.clone();
-        if !block.files.is_empty() || self.project.is_none() {
-            self.project_files = block.files.clone();
+        if self.project.is_none() {
+            self.reset_project_files_scan();
+        } else if !block.files.is_empty() {
+            self.set_project_files(block.files.clone());
         }
     }
 

@@ -672,6 +672,7 @@ const TABLE: &[Entry] = &[
     ("ui.omitted_kind_skills", "Skills", "Skills"),
     ("ui.omitted_kind_file", "Arquivo", "File"),
     ("ui.omitted_kind_git", "Git", "Git"),
+    ("ui.omitted_kind_mention", "Menção @", "@ Mention"),
     ("ui.omitted_kind_tree", "Árvore", "Tree"),
     ("ui.omitted_kind_other", "Outro", "Other"),
     ("ui.omitted_pin_action", "Fixar", "Pin"),
@@ -776,6 +777,11 @@ const TABLE: &[Entry] = &[
     // --- agent hub (V3) ---
     ("ui.agent_private_mode", "Modo Privado", "Private Mode"),
     ("ui.agent_private_badge", "Privado", "Private"),
+    (
+        "ui.agent_private_mode_active_note",
+        "Modo Privado ativo: histórico local e turnos de sessão não estão sendo salvos.",
+        "Private Mode active: local history and session turns are not being saved.",
+    ),
     ("ui.agent_tab_session", "Sessão", "Session"),
     (
         "ui.agent_tab_accounts",
@@ -865,6 +871,12 @@ const TABLE: &[Entry] = &[
         "ui.agent_build_handoff",
         "Gerar resumo sanitizado",
         "Build sanitized handoff",
+    ),
+    ("ui.agent_copy_handoff", "Copiar handoff", "Copy handoff"),
+    (
+        "ui.agent_send_to_improve",
+        "Enviar para Melhorar",
+        "Send to Improve",
     ),
     (
         "ui.agent_handoff_objective",
@@ -961,6 +973,38 @@ const TABLE: &[Entry] = &[
         "Nenhum servidor MCP válido importado. Verifique os avisos.",
         "No valid MCP servers imported. Check the warnings.",
     ),
+    ("ui.agent_mcp_connect", "Conectar", "Connect"),
+    ("ui.agent_mcp_reconnect", "Reconectar", "Reconnect"),
+    ("ui.agent_mcp_disconnect", "Desconectar", "Disconnect"),
+    ("ui.agent_mcp_status_connected", "Conectado", "Connected"),
+    (
+        "ui.agent_mcp_status_connecting",
+        "Conectando…",
+        "Connecting…",
+    ),
+    ("ui.agent_mcp_status_error", "Erro", "Error"),
+    (
+        "ui.agent_mcp_status_disconnected",
+        "Desconectado",
+        "Disconnected",
+    ),
+    (
+        "ui.agent_mcp_confirm_launch",
+        "Confirmar execução?",
+        "Confirm launch?",
+    ),
+    (
+        "ui.agent_mcp_stdio_confirm_tip",
+        "Clique novamente para confirmar a execução deste comando MCP local",
+        "Click again to confirm launching this local MCP command",
+    ),
+    (
+        "ui.agent_mcp_tools_toggle",
+        "Ferramentas ({count})",
+        "Tools ({count})",
+    ),
+    ("ui.agent_mcp_tool_read", "leitura", "read"),
+    ("ui.agent_mcp_tool_write", "escrita", "write"),
     ("ui.projects_label", "PROJETOS", "PROJECTS"),
     ("ui.original_idea", "Ideia original", "Original idea"),
     ("ui.style", "Estilo", "Style"),
@@ -1833,6 +1877,12 @@ const TABLE: &[Entry] = &[
     ("ui.trigger_pop_title", "Triggers", "Triggers"),
     ("ui.trigger_pop_expand", "expandir", "expand"),
     ("ui.trigger_pop_close", "fechar", "close"),
+    ("ui.mention_pop_title", "Contexto @", "@ Context"),
+    ("ui.mention_pop_add", "anexar", "attach"),
+    ("ui.mention_kind_file", "Arquivo", "File"),
+    ("ui.mention_kind_folder", "Pasta", "Folder"),
+    ("ui.mention_kind_git", "Git", "Git"),
+    ("ui.remove_mention", "Remover menção", "Remove mention"),
     (
         "ui.quick_insert_placeholder",
         "Inserir marcador",
@@ -3523,5 +3573,22 @@ fn quick_import_warnings_and_format_hints_localize_in_both_languages() {
         assert!(placeholders.contains("{uuid}"));
         assert!(placeholders.contains("{date offset=\"+1d\"}"));
         assert!(!placeholders.contains("{tokens}"));
+    }
+}
+
+#[test]
+fn agent_handoff_action_keys_localize_in_both_languages() {
+    for lang in [Lang::PtBr, Lang::En] {
+        let l = L(lang);
+        for key in [
+            "ui.agent_copy_handoff",
+            "ui.agent_send_to_improve",
+            "ui.copy",
+            "ui.copied",
+        ] {
+            let val = l.t(key);
+            assert_ne!(val, key, "missing translation for {key} in {lang:?}");
+            assert!(!val.is_empty());
+        }
     }
 }

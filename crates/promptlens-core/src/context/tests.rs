@@ -6550,3 +6550,117 @@ fn bench_cold_aho_corasick_vs_warm_trigram_repo() {
         cold_ms[2], cold_ms[0], cold_ms[4], warm_ms[2], warm_ms[0], warm_ms[4]
     );
 }
+
+#[test]
+fn ephemeral_mention_file_resolves_at_basic_level_and_redacts_secrets() {
+    let d = sample_project();
+    let secret = concat!("sk-", "proj-1234567890abcdefghijklmnop");
+    d.write(
+        "src/config.ts",
+        &format!("export const apiKey = \"{secret}\";\nexport const timeout = 5000;\n"),
+    );
+
+    let mut req = request(&d.0, "inspect config", Level::Basic);
+    req.ephemeral_mentions = vec![EphemeralMention::File("src/config.ts".to_owned())];
+    let block = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
+
+    let item = block
+        .items
+        .iter()
+        .find(|i| i.id == "mention:file:src/config.ts")
+        .expect("mentioned file should resolve at Level::Basic");
+    assert_eq!(item.kind, "mention");
+    assert!(item.content.contains("timeout = 5000"));
+    assert!(
+        !item.content.contains(secret),
+        "secret must be redacted: {}",
+        item.content
+    );
+    assert!(item.secrets_masked >= 1);
+}
+
+#[test]
+fn ephemeral_mention_blocks_sensitive_and_traversal_paths() {
+    let d = sample_project();
+    d.write(".env", "DB_PASS=super-secret-value\n");
+    d.write("CLAUDE.local.md", "private notes\n");
+    d.write("assets/logo.png", "not-text");
+
+    let mut req = request(&d.0, "check secrets", Level::Standard);
+    req.ephemeral_mentions = vec![
+        EphemeralMention::File(".env".to_owned()),
+        EphemeralMention::File("../outside.txt".to_owned()),
+        EphemeralMention::File("CLAUDE.local.md".to_owned()),
+        EphemeralMention::File("assets/logo.png".to_owned()),
+    ];
+    let block = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
+
+    assert!(
+        block.items.iter().all(|i| i.kind != "mention"),
+        "blocked mentions must never be included: {:?}",
+        block.items.iter().map(|i| &i.id).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn ephemeral_mention_folder_lists_and_skips_sensitive_children() {
+    let d = sample_project();
+    d.write(
+        "src/auth/login.ts",
+        "export function login() { return true; }\n",
+    );
+    d.write("src/auth/.env", "TOKEN=should-never-appear\n");
+
+    let mut req = request(&d.0, "review auth folder", Level::Standard);
+    req.ephemeral_mentions = vec![EphemeralMention::Folder("src/auth".to_owned())];
+    let block = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
+
+    let item = block
+        .items
+        .iter()
+        .find(|i| i.id == "mention:folder:src/auth")
+        .expect("mentioned folder should resolve");
+    assert_eq!(item.kind, "mention");
+    assert!(item.content.contains("src/auth/login.ts"));
+    assert!(!item.content.contains(".env"));
+    assert!(!item.content.contains("should-never-appear"));
+}
+
+#[test]
+fn ephemeral_mention_git_diff_resolves_at_standard_level() {
+    if !git_available() {
+        return;
+    }
+    let d = sample_project();
+    git(&d.0, &["init", "-q", "-b", "main"]);
+    git(&d.0, &["add", "-A"]);
+    git(&d.0, &["commit", "-q", "-m", "init"]);
+    d.write("src/auth/session.ts", "export const changed = 42;\n");
+
+    let mut req = request(&d.0, "check diff", Level::Standard);
+    req.ephemeral_mentions = vec![EphemeralMention::GitDiff];
+    let block = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
+
+    let item = block
+        .items
+        .iter()
+        .find(|i| i.id == "mention:git-diff")
+        .expect("@git-diff should resolve at Level::Standard");
+    assert_eq!(item.kind, "mention");
+    assert!(item.content.contains("changed = 42"));
+}
+
+#[test]
+fn ephemeral_mention_outranks_auto_files_in_budget() {
+    assert!(format::priority("mention") < format::priority("file"));
+    assert!(format::priority("mention") < format::priority("git"));
+    assert!(format::priority("mention") < format::priority("tree"));
+}

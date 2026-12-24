@@ -1067,6 +1067,7 @@ fn provider_draft_dirty_check_tracks_all_fields() {
         effort: initial.effort.clone(),
         conn: None,
         models: Vec::new(),
+        models_revision: 0,
         model_highlight: 0,
         url_error: None,
         key_error: None,
@@ -4507,6 +4508,7 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
                     profile_id: profile_a.id.clone(),
                     label: profile_a.label.clone(),
                     variant_label: String::new(),
+                    quick: QuickSel::Auto,
                     phase: AbSlotPhase::Gathering,
                     cancel: CancellationToken::new(),
                 },
@@ -4515,6 +4517,7 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
                     profile_id: profile_b.id.clone(),
                     label: profile_b.label.clone(),
                     variant_label: String::new(),
+                    quick: QuickSel::Auto,
                     phase: AbSlotPhase::Gathering,
                     cancel: CancellationToken::new(),
                 },
@@ -4526,7 +4529,7 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
                 gather_cancel: CancellationToken::new(),
                 prepared: None,
                 context_block: None,
-                quick: QuickSel::Auto,
+                assertions: promptlens_core::eval_structure::OutputAssertions::default(),
             });
             s
         });
@@ -4599,6 +4602,7 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
                 AbSlotPhase::Done {
                     enhanced,
                     raw_model,
+                    ..
                 } => {
                     assert_eq!(enhanced.model, "OpenAI Work (OpenAI)");
                     assert_eq!(raw_model.as_deref(), Some(expected_raw_a.as_str()));
@@ -4680,6 +4684,7 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
             profile_id: "a".into(),
             label: "Model A".into(),
             variant_label: "Balanced".into(),
+            quick: QuickSel::Auto,
             phase: AbSlotPhase::Gathering,
             cancel: token_a.clone(),
         },
@@ -4688,6 +4693,7 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
             profile_id: "b".into(),
             label: "Model B".into(),
             variant_label: "Balanced".into(),
+            quick: QuickSel::Auto,
             phase: AbSlotPhase::Gathering,
             cancel: token_b.clone(),
         },
@@ -4698,7 +4704,7 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
         dropped_attachments: vec![],
         prepared: None,
         context_block: None,
-        quick: QuickSel::Auto,
+        assertions: promptlens_core::eval_structure::OutputAssertions::default(),
     };
     assert!(ab.is_busy());
     ab.slot_mut(AbSlotId::A).cancel.cancel();
@@ -4855,9 +4861,11 @@ fn adopt_ab_slot_state_is_idempotent_and_avoids_duplicate_undo() {
             profile_id: "pa".into(),
             label: "Claude Sonnet 4".into(),
             variant_label: "Balanced".into(),
+            quick: QuickSel::Auto,
             phase: AbSlotPhase::Done {
                 enhanced: Box::new(make_enhanced("Result A", "Claude Sonnet 4", "pa")),
                 raw_model: Some("claude-sonnet-4".into()),
+                assertion_report: None,
             },
             cancel: CancellationToken::new(),
         },
@@ -4866,9 +4874,11 @@ fn adopt_ab_slot_state_is_idempotent_and_avoids_duplicate_undo() {
             profile_id: "pb".into(),
             label: "GPT-4o".into(),
             variant_label: "Balanced".into(),
+            quick: QuickSel::Auto,
             phase: AbSlotPhase::Done {
                 enhanced: Box::new(make_enhanced("Result B", "GPT-4o", "pb")),
                 raw_model: Some("gpt-4o".into()),
+                assertion_report: None,
             },
             cancel: CancellationToken::new(),
         },
@@ -4880,7 +4890,7 @@ fn adopt_ab_slot_state_is_idempotent_and_avoids_duplicate_undo() {
         gather_cancel: CancellationToken::new(),
         prepared: None,
         context_block: None,
-        quick: QuickSel::Auto,
+        assertions: promptlens_core::eval_structure::OutputAssertions::default(),
     });
 
     // First adoption of Slot A succeeds and records one undo entry.
@@ -4931,6 +4941,7 @@ fn is_enhance_or_ab_busy_covers_single_and_ab_flows() {
             profile_id: "a".into(),
             label: "A".into(),
             variant_label: "Balanced".into(),
+            quick: QuickSel::Auto,
             phase: AbSlotPhase::Gathering,
             cancel: CancellationToken::new(),
         },
@@ -4939,6 +4950,7 @@ fn is_enhance_or_ab_busy_covers_single_and_ab_flows() {
             profile_id: "b".into(),
             label: "B".into(),
             variant_label: "Balanced".into(),
+            quick: QuickSel::Auto,
             phase: AbSlotPhase::Cancelled,
             cancel: CancellationToken::new(),
         },
@@ -4950,7 +4962,7 @@ fn is_enhance_or_ab_busy_covers_single_and_ab_flows() {
         gather_cancel: CancellationToken::new(),
         prepared: None,
         context_block: None,
-        quick: QuickSel::Auto,
+        assertions: promptlens_core::eval_structure::OutputAssertions::default(),
     });
     assert!(state.is_enhance_or_ab_busy());
 
@@ -5004,6 +5016,252 @@ fn build_eval_context_reflects_active_rules_agent_and_custom_instructions() {
 }
 
 #[test]
+fn start_ab_compare_stores_distinct_quick_per_slot_for_style_and_structure_modes() {
+    let (dir, storage) = make_test_storage("ab-slot-quick");
+    let backend = Backend::for_test(storage);
+    let mut profile = Profile::from_preset("single-model", "openai");
+    profile.enabled = true;
+
+    let backend_for_test = backend.clone();
+    run_headless_gpui_test(move |mut cx| async move {
+        let state = cx.new(|_| {
+            let mut s = AppState::new();
+            s.backend = Some(backend_for_test.clone());
+            s.profiles = vec![profile.clone()];
+            s
+        });
+
+        // Style mode: slot_a and slot_b store their distinct styles regardless of composer quick.
+        state.update(&mut cx, |s, cx| {
+            s.quick = QuickSel::Auto;
+            s.ab_mode = AbCompareMode::Style;
+            s.ab_style_a = Some(Style::Bugfix);
+            s.ab_style_b = Some(Style::Detailed);
+            s.start_ab_compare("Fix login race condition".into(), cx);
+
+            let ab = s.ab_compare.as_ref().expect("ab_compare should be active");
+            assert_eq!(ab.slot_a.quick, QuickSel::Style(Style::Bugfix));
+            assert_eq!(ab.slot_b.quick, QuickSel::Style(Style::Detailed));
+            assert_ne!(ab.slot_a.quick, ab.slot_b.quick);
+            s.dismiss_ab_compare(cx);
+        });
+
+        // Structure mode: slot_a and slot_b store their distinct structure IDs.
+        state.update(&mut cx, |s, cx| {
+            let (struct_a, struct_b) = s.effective_ab_structures();
+            let struct_a = struct_a.expect("expected structure A");
+            let struct_b = struct_b.expect("expected structure B");
+            assert_ne!(struct_a.id, struct_b.id);
+
+            s.quick = QuickSel::Style(Style::Concise);
+            s.ab_mode = AbCompareMode::Structure;
+            s.ab_struct_a = Some(struct_a.id.clone());
+            s.ab_struct_b = Some(struct_b.id.clone());
+            s.start_ab_compare("Design payment webhook".into(), cx);
+
+            let ab = s.ab_compare.as_ref().expect("ab_compare should be active");
+            assert_eq!(ab.slot_a.quick, QuickSel::Structure(struct_a.id.clone()));
+            assert_eq!(ab.slot_b.quick, QuickSel::Structure(struct_b.id.clone()));
+            assert_ne!(ab.slot_a.quick, ab.slot_b.quick);
+            s.dismiss_ab_compare(cx);
+        });
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn retry_ab_slot_preserves_slot_quick_for_adopt_ab_slot_state() {
+    use std::io::{BufRead, Read, Write};
+
+    let (dir, storage) = make_test_storage("ab-retry-quick");
+    let backend = Backend::for_test(storage);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            if let Ok((mut stream, _)) = listener.accept() {
+                // Consome o pedido inteiro: no Windows, fechar com bytes não lidos
+                // reseta a conexão antes de o cliente receber a resposta.
+                let mut reader = std::io::BufReader::new(&stream);
+                let mut content_length = 0;
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_length = v.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let _ = reader.read_exact(&mut vec![0u8; content_length]);
+                let body = r#"{"id":"chatcmpl-test","choices":[{"message":{"role":"assistant","content":"Improved prompt after retry"},"finish_reason":"stop"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+    });
+
+    let mut profile = Profile::from_preset("local-model", "custom");
+    profile.enabled = true;
+    profile.base_url = format!("http://{addr}/v1");
+    profile.model = "local-test-model".into();
+
+    let rt = promptlens_core::runtime::shared();
+    let prepared = Arc::new(
+        rt.block_on(crate::engine::prepare_ab_job(
+            crate::engine::AbRunJob {
+                backend: backend.clone(),
+                prompt: "Improve retry handling".into(),
+                context: ContextBlock::default(),
+                slot_a: crate::engine::AbSlotSpec {
+                    profile_id: profile.id.clone(),
+                    style: Style::Bugfix,
+                    structure: None,
+                },
+                slot_b: crate::engine::AbSlotSpec {
+                    profile_id: profile.id.clone(),
+                    style: Style::Detailed,
+                    structure: None,
+                },
+                agent: None,
+                output_language: "en".into(),
+                custom_instructions: String::new(),
+                rules: Vec::new(),
+                attachments: Vec::new(),
+                mask_secrets: false,
+                profiles: vec![profile.clone()],
+                clis: Vec::new(),
+                fallback_on: promptlens_core::fallback::FallbackOn::default(),
+                timeout_s: 10,
+                allow_env: false,
+            },
+            CancellationToken::new(),
+        ))
+        .unwrap_or_else(|_| panic!("prepare_ab_job should succeed")),
+    );
+
+    let backend_for_test = backend.clone();
+    let prepared_for_test = prepared.clone();
+    run_headless_gpui_test(move |mut cx| async move {
+        let state = cx.new(|_| {
+            let mut s = AppState::new();
+            s.backend = Some(backend_for_test.clone());
+            s.settings.style = "balanced".into();
+            s.quick = QuickSel::Style(Style::Concise);
+            s.profiles = vec![profile.clone()];
+            s.ab_compare = Some(AbCompareState {
+                generation: 1,
+                mode: AbCompareMode::Style,
+                original_prompt: "Improve retry handling".into(),
+                sent_prompt: "Improve retry handling".into(),
+                slot_a: AbSlot {
+                    slot: AbSlotId::A,
+                    profile_id: profile.id.clone(),
+                    label: profile.label.clone(),
+                    variant_label: "Bugfix".into(),
+                    quick: QuickSel::Style(Style::Bugfix),
+                    phase: AbSlotPhase::failed("initial failure A"),
+                    cancel: CancellationToken::new(),
+                },
+                slot_b: AbSlot {
+                    slot: AbSlotId::B,
+                    profile_id: profile.id.clone(),
+                    label: profile.label.clone(),
+                    variant_label: "Detailed".into(),
+                    quick: QuickSel::Style(Style::Detailed),
+                    phase: AbSlotPhase::failed("initial failure B"),
+                    cancel: CancellationToken::new(),
+                },
+                adopted: None,
+                secrets: 0,
+                masked_labels: vec![],
+                redactions: vec![],
+                dropped_attachments: vec![],
+                gather_cancel: CancellationToken::new(),
+                prepared: Some(prepared_for_test.clone()),
+                context_block: Some(ContextBlock::default()),
+                assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+            });
+            s
+        });
+
+        // 1. Retry slot B (Style::Detailed) while shared composer quick is Style::Concise.
+        state.update(&mut cx, |s, cx| {
+            s.retry_ab_slot(AbSlotId::B, None, cx);
+        });
+
+        for _ in 0..80 {
+            let done = state.read_with(&cx, |s, _| {
+                matches!(
+                    s.ab_compare.as_ref().map(|ab| &ab.slot_b.phase),
+                    Some(AbSlotPhase::Done { .. })
+                )
+            });
+            if done {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(25))
+                .await;
+        }
+
+        state.update(&mut cx, |s, _| {
+            let (_, _, style) = s
+                .adopt_ab_slot_state(AbSlotId::B)
+                .expect("slot B should be done and adoptable");
+            assert_eq!(style, "detailed");
+            assert_eq!(
+                s.result.as_ref().map(|r| &r.quick),
+                Some(&QuickSel::Style(Style::Detailed))
+            );
+
+            // 2. Switch slot A to a Structure quick selection and retry it.
+            if let Some(ab) = &mut s.ab_compare {
+                ab.mode = AbCompareMode::Structure;
+                ab.slot_a.quick = QuickSel::Structure("spec".into());
+            }
+        });
+
+        state.update(&mut cx, |s, cx| {
+            s.retry_ab_slot(AbSlotId::A, None, cx);
+        });
+
+        for _ in 0..80 {
+            let done = state.read_with(&cx, |s, _| {
+                matches!(
+                    s.ab_compare.as_ref().map(|ab| &ab.slot_a.phase),
+                    Some(AbSlotPhase::Done { .. })
+                )
+            });
+            if done {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(25))
+                .await;
+        }
+
+        state.update(&mut cx, |s, _| {
+            let (_, _, style) = s
+                .adopt_ab_slot_state(AbSlotId::A)
+                .expect("slot A should be done and adoptable");
+            assert_eq!(style, "structure:spec");
+            assert_eq!(
+                s.result.as_ref().map(|r| &r.quick),
+                Some(&QuickSel::Structure("spec".into()))
+            );
+        });
+    });
+
+    server.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn retry_ab_slot_persists_composer_models_only_in_models_mode_and_preserves_variant_label() {
     let mut state = AppState::new();
     let mut p1 = Profile::from_preset("p-a", "anthropic");
@@ -5027,6 +5285,7 @@ fn retry_ab_slot_persists_composer_models_only_in_models_mode_and_preserves_vari
                 profile_id: "p-a".into(),
                 label: "Claude Sonnet (Anthropic)".into(),
                 variant_label: "Concise".into(),
+                quick: QuickSel::Auto,
                 phase: phase_a,
                 cancel: CancellationToken::new(),
             },
@@ -5035,6 +5294,7 @@ fn retry_ab_slot_persists_composer_models_only_in_models_mode_and_preserves_vari
                 profile_id: "p-b".into(),
                 label: "GPT-4o (OpenAI)".into(),
                 variant_label: "Spec".into(),
+                quick: QuickSel::Auto,
                 phase: phase_b,
                 cancel: CancellationToken::new(),
             },
@@ -5046,7 +5306,7 @@ fn retry_ab_slot_persists_composer_models_only_in_models_mode_and_preserves_vari
             gather_cancel: CancellationToken::new(),
             prepared: None,
             context_block: None,
-            quick: QuickSel::Auto,
+            assertions: promptlens_core::eval_structure::OutputAssertions::default(),
         };
 
     // Style mode: retrying a failed slot with a new model does NOT overwrite composer picks,
@@ -6045,4 +6305,315 @@ fn s15_editor_enhance_refuses_once_with_zero_calls_and_notice_when_origins_chang
     });
 
     let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn save_history_entry_respects_private_mode_and_resumes_when_disabled() {
+    let (dir, storage) = make_test_storage("private-mode-history");
+    let backend = Backend::new_for_test(storage);
+    let backend_check = backend.clone();
+    run_headless_gpui_test(move |cx| async move {
+        let entity = cx.update(|cx| {
+            cx.new(|_| {
+                let mut state = AppState::new();
+                state.loaded = true;
+                state.backend = Some(backend.clone());
+                state.prefs.save_history = true;
+                state.settings.style = "concise".into();
+                state.agent.private_mode = true;
+                state
+            })
+        });
+
+        let private_out = EnhanceOutput {
+            text: "Private enhanced output".into(),
+            truncated: false,
+            profile_id: Some("p1".into()),
+            model: Some("gpt-4o".into()),
+            bypassed: false,
+            attempts: Vec::new(),
+            ms: 10,
+        };
+
+        cx.update(|cx| {
+            entity.update(cx, |s, cx| {
+                s.save_history_entry_with_style(
+                    &private_out,
+                    "secret private prompt",
+                    "concise".into(),
+                    cx,
+                );
+            });
+        });
+
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+        assert_eq!(
+            backend_check.storage.history().unwrap().count().unwrap(),
+            0,
+            "private_mode must block SQLite history writes"
+        );
+
+        let public_out = EnhanceOutput {
+            text: "Public enhanced output".into(),
+            truncated: false,
+            profile_id: Some("p1".into()),
+            model: Some("gpt-4o".into()),
+            bypassed: false,
+            attempts: Vec::new(),
+            ms: 12,
+        };
+
+        cx.update(|cx| {
+            entity.update(cx, |s, cx| {
+                s.agent.private_mode = false;
+                s.save_history_entry_with_style(
+                    &public_out,
+                    "normal saved prompt",
+                    "concise".into(),
+                    cx,
+                );
+            });
+        });
+
+        let mut saved_count = 0;
+        for _ in 0..200 {
+            saved_count = backend_check.storage.history().unwrap().count().unwrap();
+            if saved_count == 1 {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+        }
+        assert_eq!(
+            saved_count, 1,
+            "disabling private_mode must resume SQLite history writes"
+        );
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ab_compare_evaluates_deterministic_output_assertions_on_slot_completion() {
+    use promptlens_core::eval_structure::{AssertionKind, OutputAssertions};
+    use promptlens_core::pipeline::EnhanceOutput;
+
+    run_headless_gpui_test(move |cx| async move {
+        let entity = cx.update(|cx| {
+            cx.new(|_| {
+                let mut s = AppState::new();
+                s.ab_compare = Some(AbCompareState {
+                    generation: 7,
+                    mode: AbCompareMode::Models,
+                    original_prompt: "Return JSON".into(),
+                    sent_prompt: "Return JSON".into(),
+                    slot_a: AbSlot {
+                        slot: AbSlotId::A,
+                        profile_id: "pa".into(),
+                        label: "Model A".into(),
+                        variant_label: "Balanced".into(),
+                        quick: QuickSel::Auto,
+                        phase: AbSlotPhase::Gathering,
+                        cancel: CancellationToken::new(),
+                    },
+                    slot_b: AbSlot {
+                        slot: AbSlotId::B,
+                        profile_id: "pb".into(),
+                        label: "Model B".into(),
+                        variant_label: "Balanced".into(),
+                        quick: QuickSel::Auto,
+                        phase: AbSlotPhase::Gathering,
+                        cancel: CancellationToken::new(),
+                    },
+                    adopted: None,
+                    secrets: 0,
+                    masked_labels: vec![],
+                    redactions: vec![],
+                    dropped_attachments: vec![],
+                    gather_cancel: CancellationToken::new(),
+                    prepared: None,
+                    context_block: None,
+                    assertions: OutputAssertions {
+                        contains: vec!["status".into()],
+                        forbidden_regex: vec!["TODO".into()],
+                        must_be_json: true,
+                        max_latency_ms: Some(500),
+                        ..Default::default()
+                    },
+                });
+                s
+            })
+        });
+
+        let block = ContextBlock::default();
+        let pass_out = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: r#"{"status":"ok"}"#.into(),
+                truncated: false,
+                profile_id: Some("pa".into()),
+                model: Some("gpt-4o".into()),
+                bypassed: false,
+                attempts: Vec::new(),
+                ms: 120,
+            }),
+            labels: HashMap::new(),
+            prompt_secrets: 0,
+            sent_prompt: "Return JSON".into(),
+            redactions: vec![],
+            redacted_files: vec![],
+            dropped_attachments: vec![],
+            telemetry: None,
+        };
+        let fail_out = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "TODO: plain text".into(),
+                truncated: false,
+                profile_id: Some("pb".into()),
+                model: Some("claude".into()),
+                bypassed: false,
+                attempts: Vec::new(),
+                ms: 900,
+            }),
+            labels: HashMap::new(),
+            prompt_secrets: 0,
+            sent_prompt: "Return JSON".into(),
+            redactions: vec![],
+            redacted_files: vec![],
+            dropped_attachments: vec![],
+            telemetry: None,
+        };
+
+        cx.update(|cx| {
+            entity.update(cx, |s, cx| {
+                s.finish_ab_slot(
+                    7,
+                    AbSlotId::A,
+                    pass_out,
+                    &block,
+                    "Return JSON".into(),
+                    QuickSel::Auto,
+                    cx,
+                );
+                s.finish_ab_slot(
+                    7,
+                    AbSlotId::B,
+                    fail_out,
+                    &block,
+                    "Return JSON".into(),
+                    QuickSel::Auto,
+                    cx,
+                );
+            });
+        });
+
+        cx.update(|cx| {
+            let s = entity.read(cx);
+            let ab = s.ab_compare.as_ref().unwrap();
+            match &ab.slot_a.phase {
+                AbSlotPhase::Done {
+                    assertion_report, ..
+                } => {
+                    let rep = assertion_report
+                        .as_ref()
+                        .expect("slot A should have assertion report");
+                    assert!(rep.passed());
+                    assert_eq!(rep.total_count(), 4);
+                    assert_eq!(rep.passed_count(), 4);
+                }
+                other => panic!("expected Done for slot A, got {other:?}"),
+            }
+            match &ab.slot_b.phase {
+                AbSlotPhase::Done {
+                    assertion_report, ..
+                } => {
+                    let rep = assertion_report
+                        .as_ref()
+                        .expect("slot B should have assertion report");
+                    assert!(!rep.passed());
+                    assert_eq!(rep.total_count(), 4);
+                    assert_eq!(rep.passed_count(), 0);
+                    assert!(
+                        rep.checks
+                            .iter()
+                            .any(|c| c.kind == AssertionKind::ValidJson && !c.passed)
+                    );
+                    assert!(
+                        rep.checks
+                            .iter()
+                            .any(|c| c.kind == AssertionKind::MaxLatencyMs && !c.passed)
+                    );
+                }
+                other => panic!("expected Done for slot B, got {other:?}"),
+            }
+        });
+    });
+}
+
+#[test]
+fn live_eval_mode_cancel_and_ab_assertion_case_selection() {
+    use promptlens_core::eval_structure::{EvalCase, OutputAssertions};
+
+    run_headless_gpui_test(move |cx| async move {
+        let entity = cx.update(|cx| {
+            cx.new(|_| {
+                let mut s = AppState::new();
+                s.eval_cases = vec![EvalCase {
+                    id: "case-json".into(),
+                    name: "JSON case".into(),
+                    request: "Produce JSON".into(),
+                    language: "en".into(),
+                    must_keep: vec![],
+                    forbidden_patterns: vec![],
+                    expected_lead_command: None,
+                    max_chars: None,
+                    enabled: true,
+                    output_assertions: OutputAssertions {
+                        must_be_json: true,
+                        contains: vec!["ok".into()],
+                        ..Default::default()
+                    },
+                }];
+                s
+            })
+        });
+
+        let token = CancellationToken::new();
+        let token_check = token.clone();
+
+        cx.update(|cx| {
+            entity.update(cx, |s, cx| {
+                assert_eq!(s.eval_mode, EvalMode::Offline);
+                s.set_eval_mode(EvalMode::Live, cx);
+                assert_eq!(s.eval_mode, EvalMode::Live);
+
+                s.eval_live_run = Some(LiveEvalRunState {
+                    generation: 1,
+                    running: true,
+                    completed: 1,
+                    total: 4,
+                    report: None,
+                    error: None,
+                    cancel: token,
+                });
+                assert!(s.is_live_eval_running());
+
+                // Switching back to Offline must immediately cancel any in-flight live run.
+                s.set_eval_mode(EvalMode::Offline, cx);
+                assert!(!s.is_live_eval_running());
+                assert!(token_check.is_cancelled());
+
+                // Selecting an EvalCase populates A/B assertions; clearing resets them.
+                s.select_ab_assertion_case(Some("case-json".into()), cx);
+                assert_eq!(s.ab_assertions_case_id.as_deref(), Some("case-json"));
+                assert!(s.ab_assertions.must_be_json);
+                assert_eq!(s.ab_assertions.contains, vec!["ok".to_string()]);
+
+                s.select_ab_assertion_case(None, cx);
+                assert!(s.ab_assertions_case_id.is_none());
+                assert!(s.ab_assertions.is_empty());
+            });
+        });
+    });
 }

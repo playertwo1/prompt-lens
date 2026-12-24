@@ -10,12 +10,13 @@ use promptlens_core::accounts::AccountRegistry;
 use promptlens_core::agent_session::{AgentSessionId, AgentSessionStore, AgentTurn, TurnRole};
 use promptlens_core::autonomy::AutonomyMode;
 use promptlens_core::context::WorkspaceMcpDiscovery;
+use promptlens_core::context::secrets::redact_secrets;
 use promptlens_core::handoff::{HandoffBuilder, HandoffDraft, HandoffSource};
 use promptlens_core::quota::QuotaTracker;
 use promptlens_core::storage::retention::RetentionPolicy;
 use promptlens_core::tools_mcp::{
     McpCatalog, McpConfigStore, McpGate, McpImportReport, McpImportWarning, McpServerConfig,
-    McpServerOrigin, McpServerScope, McpTransport,
+    McpServerOrigin, McpServerScope, McpServerState, McpToolDescriptor, McpTransport,
 };
 
 const GLOBAL_PROJECT_KEY: &str = "global";
@@ -36,21 +37,35 @@ fn session_id_for_project(project_key: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentSubTab {
     Session,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "unwired Accounts sub-tab hidden from AgentSubTab::ALL until backend actions are implemented"
+        )
+    )]
     Accounts,
     Memory,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "unwired Workspace sub-tab hidden from AgentSubTab::ALL until backend actions are implemented"
+        )
+    )]
     Workspace,
     Tools,
 }
 
 impl AgentSubTab {
-    /// Lista ordenada de todas as sub-abas do Hub de Agentes.
-    pub const ALL: [Self; 5] = [
-        Self::Session,
-        Self::Accounts,
-        Self::Memory,
-        Self::Workspace,
-        Self::Tools,
-    ];
+    /// Lista ordenada das sub-abas visíveis no Hub de Agentes.
+    pub const ALL: [Self; 3] = [Self::Session, Self::Memory, Self::Tools];
+
+    /// Indica se a sub-aba está ativa e visível no Hub de Agentes.
+    #[must_use]
+    pub const fn is_visible(self) -> bool {
+        matches!(self, Self::Session | Self::Memory | Self::Tools)
+    }
 }
 
 /// Modo de roteamento ativo do Hub de Agentes.
@@ -112,6 +127,11 @@ pub struct McpServerView {
     pub origin_label: String,
     pub redacted_preview: String,
     pub is_disabled: bool,
+    pub state: McpServerState,
+    pub is_connecting: bool,
+    pub last_error: Option<String>,
+    pub tools: Vec<McpToolDescriptor>,
+    pub tools_expanded: bool,
 }
 
 /// Estado agregado do Hub de Agentes V3 (W1–W7).
@@ -151,6 +171,9 @@ pub struct AgentHubState {
     pub mcp_gate: McpGate,
     pub mcp_warnings: Vec<McpImportWarning>,
     disabled_workspace_servers: BTreeMap<String, BTreeSet<String>>,
+    mcp_connecting: BTreeSet<String>,
+    mcp_errors: BTreeMap<String, String>,
+    mcp_tools_expanded: BTreeSet<String>,
 }
 
 impl Default for AgentHubState {
@@ -205,12 +228,19 @@ impl AgentHubState {
             mcp_gate: McpGate::new(),
             mcp_warnings: Vec::new(),
             disabled_workspace_servers: BTreeMap::new(),
+            mcp_connecting: BTreeSet::new(),
+            mcp_errors: BTreeMap::new(),
+            mcp_tools_expanded: BTreeSet::new(),
         }
     }
 
-    /// Seleciona a sub-aba ativa do Hub de Agentes.
+    /// Seleciona a sub-aba ativa do Hub de Agentes (normaliza abas ocultas para `Session`).
     pub fn set_sub_tab(&mut self, tab: AgentSubTab) {
-        self.sub_tab = tab;
+        self.sub_tab = if tab.is_visible() {
+            tab
+        } else {
+            AgentSubTab::Session
+        };
     }
 
     /// Define explicitamente o modo de autonomia da sessão.
@@ -263,9 +293,9 @@ impl AgentHubState {
     /// Quantidade atual de servidores MCP ativos (exclui servidores de workspace desativados).
     #[must_use]
     pub fn mcp_server_count(&self) -> usize {
-        self.mcp_server_views
+        self.mcp_catalog
             .iter()
-            .filter(|view| !view.is_disabled)
+            .filter(|server| !self.is_mcp_server_disabled(server))
             .count()
     }
 
@@ -336,6 +366,7 @@ impl AgentHubState {
         let removed = self.mcp_catalog.remove_global_servers();
         for id in removed {
             self.mcp_gate.revoke_server(&id);
+            self.clear_mcp_runtime_state(&id);
         }
         self.disabled_workspace_servers = store.disabled_workspace_servers;
         self.mcp_warnings.retain(|w| w.scope.is_project());
@@ -358,13 +389,16 @@ impl AgentHubState {
 
         let disabled_loaded_ids: Vec<String> = self
             .mcp_catalog
-            .list()
-            .into_iter()
+            .iter()
             .filter(|srv| self.is_mcp_server_disabled(srv))
             .map(|srv| srv.id.clone())
             .collect();
         for id in disabled_loaded_ids {
             self.mcp_gate.revoke_server(&id);
+            self.clear_mcp_runtime_state(&id);
+            let _ =
+                self.mcp_catalog
+                    .update_discovered_tools(&id, Vec::new(), McpServerState::Disabled);
         }
         self.rebuild_mcp_server_views();
     }
@@ -399,6 +433,12 @@ impl AgentHubState {
                 .or_default()
                 .insert(server_id.to_owned());
             self.mcp_gate.revoke_server(server_id);
+            self.clear_mcp_runtime_state(server_id);
+            let _ = self.mcp_catalog.update_discovered_tools(
+                server_id,
+                Vec::new(),
+                McpServerState::Disabled,
+            );
         } else if let Some(ids) = self.disabled_workspace_servers.get_mut(&project_key) {
             ids.remove(server_id);
             if ids.is_empty() {
@@ -407,6 +447,121 @@ impl AgentHubState {
         }
         self.rebuild_mcp_server_views();
         Some(next_disabled)
+    }
+
+    fn clear_mcp_runtime_state(&mut self, server_id: &str) {
+        self.mcp_connecting.remove(server_id);
+        self.mcp_errors.remove(server_id);
+        self.mcp_tools_expanded.remove(server_id);
+    }
+
+    /// Marca um servidor MCP como em conexão (`is_connecting = true`) e limpa o erro anterior.
+    pub fn mark_mcp_connecting(&mut self, server_id: &str) -> bool {
+        let Some(server) = self.mcp_catalog.get(server_id) else {
+            return false;
+        };
+        if self.is_mcp_server_disabled(server) {
+            return false;
+        }
+        self.mcp_connecting.insert(server_id.to_owned());
+        self.mcp_errors.remove(server_id);
+        self.rebuild_mcp_server_views();
+        true
+    }
+
+    /// Aplica o resultado bem-sucedido da descoberta de ferramentas (`tools/list`) para `server_id`.
+    pub fn apply_mcp_discovery_ok(
+        &mut self,
+        server_id: &str,
+        tools: Vec<McpToolDescriptor>,
+    ) -> bool {
+        let Some(server) = self.mcp_catalog.get(server_id) else {
+            self.clear_mcp_runtime_state(server_id);
+            return false;
+        };
+        if self.is_mcp_server_disabled(server) {
+            self.clear_mcp_runtime_state(server_id);
+            return false;
+        }
+        self.mcp_connecting.remove(server_id);
+        self.mcp_errors.remove(server_id);
+        let _ =
+            self.mcp_catalog
+                .update_discovered_tools(server_id, tools, McpServerState::Connected);
+        self.rebuild_mcp_server_views();
+        true
+    }
+
+    /// Aplica uma falha de conexão ou descoberta MCP (sempre redigida) para `server_id`.
+    pub fn apply_mcp_discovery_err(&mut self, server_id: &str, error: &str) -> bool {
+        let Some(server) = self.mcp_catalog.get(server_id) else {
+            self.clear_mcp_runtime_state(server_id);
+            return false;
+        };
+        if self.is_mcp_server_disabled(server) {
+            self.clear_mcp_runtime_state(server_id);
+            return false;
+        }
+        self.mcp_connecting.remove(server_id);
+        self.mcp_errors
+            .insert(server_id.to_owned(), redact_secrets(error));
+        let _ = self.mcp_catalog.set_state(server_id, McpServerState::Error);
+        self.rebuild_mcp_server_views();
+        true
+    }
+
+    /// Marca um servidor MCP como desconectado, limpando estado transitório e ferramentas descobertas.
+    pub fn apply_mcp_disconnected(&mut self, server_id: &str) -> bool {
+        self.mcp_connecting.remove(server_id);
+        self.mcp_errors.remove(server_id);
+        if self.mcp_catalog.get(server_id).is_none() {
+            return false;
+        }
+        let _ = self.mcp_catalog.update_discovered_tools(
+            server_id,
+            Vec::new(),
+            McpServerState::Disabled,
+        );
+        self.rebuild_mcp_server_views();
+        true
+    }
+
+    /// Alterna a expansão da lista de ferramentas descobertas de um servidor MCP.
+    pub fn toggle_mcp_tools_expanded(&mut self, server_id: &str) -> bool {
+        if self.mcp_catalog.get(server_id).is_none() {
+            return false;
+        }
+        if !self.mcp_tools_expanded.remove(server_id) {
+            self.mcp_tools_expanded.insert(server_id.to_owned());
+        }
+        self.rebuild_mcp_server_views();
+        true
+    }
+
+    /// IDs dos servidores MCP globais remotos (`HttpsRemote`) elegíveis para descoberta automática.
+    #[must_use]
+    pub fn global_remote_mcp_server_ids(&self) -> Vec<String> {
+        self.mcp_catalog
+            .list()
+            .into_iter()
+            .filter(|srv| {
+                !srv.scope.is_project()
+                    && srv.transport == McpTransport::HttpsRemote
+                    && !self.is_mcp_server_disabled(srv)
+            })
+            .map(|srv| srv.id.clone())
+            .collect()
+    }
+
+    /// IDs dos servidores MCP de escopo de projeto atualmente registrados no catálogo.
+    #[must_use]
+    pub fn project_mcp_server_ids(&self) -> Vec<String> {
+        self.mcp_catalog
+            .list()
+            .into_iter()
+            .filter(|srv| srv.scope.is_project())
+            .map(|srv| srv.id.clone())
+            .collect()
     }
 
     fn rebuild_mcp_server_views(&mut self) {
@@ -422,6 +577,14 @@ impl AgentHubState {
                 origin_label: server.origin.display_label(),
                 redacted_preview: server.redacted_detail_preview(),
                 is_disabled: self.is_mcp_server_disabled(server),
+                state: self
+                    .mcp_catalog
+                    .state(&server.id)
+                    .unwrap_or(McpServerState::Disabled),
+                is_connecting: self.mcp_connecting.contains(&server.id),
+                last_error: self.mcp_errors.get(&server.id).cloned(),
+                tools: self.mcp_catalog.discovered_tools(&server.id).to_vec(),
+                tools_expanded: self.mcp_tools_expanded.contains(&server.id),
             })
             .collect();
     }
@@ -437,6 +600,7 @@ impl AgentHubState {
         let removed = self.mcp_catalog.remove_project_servers();
         for id in removed {
             self.mcp_gate.revoke_server(&id);
+            self.clear_mcp_runtime_state(&id);
         }
         self.mcp_warnings.retain(|w| !w.scope.is_project());
         self.rebuild_mcp_server_views();
@@ -448,6 +612,7 @@ impl AgentHubState {
         let (removed, reg_warnings) = self.mcp_catalog.replace_project_servers(discovery.servers);
         for id in removed {
             self.mcp_gate.revoke_server(&id);
+            self.clear_mcp_runtime_state(&id);
         }
         let disabled_ids: Vec<String> = self
             .mcp_catalog
@@ -487,6 +652,7 @@ impl AgentHubState {
         let removed = self.mcp_catalog.remove(server_id).is_some();
         if removed {
             self.mcp_gate.revoke_server(server_id);
+            self.clear_mcp_runtime_state(server_id);
             self.rebuild_mcp_server_views();
         }
         removed
@@ -528,18 +694,28 @@ impl AgentHubState {
             .flatten()
     }
 
-    /// Registra um turno do usuário na sessão compartilhada.
+    /// Registra um turno do usuário na sessão compartilhada (ignorado em Modo Privado).
     pub fn record_user_turn(&mut self, prompt: &str) {
+        if self.private_mode {
+            return;
+        }
         self.record_turn(TurnRole::User, prompt);
     }
 
-    /// Registra um turno do assistente na sessão compartilhada.
+    /// Registra um turno do assistente na sessão compartilhada (ignorado em Modo Privado).
     pub fn record_assistant_turn(&mut self, reply: &str) {
+        if self.private_mode {
+            return;
+        }
         self.record_turn(TurnRole::Assistant, reply);
     }
 
     /// Inicia um turno ativo do assistente na sessão atual e retorna seu handle versionado.
+    /// Retorna `None` quando o Modo Privado está ativo.
     pub fn begin_assistant_turn(&mut self, initial_content: &str) -> Option<ActiveTurnHandle> {
+        if self.private_mode {
+            return None;
+        }
         let session_id = self.session_id.clone();
         let sid = AgentSessionId::new(&session_id);
         let (turn_id, revision) =
@@ -915,6 +1091,7 @@ mod tests {
                 McpServerState::Connected,
             )
             .unwrap();
+        state.rebuild_mcp_server_views();
 
         state.rebuild_mcp_server_views();
 
@@ -1356,6 +1533,14 @@ mod tests {
                 origin_label: server.origin.display_label(),
                 redacted_preview: server.redacted_detail_preview(),
                 is_disabled: state.is_mcp_server_disabled(server),
+                state: state
+                    .mcp_catalog
+                    .state(&server.id)
+                    .unwrap_or(McpServerState::Disabled),
+                is_connecting: state.mcp_connecting.contains(&server.id),
+                last_error: state.mcp_errors.get(&server.id).cloned(),
+                tools: state.mcp_catalog.discovered_tools(&server.id).to_vec(),
+                tools_expanded: state.mcp_tools_expanded.contains(&server.id),
             })
             .collect()
     }
@@ -1563,5 +1748,253 @@ mod tests {
             cached_elapsed < uncached_elapsed,
             "expected cached reads ({cached_elapsed:?}) to be faster than uncached formatting ({uncached_elapsed:?})"
         );
+    }
+
+    #[test]
+    fn mcp_live_connection_lifecycle_updates_views_redacts_errors_and_toggles_tools() {
+        let mut state = AgentHubState::new();
+        let report = state.import_global_mcp_json(
+            r#"{
+                "mcpServers": {
+                    "docs": { "url": "https://docs.example.com/mcp" }
+                }
+            }"#,
+            "claude.json",
+        );
+        assert_eq!(report.imported.len(), 1);
+        let id = "global:docs";
+
+        // 1. Connecting state clears previous errors and marks is_connecting.
+        assert!(state.mark_mcp_connecting(id));
+        let view = &state.mcp_server_views()[0];
+        assert!(view.is_connecting);
+        assert!(view.last_error.is_none());
+
+        // 2. Discovery ok transitions to Connected and populates tools.
+        let tools = vec![
+            McpToolDescriptor {
+                name: "search_docs".to_owned(),
+                description: "Search documentation".to_owned(),
+                is_write_operation: false,
+            },
+            McpToolDescriptor {
+                name: "edit_doc".to_owned(),
+                description: "Edit doc".to_owned(),
+                is_write_operation: true,
+            },
+        ];
+        assert!(state.apply_mcp_discovery_ok(id, tools.clone()));
+        assert_eq!(state.mcp_connected_count(), 1);
+        assert_eq!(state.mcp_discovered_tool_count(), 2);
+        let view = &state.mcp_server_views()[0];
+        assert!(!view.is_connecting);
+        assert_eq!(view.state, McpServerState::Connected);
+        assert_eq!(view.tools, tools);
+        assert!(!view.tools_expanded);
+
+        // 3. Toggle tools expansion flips tools_expanded.
+        assert!(state.toggle_mcp_tools_expanded(id));
+        assert!(state.mcp_server_views()[0].tools_expanded);
+
+        // 4. Discovery error stores redacted error and sets Error state.
+        let secret = concat!("sk-", "1234567890abcdefghijklmnop");
+        assert!(state.apply_mcp_discovery_err(id, &format!("auth failed with {secret}")));
+        let view = &state.mcp_server_views()[0];
+        assert_eq!(view.state, McpServerState::Error);
+        assert!(!view.is_connecting);
+        let err = view.last_error.as_deref().unwrap();
+        assert!(!err.contains(secret), "error must redact secrets: {err}");
+
+        // 5. Disconnect clears tools, error, and resets to Disabled.
+        assert!(state.apply_mcp_disconnected(id));
+        assert_eq!(state.mcp_connected_count(), 0);
+        assert_eq!(state.mcp_discovered_tool_count(), 0);
+        let view = &state.mcp_server_views()[0];
+        assert_eq!(view.state, McpServerState::Disabled);
+        assert!(view.last_error.is_none());
+        assert!(view.tools.is_empty());
+    }
+
+    #[test]
+    fn hydrate_mcp_config_clears_connected_and_tool_counts_for_removed_or_renamed_global_server() {
+        let mut state = AgentHubState::new();
+        let report = state.import_global_mcp_json(
+            r#"{
+                "mcpServers": {
+                    "docs": { "url": "https://docs.example.com/mcp" }
+                }
+            }"#,
+            "claude.json",
+        );
+        assert_eq!(report.imported.len(), 1);
+
+        let tools = vec![
+            McpToolDescriptor {
+                name: "search_docs".to_owned(),
+                description: "Search documentation".to_owned(),
+                is_write_operation: false,
+            },
+            McpToolDescriptor {
+                name: "edit_doc".to_owned(),
+                description: "Edit doc".to_owned(),
+                is_write_operation: true,
+            },
+        ];
+        assert!(state.apply_mcp_discovery_ok("global:docs", tools));
+        assert_eq!(state.mcp_connected_count(), 1);
+        assert_eq!(state.mcp_discovered_tool_count(), 2);
+
+        // Renaming the global server via hydrate_mcp_config drops stale state and tool counts.
+        let mut renamed = McpServerConfig::new(
+            "global:docs-v2",
+            "docs-v2",
+            McpTransport::HttpsRemote,
+            "https://docs.example.com/mcp",
+        );
+        renamed.scope = McpServerScope::Global;
+        state.hydrate_mcp_config(McpConfigStore {
+            global_servers: vec![renamed],
+            disabled_workspace_servers: BTreeMap::new(),
+        });
+        assert!(state.mcp_catalog.get("global:docs").is_none());
+        assert_eq!(state.mcp_catalog.state("global:docs"), None);
+        assert!(state.mcp_catalog.discovered_tools("global:docs").is_empty());
+        assert!(state.mcp_catalog.get("global:docs-v2").is_some());
+        assert_eq!(state.mcp_connected_count(), 0);
+        assert_eq!(state.mcp_discovered_tool_count(), 0);
+        assert_eq!(
+            state.mcp_server_views(),
+            expected_views_from_catalog(&state)
+        );
+
+        // Connecting the renamed server and then removing all global servers resets counts to zero.
+        assert!(state.apply_mcp_discovery_ok(
+            "global:docs-v2",
+            vec![McpToolDescriptor {
+                name: "read_doc".to_owned(),
+                description: "Read doc".to_owned(),
+                is_write_operation: false,
+            }],
+        ));
+        assert_eq!(state.mcp_connected_count(), 1);
+        assert_eq!(state.mcp_discovered_tool_count(), 1);
+
+        state.hydrate_mcp_config(McpConfigStore::default());
+        assert_eq!(state.mcp_server_count(), 0);
+        assert_eq!(state.mcp_connected_count(), 0);
+        assert_eq!(state.mcp_discovered_tool_count(), 0);
+        assert_eq!(state.mcp_catalog.state("global:docs-v2"), None);
+        assert!(
+            state
+                .mcp_catalog
+                .discovered_tools("global:docs-v2")
+                .is_empty()
+        );
+        assert!(state.mcp_server_views().is_empty());
+    }
+
+    #[test]
+    fn visible_sub_tabs_exclude_unwired_tabs() {
+        assert_eq!(
+            AgentSubTab::ALL,
+            [
+                AgentSubTab::Session,
+                AgentSubTab::Memory,
+                AgentSubTab::Tools
+            ]
+        );
+        let mut state = AgentHubState::new();
+        state.set_sub_tab(AgentSubTab::Memory);
+        assert_eq!(state.sub_tab, AgentSubTab::Memory);
+        state.set_sub_tab(AgentSubTab::Tools);
+        assert_eq!(state.sub_tab, AgentSubTab::Tools);
+        // Hidden/unwired tabs normalize back to Session.
+        state.set_sub_tab(AgentSubTab::Accounts);
+        assert_eq!(state.sub_tab, AgentSubTab::Session);
+        state.set_sub_tab(AgentSubTab::Workspace);
+        assert_eq!(state.sub_tab, AgentSubTab::Session);
+    }
+
+    #[test]
+    fn private_mode_blocks_turn_recording_and_preserves_prior_turns() {
+        let mut state = AgentHubState::new();
+        state.record_user_turn("Non-private prompt before toggle");
+        state.record_assistant_turn("Non-private reply before toggle");
+        assert_eq!(state.turn_count(), 2);
+
+        assert!(state.toggle_private_mode());
+        state.record_user_turn("Sensitive private prompt");
+        state.record_assistant_turn("Sensitive private reply");
+        assert!(state.begin_assistant_turn("streaming private").is_none());
+        assert_eq!(
+            state.turn_count(),
+            2,
+            "private_mode must not add user/assistant turns and must keep prior turns"
+        );
+
+        let handoff = state.build_sanitized_handoff(Lang::En);
+        assert!(handoff.contains("Non-private prompt before toggle"));
+        assert!(!handoff.contains("Sensitive private prompt"));
+        assert!(!handoff.contains("Sensitive private reply"));
+
+        // Toggling private_mode off resumes recording.
+        assert!(!state.toggle_private_mode());
+        state.record_user_turn("Prompt after private mode off");
+        assert!(state.begin_assistant_turn("ok").is_some());
+        assert_eq!(state.turn_count(), 4);
+    }
+
+    #[test]
+    fn hydrate_mcp_config_resets_disabled_workspace_servers_and_counts_enabled() {
+        let mut state = AgentHubState::new();
+        let mut ws_srv = McpServerConfig::new(
+            "ws-srv",
+            "Workspace Server",
+            McpTransport::HttpsRemote,
+            "https://example.com/ws",
+        );
+        ws_srv.scope = McpServerScope::Project("proj-1".into());
+        let global_srv = McpServerConfig::new(
+            "global-srv",
+            "Global Server",
+            McpTransport::HttpsRemote,
+            "https://example.com/global",
+        );
+        state.mcp_catalog.register(ws_srv).unwrap();
+        state.mcp_catalog.register(global_srv.clone()).unwrap();
+        state
+            .mcp_catalog
+            .update_discovered_tools(
+                "ws-srv",
+                vec![promptlens_core::tools_mcp::McpToolDescriptor {
+                    name: "ws_tool".into(),
+                    description: "workspace tool".into(),
+                    is_write_operation: false,
+                }],
+                McpServerState::Connected,
+            )
+            .unwrap();
+        assert_eq!(state.mcp_server_count(), 2);
+        assert_eq!(state.mcp_connected_count(), 1);
+        assert_eq!(state.mcp_discovered_tool_count(), 1);
+
+        let mut disabled = std::collections::BTreeMap::new();
+        disabled.insert(
+            "proj-1".to_owned(),
+            std::collections::BTreeSet::from(["ws-srv".to_owned()]),
+        );
+        state.hydrate_mcp_config(McpConfigStore {
+            global_servers: vec![global_srv],
+            disabled_workspace_servers: disabled,
+        });
+
+        assert_eq!(state.mcp_server_count(), 1);
+        assert_eq!(state.mcp_connected_count(), 0);
+        assert_eq!(state.mcp_discovered_tool_count(), 0);
+        assert_eq!(
+            state.mcp_catalog().state("ws-srv"),
+            Some(McpServerState::Disabled)
+        );
+        assert!(state.mcp_catalog().discovered_tools("ws-srv").is_empty());
     }
 }

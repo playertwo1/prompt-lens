@@ -71,6 +71,8 @@ object LensRoutes {
 
     fun projectSourceRoute(projectId: String, sourceId: String): String =
         "${projectSourcesRoute(projectId)}/${Uri.encode(sourceId)}"
+    /** Integração GitHub (conta separada), dentro de Configurações. */
+    const val GITHUB = "configuracoes/github"
 
     fun conversaRoute(sessionId: String): String = CONVERSA_PREFIX + sessionId
 

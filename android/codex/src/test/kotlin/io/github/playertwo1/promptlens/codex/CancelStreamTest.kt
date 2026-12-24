@@ -7,10 +7,15 @@ import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
 import org.junit.Test
 
 /**
@@ -81,6 +86,63 @@ class CancelStreamTest {
             )
         } finally {
             server.close()
+            fake.close()
+        }
+    }
+
+    @Test
+    fun cancellingRespondDuring401RefreshDoesNotSendRetryRequest() {
+        val clock = FakeClock()
+        val fake = FakeOpenAi(clock)
+        try {
+            val vault = MemoryVault()
+            val http = OkHttpClient()
+            val login = runBlocking {
+                CodexLogin(fake.endpoints(), vault, http, clock)
+                    .signIn({ url -> thread { Browser.completeLogin(url) } }, 10_000)
+            }
+            val account = assertIs<SignInResult.Success>(login).account
+            val client = CodexClient(fake.endpoints(), vault, http, clock)
+
+            fake.responseScript.add(MockResponse().setResponseCode(401))
+            fake.responseScript.add(
+                MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Type", "text/event-stream")
+                    .setBody(
+                        FakeOpenAi.event(
+                            "response.completed",
+                            """{"type":"response.completed","response":{"id":"resp_retry"}}""",
+                        ),
+                    ),
+            )
+            fake.refreshBodyDelayMs = 1_000
+
+            runBlocking {
+                withTimeout(10_000) {
+                    val job = CoroutineScope(Dispatchers.IO).launch {
+                        client.respond(
+                            account.id,
+                            CodexRequest("gpt-test-a", "i", listOf(CodexItem.UserText("oi"))),
+                        ).collect {}
+                    }
+                    waitUntil { fake.refreshCalls.get() >= 1 }
+                    job.cancelAndJoin()
+                }
+            }
+
+            assertEquals(1, fake.refreshCalls.get(), "o refresh após 401 deve executar uma vez")
+            assertEquals(
+                1,
+                fake.requests.count { it.path == "/v1/responses" },
+                "cancelar durante o refresh do 401 não pode disparar uma segunda chamada a /responses",
+            )
+            assertEquals(
+                fake.issuedRefresh.last(),
+                vault.tokensOf(account.id)?.refresh,
+                "o refresh rotacionado continua salvo no cofre mesmo após cancelamento",
+            )
+        } finally {
             fake.close()
         }
     }

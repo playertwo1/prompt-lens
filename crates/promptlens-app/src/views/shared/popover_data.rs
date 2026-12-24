@@ -279,6 +279,31 @@ pub fn menu_items(ui: &Ui, s: &AppState, pop: Pop) -> Vec<(String, bool)> {
                 })
                 .collect()
         }
+        Pop::EvalProfile => {
+            let active_id = s.effective_eval_profile();
+            enabled_model_menu_items(s, active_id.as_deref())
+        }
+        Pop::AbAssertionCase => {
+            let mut items = vec![(
+                ui.l.t("improve.ab_assertions_none").to_string(),
+                s.ab_assertions_case_id.is_none() && s.ab_assertions.is_empty(),
+            )];
+            for case in s
+                .eval_cases
+                .iter()
+                .filter(|c| !c.output_assertions.is_empty())
+            {
+                items.push((
+                    format!(
+                        "{} ({})",
+                        case.display_label(),
+                        case.output_assertions.assertion_count()
+                    ),
+                    s.ab_assertions_case_id.as_deref() == Some(case.id.as_str()),
+                ));
+            }
+            items
+        }
         _ => Vec::new(),
     }
 }
@@ -654,6 +679,40 @@ pub fn pop_apply_with_shift(
             this.close_pop(window, cx);
             return;
         }
+        Pop::EvalProfile => {
+            let chosen = {
+                let s = this.st.read(cx);
+                s.profiles
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .nth(index)
+                    .map(|p| p.id.clone())
+            };
+            if let Some(id) = chosen {
+                this.st.update(cx, |s, cx| s.set_eval_profile(id, cx));
+            }
+            this.close_pop(window, cx);
+            return;
+        }
+        Pop::AbAssertionCase => {
+            let chosen = if index == 0 {
+                None
+            } else {
+                let s = this.st.read(cx);
+                s.eval_cases
+                    .iter()
+                    .filter(|c| !c.output_assertions.is_empty())
+                    .nth(index - 1)
+                    .map(|c| c.id.clone())
+            };
+            let assertions = this.st.update(cx, |s, cx| {
+                s.select_ab_assertion_case(chosen, cx);
+                s.ab_assertions.clone()
+            });
+            this.fill_ab_assertion_inputs(&assertions, window, cx);
+            this.close_pop(window, cx);
+            return;
+        }
         Pop::Style => {
             let choice = {
                 let s = this.st.read(cx);
@@ -880,6 +939,7 @@ mod tests {
                 profile_id: "p-alpha".into(),
                 label: "Alpha (Anthropic)".into(),
                 variant_label: "Concise".into(),
+                quick: QuickSel::Auto,
                 phase: AbSlotPhase::Cancelled,
                 cancel: CancellationToken::new(),
             },
@@ -888,6 +948,7 @@ mod tests {
                 profile_id: "p-beta".into(),
                 label: "Beta (OpenAI)".into(),
                 variant_label: "Detailed".into(),
+                quick: QuickSel::Auto,
                 phase: phase_b,
                 cancel: CancellationToken::new(),
             },
@@ -899,7 +960,7 @@ mod tests {
             gather_cancel: CancellationToken::new(),
             prepared: None,
             context_block: None,
-            quick: QuickSel::Auto,
+            assertions: promptlens_core::eval_structure::OutputAssertions::default(),
         };
 
         // Diverged composer ab_mode (Style/Structure) during an active Models comparison

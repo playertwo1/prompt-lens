@@ -346,6 +346,17 @@ pub fn clear_process_cache(cx: &mut App) {
     }
 }
 
+/// Retorna o cliente MCP já inicializado no backend aquecido em cache, se houver.
+pub fn warm_mcp_client(cx: &App) -> Option<Arc<promptlens_core::tools_mcp::McpClient>> {
+    if !cx.has_global::<WarmBackendGlobal>() {
+        return None;
+    }
+    cx.global::<WarmBackendGlobal>()
+        .cache
+        .warm_backend()
+        .and_then(|backend| backend.mcp_client_if_initialized())
+}
+
 #[cfg(test)]
 pub fn seed_warm_cache_for_test(cx: &mut App, backend: Arc<Backend>, snapshot: Snapshot) {
     if !cx.has_global::<WarmBackendGlobal>() {

@@ -608,6 +608,13 @@ pub fn model_catalog_cache_key(preset: &str, base_url: &str) -> (String, String)
     (preset.to_string(), normalized)
 }
 
+static NEXT_MODELS_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Gera um identificador monotônico de revisão para o catálogo de modelos de `ProviderDraft`.
+pub fn next_models_revision() -> u64 {
+    NEXT_MODELS_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Rascunho do modal "Adicionar Provedor de IA" (os campos de texto vivem nas views).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderDraft {
@@ -617,6 +624,7 @@ pub struct ProviderDraft {
     pub effort: Option<String>,
     pub conn: Option<Conn>,
     pub models: Vec<ModelInfo>,
+    pub models_revision: u64,
     pub model_highlight: usize,
     /// Chaves i18n da validação inline do modal (`None` = campo sem erro).
     pub url_error: Option<&'static str>,
@@ -629,6 +637,18 @@ pub struct ProviderDraft {
 }
 
 impl ProviderDraft {
+    /// Substitui a lista de modelos do rascunho e incrementa `models_revision`.
+    pub fn set_models(&mut self, models: Vec<ModelInfo>) {
+        self.models = models;
+        self.models_revision = next_models_revision();
+    }
+
+    /// Limpa a lista de modelos do rascunho e incrementa `models_revision`.
+    pub fn clear_models(&mut self) {
+        self.models.clear();
+        self.models_revision = next_models_revision();
+    }
+
     /// Indica se algum campo do modal foi alterado em relação ao estado inicial.
     #[expect(
         clippy::too_many_arguments,

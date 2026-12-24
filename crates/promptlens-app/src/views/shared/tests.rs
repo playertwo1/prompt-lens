@@ -294,6 +294,8 @@ fn other_popovers_focus_order_matches_visible_controls() {
         Pop::CompareBase,
         Pop::EvalStructureA,
         Pop::EvalStructureB,
+        Pop::EvalProfile,
+        Pop::AbAssertionCase,
     ] {
         assert_eq!(
             popover_focus_items(pop, &ui, &s, PopoverFocusQueries::default()),

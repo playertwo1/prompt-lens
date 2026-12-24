@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -32,9 +31,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AgentUseCases
-import io.github.playertwo1.promptlens.agent.canResend
-import io.github.playertwo1.promptlens.agent.PrepareOutcome
-import io.github.playertwo1.promptlens.agent.PreparedChatSend
 import io.github.playertwo1.promptlens.agent.SendOutcome
 import io.github.playertwo1.promptlens.overlay.OverlayDocumentPickerActivity
 import io.github.playertwo1.promptlens.ui.components.LensCaption
@@ -72,8 +68,7 @@ fun OverlayAgentTab(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val draft by store.overlayDraft.collectAsStateWithLifecycle()
-    var notice by remember { mutableIntStateOf(0) }
-    var preparing by remember(currentId) { mutableStateOf(false) }
+    val chatController = rememberAgentChatController(store = store, sessionKey = currentId)
     // Chave pelo id da sessão: trocar de conversa fecha a escolha em vez de mostrar a outra conversa com ela aberta.
     var showAutonomy by rememberSaveable(currentId) { mutableStateOf(false) }
     // Guarda para qual conversa a escolha foi aberta: ela pode acabar de ser criada.
@@ -95,29 +90,21 @@ fun OverlayAgentTab(
     LaunchedEffect(currentId, session?.loaded) {
         loadFailed = session != null && !store.load(session.id)
     }
-    var pendingPreview by remember(currentId) { mutableStateOf<PreparedChatSend?>(null) }
-    var confirming by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(feedback) {
         val item = feedback ?: return@LaunchedEffect
         if (item.sessionId == currentId || sessions.none { it.id == item.sessionId }) {
-            notice = attachmentFeedbackMessage(item.reason)
+            chatController.showNotice(attachmentFeedbackMessage(item.reason))
         }
         store.clearAttachmentFeedback()
     }
     LaunchedEffect(session?.draftRevision, draft, session?.account, session?.modelId) {
-        val current = pendingPreview ?: return@LaunchedEffect
-        if (session == null ||
-            current.draftRevision != session.draftRevision ||
-            current.rawText != draft.trim() ||
-            current.account != session.account ||
-            current.modelId != session.modelId
-        ) {
-            pendingPreview = null
-        }
+        chatController.invalidatePreviewIfStale(session, draft)
     }
 
-    val activePreview = pendingPreview.takeUnless { retired }
+    val activePreview = chatController.pendingPreview.takeUnless { retired }
+    val notice = chatController.notice
+    val preparing = chatController.preparing
     val scrollMax = (maxHeight - OVERLAY_AUTONOMY_CHROME).coerceAtLeast(OVERLAY_AUTONOMY_MIN_SCROLL)
     if (session == null) {
         LensCaption(
@@ -140,7 +127,7 @@ fun OverlayAgentTab(
                             onOpenAccounts()
                         } else {
                             scope.launch {
-                                notice = if (useCases.newConversation() == null) R.string.contas_new_conversation_failed else 0
+                                chatController.showNotice(if (useCases.newConversation() == null) R.string.contas_new_conversation_failed else 0)
                             }
                         }
                     },
@@ -165,20 +152,8 @@ fun OverlayAgentTab(
         } else if (activePreview != null) {
             AttachmentSendPreviewPanel(
                 prepared = activePreview,
-                onConfirm = {
-                    if (confirming?.isActive != true) {
-                        confirming = scope.launch {
-                            val outcome = store.confirmPreparedSend(activePreview)
-                            pendingPreview = null
-                            if (outcome is SendOutcome.Started) store.updateOverlayDraft("")
-                            notice = if (outcome is SendOutcome.Started) 0 else sendFailureNotice(outcome)
-                        }
-                    }
-                },
-                onCancel = {
-                    confirming?.cancel()
-                    pendingPreview = null
-                },
+                onConfirm = { chatController.confirmPreview(onDraftCleared = { store.updateOverlayDraft("") }) },
+                onCancel = { chatController.dismissPreview() },
                 compact = true,
                 scrollMaxHeight = scrollMax,
             )
@@ -230,23 +205,12 @@ fun OverlayAgentTab(
                     LensCaption(stringResource(R.string.history_loading))
                 }
                 session.messages.withIndex().toList().takeLast(OVERLAY_MESSAGES).forEach { (index, message) ->
-                    val canRetry = session.activeRequestId == null && !retired &&
-                        message.id == session.messages.lastOrNull()?.id &&
-                        message.state.canResend()
+                    val canRetry = !retired && canRetryMessage(session, message)
                     MessageBubble(
                         message = message,
                         request = session.messages.getOrNull(index - 1),
                         structured = session.interview != null,
-                        onRetry = if (canRetry) {
-                            {
-                                val outcome = store.resend(session.id)
-                                if (outcome !is SendOutcome.Started) {
-                                    notice = sendFailureNotice(outcome)
-                                }
-                            }
-                        } else {
-                            null
-                        },
+                        onRetry = if (canRetry) ({ chatController.retry(session.id) }) else null,
                     )
                 }
             }
@@ -277,7 +241,7 @@ fun OverlayAgentTab(
             )
         } catch (missing: ActivityNotFoundException) {
             if (deleteIfEmptyOnCancel) store.deleteSessionIfEmpty(targetSessionId)
-            notice = R.string.conversa_attach_picker_unavailable
+            chatController.showNotice(R.string.conversa_attach_picker_unavailable)
         }
     }
 
@@ -294,7 +258,7 @@ fun OverlayAgentTab(
         scope.launch {
             val created = useCases.newConversation()
             if (created == null) {
-                notice = R.string.contas_new_conversation_failed
+                chatController.showNotice(R.string.contas_new_conversation_failed)
                 return@launch
             }
             val rev = store.sessions.value.firstOrNull { it.id == created }?.draftRevision ?: 0L
@@ -310,55 +274,17 @@ fun OverlayAgentTab(
         } else {
             scope.launch {
                 val created = useCases.newConversation()
-                notice = if (created == null) R.string.contas_new_conversation_failed else 0
+                chatController.showNotice(if (created == null) R.string.contas_new_conversation_failed else 0)
                 skillsFor = created
             }
         }
     }
 
     fun submit() {
-        if (preparing || retired) return
+        if (retired) return
         val target = session
         if (target != null) {
-            if (target.draftAttachments.isNotEmpty()) {
-                preparing = true
-                scope.launch {
-                    try {
-                        when (val prepared = store.prepareSend(target.id, draft)) {
-                            is PrepareOutcome.Ready -> {
-                                pendingPreview = prepared.prepared
-                                notice = 0
-                            }
-                            PrepareOutcome.RedactionFailed -> notice = R.string.send_dialog_redaction
-                            PrepareOutcome.AccountUnavailable -> notice = R.string.conversa_account_unavailable
-                            PrepareOutcome.ModelRetired -> notice = R.string.contas_model_removed
-                            PrepareOutcome.EmptyText -> notice = R.string.conversa_empty_send
-                            PrepareOutcome.TooLarge -> notice = R.string.conversa_too_large
-                            PrepareOutcome.Stale -> notice = R.string.conversa_preview_stale
-                            PrepareOutcome.AttachNotSupported -> notice = R.string.conversa_attach_unsupported
-                            PrepareOutcome.SourceBlocked -> notice = R.string.source_send_blocked
-                            PrepareOutcome.SourceUnconfirmed -> notice = R.string.source_send_unconfirmed
-                            PrepareOutcome.Busy, PrepareOutcome.SessionMissing -> Unit
-                        }
-                    } finally {
-                        preparing = false
-                    }
-                }
-                return
-            }
-            when (store.send(target.id, draft)) {
-                is SendOutcome.Started -> {
-                    store.updateOverlayDraft("")
-                    notice = 0
-                }
-                SendOutcome.AccountUnavailable -> notice = R.string.conversa_account_unavailable
-                SendOutcome.RedactionFailed -> notice = R.string.send_dialog_redaction
-                SendOutcome.EmptyText -> notice = R.string.conversa_empty_send
-                SendOutcome.TooLarge -> notice = R.string.conversa_too_large
-                SendOutcome.AttachNotSupported -> notice = R.string.conversa_attach_unsupported
-                SendOutcome.OriginsChanged -> notice = R.string.origins_changed_review
-                else -> Unit
-            }
+            chatController.submit(target, draft, onDraftCleared = { store.updateOverlayDraft("") })
             return
         }
         if (ready.isEmpty()) {
@@ -368,14 +294,17 @@ fun OverlayAgentTab(
         scope.launch {
             val created = useCases.newConversation()
             if (created == null) {
-                notice = R.string.contas_new_conversation_failed
+                chatController.showNotice(R.string.contas_new_conversation_failed)
                 return@launch
             }
             when (val outcome = store.send(created, draft)) {
-                is SendOutcome.Started -> store.updateOverlayDraft("")
+                is SendOutcome.Started -> {
+                    store.updateOverlayDraft("")
+                    chatController.clearNotice()
+                }
                 else -> {
                     store.deleteSession(created)
-                    notice = sendFailureNotice(outcome)
+                    chatController.showNotice(sendFailureNotice(outcome))
                 }
             }
         }

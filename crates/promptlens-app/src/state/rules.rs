@@ -1,5 +1,27 @@
 use super::*;
+use promptlens_core::fallback::{ChainOptions, DefaultCompleter};
 use promptlens_core::storage::sync::SyncReport;
+use std::time::Duration;
+
+/// Modo de avaliação na aba Estruturas: montagem local 100% offline ou execução ao vivo em lote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EvalMode {
+    #[default]
+    Offline,
+    Live,
+}
+
+/// Estado de uma execução ao vivo em lote na aba Estruturas.
+#[derive(Debug, Clone)]
+pub struct LiveEvalRunState {
+    pub generation: u64,
+    pub running: bool,
+    pub completed: usize,
+    pub total: usize,
+    pub cancel: CancellationToken,
+    pub report: Option<(LiveStructureEvalReport, LiveStructureEvalReport)>,
+    pub error: Option<String>,
+}
 
 #[derive(Clone, Copy)]
 struct ExportToastKeys {
@@ -95,6 +117,225 @@ impl AppState {
         let eval_ctx = self.build_eval_context();
         self.eval_report = Some(compare_structures(&a, &b, &self.eval_cases, &eval_ctx));
         cx.notify();
+    }
+
+    /// Resolve o perfil efetivo selecionado para avaliação ao vivo em lote.
+    pub fn effective_eval_profile(&self) -> Option<String> {
+        let valid = |id: &Option<String>| {
+            id.as_deref()
+                .filter(|target| self.profiles.iter().any(|p| p.enabled && p.id == *target))
+                .map(str::to_string)
+        };
+        valid(&self.eval_profile_id)
+            .or_else(|| {
+                self.active_profile_id()
+                    .filter(|target| self.profiles.iter().any(|p| p.enabled && p.id == *target))
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                self.profiles
+                    .iter()
+                    .find(|p| p.enabled)
+                    .map(|p| p.id.clone())
+            })
+    }
+
+    /// `true` quando há um lote de avaliação ao vivo em andamento.
+    pub fn is_live_eval_running(&self) -> bool {
+        self.eval_live_run.as_ref().is_some_and(|r| r.running)
+    }
+
+    /// Alterna entre avaliação Offline e Ao vivo, cancelando qualquer lote em andamento.
+    pub fn set_eval_mode(&mut self, mode: EvalMode, cx: &mut Context<Self>) {
+        if self.eval_mode != mode {
+            self.cancel_live_structure_eval(cx);
+            self.eval_mode = mode;
+            cx.notify();
+        }
+    }
+
+    /// Seleciona o perfil de provedor para a avaliação ao vivo.
+    pub fn set_eval_profile(&mut self, profile_id: String, cx: &mut Context<Self>) {
+        self.eval_profile_id = Some(profile_id);
+        if let Some(run) = &mut self.eval_live_run
+            && !run.running
+        {
+            run.report = None;
+            run.error = None;
+        }
+        cx.notify();
+    }
+
+    /// Cancela imediatamente qualquer avaliação ao vivo em andamento sem corromper o estado.
+    pub fn cancel_live_structure_eval(&mut self, cx: &mut Context<Self>) {
+        if let Some(run) = &mut self.eval_live_run
+            && run.running
+        {
+            run.cancel.cancel();
+            run.running = false;
+            cx.notify();
+        }
+    }
+
+    /// Executa a avaliação ao vivo em lote para as duas estruturas escolhidas usando o perfil selecionado.
+    pub fn run_live_structure_eval(&mut self, cx: &mut Context<Self>) {
+        if self.is_live_eval_running() {
+            return;
+        }
+        let (Some(struct_a), Some(struct_b)) = self.effective_eval_structures() else {
+            return;
+        };
+        let Some(profile_id) = self.effective_eval_profile() else {
+            return;
+        };
+        let enabled_cases: Vec<EvalCase> = self
+            .eval_cases
+            .iter()
+            .filter(|c| c.enabled && !c.request.trim().is_empty())
+            .cloned()
+            .collect();
+        if enabled_cases.is_empty() {
+            return;
+        }
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
+
+        self.eval_live_gen = self.eval_live_gen.wrapping_add(1);
+        let generation = self.eval_live_gen;
+        let cancel = CancellationToken::new();
+        let total = enabled_cases.len().saturating_mul(2);
+        self.eval_live_run = Some(LiveEvalRunState {
+            generation,
+            running: true,
+            completed: 0,
+            total,
+            cancel: cancel.clone(),
+            report: None,
+            error: None,
+        });
+
+        let eval_ctx = self.build_eval_context();
+        let profiles = self.profiles.clone();
+        let clis = self.clis.clone();
+        let allow_env = self.settings.allow_env_keys;
+        let timeout_s = self.settings.timeout_seconds.max(5);
+        let fallback_on = self.settings.fallback_on;
+        cx.notify();
+
+        let (progress_tx, progress_rx) = std::sync::mpsc::channel::<LiveEvalProgress>();
+
+        let progress_cancel = cancel.clone();
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            loop {
+                let mut latest = None;
+                let mut disconnected = false;
+                loop {
+                    match progress_rx.try_recv() {
+                        Ok(ev) => latest = Some(ev),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+                if let Some(ev) = latest {
+                    let active = this
+                        .update(cx, |state, cx| {
+                            if let Some(run) = &mut state.eval_live_run
+                                && run.generation == generation
+                                && run.running
+                            {
+                                run.completed = ev.completed.min(ev.total);
+                                run.total = ev.total;
+                                cx.notify();
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                    if !active {
+                        break;
+                    }
+                }
+                if disconnected || progress_cancel.is_cancelled() {
+                    break;
+                }
+                executor.timer(Duration::from_millis(80)).await;
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
+            let runtime = promptlens_core::runtime::shared();
+            let run_cancel = cancel.clone();
+            let handle = runtime.spawn(async move {
+                let (chain, _labels) = resolve_ab_slot_chain(
+                    backend,
+                    profiles,
+                    clis,
+                    profile_id,
+                    allow_env,
+                    run_cancel.clone(),
+                )
+                .await;
+                if run_cancel.is_cancelled() {
+                    return Ok::<_, String>(None);
+                }
+                let completer = DefaultCompleter::new().map_err(|e| e.message)?;
+                let opts = LiveEvalOptions {
+                    chain_options: ChainOptions {
+                        timeout: Duration::from_secs(timeout_s),
+                        fallback_on,
+                        ..ChainOptions::default()
+                    },
+                    ..LiveEvalOptions::default()
+                };
+                let (rep_a, rep_b) = compare_structures_live(
+                    &struct_a,
+                    &struct_b,
+                    &enabled_cases,
+                    &eval_ctx,
+                    &chain,
+                    Arc::new(completer),
+                    &opts,
+                    &run_cancel,
+                    Some(progress_tx),
+                )
+                .await;
+                Ok(Some((rep_a, rep_b)))
+            });
+
+            let joined = handle.await;
+            let _ = this.update(cx, |state, cx| {
+                let Some(run) = &mut state.eval_live_run else {
+                    return;
+                };
+                if run.generation != generation {
+                    return;
+                }
+                run.running = false;
+                match joined {
+                    Ok(Ok(Some((rep_a, rep_b)))) => {
+                        run.completed = run.total;
+                        run.report = Some((rep_a, rep_b));
+                        run.error = None;
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(msg)) => {
+                        run.error = Some(msg);
+                    }
+                    Err(err) => {
+                        run.error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Persiste a lista de casos de avaliação em segundo plano sem bloquear a thread de UI.

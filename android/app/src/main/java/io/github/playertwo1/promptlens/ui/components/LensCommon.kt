@@ -88,7 +88,12 @@ fun LensTile(
 
 /** Nota com barra colorida à esquerda (aviso ou pendência). O texto é anunciado pelo TalkBack. */
 @Composable
-fun LensNote(text: String, modifier: Modifier = Modifier, borderColor: Color = LensTheme.colors.accent) {
+fun LensNote(
+    text: String,
+    modifier: Modifier = Modifier,
+    borderColor: Color = LensTheme.colors.accent,
+    action: (@Composable () -> Unit)? = null,
+) {
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -98,12 +103,17 @@ fun LensNote(text: String, modifier: Modifier = Modifier, borderColor: Color = L
             .semantics { liveRegion = LiveRegionMode.Polite },
     ) {
         Box(Modifier.width(3.dp).fillMaxHeight().background(borderColor))
-        Text(
-            text = text,
-            style = LensTheme.type.body,
-            color = LensTheme.colors.text,
+        Column(
             modifier = Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 12.dp),
-        )
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = text,
+                style = LensTheme.type.body,
+                color = LensTheme.colors.text,
+            )
+            action?.invoke()
+        }
     }
 }
 

@@ -1,5 +1,8 @@
 package io.github.playertwo1.promptlens.ui.editor
 
+import io.github.playertwo1.promptlens.editor.FailureReason
+import io.github.playertwo1.promptlens.editor.ImproveResult
+import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.editor.ResultSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,7 +46,7 @@ class EditorPresentationTest {
     }
 
     @Test
-    fun blankProviderSourceMapsToNoneAndConnectAccountOnlyWhenConnectFirstAndDraftBlank() {
+    fun blankProviderSourceMapsToNoneAndConnectAccountWhenConnectFirstRegardlessOfDraftText() {
         val emptyOnHomeBlank = mapEditorAccountPresentation(
             source = ResultSource.Provider(""),
             connectFirst = true,
@@ -69,15 +72,94 @@ class EditorPresentationTest {
         )
         assertEquals(EditorAccountLabel.None, noAccountWithText.label)
         assertFalse(noAccountWithText.hasConnectedAccount)
-        assertEquals(EditorPrimaryAction.Improve, noAccountWithText.primaryAction)
+        assertEquals(EditorPrimaryAction.ConnectAccount, noAccountWithText.primaryAction)
 
-        val noAccountInOverlay = mapEditorAccountPresentation(
+        val noAccountConnectFirstDisabled = mapEditorAccountPresentation(
             source = ResultSource.Provider(""),
             connectFirst = false,
             isDraftBlank = true,
         )
-        assertEquals(EditorAccountLabel.None, noAccountInOverlay.label)
-        assertFalse(noAccountInOverlay.hasConnectedAccount)
-        assertEquals(EditorPrimaryAction.Improve, noAccountInOverlay.primaryAction)
+        assertEquals(EditorAccountLabel.None, noAccountConnectFirstDisabled.label)
+        assertFalse(noAccountConnectFirstDisabled.hasConnectedAccount)
+        assertEquals(EditorPrimaryAction.Improve, noAccountConnectFirstDisabled.primaryAction)
+    }
+
+    @Test
+    fun improveRecoveryActionMapsEveryFailureReason() {
+        val openAccountsReasons = listOf(
+            FailureReason.NoProvider,
+            FailureReason.ReauthRequired,
+            FailureReason.ChosenUnavailable,
+            FailureReason.ModelRemoved,
+            FailureReason.Forbidden,
+        )
+        openAccountsReasons.forEach { reason ->
+            assertEquals(
+                "Expected OpenAccounts for $reason",
+                ImproveRecoveryAction.OpenAccounts,
+                improveRecoveryAction(reason),
+            )
+        }
+
+        val retryReasons = listOf(
+            FailureReason.Offline,
+            FailureReason.ServiceUnavailable,
+            FailureReason.UsageLimit,
+            FailureReason.Unexpected,
+        )
+        retryReasons.forEach { reason ->
+            assertEquals(
+                "Expected Retry for $reason",
+                ImproveRecoveryAction.Retry,
+                improveRecoveryAction(reason),
+            )
+        }
+
+        val noActionReasons = listOf(
+            FailureReason.RedactionFailed,
+            FailureReason.Refused,
+            FailureReason.OutputLimit,
+            FailureReason.RequestTooLarge,
+            FailureReason.SourceBlocked,
+            FailureReason.SourceUnconfirmed,
+            FailureReason.OriginsChanged,
+        )
+        noActionReasons.forEach { reason ->
+            assertEquals("Expected no action for $reason", null, improveRecoveryAction(reason))
+        }
+        assertEquals(
+            FailureReason.entries.size,
+            openAccountsReasons.size + retryReasons.size + noActionReasons.size,
+        )
+    }
+
+    @Test
+    fun canImproveDraftDisablesWhileRunningOrInvalid() {
+        assertTrue(canImproveDraft("corrigir busca", hasMissingVariables = false, operation = ImproveState.Idle))
+        assertTrue(
+            canImproveDraft(
+                "corrigir busca",
+                hasMissingVariables = false,
+                operation = ImproveState.Failed(FailureReason.Offline),
+            ),
+        )
+        assertTrue(
+            canImproveDraft(
+                "corrigir busca",
+                hasMissingVariables = false,
+                operation = ImproveState.Done(
+                    ImproveResult("id", 1L, "resultado", ResultSource.Synthetic, sensitive = false),
+                ),
+            ),
+        )
+        assertFalse(
+            canImproveDraft(
+                "corrigir busca",
+                hasMissingVariables = false,
+                operation = ImproveState.Running("op-1"),
+            ),
+        )
+        assertFalse(canImproveDraft("   ", hasMissingVariables = false, operation = ImproveState.Idle))
+        assertFalse(canImproveDraft("corrigir {{var}}", hasMissingVariables = true, operation = ImproveState.Idle))
     }
 }
