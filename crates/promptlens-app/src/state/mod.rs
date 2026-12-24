@@ -425,6 +425,15 @@ pub enum ProjectFilesLoadStatus {
     Loaded,
 }
 
+/// Parâmetros de uma varredura assíncrona de arquivos do projeto iniciada por `begin_project_files_scan`.
+pub(crate) struct ProjectFilesScanRequest {
+    pub(crate) generation: u64,
+    pub(crate) cancel: CancellationToken,
+    pub(crate) root: PathBuf,
+    pub(crate) expected_key: Option<String>,
+    pub(crate) excludes: Vec<String>,
+}
+
 /// Pasta ancestral pré-normalizada para autocomplete de `@`-menções.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MentionFolderEntry {

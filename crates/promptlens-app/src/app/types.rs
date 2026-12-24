@@ -583,7 +583,6 @@ impl PromptLens {
                 && this.inline_triggers.token.is_some()
                 && this.inline_triggers.cached_mention_index_version
                     != s.project_mention_index.version;
-            drop(s);
             if mention_index_changed {
                 this.sync_inline_triggers(cx);
             }

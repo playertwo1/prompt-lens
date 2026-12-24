@@ -3473,28 +3473,36 @@ fn project_files_scan_deduplicates_inflight_and_empty_repo_and_cancels_on_switch
     state.project = Some(proj_a);
 
     // First scan begins and marks Loading; repeated calls while in-flight return None.
-    let (gen1, cancel1, _, key1, _) = state
+    let scan1 = state
         .begin_project_files_scan()
         .expect("initial scan should start");
     assert_eq!(state.project_files_status, ProjectFilesLoadStatus::Loading);
     assert!(state.begin_project_files_scan().is_none());
-    assert!(!cancel1.is_cancelled());
+    assert!(!scan1.cancel.is_cancelled());
 
     // Completing with empty files records Loaded and prevents redundant rescans.
-    assert!(state.finish_project_files_scan(gen1, key1.as_deref(), Vec::new()));
+    assert!(state.finish_project_files_scan(
+        scan1.generation,
+        scan1.expected_key.as_deref(),
+        Vec::new()
+    ));
     assert_eq!(state.project_files_status, ProjectFilesLoadStatus::Loaded);
     assert!(state.begin_project_files_scan().is_none());
 
     // Resetting (e.g., filter edit or project switch) allows a fresh scan and cancels active tokens.
     state.reset_project_files_scan();
-    let (gen2, cancel2, _, key2, _) = state
+    let scan2 = state
         .begin_project_files_scan()
         .expect("scan after reset should start");
     state.apply_select_project_state(Some(proj_b));
-    assert!(cancel2.is_cancelled());
+    assert!(scan2.cancel.is_cancelled());
     assert_eq!(state.project_files_status, ProjectFilesLoadStatus::Idle);
     assert!(
-        !state.finish_project_files_scan(gen2, key2.as_deref(), vec!["stale.rs".into()]),
+        !state.finish_project_files_scan(
+            scan2.generation,
+            scan2.expected_key.as_deref(),
+            vec!["stale.rs".into()]
+        ),
         "stale scan results from previous project must be ignored"
     );
     assert!(state.project_files.is_empty());

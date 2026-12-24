@@ -248,9 +248,7 @@ impl AppState {
         };
     }
 
-    pub(crate) fn begin_project_files_scan(
-        &mut self,
-    ) -> Option<(u64, CancellationToken, PathBuf, Option<String>, Vec<String>)> {
+    pub(crate) fn begin_project_files_scan(&mut self) -> Option<ProjectFilesScanRequest> {
         if self.project_files_status != ProjectFilesLoadStatus::Idle {
             return None;
         }
@@ -265,7 +263,13 @@ impl AppState {
         self.project_files_status = ProjectFilesLoadStatus::Loading;
         let expected_key = self.project_key();
         let excludes = self.effective_exclude_patterns();
-        Some((generation, cancel, root, expected_key, excludes))
+        Some(ProjectFilesScanRequest {
+            generation,
+            cancel,
+            root,
+            expected_key,
+            excludes,
+        })
     }
 
     pub(crate) fn finish_project_files_scan(
@@ -283,8 +287,13 @@ impl AppState {
     }
 
     pub fn load_project_files_if_needed(&mut self, cx: &mut Context<Self>) {
-        let Some((generation, cancel, root, expected_key, excludes)) =
-            self.begin_project_files_scan()
+        let Some(ProjectFilesScanRequest {
+            generation,
+            cancel,
+            root,
+            expected_key,
+            excludes,
+        }) = self.begin_project_files_scan()
         else {
             return;
         };
