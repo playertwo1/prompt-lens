@@ -1,3 +1,4 @@
+import java.util.Properties
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.tasks.InputDirectory
@@ -43,8 +44,8 @@ android {
         applicationId = "io.github.playertwo1.promptlens"
         minSdk = 26
         targetSdk = 37
-        versionCode = 3060000
-        versionName = "0.3.6"
+        versionCode = 3070000
+        versionName = "0.3.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         val githubOAuthClientId = (
@@ -58,6 +59,9 @@ android {
         buildConfigField("String", "GITHUB_OAUTH_CLIENT_ID", "\"$escapedGithubOAuthClientId\"")
     }
 
+    // Assinatura de release: propriedades/variáveis de ambiente ANDROID_KEYSTORE_* (CI) ou
+    // android/key.properties (local, fora do git). Sem eles o APK de release sai sem assinatura;
+    // nunca cai na chave de debug.
     val releaseKeystorePath = (
         project.findProperty("ANDROID_KEYSTORE_PATH") as? String
             ?: System.getenv("ANDROID_KEYSTORE_PATH")
@@ -78,18 +82,30 @@ android {
             ?: System.getenv("ANDROID_KEY_PASSWORD")
             ?: ""
         ).trim()
-    val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
+    val hasEnvReleaseSigning = releaseKeystorePath.isNotEmpty() &&
         releaseKeystorePassword.isNotEmpty() &&
         releaseKeyAlias.isNotEmpty() &&
         releaseKeyPassword.isNotEmpty()
+    val releaseKey = rootProject.file("key.properties")
 
     signingConfigs {
-        create("release") {
-            if (hasReleaseSigning) {
-                storeFile = file(releaseKeystorePath)
-                storePassword = releaseKeystorePassword
-                keyAlias = releaseKeyAlias
-                keyPassword = releaseKeyPassword
+        when {
+            hasEnvReleaseSigning -> {
+                create("release") {
+                    storeFile = file(releaseKeystorePath)
+                    storePassword = releaseKeystorePassword
+                    keyAlias = releaseKeyAlias
+                    keyPassword = releaseKeyPassword
+                }
+            }
+            releaseKey.isFile -> {
+                create("release") {
+                    val props = Properties().apply { releaseKey.inputStream().use { load(it) } }
+                    storeFile = rootProject.file(props.getProperty("storeFile"))
+                    storePassword = props.getProperty("storePassword")
+                    keyAlias = props.getProperty("keyAlias")
+                    keyPassword = props.getProperty("keyPassword")
+                }
             }
         }
     }
@@ -101,9 +117,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            if (hasReleaseSigning) {
-                signingConfig = signingConfigs.getByName("release")
-            }
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
