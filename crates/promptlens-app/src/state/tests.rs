@@ -1062,6 +1062,7 @@ fn provider_draft_dirty_check_tracks_all_fields() {
         effort: initial.effort.clone(),
         conn: None,
         models: Vec::new(),
+        models_revision: 0,
         model_highlight: 0,
         url_error: None,
         key_error: None,

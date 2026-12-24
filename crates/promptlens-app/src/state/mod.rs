@@ -315,6 +315,10 @@ pub struct AppState {
     pub capabilities: Vec<Capability>,
     pub ignore_files: IgnoreFilesInfo,
     pub project_files: Vec<String>,
+    pub project_mention_index: ProjectMentionIndex,
+    pub project_files_status: ProjectFilesLoadStatus,
+    project_files_gen: u64,
+    project_files_cancel: Option<CancellationToken>,
     pub context_busy: bool,
     preview: Option<(String, ContextBlock)>,
     ctx_gen: u64,
@@ -410,6 +414,72 @@ pub struct AppState {
     pub eval_cases: Vec<EvalCase>,
     eval_cases_gen: u64,
     pub eval_report: Option<(StructureEvalReport, StructureEvalReport)>,
+}
+
+/// Estado do carregamento assíncrono da lista de arquivos do projeto para `@`-menções.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProjectFilesLoadStatus {
+    #[default]
+    Idle,
+    Loading,
+    Loaded,
+}
+
+/// Pasta ancestral pré-normalizada para autocomplete de `@`-menções.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MentionFolderEntry {
+    pub path: String,
+    pub lower: String,
+}
+
+/// Arquivo do workspace pré-normalizado para autocomplete de `@`-menções.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MentionFileEntry {
+    pub path: String,
+    pub lower: String,
+    pub basename_offset: usize,
+}
+
+/// Índice pré-normalizado de pastas e arquivos do projeto para busca rápida de `@`-menções.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectMentionIndex {
+    pub version: u64,
+    pub folders: Vec<MentionFolderEntry>,
+    pub files: Vec<MentionFileEntry>,
+}
+
+impl ProjectMentionIndex {
+    pub fn from_files(files: &[String], version: u64) -> Self {
+        let mut folder_set = std::collections::BTreeSet::new();
+        let mut indexed_files = Vec::with_capacity(files.len());
+        for file in files {
+            let mut rest = file.as_str();
+            while let Some((dir, _)) = rest.rsplit_once('/') {
+                if !dir.is_empty() {
+                    folder_set.insert(dir);
+                }
+                rest = dir;
+            }
+            let basename_offset = file.rfind('/').map_or(0, |idx| idx + 1);
+            indexed_files.push(MentionFileEntry {
+                path: file.clone(),
+                lower: file.to_ascii_lowercase(),
+                basename_offset,
+            });
+        }
+        let folders = folder_set
+            .into_iter()
+            .map(|dir| MentionFolderEntry {
+                path: dir.to_owned(),
+                lower: dir.to_ascii_lowercase(),
+            })
+            .collect();
+        Self {
+            version,
+            folders,
+            files: indexed_files,
+        }
+    }
 }
 
 /// Overscan vertical (px) usado pela lista virtualizada do Histórico.
@@ -618,6 +688,10 @@ impl AppState {
             capabilities: Vec::new(),
             ignore_files: IgnoreFilesInfo::default(),
             project_files: Vec::new(),
+            project_mention_index: ProjectMentionIndex::default(),
+            project_files_status: ProjectFilesLoadStatus::Idle,
+            project_files_gen: 0,
+            project_files_cancel: None,
             context_busy: false,
             preview: None,
             ctx_gen: 0,

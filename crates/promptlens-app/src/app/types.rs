@@ -579,6 +579,14 @@ impl PromptLens {
             if s.omitted_context.is_empty() {
                 this.show_omitted_context = false;
             }
+            let mention_index_changed = this.inline_triggers.kind == InlineTriggerKind::Mention
+                && this.inline_triggers.token.is_some()
+                && this.inline_triggers.cached_mention_index_version
+                    != s.project_mention_index.version;
+            drop(s);
+            if mention_index_changed {
+                this.sync_inline_triggers(cx);
+            }
             cx.notify();
         }));
         subs.push(cx.subscribe_in(
@@ -921,6 +929,7 @@ impl PromptLens {
             diff_cache: RefCell::new(VecDeque::with_capacity(DIFF_CACHE_CAPACITY)),
             packed_preview_cache: RefCell::new(None),
             item_preview_cache: RefCell::new(None),
+            model_picker_cache: RefCell::new(None),
             result_scroll: ScrollHandle::new(),
             last_result_text: None,
             result_scroll_layout_key: None,

@@ -68,7 +68,7 @@ fun EditorPanel(
     modifier: Modifier = Modifier,
     onOpenModes: () -> Unit = {},
     onOpenAccounts: () -> Unit = {},
-    connectFirst: Boolean = false,
+    connectFirst: Boolean = true,
 ) {
     val state by session.state.collectAsStateWithLifecycle()
     val source by session.sourceFlow.collectAsStateWithLifecycle()

@@ -163,15 +163,17 @@ class GitHubFlowTest {
 
         // 1. Revalidate base head SHA
         server.enqueue(MockResponse().setBody("""{"object":{"sha":"base_sha_123"}}"""))
-        // 2. Create working branch
-        server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/feat/a8b","object":{"sha":"base_sha_123"}}"""))
-        // 3. Get existing file SHA (404 -> new file)
-        server.enqueue(MockResponse().setResponseCode(404))
-        // 4. Commit file
-        server.enqueue(MockResponse().setBody("""{"commit":{"sha":"commit_sha_999"}}"""))
-        // 5. Create PR -> simulate SocketTimeoutException (no body / delayed)
+        // 2. Get base commit tree SHA
+        server.enqueue(MockResponse().setBody("""{"sha":"base_sha_123","tree":{"sha":"base_tree_123"}}"""))
+        // 3. Create tree
+        server.enqueue(MockResponse().setBody("""{"sha":"new_tree_456"}"""))
+        // 4. Create atomic commit
+        server.enqueue(MockResponse().setBody("""{"sha":"commit_sha_999"}"""))
+        // 5. Create working branch pointing directly at new commit
+        server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/feat/a8b","object":{"sha":"commit_sha_999"}}"""))
+        // 6. Create PR -> simulate SocketTimeoutException (no body / delayed)
         server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
-        // 6. Recovery: query open PRs -> finds the PR already created on remote!
+        // 7. Recovery: query open PRs -> finds the PR already created on remote!
         server.enqueue(
             MockResponse().setBody(
                 """[{"number":42,"title":"A8b PR","body":"Body","state":"open","html_url":"https://github.com/octocat/demo/pull/42","head":{"ref":"feat/a8b"},"base":{"ref":"main"}}]""",
@@ -567,7 +569,10 @@ class GitHubFlowTest {
             releaseAfterDisconnect.countDown()
             disconnectJob.join()
 
-            assertTrue("Expected AccessRevoked after disconnect, got $disconnectError", disconnectError is GitHubError.AccessRevoked)
+            assertTrue(
+                "Expected AccessRevoked or CancellationException after disconnect, got $disconnectError",
+                disconnectError is GitHubError.AccessRevoked || disconnectError is kotlinx.coroutines.CancellationException,
+            )
             assertNull("Stale activeContext must not be committed after disconnect", localRepo.workspace.value.activeContext)
             assertFalse(localRepo.workspace.value.isLoading)
         } finally {
@@ -826,18 +831,18 @@ class GitHubFlowTest {
 
         // 1. Revalidate base branch HEAD
         server.enqueue(MockResponse().setBody("""{"object":{"sha":"base_sha_123"}}"""))
-        // 2. Create working branch
-        server.enqueue(MockResponse().setResponseCode(201).setBody("""{"ref":"refs/heads/promptlens/multi-timeout"}"""))
-        // 3. File 1: getFileSha + commitFile succeeds -> commit_sha_file1
-        server.enqueue(MockResponse().setResponseCode(404))
-        server.enqueue(MockResponse().setBody("""{"commit":{"sha":"commit_sha_file1"}}"""))
-        // 4. File 2: getFileSha + commitFile times out (no response body delay > readTimeout)
-        server.enqueue(MockResponse().setResponseCode(404))
+        // 2. Get base commit tree SHA
+        server.enqueue(MockResponse().setBody("""{"sha":"base_sha_123","tree":{"sha":"base_tree_123"}}"""))
+        // 3. Create atomic tree containing both files
+        server.enqueue(MockResponse().setBody("""{"sha":"tree_sha_multi"}"""))
+        // 4. Create atomic commit
+        server.enqueue(MockResponse().setBody("""{"sha":"commit_sha_file2"}"""))
+        // 5. Create working branch times out
         server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
-        // 5. Recovery checks workingBranch HEAD -> still at commit_sha_file1 (NOT advanced!)
-        server.enqueue(MockResponse().setBody("""{"object":{"sha":"commit_sha_file1"}}"""))
-        // 6. Retry commitFile for File 2 -> succeeds with commit_sha_file2
-        server.enqueue(MockResponse().setBody("""{"commit":{"sha":"commit_sha_file2"}}"""))
+        // 6. Recovery checks workingBranch HEAD -> 404 (not created yet)
+        server.enqueue(MockResponse().setResponseCode(404))
+        // 7. Retry createBranch -> succeeds
+        server.enqueue(MockResponse().setResponseCode(201).setBody("""{"ref":"refs/heads/promptlens/multi-timeout"}"""))
 
         val result = repo.approveAndPublishProposal(approvedPushHash = proposal.pushApprovalBindingHash)
         assertEquals("commit_sha_file2", result.commitSha)
@@ -949,37 +954,35 @@ class GitHubFlowTest {
             ),
         )
 
-        // Case A: file 2 times out BEFORE reaching GitHub -> remote HEAD is still file 1 SHA -> retries file 2
+        // Case A: branch creation times out BEFORE reaching GitHub -> recovery sees 404 -> retries branch creation
         val proposalA = repo.prepareCommitProposal(
             changeset = twoFileChangeset,
             workingBranch = "feat/multi-retry",
             commitMessage = "Multi retry",
         )
         server.enqueue(MockResponse().setBody("""{"object":{"sha":"base_sha_123"}}""")) // revalidate base
-        server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/feat/multi-retry","object":{"sha":"base_sha_123"}}""")) // create branch
-        server.enqueue(MockResponse().setResponseCode(404)) // getFileSha A
-        server.enqueue(MockResponse().setBody("""{"commit":{"sha":"sha_file_1"}}""")) // commit A
-        server.enqueue(MockResponse().setResponseCode(404)) // getFileSha B
-        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)) // commit B times out
-        server.enqueue(MockResponse().setBody("""{"object":{"sha":"sha_file_1"}}""")) // recovery check HEAD == previousHeadSha (sha_file_1)
-        server.enqueue(MockResponse().setBody("""{"commit":{"sha":"sha_file_2_retried"}}""")) // retry commit B
+        server.enqueue(MockResponse().setBody("""{"sha":"base_sha_123","tree":{"sha":"base_tree_123"}}""")) // getCommitTreeSha
+        server.enqueue(MockResponse().setBody("""{"sha":"tree_a"}""")) // createTree
+        server.enqueue(MockResponse().setBody("""{"sha":"sha_file_2_retried"}""")) // createCommit
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)) // createBranch times out
+        server.enqueue(MockResponse().setResponseCode(404)) // recovery check HEAD -> missing
+        server.enqueue(MockResponse().setResponseCode(201).setBody("""{"ref":"refs/heads/feat/multi-retry","object":{"sha":"sha_file_2_retried"}}""")) // retry createBranch
 
         val resultA = repo.approveAndPublishProposal(proposalA.pushApprovalBindingHash)
         assertEquals("sha_file_2_retried", resultA.commitSha)
 
-        // Case B: file 2 times out AFTER reaching GitHub -> remote HEAD advanced past file 1 SHA -> avoids duplicate commit
+        // Case B: branch creation times out AFTER reaching GitHub -> recovery sees target SHA -> avoids duplicate creation
         val proposalB = repo.prepareCommitProposal(
             changeset = twoFileChangeset,
             workingBranch = "feat/multi-dedup",
             commitMessage = "Multi dedup",
         )
         server.enqueue(MockResponse().setBody("""{"object":{"sha":"base_sha_123"}}""")) // revalidate base
-        server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/feat/multi-dedup","object":{"sha":"base_sha_123"}}""")) // create branch
-        server.enqueue(MockResponse().setResponseCode(404)) // getFileSha A
-        server.enqueue(MockResponse().setBody("""{"commit":{"sha":"sha_file_1b"}}""")) // commit A
-        server.enqueue(MockResponse().setResponseCode(404)) // getFileSha B
-        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)) // commit B times out
-        server.enqueue(MockResponse().setBody("""{"object":{"sha":"sha_file_2_already_landed"}}""")) // recovery check HEAD != sha_file_1b
+        server.enqueue(MockResponse().setBody("""{"sha":"base_sha_123","tree":{"sha":"base_tree_123"}}""")) // getCommitTreeSha
+        server.enqueue(MockResponse().setBody("""{"sha":"tree_b"}""")) // createTree
+        server.enqueue(MockResponse().setBody("""{"sha":"sha_file_2_already_landed"}""")) // createCommit
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)) // createBranch times out
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"sha_file_2_already_landed"}}""")) // recovery check HEAD == target SHA
 
         val resultB = repo.approveAndPublishProposal(proposalB.pushApprovalBindingHash)
         assertEquals("sha_file_2_already_landed", resultB.commitSha)
@@ -999,22 +1002,22 @@ class GitHubFlowTest {
         )
         val proposal = repo.prepareCommitProposal(twoFileChangeset, "feat/mid-disconnect", "Mid disconnect")
 
-        val file2Commits = AtomicInteger(0)
+        val branchRefWrites = AtomicInteger(0)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
                 return when {
                     path.contains("/git/ref/heads/main") -> MockResponse().setBody("""{"object":{"sha":"base_sha_123"}}""")
-                    path.endsWith("/git/refs") && request.method == "POST" -> MockResponse().setBody("""{"ref":"refs/heads/feat/mid-disconnect"}""")
-                    path.contains("/contents/src/A.kt") && request.method == "GET" -> MockResponse().setResponseCode(404)
-                    path.contains("/contents/src/A.kt") && request.method == "PUT" -> {
-                        // Disconnect right after file 1 commits
+                    path.contains("/git/commits/base_sha_123") && request.method == "GET" ->
+                        MockResponse().setBody("""{"sha":"base_sha_123","tree":{"sha":"base_tree_123"}}""")
+                    path.endsWith("/git/trees") && request.method == "POST" -> {
+                        // Disconnect right after tree creation before commit/ref creation
                         repo.disconnect()
-                        MockResponse().setBody("""{"commit":{"sha":"sha_a_only"}}""")
+                        MockResponse().setBody("""{"sha":"tree_only"}""")
                     }
-                    path.contains("/contents/src/B.kt") && request.method == "PUT" -> {
-                        file2Commits.incrementAndGet()
-                        MockResponse().setBody("""{"commit":{"sha":"sha_b_should_not_run"}}""")
+                    path.endsWith("/git/refs") && request.method == "POST" -> {
+                        branchRefWrites.incrementAndGet()
+                        MockResponse().setBody("""{"ref":"refs/heads/feat/mid-disconnect"}""")
                     }
                     else -> MockResponse().setResponseCode(404)
                 }
@@ -1032,7 +1035,7 @@ class GitHubFlowTest {
             "Expected AccessRevoked or CancellationException, got $err",
             err is GitHubError.AccessRevoked || err is kotlinx.coroutines.CancellationException,
         )
-        assertEquals("File 2 must never be committed after disconnect", 0, file2Commits.get())
+        assertEquals("Branch ref must never be written after disconnect", 0, branchRefWrites.get())
         assertNull("publishResult must remain null after disconnect", repo.workspace.value.publishResult)
     }
 
@@ -1108,6 +1111,340 @@ class GitHubFlowTest {
         } finally {
             neverReleased.countDown()
         }
+    }
+
+    @Test
+    fun `23_controller_cancels_stale_select_repository_and_guards_publish_as_single_flight`() = runTest {
+        val localServer = MockWebServer()
+        val repoAStarted = CountDownLatch(1)
+        val releaseRepoA = CountDownLatch(1)
+        val publishStarted = CountDownLatch(1)
+        val releasePublish = CountDownLatch(1)
+        val publishRefCount = AtomicInteger(0)
+
+        localServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/user" -> MockResponse().setBody("""{"login":"octocat"}""")
+                    path.startsWith("/user/repos") -> MockResponse().setBody(
+                        """[
+                            {"id":1,"name":"repo-a","full_name":"octocat/repo-a","default_branch":"main","private":false,"owner":{"login":"octocat"}},
+                            {"id":2,"name":"repo-b","full_name":"octocat/repo-b","default_branch":"main","private":false,"owner":{"login":"octocat"}}
+                        ]""",
+                    )
+                    path.startsWith("/repos/octocat/repo-a/branches") -> {
+                        repoAStarted.countDown()
+                        releaseRepoA.await(2, TimeUnit.SECONDS)
+                        MockResponse().setBody("""[{"name":"main","commit":{"sha":"sha_a"},"protected":false}]""")
+                    }
+                    path.startsWith("/repos/octocat/repo-a/git/trees/") ->
+                        MockResponse().setBody("""{"tree":[{"path":"a.kt","type":"blob","sha":"1","size":5}]}""")
+                    path.startsWith("/repos/octocat/repo-b/branches") ->
+                        MockResponse().setBody("""[{"name":"main","commit":{"sha":"sha_b"},"protected":false}]""")
+                    path.startsWith("/repos/octocat/repo-b/git/trees/") ->
+                        MockResponse().setBody("""{"tree":[{"path":"b.kt","type":"blob","sha":"2","size":5}]}""")
+                    path.contains("/git/ref/heads/main") -> {
+                        publishStarted.countDown()
+                        releasePublish.await(2, TimeUnit.SECONDS)
+                        MockResponse().setBody("""{"object":{"sha":"sha_b"}}""")
+                    }
+                    path.contains("/git/commits/sha_b") && request.method == "GET" ->
+                        MockResponse().setBody("""{"sha":"sha_b","tree":{"sha":"base_tree_b"}}""")
+                    path.endsWith("/git/trees") && request.method == "POST" ->
+                        MockResponse().setBody("""{"sha":"new_tree_b"}""")
+                    path.endsWith("/git/commits") && request.method == "POST" ->
+                        MockResponse().setBody("""{"sha":"commit_b"}""")
+                    path.endsWith("/git/refs") && request.method == "POST" -> {
+                        publishRefCount.incrementAndGet()
+                        MockResponse().setBody("""{"ref":"refs/heads/feat/single-flight","object":{"sha":"commit_b"}}""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        localServer.start()
+        val controllerScope = kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + Dispatchers.Default,
+        )
+        try {
+            val localClient = OkHttpClient.Builder()
+                .readTimeout(2, TimeUnit.SECONDS)
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .build()
+            val baseUrl = localServer.url("/").toString().trimEnd('/')
+            val localApi = OkHttpGitHubApiClient(client = localClient, apiBaseUrl = baseUrl, oauthBaseUrl = baseUrl)
+            val localStore = GitHubAccountStore(InMemoryGitHubTokenStorage())
+            val localCache = GitHubProjectCache(tempFolder.newFolder("github_cache_ctrl"))
+            val localRepo = GitHubRepository(localStore, localApi, localCache)
+            val controller = GitHubController(localRepo, controllerScope)
+
+            localRepo.connectWithPersonalToken("ghp_tok")
+            val repoA = localStore.state.value.authorizedRepos[0]
+            val repoB = localStore.state.value.authorizedRepos[1]
+
+            // Rapidly switch repoA -> repoB; repoA must be cancelled and must not overwrite repoB
+            controller.selectRepository(repoA)
+            assertTrue(repoAStarted.await(2, TimeUnit.SECONDS))
+            controller.selectRepository(repoB)
+            releaseRepoA.countDown()
+
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (
+                (controller.workspaceState.value.activeContext?.repo != "repo-b" ||
+                    controller.workspaceState.value.isLoading) &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(20)
+            }
+            assertEquals("repo-b", controller.workspaceState.value.selectedRepo?.name)
+            assertEquals("repo-b", controller.workspaceState.value.activeContext?.repo)
+
+            // Single-flight publish guard: duplicate taps while in flight only publish once
+            val proposal = localRepo.prepareCommitProposal(sampleChangeset(), "feat/single-flight", "Single flight")
+            controller.approveAndPublishProposal(proposal.pushApprovalBindingHash)
+            assertTrue(publishStarted.await(2, TimeUnit.SECONDS))
+            controller.approveAndPublishProposal(proposal.pushApprovalBindingHash)
+            releasePublish.countDown()
+
+            val pubDeadline = System.currentTimeMillis() + 3_000L
+            while (controller.workspaceState.value.publishResult == null && System.currentTimeMillis() < pubDeadline) {
+                Thread.sleep(20)
+            }
+            assertEquals("commit_b", controller.workspaceState.value.publishResult?.commitSha)
+            assertEquals("Single-flight guard must prevent duplicate publish", 1, publishRefCount.get())
+        } finally {
+            releaseRepoA.countDown()
+            releasePublish.countDown()
+            controllerScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            localServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `24_disconnect_cancels_fetch_selective_files_and_device_flow_cleans_up_pending_jobs`() = runTest {
+        // Part A: device flow unregisters its tracked jobs on completion (zero leak)
+        var fakeNow = 5_000_000L
+        val deviceRepo = GitHubRepository(
+            accountStore = accountStore,
+            api = api,
+            cache = cache,
+            oauthClientId = "Iv1.testclientid",
+            nowMillis = { fakeNow },
+            delayMillis = { ms -> fakeNow += ms },
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"device_code":"dev_clean_1","user_code":"CLN1-1234","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}""",
+            ),
+        )
+        server.enqueue(MockResponse().setBody("""{"access_token":"gho_clean_tok"}"""))
+        server.enqueue(MockResponse().setBody("""{"login":"octocat"}"""))
+        server.enqueue(MockResponse().setBody("""[]"""))
+        deviceRepo.signInWithDeviceFlow()
+        assertEquals("No pending jobs should remain after device flow completes", 0, accountStore.pendingJobCount())
+
+        // Part B: disconnect() immediately cancels in-flight fetchSelectiveFiles
+        val localServer = MockWebServer()
+        val fetchStarted = CountDownLatch(1)
+        val neverReleased = CountDownLatch(1)
+        localServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/user" -> MockResponse().setBody("""{"login":"octocat"}""")
+                    path.startsWith("/user/repos") -> MockResponse().setBody(
+                        """[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]""",
+                    )
+                    path.startsWith("/repos/octocat/demo/branches") ->
+                        MockResponse().setBody("""[{"name":"main","commit":{"sha":"base_sha"},"protected":false}]""")
+                    path.startsWith("/repos/octocat/demo/git/trees/") ->
+                        MockResponse().setBody("""{"tree":[{"path":"src/Slow.kt","type":"blob","sha":"1","size":10}]}""")
+                    path.startsWith("/repos/octocat/demo/contents/") -> {
+                        fetchStarted.countDown()
+                        neverReleased.await(5, TimeUnit.SECONDS)
+                        val encoded = Base64.getEncoder().encodeToString("slow".toByteArray())
+                        MockResponse().setBody("""{"content":"$encoded"}""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        localServer.start()
+        try {
+            val slowClient = OkHttpClient.Builder()
+                .readTimeout(5, TimeUnit.SECONDS)
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .build()
+            val baseUrl = localServer.url("/").toString().trimEnd('/')
+            val localApi = OkHttpGitHubApiClient(client = slowClient, apiBaseUrl = baseUrl, oauthBaseUrl = baseUrl)
+            val localStore = GitHubAccountStore(InMemoryGitHubTokenStorage())
+            val localCache = GitHubProjectCache(tempFolder.newFolder("github_cache_disc_fetch"))
+            val localRepo = GitHubRepository(localStore, localApi, localCache)
+            localRepo.connectWithPersonalToken("ghp_tok")
+            localRepo.selectRepository(localStore.state.value.authorizedRepos.first())
+
+            val job = launch(Dispatchers.Default) {
+                localRepo.fetchSelectiveFiles(listOf("src/Slow.kt"))
+            }
+            assertTrue(fetchStarted.await(2, TimeUnit.SECONDS))
+            val startNanos = System.nanoTime()
+            localRepo.disconnect()
+            job.join()
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+
+            assertTrue("fetchSelectiveFiles must be cancelled by disconnect()", job.isCancelled)
+            assertTrue("Expected immediate cancellation (<2000ms), took ${elapsedMs}ms", elapsedMs < 2_000L)
+            assertEquals(0, localStore.pendingJobCount())
+        } finally {
+            neverReleased.countDown()
+            localServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `25_download_bytes_enforces_size_limit_on_content_length_and_streamed_body`() = runTest {
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val boundedApi = OkHttpGitHubApiClient(
+            client = OkHttpClient.Builder().readTimeout(2, TimeUnit.SECONDS).build(),
+            apiBaseUrl = baseUrl,
+            oauthBaseUrl = baseUrl,
+            maxDownloadBytes = 64L,
+        )
+
+        // 1. Within limit succeeds
+        val okPayload = "a".repeat(64)
+        server.enqueue(MockResponse().setBody(okPayload))
+        val downloaded = boundedApi.downloadBytes("ghp_tok", "$baseUrl/artifact/ok.bin")
+        assertEquals(64, downloaded.size)
+
+        // 2. Content-Length exceeding limit throws PolicyViolation
+        server.enqueue(MockResponse().setBody("b".repeat(128)))
+        val contentLengthErr = runCatching {
+            boundedApi.downloadBytes("ghp_tok", "$baseUrl/artifact/big.bin")
+        }.exceptionOrNull()
+        assertTrue(
+            "Expected PolicyViolation for Content-Length > limit, got $contentLengthErr",
+            contentLengthErr is GitHubError.PolicyViolation,
+        )
+
+        // 3. Chunked stream (unknown Content-Length) exceeding limit throws PolicyViolation
+        server.enqueue(MockResponse().setChunkedBody("c".repeat(200), 32))
+        val chunkedErr = runCatching {
+            boundedApi.downloadBytes("ghp_tok", "$baseUrl/artifact/chunked.bin")
+        }.exceptionOrNull()
+        assertTrue(
+            "Expected PolicyViolation for streamed overflow, got $chunkedErr",
+            chunkedErr is GitHubError.PolicyViolation,
+        )
+    }
+
+    @Test
+    fun `26_atomic_multi_file_publish_uses_5_calls_zero_get_file_sha_preserves_mode_and_supports_blob_fallback`() = runTest {
+        // Connect & select repo with an executable script (100755)
+        server.enqueue(MockResponse().setBody("""{"login":"octocat"}"""))
+        server.enqueue(MockResponse().setBody("""[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]"""))
+        repo.connectWithPersonalToken("ghp_tok")
+        server.enqueue(MockResponse().setBody("""[{"name":"main","commit":{"sha":"base_sha_123"},"protected":true}]"""))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"tree":[
+                    {"path":"scripts/run.sh","type":"blob","sha":"111","size":20,"mode":"100755"},
+                    {"path":"src/A.kt","type":"blob","sha":"222","size":10,"mode":"100644"}
+                ]}""",
+            ),
+        )
+        repo.selectRepository(accountStore.state.value.authorizedRepos.first())
+
+        val fiveFileChangeset = ProjectChangeset(
+            id = "cs-5",
+            projectId = "octocat/demo",
+            sessionId = "sess-5",
+            changes = listOf(
+                FileChange("scripts/run.sh", "old", "#!/bin/sh\necho hi", sha256Hex("old"), "exec", true, false),
+                FileChange("src/A.kt", "a0", "a1", sha256Hex("a0"), "A", true, false),
+                FileChange("src/B.kt", "b0", "b1", sha256Hex("b0"), "B", true, false),
+                FileChange("src/C.kt", "c0", "c1", sha256Hex("c0"), "C", true, false),
+                FileChange("src/D.kt", "d0", "d1", sha256Hex("d0"), "D", true, false),
+            ),
+        )
+        val proposal = repo.prepareCommitProposal(fiveFileChangeset, "feat/atomic-5", "Atomic 5-file commit")
+        val requestsBefore = server.requestCount
+
+        val recorded = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+        var capturedTreeBody = ""
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val method = request.method.orEmpty()
+                val path = request.path.orEmpty()
+                recorded.add(method to path)
+                return when {
+                    method == "GET" && path.contains("/git/ref/heads/main") ->
+                        MockResponse().setBody("""{"object":{"sha":"base_sha_123"}}""")
+                    method == "GET" && path.contains("/git/commits/base_sha_123") ->
+                        MockResponse().setBody("""{"sha":"base_sha_123","tree":{"sha":"base_tree_123"}}""")
+                    method == "POST" && path.endsWith("/git/trees") -> {
+                        capturedTreeBody = request.body.readUtf8()
+                        MockResponse().setBody("""{"sha":"new_tree_atomic"}""")
+                    }
+                    method == "POST" && path.endsWith("/git/commits") ->
+                        MockResponse().setBody("""{"sha":"new_commit_atomic"}""")
+                    method == "POST" && path.endsWith("/git/refs") ->
+                        MockResponse().setBody("""{"ref":"refs/heads/feat/atomic-5","object":{"sha":"new_commit_atomic"}}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val result = repo.approveAndPublishProposal(proposal.pushApprovalBindingHash)
+        assertEquals("new_commit_atomic", result.commitSha)
+        assertEquals("5-file atomic publish must take exactly 5 API calls", 5, server.requestCount - requestsBefore)
+        assertTrue("Zero /contents/ getFileSha calls expected", recorded.none { it.second.contains("/contents/") })
+        assertTrue("Executable mode 100755 must be preserved", capturedTreeBody.contains("\"mode\":\"100755\""))
+
+        // Verify large-payload fallback uses createBlob + sha references
+        val blobService = GitHubPublishService(
+            api = api,
+            accountStore = accountStore,
+            inlinePayloadLimitBytes = 10,
+            maxConcurrentBlobUploads = 2,
+        )
+        val blobCalls = AtomicInteger(0)
+        var blobTreeBody = ""
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val method = request.method.orEmpty()
+                val path = request.path.orEmpty()
+                return when {
+                    method == "GET" && path.contains("/git/ref/heads/main") ->
+                        MockResponse().setBody("""{"object":{"sha":"base_sha_123"}}""")
+                    method == "GET" && path.contains("/git/commits/base_sha_123") ->
+                        MockResponse().setBody("""{"sha":"base_sha_123","tree":{"sha":"base_tree_123"}}""")
+                    method == "POST" && path.endsWith("/git/blobs") -> {
+                        val n = blobCalls.incrementAndGet()
+                        MockResponse().setBody("""{"sha":"blob_sha_$n"}""")
+                    }
+                    method == "POST" && path.endsWith("/git/trees") -> {
+                        blobTreeBody = request.body.readUtf8()
+                        MockResponse().setBody("""{"sha":"tree_via_blobs"}""")
+                    }
+                    method == "POST" && path.endsWith("/git/commits") ->
+                        MockResponse().setBody("""{"sha":"commit_via_blobs"}""")
+                    method == "POST" && path.endsWith("/git/refs") ->
+                        MockResponse().setBody("""{"ref":"refs/heads/feat/atomic-5","object":{"sha":"commit_via_blobs"}}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val blobResult = blobService.publishProposal(
+            proposal = proposal,
+            approvedPushHash = proposal.pushApprovalBindingHash,
+            operationEpoch = accountStore.currentEpoch(),
+        )
+        assertEquals("commit_via_blobs", blobResult.commitSha)
+        assertEquals("Expected 5 blob uploads for 5 files above inline limit", 5, blobCalls.get())
+        assertTrue("Tree payload should reference blob SHAs", blobTreeBody.contains("blob_sha_"))
+        assertFalse("Tree payload should not inline content when using blobs", blobTreeBody.contains("\"content\""))
     }
 
     private suspend fun connectAndSelectRepo() {

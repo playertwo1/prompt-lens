@@ -17,6 +17,8 @@ class GitHubController(
 ) {
     private val lock = Any()
     private var authJob: Job? = null
+    private var selectJob: Job? = null
+    private var publishJob: Job? = null
 
     val accountState: StateFlow<GitHubAccountState> get() = repository.accountStore.state
     val workspaceState: StateFlow<GitHubWorkspaceState> get() = repository.workspace
@@ -25,15 +27,21 @@ class GitHubController(
     fun startDeviceFlow() {
         synchronized(lock) {
             if (authJob?.isActive == true) return
-            authJob = scope.launch {
+            lateinit var launched: Job
+            launched = scope.launch {
                 try {
                     repository.signInWithDeviceFlow()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     // Estado de erro já publicado em accountState.
+                } finally {
+                    synchronized(lock) {
+                        if (authJob === launched) authJob = null
+                    }
                 }
             }
+            authJob = launched
         }
     }
 
@@ -41,15 +49,21 @@ class GitHubController(
         if (token.isBlank()) return
         synchronized(lock) {
             if (authJob?.isActive == true) return
-            authJob = scope.launch {
+            lateinit var launched: Job
+            launched = scope.launch {
                 try {
                     repository.connectWithPersonalToken(token)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     // Estado de erro já publicado em accountState.
+                } finally {
+                    synchronized(lock) {
+                        if (authJob === launched) authJob = null
+                    }
                 }
             }
+            authJob = launched
         }
     }
 
@@ -65,19 +79,32 @@ class GitHubController(
         synchronized(lock) {
             authJob?.cancel()
             authJob = null
+            selectJob?.cancel()
+            selectJob = null
+            publishJob?.cancel()
+            publishJob = null
         }
         repository.disconnect()
     }
 
     fun selectRepository(repo: GitHubRepoSummary) {
-        scope.launch {
-            try {
-                repository.selectRepository(repo)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Estado de erro já publicado em workspaceState.
+        synchronized(lock) {
+            selectJob?.cancel()
+            lateinit var launched: Job
+            launched = scope.launch {
+                try {
+                    repository.selectRepository(repo)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Estado de erro já publicado em workspaceState.
+                } finally {
+                    synchronized(lock) {
+                        if (selectJob === launched) selectJob = null
+                    }
+                }
             }
+            selectJob = launched
         }
     }
 
@@ -87,19 +114,28 @@ class GitHubController(
         createPrBody: String? = null,
         createPrBaseBranch: String? = null,
     ) {
-        scope.launch {
-            try {
-                repository.approveAndPublishProposal(
-                    approvedPushHash = approvedPushHash,
-                    createPrTitle = createPrTitle,
-                    createPrBody = createPrBody,
-                    createPrBaseBranch = createPrBaseBranch,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Estado de erro já publicado em workspaceState.
+        synchronized(lock) {
+            if (publishJob?.isActive == true) return
+            lateinit var launched: Job
+            launched = scope.launch {
+                try {
+                    repository.approveAndPublishProposal(
+                        approvedPushHash = approvedPushHash,
+                        createPrTitle = createPrTitle,
+                        createPrBody = createPrBody,
+                        createPrBaseBranch = createPrBaseBranch,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Estado de erro já publicado em workspaceState.
+                } finally {
+                    synchronized(lock) {
+                        if (publishJob === launched) publishJob = null
+                    }
+                }
             }
+            publishJob = launched
         }
     }
 

@@ -319,8 +319,7 @@ impl AgentHubState {
     #[must_use]
     pub fn mcp_server_count(&self) -> usize {
         self.mcp_catalog
-            .list()
-            .into_iter()
+            .iter()
             .filter(|server| !self.is_mcp_server_disabled(server))
             .count()
     }
@@ -415,13 +414,16 @@ impl AgentHubState {
 
         let disabled_loaded_ids: Vec<String> = self
             .mcp_catalog
-            .list()
-            .into_iter()
+            .iter()
             .filter(|srv| self.is_mcp_server_disabled(srv))
             .map(|srv| srv.id.clone())
             .collect();
         for id in disabled_loaded_ids {
             self.mcp_gate.revoke_server(&id);
+            self.clear_mcp_runtime_state(&id);
+            let _ =
+                self.mcp_catalog
+                    .update_discovered_tools(&id, Vec::new(), McpServerState::Disabled);
         }
         self.rebuild_mcp_server_views();
     }
@@ -1926,5 +1928,59 @@ mod tests {
         state.record_user_turn("Prompt after private mode off");
         assert!(state.begin_assistant_turn("ok").is_some());
         assert_eq!(state.turn_count(), 4);
+    }
+
+    #[test]
+    fn hydrate_mcp_config_resets_disabled_workspace_servers_and_counts_enabled() {
+        let mut state = AgentHubState::new();
+        let mut ws_srv = McpServerConfig::new(
+            "ws-srv",
+            "Workspace Server",
+            McpTransport::HttpsRemote,
+            "https://example.com/ws",
+        );
+        ws_srv.scope = McpServerScope::Project("proj-1".into());
+        let global_srv = McpServerConfig::new(
+            "global-srv",
+            "Global Server",
+            McpTransport::HttpsRemote,
+            "https://example.com/global",
+        );
+        state.mcp_catalog.register(ws_srv).unwrap();
+        state.mcp_catalog.register(global_srv.clone()).unwrap();
+        state
+            .mcp_catalog
+            .update_discovered_tools(
+                "ws-srv",
+                vec![promptlens_core::tools_mcp::McpToolDescriptor {
+                    name: "ws_tool".into(),
+                    description: "workspace tool".into(),
+                    is_write_operation: false,
+                }],
+                McpServerState::Connected,
+            )
+            .unwrap();
+        assert_eq!(state.mcp_server_count(), 2);
+        assert_eq!(state.mcp_connected_count(), 1);
+        assert_eq!(state.mcp_discovered_tool_count(), 1);
+
+        let mut disabled = std::collections::BTreeMap::new();
+        disabled.insert(
+            "proj-1".to_owned(),
+            std::collections::BTreeSet::from(["ws-srv".to_owned()]),
+        );
+        state.hydrate_mcp_config(McpConfigStore {
+            global_servers: vec![global_srv],
+            disabled_workspace_servers: disabled,
+        });
+
+        assert_eq!(state.mcp_server_count(), 1);
+        assert_eq!(state.mcp_connected_count(), 0);
+        assert_eq!(state.mcp_discovered_tool_count(), 0);
+        assert_eq!(
+            state.mcp_catalog().state("ws-srv"),
+            Some(McpServerState::Disabled)
+        );
+        assert!(state.mcp_catalog().discovered_tools("ws-srv").is_empty());
     }
 }

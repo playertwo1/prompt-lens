@@ -766,6 +766,12 @@ impl McpCatalog {
         self.servers.is_empty()
     }
 
+    /// Returns an iterator over all registered MCP server configurations without allocating or
+    /// sorting.
+    pub fn iter(&self) -> impl Iterator<Item = &McpServerConfig> {
+        self.servers.values()
+    }
+
     /// Returns all registered servers sorted deterministically (project-scoped first, then global,
     /// then by name and id).
     #[must_use]
@@ -829,6 +835,8 @@ impl McpCatalog {
             .collect();
         for id in &removed {
             self.servers.remove(id);
+            self.server_states.remove(id);
+            self.discovered_tools.remove(id);
         }
         removed
     }
@@ -4178,5 +4186,57 @@ mod tests {
             "changing endpoint URL for the same server ID must re-initialize the session"
         );
         let _ = server_task.await;
+    }
+
+    #[test]
+    fn remove_global_servers_clears_state_and_tools_preserving_project_servers() {
+        let mut catalog = McpCatalog::new();
+        let global_srv = McpServerConfig::new(
+            "srv-global",
+            "Global Server",
+            McpTransport::HttpsRemote,
+            "https://example.com/global",
+        );
+        let mut project_srv = McpServerConfig::new(
+            "srv-proj",
+            "Project Server",
+            McpTransport::HttpsRemote,
+            "https://example.com/project",
+        );
+        project_srv.scope = McpServerScope::Project("proj-1".into());
+
+        catalog.register(global_srv).unwrap();
+        catalog.register(project_srv).unwrap();
+
+        let global_tool = McpToolDescriptor {
+            name: "g_tool".into(),
+            description: "global".into(),
+            is_write_operation: false,
+        };
+        let project_tool = McpToolDescriptor {
+            name: "p_tool".into(),
+            description: "project".into(),
+            is_write_operation: false,
+        };
+        catalog
+            .update_discovered_tools("srv-global", vec![global_tool], McpServerState::Connected)
+            .unwrap();
+        catalog
+            .update_discovered_tools("srv-proj", vec![project_tool], McpServerState::Connected)
+            .unwrap();
+
+        assert_eq!(catalog.iter().count(), 2);
+        assert_eq!(catalog.connected_server_count(), 2);
+        assert_eq!(catalog.total_discovered_tool_count(), 2);
+
+        let removed = catalog.remove_global_servers();
+        assert_eq!(removed, vec!["srv-global".to_owned()]);
+        assert_eq!(catalog.iter().count(), 1);
+        assert_eq!(catalog.connected_server_count(), 1);
+        assert_eq!(catalog.total_discovered_tool_count(), 1);
+        assert_eq!(catalog.state("srv-global"), None);
+        assert!(catalog.discovered_tools("srv-global").is_empty());
+        assert_eq!(catalog.state("srv-proj"), Some(McpServerState::Connected));
+        assert_eq!(catalog.discovered_tools("srv-proj").len(), 1);
     }
 }

@@ -1,7 +1,7 @@
 use super::*;
 
 impl AppState {
-    pub(super) fn apply_select_project_state(&mut self, project: Option<Project>) {
+    pub(crate) fn apply_select_project_state(&mut self, project: Option<Project>) {
         let project_changed = self.project.as_ref().map(|p| p.key.as_str())
             != project.as_ref().map(|p| p.key.as_str());
         if project_changed {
@@ -17,7 +17,7 @@ impl AppState {
         self.omitted_context.clear();
         self.excluded.clear();
         self.ephemeral_mentions.clear();
-        self.project_files.clear();
+        self.reset_project_files_scan();
         self.ignore_files = IgnoreFilesInfo::default();
         self.undo.clear();
     }

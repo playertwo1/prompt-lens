@@ -58,6 +58,42 @@ android {
         buildConfigField("String", "GITHUB_OAUTH_CLIENT_ID", "\"$escapedGithubOAuthClientId\"")
     }
 
+    val releaseKeystorePath = (
+        project.findProperty("ANDROID_KEYSTORE_PATH") as? String
+            ?: System.getenv("ANDROID_KEYSTORE_PATH")
+            ?: ""
+        ).trim()
+    val releaseKeystorePassword = (
+        project.findProperty("ANDROID_KEYSTORE_PASSWORD") as? String
+            ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            ?: ""
+        ).trim()
+    val releaseKeyAlias = (
+        project.findProperty("ANDROID_KEY_ALIAS") as? String
+            ?: System.getenv("ANDROID_KEY_ALIAS")
+            ?: ""
+        ).trim()
+    val releaseKeyPassword = (
+        project.findProperty("ANDROID_KEY_PASSWORD") as? String
+            ?: System.getenv("ANDROID_KEY_PASSWORD")
+            ?: ""
+        ).trim()
+    val hasReleaseSigning = releaseKeystorePath.isNotEmpty() &&
+        releaseKeystorePassword.isNotEmpty() &&
+        releaseKeyAlias.isNotEmpty() &&
+        releaseKeyPassword.isNotEmpty()
+
+    signingConfigs {
+        create("release") {
+            if (hasReleaseSigning) {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
@@ -65,7 +101,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

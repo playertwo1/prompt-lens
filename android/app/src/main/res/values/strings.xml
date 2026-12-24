@@ -13,8 +13,10 @@
     <string name="action_back_to_original">Voltar ao original</string>
     <string name="action_improve">Melhorar prompt</string>
     <string name="action_modes">Modos de melhoria</string>
+    <string name="action_open_accounts">Contas e modelos</string>
     <string name="action_open_settings">Abrir configurações</string>
     <string name="action_send_to_agent">Enviar ao agente</string>
+    <string name="action_try_again">Tentar de novo</string>
     <string name="agents_empty_title">Nenhuma conversa ainda</string>
     <string name="app_name">PromptLens</string>
     <string name="appearance_title">Aparência</string>
@@ -158,11 +160,6 @@
     <string name="library_prompts_detail">%1$d salvos · slots 1 a 8</string>
     <string name="library_rules_title">Regras</string>
     <string name="library_rules_detail">%1$d ativas</string>
-    <string name="library_skills_title">Skills</string>
-    <string name="library_profiles_title">Perfis de agente</string>
-    <string name="library_mcp_title">MCP</string>
-    <string name="library_unavailable_detail">Indisponível nesta versão</string>
-    <string name="library_soon_detail">Em breve</string>
     <string name="library_notice_read_failed">Não foi possível ler a biblioteca. A edição fica desativada até reabrir o app.</string>
     <string name="library_notice_unsupported">Esta biblioteca é de uma versão mais nova do app. A edição fica desativada para não sobrescrever os dados.</string>
     <string name="library_notice_recovered">O arquivo da biblioteca estava corrompido. Ele foi preservado como .corrupt e começou uma biblioteca nova.</string>
@@ -173,6 +170,7 @@
     <string name="quick_slot_label">Slot %1$02d</string>
     <string name="quick_others">Outros prompts</string>
     <string name="quick_others_empty">Nenhum outro prompt salvo.</string>
+    <string name="quick_edit_prompt_cd">Editar %1$s</string>
     <string name="quick_new">Novo prompt</string>
     <string name="library_prompt_title">Prompt rápido</string>
     <string name="prompt_missing">Este prompt não existe mais.</string>

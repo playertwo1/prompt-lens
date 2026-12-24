@@ -845,6 +845,12 @@ pub const TABLE: &[(&str, &str, &str)] = &[
         "Gerar resumo sanitizado",
         "Build sanitized handoff",
     ),
+    ("ui.agent_copy_handoff", "Copiar handoff", "Copy handoff"),
+    (
+        "ui.agent_send_to_improve",
+        "Enviar para Melhorar",
+        "Send to Improve",
+    ),
     (
         "ui.agent_handoff_objective",
         "Continuidade do projeto {project}",
@@ -3519,5 +3525,22 @@ fn quick_import_warnings_and_format_hints_localize_in_both_languages() {
         assert!(placeholders.contains("{uuid}"));
         assert!(placeholders.contains("{date offset=\"+1d\"}"));
         assert!(!placeholders.contains("{tokens}"));
+    }
+}
+
+#[test]
+fn agent_handoff_action_keys_localize_in_both_languages() {
+    for lang in [Lang::PtBr, Lang::En] {
+        let l = L(lang);
+        for key in [
+            "ui.agent_copy_handoff",
+            "ui.agent_send_to_improve",
+            "ui.copy",
+            "ui.copied",
+        ] {
+            let val = l.t(key);
+            assert_ne!(val, key, "missing translation for {key} in {lang:?}");
+            assert!(!val.is_empty());
+        }
     }
 }

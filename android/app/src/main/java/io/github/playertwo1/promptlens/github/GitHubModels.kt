@@ -65,6 +65,15 @@ data class GitHubTreeEntry(
     val type: String, // "blob" or "tree"
     val sha: String,
     val size: Long = 0L,
+    val mode: String = "100644",
+)
+
+data class GitHubTreeInput(
+    val path: String,
+    val mode: String = "100644",
+    val type: String = "blob",
+    val content: String? = null,
+    val sha: String? = null,
 )
 
 data class GitHubProjectContext(

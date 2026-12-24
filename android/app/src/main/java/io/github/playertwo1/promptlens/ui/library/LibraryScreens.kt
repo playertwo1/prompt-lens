@@ -24,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -33,6 +34,7 @@ import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.core.MAX_QUICK_TEXT_CHARS
 import io.github.playertwo1.promptlens.core.MAX_QUICK_TITLE_CHARS
 import io.github.playertwo1.promptlens.core.MAX_RULE_CHARS
+import io.github.playertwo1.promptlens.core.QuickPrompt
 import io.github.playertwo1.promptlens.core.Rule
 import io.github.playertwo1.promptlens.core.runQuick
 import io.github.playertwo1.promptlens.editor.phoneVariables
@@ -42,6 +44,7 @@ import io.github.playertwo1.promptlens.library.LibraryStatus
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensEditorField
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
+import io.github.playertwo1.promptlens.ui.components.LensIconButton
 import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
@@ -81,7 +84,7 @@ private fun LibraryNotice(state: LibraryState) {
     LensNote(text = text, modifier = Modifier.padding(bottom = 12.dp))
 }
 
-/** Início da Biblioteca: Prompts rápidos e Regras são ativos; o restante ainda não existe nesta versão. */
+/** Início da Biblioteca: Prompts rápidos e Regras. */
 @Composable
 fun LibraryHomeContent(state: LibraryState, onOpenPrompts: () -> Unit, onOpenRules: () -> Unit) {
     val colors = LensTheme.colors
@@ -101,29 +104,15 @@ fun LibraryHomeContent(state: LibraryState, onOpenPrompts: () -> Unit, onOpenRul
         onClick = onOpenRules,
         horizontalPadding = 0.dp,
     )
-    LensListRow(
-        headline = stringResource(R.string.library_skills_title),
-        supporting = stringResource(R.string.library_unavailable_detail),
-        leading = { LensTile(icon = R.drawable.ic_nav_book, tint = colors.textSecondary) },
-        horizontalPadding = 0.dp,
-    )
-    LensListRow(
-        headline = stringResource(R.string.library_profiles_title),
-        supporting = stringResource(R.string.library_soon_detail),
-        leading = { LensTile(icon = R.drawable.ic_nav_chat, tint = colors.textSecondary) },
-        horizontalPadding = 0.dp,
-    )
-    LensListRow(
-        headline = stringResource(R.string.library_mcp_title),
-        supporting = stringResource(R.string.library_soon_detail),
-        leading = { LensTile(icon = R.drawable.ic_nav_settings, tint = colors.textSecondary) },
-        horizontalPadding = 0.dp,
-    )
 }
 
 /** Lista de prompts rápidos: slots 1..8 primeiro (um toque insere no editor), depois os demais. */
 @Composable
-fun QuickPromptsContent(state: LibraryState, onOpenPrompt: (String?, Int?) -> Unit) {
+fun QuickPromptsContent(
+    state: LibraryState,
+    onOpenPrompt: (String?, Int?) -> Unit,
+    onInsertPrompt: (QuickPrompt) -> Unit = {},
+) {
     val colors = LensTheme.colors
     val prompts = state.quick.prompts
     LensScreenTitle(text = stringResource(R.string.library_prompts_title))
@@ -150,7 +139,23 @@ fun QuickPromptsContent(state: LibraryState, onOpenPrompt: (String?, Int?) -> Un
                     )
                 }
             },
-            onClick = { onOpenPrompt(pinned?.id, slot) },
+            trailing = pinned?.let { prompt ->
+                {
+                    LensIconButton(
+                        painter = painterResource(R.drawable.ic_lens_edit),
+                        contentDescription = stringResource(R.string.quick_edit_prompt_cd, prompt.title),
+                        onClick = { onOpenPrompt(prompt.id, slot) },
+                        tint = colors.textSecondary,
+                    )
+                }
+            },
+            onClick = {
+                if (pinned != null) {
+                    onInsertPrompt(pinned)
+                } else {
+                    onOpenPrompt(null, slot)
+                }
+            },
             horizontalPadding = 0.dp,
         )
     }
@@ -163,7 +168,15 @@ fun QuickPromptsContent(state: LibraryState, onOpenPrompt: (String?, Int?) -> Un
         LensListRow(
             headline = prompt.title,
             supporting = prompt.text.lineSequence().firstOrNull()?.take(80),
-            onClick = { onOpenPrompt(prompt.id, null) },
+            trailing = {
+                LensIconButton(
+                    painter = painterResource(R.drawable.ic_lens_edit),
+                    contentDescription = stringResource(R.string.quick_edit_prompt_cd, prompt.title),
+                    onClick = { onOpenPrompt(prompt.id, null) },
+                    tint = colors.textSecondary,
+                )
+            },
+            onClick = { onInsertPrompt(prompt) },
             horizontalPadding = 0.dp,
         )
     }

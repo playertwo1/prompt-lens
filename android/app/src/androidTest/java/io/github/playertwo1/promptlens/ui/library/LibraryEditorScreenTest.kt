@@ -32,6 +32,8 @@ import io.github.playertwo1.promptlens.core.QuickPrompt
 import io.github.playertwo1.promptlens.core.Rule
 import io.github.playertwo1.promptlens.library.LibraryFile
 import io.github.playertwo1.promptlens.library.LibraryRepository
+import io.github.playertwo1.promptlens.library.LibraryState
+import io.github.playertwo1.promptlens.library.LibraryStatus
 import io.github.playertwo1.promptlens.library.LibraryStore
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
@@ -263,5 +265,81 @@ class LibraryEditorScreenTest {
             .performClick()
         rule.onNode(hasText(str(R.string.rules_delete_confirm)) and hasClickAction()).performClick()
         assertTrue(repo.state.value.rules.isEmpty())
+    }
+
+    @Test
+    fun quickPromptsTapInsertsAndEditIconOpensEditorAndEmptySlotCreates() {
+        val pinned = QuickPrompt(id = "p-slot1", title = "Revisar diff", text = "Revise este diff", pinSlot = 1)
+        val unpinned = QuickPrompt(id = "p-other", title = "Explicar erro", text = "Explique o stack trace", pinSlot = null)
+        val state = LibraryState(
+            quick = QuickLibrary(prompts = listOf(pinned, unpinned)),
+            rules = emptyList(),
+            status = LibraryStatus.Ready,
+        )
+        val inserted = mutableListOf<String>()
+        val opened = mutableListOf<Pair<String?, Int?>>()
+
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                LibraryPage {
+                    QuickPromptsContent(
+                        state = state,
+                        onOpenPrompt = { id, slot -> opened += id to slot },
+                        onInsertPrompt = { inserted += it.id },
+                    )
+                }
+            }
+        }
+
+        // Tapping filled slot 1 inserts in one tap without opening editor.
+        rule.onNodeWithText("Revisar diff").performClick()
+        assertEquals(listOf("p-slot1"), inserted)
+        assertTrue(opened.isEmpty())
+
+        // Tapping trailing edit icon opens editor for slot 1 without inserting again.
+        rule.onNodeWithContentDescription(str(R.string.quick_edit_prompt_cd, "Revisar diff")).performClick()
+        assertEquals(listOf("p-slot1" to 1), opened)
+        assertEquals(listOf("p-slot1"), inserted)
+
+        // Tapping unpinned prompt inserts; its edit icon opens editor.
+        rule.onNodeWithText("Explicar erro").performScrollTo().performClick()
+        assertEquals(listOf("p-slot1", "p-other"), inserted)
+        rule.onNodeWithContentDescription(str(R.string.quick_edit_prompt_cd, "Explicar erro"))
+            .performScrollTo()
+            .performClick()
+        assertEquals(listOf("p-slot1" to 1, "p-other" to null), opened)
+
+        // Tapping an empty slot (slot 2) opens editor with slot 2 preselected.
+        rule.onNodeWithText(str(R.string.quick_slot_label, 2)).performScrollTo().performClick()
+        assertEquals(null to 2, opened.last())
+    }
+
+    @Test
+    fun libraryHomeShowsOnlyActiveRows() {
+        val state = LibraryState(status = LibraryStatus.Ready)
+        var promptsOpened = false
+        var rulesOpened = false
+
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                LibraryPage {
+                    LibraryHomeContent(
+                        state = state,
+                        onOpenPrompts = { promptsOpened = true },
+                        onOpenRules = { rulesOpened = true },
+                    )
+                }
+            }
+        }
+
+        rule.onNode(hasText(str(R.string.library_prompts_title)) and hasClickAction())
+            .assertIsDisplayed()
+            .performClick()
+        assertTrue(promptsOpened)
+
+        rule.onNode(hasText(str(R.string.library_rules_title)) and hasClickAction())
+            .assertIsDisplayed()
+            .performClick()
+        assertTrue(rulesOpened)
     }
 }
