@@ -189,6 +189,7 @@ pub fn result_body_card(
             .child(
                 div().w_full().child(
                     Textarea::new(&this.inp.draft)
+                        .aria_label(ui.l.t("ui.edit_draft"))
                         .appearance(false)
                         .bordered(false),
                 ),

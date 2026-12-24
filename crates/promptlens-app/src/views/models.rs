@@ -2491,6 +2491,7 @@ pub fn provider_modal(
             .id("provider-modal")
             .absolute()
             .inset_0()
+            .occlude()
             .flex()
             .items_center()
             .justify_center()

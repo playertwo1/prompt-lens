@@ -397,6 +397,9 @@ fn row(
         )
         .child(ui.label(preview).text_color(p.text()))
         .child(ui.mono(model, TEXT_MICRO).text_color(p.muted()))
+        .on_invoke(cx, move |this, _, cx| {
+            this.st.update(cx, |s, cx| s.select_history(Some(id), cx))
+        })
         .on_click(cx.listener(move |this, _, window, cx| {
             click_focus.focus(window, cx);
             this.st.update(cx, |s, cx| s.select_history(Some(id), cx))

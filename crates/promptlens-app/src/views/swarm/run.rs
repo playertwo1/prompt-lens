@@ -1,6 +1,7 @@
 //! Acompanhar uma execução, abrir as saídas e levar o resultado adiante.
 
 use super::logic::{self, Primary, RunState, Screen, Target};
+use super::plan::textarea;
 use super::{
     actions, delete_key, delete_run, element_id, focus, go, line, muted, open_output, tag,
 };
@@ -11,7 +12,6 @@ use crate::views::area;
 use crate::views::history::short;
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, Div, ParentElement, Styled, Window, div, prelude::*, px};
-use gpui_component::input::Textarea;
 use promptlens_core::agent_hub::AgentHub;
 use promptlens_core::quick::MAX_QUICK_TEXT_CHARS;
 use promptlens_core::swarm::{
@@ -162,7 +162,8 @@ fn export(this: &mut PromptLens, id: &str, window: &mut Window, cx: &mut Context
         .map(std::path::PathBuf::from)
         .unwrap_or_default();
     let short_id: String = id.chars().take(8).collect();
-    let chosen = cx.prompt_for_new_path(&home, Some(&format!("enxame-{short_id}.md")));
+    let name = l.f("ui.swarm_export_file", &[("id", &short_id)]);
+    let chosen = cx.prompt_for_new_path(&home, Some(&name));
     cx.spawn_in(window, async move |this, cx| {
         let Ok(Ok(Some(path))) = chosen.await else {
             return;
@@ -563,13 +564,11 @@ fn panels(
             area::panel(ui)
                 .child(ui.title_md(question))
                 .child(ui.field_label(l.t("ui.swarm_answer_label")))
-                .child(
-                    ui.field_frame().child(
-                        Textarea::new(&this.areas.swarm.answer)
-                            .appearance(false)
-                            .bordered(false),
-                    ),
-                ),
+                .child(textarea(
+                    ui,
+                    l.t("ui.swarm_answer_label"),
+                    &this.areas.swarm.answer,
+                )),
         );
     }
     main

@@ -485,15 +485,13 @@ pub fn attachments_popover(
                                 .truncate(),
                         )
                         .child(
-                            ui.icon_btn(
+                            ui.icon_btn_danger(
                                 ("pop-rm-attachment", i),
                                 "✕",
                                 ui.l.t("ui.remove_attachment"),
-                                true,
                                 this.focus.get(format!("pop-rm-attachment:{i}"), cx),
                             )
                             .flex_none()
-                            .hover(move |h| h.bg(p.danger_tint()).text_color(p.danger()))
                             .on_activate(
                                 cx,
                                 move |this, window, cx| {

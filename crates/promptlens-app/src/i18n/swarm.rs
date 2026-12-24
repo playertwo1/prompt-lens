@@ -673,6 +673,7 @@ pub const TABLE: &[super::Entry] = &[
         "The text is too long for the Library. Use Export Markdown.",
     ),
     ("ui.swarm_export", "Exportar Markdown", "Export Markdown"),
+    ("ui.swarm_export_file", "enxame-{id}.md", "swarm-{id}.md"),
     ("ui.swarm_exported", "Arquivo salvo.", "File saved."),
     (
         "ui.swarm_export_failed",

@@ -17,7 +17,9 @@ use gpui_component::input::{Input, Textarea};
 use promptlens_core::agent_chat::{Conversation, NewConversation, Turn, TurnState};
 use promptlens_core::agent_hub::AgentHub;
 use promptlens_core::providers::ChatRole;
-use promptlens_core::skills::catalog::{BRAINSTORM, GRILL_ME, PLAN, SkillResolution, built_in};
+use promptlens_core::skills::catalog::{
+    ASSESS, BRAINSTORM, GRILL_ME, INVESTIGATE_BUG, PLAN, QUALITY_REVIEW, SkillResolution, built_in,
+};
 use promptlens_core::skills::export::{DiffKind, InterviewExportLabels, line_diff};
 use promptlens_core::skills::interview::{
     AssessmentVerdict, BugInvestigation, BugReport, Decision, DecisionStatus, FindingStatus,
@@ -1364,15 +1366,22 @@ fn next(
             );
         }
     }
+    let mut results = Vec::new();
     if let Some(assessment) = &interview.assessment {
-        out = out.child(assessment_card(this, ui, c, assessment, cx));
+        let card = assessment_card(this, ui, c, assessment, cx);
+        results.push((ASSESS, card.into_any_element()));
     }
     if !interview.findings.is_empty() {
-        out = out.child(quality_review_card(this, ui, c, interview, cx));
+        let card = quality_review_card(this, ui, c, interview, cx);
+        results.push((QUALITY_REVIEW, card.into_any_element()));
     }
     if let Some(bug) = &interview.bug {
-        out = out.child(bug_investigation_card(this, ui, c, interview, bug, cx));
+        let card = bug_investigation_card(this, ui, c, interview, bug, cx);
+        results.push((INVESTIGATE_BUG, card.into_any_element()));
     }
+    // O resultado da skill em uso vem antes dos que sobraram das anteriores.
+    results.sort_by_key(|(id, _)| *id != interview.skill.id);
+    out = out.children(results.into_iter().map(|(_, card)| card));
     out = out.child(
         ui.micro(ui.l.t("ui.chat_continue_with"))
             .text_color(ui.p.muted()),

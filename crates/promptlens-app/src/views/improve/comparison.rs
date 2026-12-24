@@ -695,11 +695,12 @@ pub(crate) fn ab_panel(
                         .bg(bg)
                         .flex_none()
                         .child(
-                            ui.micro(format!(
-                                "{} ({}/{})",
-                                ui.l.t(label_key),
-                                report.passed_count(),
-                                report.total_count()
+                            ui.micro(ui.l.f(
+                                label_key,
+                                &[
+                                    ("passed", &report.passed_count().to_string()),
+                                    ("total", &report.total_count().to_string()),
+                                ],
                             ))
                             .text_color(fg),
                         )

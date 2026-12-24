@@ -6,18 +6,39 @@ use crate::theme::{
     Fonts, Palette, RADIUS_FULL, RADIUS_MD, RADIUS_SM, TEXT_BODY, TEXT_MICRO, TEXT_SMALL,
 };
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, Canvas, ClickEvent, Context, Div, Entity, FocusHandle,
-    Focusable, FontWeight, Global, KeyDownEvent, MouseButton, ParentElement, Pixels, Point, Rgba,
-    Role, ScrollHandle, SharedString, Size, Stateful, Styled, Text, Toggled, WeakFocusHandle,
-    Window, canvas, div, point, prelude::*, px,
+    AccessibleAction, AnyElement, App, Bounds, BoxShadow, Canvas, ClickEvent, Context, Div, Entity,
+    FocusHandle, Focusable, FontWeight, Global, KeyDownEvent, MouseButton, ParentElement, Pixels,
+    Point, Rgba, Role, ScrollHandle, SharedString, Size, Stateful, Styled, Text, Toggled,
+    WeakFocusHandle, Window, canvas, div, point, prelude::*, px,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 thread_local! {
     static SPOKEN: RefCell<HashMap<u64, usize>> = RefCell::default();
+    static MODAL_OPEN: Cell<bool> = const { Cell::new(false) };
+    static BUILDING_MODAL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Diz se há um diálogo modal na tela. Chamar no início de cada quadro da janela.
+pub fn set_modal_open(open: bool) {
+    MODAL_OPEN.set(open);
+}
+
+/// Monta o conteúdo de um diálogo modal. Enquanto ele está aberto, o leitor de tela só aciona
+/// controles criados aqui, como já acontece com o mouse e o teclado.
+pub fn in_modal<R>(build: impl FnOnce() -> R) -> R {
+    let before = BUILDING_MODAL.replace(true);
+    let out = build();
+    BUILDING_MODAL.set(before);
+    out
+}
+
+fn reachable_control() -> impl Fn() -> bool {
+    let inside = BUILDING_MODAL.get();
+    move || inside || !MODAL_OPEN.get()
 }
 
 /// Recomeça a contagem de textos repetidos. Chamar no início de cada quadro da janela.
@@ -220,7 +241,16 @@ pub trait KeyboardControl: Sized {
     /// Variante para botões com fundo `p.primary()`.
     fn focusable_primary_ring(self, focus: FocusHandle, p: &'static Palette) -> Self;
 
-    /// Dispara no clique do mouse e ao pressionar `Enter` ou `Space` enquanto focado.
+    /// Dispara quando o leitor de tela aciona o controle. Sem isto a GPUI simula um clique no centro
+    /// dele, que cai em outro botão quando a rolagem o deixou coberto.
+    fn on_invoke<V: 'static>(
+        self,
+        cx: &Context<V>,
+        handler: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self;
+
+    /// Dispara no clique do mouse, no acionamento pelo leitor de tela e ao pressionar `Enter` ou
+    /// `Space` enquanto focado.
     fn on_activate<V: 'static>(
         self,
         cx: &Context<V>,
@@ -259,20 +289,26 @@ impl KeyboardControl for Stateful<Div> {
             .child(reveal_marker(move |_| focus.clone()))
     }
 
+    fn on_invoke<V: 'static>(
+        self,
+        cx: &Context<V>,
+        handler: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self {
+        let listener = cx.listener(move |this, (): &(), window, cx| handler(this, window, cx));
+        let reachable = reachable_control();
+        self.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+            if reachable() {
+                listener(&(), window, cx);
+            }
+        })
+    }
+
     fn on_activate<V: 'static>(
         self,
         cx: &Context<V>,
         handler: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
     ) -> Self {
-        let handler = Rc::new(handler);
-        let on_click_fn = handler.clone();
-        self.on_click(cx.listener(move |this, _, window, cx| on_click_fn(this, window, cx)))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if is_activate_key(event) {
-                    cx.stop_propagation();
-                    handler(this, window, cx);
-                }
-            }))
+        self.on_activate_at(cx, move |this, _, window, cx| handler(this, window, cx))
     }
 
     fn on_activate_at<V: 'static>(
@@ -282,7 +318,11 @@ impl KeyboardControl for Stateful<Div> {
     ) -> Self {
         let handler = Rc::new(handler);
         let on_click_fn = handler.clone();
-        self.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+        let on_invoke_fn = handler.clone();
+        self.on_invoke(cx, move |this, window, cx| {
+            on_invoke_fn(this, None, window, cx)
+        })
+        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             let anchor = matches!(ev, ClickEvent::Mouse(_)).then(|| ev.position());
             on_click_fn(this, anchor, window, cx)
         }))
@@ -301,7 +341,11 @@ impl KeyboardControl for Stateful<Div> {
     ) -> Self {
         let handler = Rc::new(handler);
         let on_click_fn = handler.clone();
-        self.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+        let on_invoke_fn = handler.clone();
+        self.on_invoke(cx, move |this, window, cx| {
+            on_invoke_fn(this, false, window, cx)
+        })
+        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
             on_click_fn(this, ev.modifiers().shift, window, cx)
         }))
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -595,6 +639,32 @@ impl Ui {
         enabled: bool,
         focus: FocusHandle,
     ) -> Stateful<Div> {
+        self.secondary_base(id, label, enabled, self.p.hover(), focus)
+    }
+
+    /// Botão secundário já armado (1º clique dado) numa ação que pede confirmação sem ser destrutiva.
+    pub fn btn_warning(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+        focus: FocusHandle,
+    ) -> Stateful<Div> {
+        let p = self.p;
+        self.secondary_base(id, label, true, p.warning(), focus)
+            .bg(p.warning())
+            .border_color(p.warning())
+            .text_color(p.on_semantic())
+    }
+
+    /// O realce do mouse entra aqui porque o GPUI só aceita um `.hover` por elemento.
+    fn secondary_base(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<SharedString>,
+        enabled: bool,
+        hover_bg: Rgba,
+        focus: FocusHandle,
+    ) -> Stateful<Div> {
         let p = self.p;
         div()
             .id(id)
@@ -613,7 +683,7 @@ impl Ui {
             .when(enabled, |d| {
                 d.cursor_pointer()
                     .text_color(p.text())
-                    .hover(move |s| s.bg(p.hover()))
+                    .hover(move |s| s.bg(hover_bg))
                     .focusable_ring(focus, p)
             })
             .when(!enabled, |d| d.text_color(p.muted()).opacity(0.45))
@@ -759,6 +829,31 @@ impl Ui {
         enabled: bool,
         focus: FocusHandle,
     ) -> Stateful<Div> {
+        let hover = (self.p.hover(), self.p.text());
+        self.icon_btn_base(id, glyph, tooltip, enabled, hover, focus)
+    }
+
+    /// `icon_btn` de remover: fica vermelho sob o mouse.
+    pub fn icon_btn_danger(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        glyph: impl Into<SharedString>,
+        tooltip: impl Into<SharedString>,
+        focus: FocusHandle,
+    ) -> Stateful<Div> {
+        let hover = (self.p.danger_tint(), self.p.danger());
+        self.icon_btn_base(id, glyph, tooltip, true, hover, focus)
+    }
+
+    fn icon_btn_base(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        glyph: impl Into<SharedString>,
+        tooltip: impl Into<SharedString>,
+        enabled: bool,
+        (hover_bg, hover_fg): (Rgba, Rgba),
+        focus: FocusHandle,
+    ) -> Stateful<Div> {
         let p = self.p;
         let tip: SharedString = tooltip.into();
         div()
@@ -774,7 +869,7 @@ impl Ui {
             .when(enabled, |d| {
                 d.cursor_pointer()
                     .text_color(p.text2())
-                    .hover(move |s| s.bg(p.hover()).text_color(p.text()))
+                    .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
                     .focusable_ring(focus, p)
             })
             .when(!enabled, |d| d.text_color(p.muted()).opacity(0.35))
@@ -998,6 +1093,7 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::{begin_spoken_frame, next_tab_index, reveal_delta, spoken_id};
+    use super::{in_modal, reachable_control, set_modal_open};
 
     #[test]
     fn spoken_ids_are_stable_between_frames_and_unique_inside_one() {
@@ -1018,6 +1114,17 @@ mod tests {
         assert_eq!(reveal_delta((0., 100.), (-30., 10.)), 42.);
         // Maior que a área: mostra o começo.
         assert_eq!(reveal_delta((0., 100.), (50., 300.)), -38.);
+    }
+
+    #[test]
+    fn an_open_modal_blocks_only_the_controls_behind_it() {
+        let behind = reachable_control();
+        let inside = in_modal(reachable_control);
+        set_modal_open(true);
+        assert!(!behind());
+        assert!(inside());
+        set_modal_open(false);
+        assert!(behind());
     }
 
     #[test]

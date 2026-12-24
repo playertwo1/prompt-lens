@@ -717,7 +717,11 @@ fn field(ui: &Ui, label: &'static str, control: impl IntoElement) -> Div {
         .child(control)
 }
 
-fn textarea(ui: &Ui, label: impl Into<SharedString>, state: &Entity<TextareaState>) -> Div {
+pub(super) fn textarea(
+    ui: &Ui,
+    label: impl Into<SharedString>,
+    state: &Entity<TextareaState>,
+) -> Div {
     ui.field_frame().child(reveal_input(state)).child(
         Textarea::new(state)
             .aria_label(label)

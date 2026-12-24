@@ -926,33 +926,17 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                             };
                             let confirm_key = format!("mcp-connect:{server_id}");
                             let armed = this.is_armed(&confirm_key);
-                            let label = if armed {
-                                ui.l.t("ui.agent_mcp_confirm_launch")
-                            } else {
-                                connect_label
-                            };
                             let tip = ui.l.t("ui.agent_mcp_stdio_confirm_tip");
-                            let btn = ui
-                                .btn_secondary_state(
-                                    ("agent-mcp-connect", i),
-                                    label,
-                                    can_connect,
-                                    this.focus.get(format!("agent-mcp-connect:{i}"), cx),
-                                )
-                                .when(armed && can_connect, |d| {
-                                    d.bg(p.warning())
-                                        .border_color(p.warning())
-                                        .text_color(p.on_semantic())
-                                        .hover(move |s| {
-                                            s.bg(p.warning())
-                                                .border_color(p.warning())
-                                                .text_color(p.on_semantic())
-                                        })
-                                })
-                                .tooltip(move |window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(tip.clone())
-                                        .build(window, cx)
-                                });
+                            let id = ("agent-mcp-connect", i);
+                            let focus = this.focus.get(format!("agent-mcp-connect:{i}"), cx);
+                            let btn = if armed && can_connect {
+                                ui.btn_warning(id, ui.l.t("ui.agent_mcp_confirm_launch"), focus)
+                            } else {
+                                ui.btn_secondary_state(id, connect_label, can_connect, focus)
+                            }
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                            });
                             btn.when(can_connect, |d| {
                                 d.on_activate(cx, move |this, _window, cx| {
                                     this.connect_local_mcp_server_confirmed(&connect_id, cx);

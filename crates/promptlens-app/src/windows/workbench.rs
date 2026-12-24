@@ -110,7 +110,9 @@ pub fn render(
         )
         .child(area::status_bar(ui, s))
         .children(overlay(this, ui, s, Mode::Workbench, window, cx))
-        .children(models::provider_modal(this, ui, s, viewport, cx))
+        .children(crate::widgets::in_modal(|| {
+            models::provider_modal(this, ui, s, viewport, cx)
+        }))
         .into_any_element()
 }
 

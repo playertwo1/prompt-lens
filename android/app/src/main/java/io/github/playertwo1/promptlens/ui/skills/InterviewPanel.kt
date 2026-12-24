@@ -596,14 +596,18 @@ private fun NextStep(
             LensPrimaryButton(text = turn, onClick = { report(host.skills.askNext(session.id, turn)) })
         }
     }
-    interview.assessment?.let { assessment ->
-        AssessmentCard(session, assessment, host, report)
-    }
-    if (interview.findings.isNotEmpty()) {
-        QualityReviewCard(session, interview, host, report)
-    }
-    interview.bug?.let { bug ->
-        BugInvestigationCard(session, interview, bug, host, report)
+    // O resultado da skill em uso vem antes dos que sobraram das anteriores.
+    val results = listOf(BuiltInSkills.ASSESS, BuiltInSkills.QUALITY_REVIEW, BuiltInSkills.INVESTIGATE_BUG)
+    results.sortedBy { it != interview.skill.id }.forEach { id ->
+        when (id) {
+            BuiltInSkills.ASSESS -> interview.assessment?.let { AssessmentCard(session, it, host, report) }
+            BuiltInSkills.QUALITY_REVIEW -> if (interview.findings.isNotEmpty()) {
+                QualityReviewCard(session, interview, host, report)
+            }
+            BuiltInSkills.INVESTIGATE_BUG -> interview.bug?.let {
+                BugInvestigationCard(session, interview, it, host, report)
+            }
+        }
     }
     HandoffRows(session, host, report, except = if (interview.exhausted || skill == null) null else skill.id)
     QuietButton(R.string.interview_show_messages) { onView(SkillView.Messages) }

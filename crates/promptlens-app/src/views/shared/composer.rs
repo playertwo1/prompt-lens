@@ -26,10 +26,7 @@ pub fn handle_inline_trigger_key_down(
             cx.stop_propagation();
             this.confirm_inline_trigger(this.inline_triggers.selected, window, cx);
         }
-        "enter" if no_mods && no_shift => {
-            cx.stop_propagation();
-            this.confirm_inline_trigger(this.inline_triggers.selected, window, cx);
-        }
+        // Enter fica com o `PressEnter` do campo: tratado aqui também, um só Enter confirmava e enviava.
         "escape" => {
             cx.stop_propagation();
             this.dismiss_inline_triggers(cx);
@@ -105,14 +102,12 @@ pub fn composer_card(
                                 )
                                 .child(ui.mono(a.name.clone(), TEXT_MICRO))
                                 .child(
-                                    ui.icon_btn(
+                                    ui.icon_btn_danger(
                                         ("rm-attachment", i),
                                         "✕",
                                         ui.l.t("ui.remove_attachment"),
-                                        true,
                                         this.focus.get(format!("rm-attachment:{i}"), cx),
                                     )
-                                    .hover(move |d| d.bg(p.danger_tint()).text_color(p.danger()))
                                     .on_activate(
                                         cx,
                                         move |this, _window, cx| {
@@ -152,14 +147,12 @@ pub fn composer_card(
                                 )
                                 .child(ui.mono(label, TEXT_MICRO))
                                 .child(
-                                    ui.icon_btn(
+                                    ui.icon_btn_danger(
                                         ("rm-mention", i),
                                         "✕",
                                         ui.l.t("ui.remove_mention"),
-                                        true,
                                         this.focus.get(format!("rm-mention:{i}"), cx),
                                     )
-                                    .hover(move |d| d.bg(p.danger_tint()).text_color(p.danger()))
                                     .on_activate(
                                         cx,
                                         move |this, _window, cx| {

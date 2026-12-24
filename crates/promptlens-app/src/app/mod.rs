@@ -608,6 +608,11 @@ impl Render for PromptLens {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus.begin_frame();
         crate::widgets::begin_spoken_frame();
+        let modal_open = self.quick_form.is_some() || {
+            let s = self.st.read(cx);
+            s.mode == Mode::Workbench && s.draft.is_some()
+        };
+        crate::widgets::set_modal_open(modal_open);
         crate::widgets::sync_revealed_focus(window, cx);
         let ui = self.ui(window, cx);
         let (
@@ -765,7 +770,9 @@ impl Render for PromptLens {
             Mode::Workbench => workbench::render(self, &ui, window, cx),
             Mode::Mini => mini::render(self, &ui, window, cx),
         };
-        let quick_form = crate::views::quick::form_overlay(self, &ui, window.viewport_size(), cx);
+        let quick_form = crate::widgets::in_modal(|| {
+            crate::views::quick::form_overlay(self, &ui, window.viewport_size(), cx)
+        });
         self.focus.prune();
         div()
             .id("promptlens-root")

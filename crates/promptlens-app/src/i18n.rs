@@ -2930,6 +2930,44 @@ mod tests {
         assert!(unused.is_empty(), "chaves sem uso em TABLE: {unused:?}");
     }
 
+    /// `.t("chave")` não preenche `{nome}`: o texto sairia com as chaves na tela.
+    #[test]
+    fn keys_with_placeholders_are_never_read_without_values() {
+        let mut stack = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut wrong = Vec::new();
+        while let Some(path) = stack.pop() {
+            for entry in std::fs::read_dir(path).unwrap().flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&p).unwrap();
+                for call in text.split(".t(").skip(1) {
+                    let Some(key) = call
+                        .trim_start()
+                        .strip_prefix('"')
+                        .and_then(|rest| rest.split('"').next())
+                    else {
+                        continue;
+                    };
+                    // `{{branch}}` é texto literal e chega aqui como `{branch`.
+                    let shown = match find(key) {
+                        Some((_, _, en)) => en,
+                        None => promptlens_core::i18n::t(Lang::En, key),
+                    };
+                    if placeholders(shown)
+                        .iter()
+                        .any(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+                    {
+                        wrong.push(format!("{}: {key}", p.display()));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "use `.f` com os valores: {wrong:?}");
+    }
+
     const FORBIDDEN_TOKENS: &[&str] = &[
         "OpenClipboard",
         "GlobalAlloc",

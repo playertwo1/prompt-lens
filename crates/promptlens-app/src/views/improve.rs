@@ -871,16 +871,12 @@ fn context_checklist(
                                 })
                                 .when(pinned, |d| {
                                     d.child(
-                                        ui.icon_btn(
+                                        ui.icon_btn_danger(
                                             ("ctx-unpin", i),
                                             "×",
                                             ui.l.t("ui.unpin_file"),
-                                            true,
                                             this.focus.get(format!("ctx-unpin:{}", c.id), cx),
                                         )
-                                        .hover(move |d| {
-                                            d.bg(p.danger_tint()).text_color(p.danger())
-                                        })
                                         .on_activate(
                                             cx,
                                             move |this, _w, cx| {
@@ -1143,7 +1139,10 @@ fn ab_model_pair_bar(
                     if s.ab_assertions.is_empty() {
                         ui.l.t("improve.ab_assertions_none").to_string()
                     } else {
-                        ui.l.t("improve.ab_assertions_custom").to_string()
+                        ui.l.f(
+                            "improve.ab_assertions_custom",
+                            &[("count", &s.ab_assertions.assertion_count().to_string())],
+                        )
                     }
                 });
             let json_on = s.ab_assertions.must_be_json;
