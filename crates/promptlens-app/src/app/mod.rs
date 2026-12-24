@@ -13,9 +13,11 @@ mod popover_keys;
 mod types;
 mod window;
 
+pub(crate) use composer::MentionLookup;
 #[cfg(test)]
-use composer::inline_triggers_allowed;
-pub(crate) use composer::match_mention_triggers_at;
+use composer::{
+    inline_triggers_allowed, match_mention_triggers_at, match_mention_triggers_indexed,
+};
 #[cfg(test)]
 use confirm_lock::{
     invalidate_custom_style_edit, invalidate_eval_case_edit, invalidate_folder_edit,
@@ -337,6 +339,8 @@ pub struct PromptLens {
     packed_preview_cache: PackedPreviewCache,
     /// Cache lazy das linhas pré-analisadas do preview de um item individual de contexto.
     item_preview_cache: ItemPreviewCache,
+    /// Cache lazy dos modelos filtrados e ranqueados do modal de provedor.
+    model_picker_cache: crate::views::models::ModelPickerCache,
     /// Handle persistente do `result-scroll` para medir overflow real do preview.
     pub result_scroll: ScrollHandle,
     /// Último texto de resultado renderizado (reseta rolagem quando muda).
@@ -451,6 +455,28 @@ impl PromptLens {
 
     pub fn cached_item_code_preview(&self, id: &str, content: &str) -> Rc<ParsedCodePreview> {
         cached_item_code_preview_in(&self.item_preview_cache, id, content)
+    }
+
+    pub fn cached_ranked_models(
+        &self,
+        models_revision: u64,
+        models: &[promptlens_core::providers::ModelInfo],
+        query: &str,
+        active_model: &str,
+        preset_default: &str,
+    ) -> Rc<crate::views::models::CachedRankedModels> {
+        crate::views::models::cached_ranked_models_in(
+            &self.model_picker_cache,
+            models_revision,
+            models,
+            query,
+            active_model,
+            preset_default,
+        )
+    }
+
+    pub fn clear_model_picker_cache(&self) {
+        self.model_picker_cache.borrow_mut().take();
     }
 
     /// Atualiza os placeholders dos campos localizados ao carregar ou trocar o idioma.

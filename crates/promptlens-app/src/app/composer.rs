@@ -391,7 +391,8 @@ impl PromptLens {
             return;
         }
         self.inline_triggers.dismissed = None;
-        let (matched, need_project_files) = {
+        let prev_mention_version = self.inline_triggers.cached_mention_index_version;
+        let (matched, need_project_files, next_mention_cache) = {
             let s = self.st.read(cx);
             if let Some(lookup) = match_inline_triggers_at(
                 &s.quick_lib.prompts,
@@ -407,24 +408,43 @@ impl PromptLens {
                         lookup.matches.len(),
                     )),
                     false,
+                    None,
                 )
             } else {
                 let has_project = s.project.is_some();
                 let should_load = has_project
-                    && s.project_files.is_empty()
+                    && s.project_files_status == crate::state::ProjectFilesLoadStatus::Idle
                     && extract_mention_token(&text, cursor).is_some();
-                let mention =
-                    match_mention_triggers_at(&s.project_files, has_project, &text, cursor).map(
-                        |lookup| {
-                            (
-                                InlineTriggerKind::Mention,
-                                lookup.token,
-                                lookup.range,
-                                lookup.matches.len(),
-                            )
-                        },
-                    );
-                (mention, should_load)
+                let index_version = s.project_mention_index.version;
+                let cache_hit = self.inline_triggers.cached_mention_index_version == index_version
+                    && self
+                        .inline_triggers
+                        .cached_mention_key
+                        .as_ref()
+                        .is_some_and(|(d, c, hp)| d == &text && *c == cursor && *hp == has_project);
+                let mention_lookup = if cache_hit {
+                    self.inline_triggers.cached_mention.clone()
+                } else {
+                    match_mention_triggers_indexed(
+                        &s.project_mention_index,
+                        has_project,
+                        &text,
+                        cursor,
+                    )
+                };
+                let matched = mention_lookup.as_ref().map(|lookup| {
+                    (
+                        InlineTriggerKind::Mention,
+                        lookup.token.clone(),
+                        lookup.range.clone(),
+                        lookup.matches.len(),
+                    )
+                });
+                (
+                    matched,
+                    should_load,
+                    Some((mention_lookup, index_version, has_project)),
+                )
             }
         };
         if need_project_files {
@@ -445,6 +465,14 @@ impl PromptLens {
                 self.inline_triggers.kind = kind;
                 self.inline_triggers.token = Some(token);
                 self.inline_triggers.range = Some(range);
+                if let Some((lookup, index_version, has_project)) = next_mention_cache {
+                    self.inline_triggers.cached_mention = lookup;
+                    self.inline_triggers.cached_mention_index_version = index_version;
+                    self.inline_triggers.cached_mention_key = Some((text, cursor, has_project));
+                } else {
+                    self.inline_triggers.cached_mention = None;
+                    self.inline_triggers.cached_mention_key = None;
+                }
             }
             None => {
                 self.clear_inline_triggers();
@@ -455,8 +483,14 @@ impl PromptLens {
             self.inline_triggers.token.as_ref(),
             self.inline_triggers.range.as_ref(),
             self.inline_triggers.selected,
-        ) != (prev.0, prev.1.as_ref(), prev.2.as_ref(), prev.3)
-        {
+            self.inline_triggers.cached_mention_index_version,
+        ) != (
+            prev.0,
+            prev.1.as_ref(),
+            prev.2.as_ref(),
+            prev.3,
+            prev_mention_version,
+        ) {
             cx.notify();
         }
     }
@@ -481,16 +515,20 @@ impl PromptLens {
         if self.inline_triggers.is_dismissed(&text, cursor) {
             return 0;
         }
-        if let Some(lookup) = match_inline_triggers_at(
+        if self.inline_triggers.kind == InlineTriggerKind::Mention {
+            return self
+                .inline_triggers
+                .cached_mention
+                .as_ref()
+                .map_or(0, |lookup| lookup.matches.len());
+        }
+        match_inline_triggers_at(
             &s.quick_lib.prompts,
             s.project_key().as_deref(),
             &text,
             cursor,
-        ) {
-            return lookup.matches.len();
-        }
-        match_mention_triggers_at(&s.project_files, s.project.is_some(), &text, cursor)
-            .map_or(0, |lookup| lookup.matches.len())
+        )
+        .map_or(0, |lookup| lookup.matches.len())
     }
 
     pub fn has_active_inline_triggers(&self, cx: &App) -> bool {
@@ -511,6 +549,8 @@ impl PromptLens {
         self.inline_triggers.token = None;
         self.inline_triggers.range = None;
         self.inline_triggers.selected = 0;
+        self.inline_triggers.cached_mention = None;
+        self.inline_triggers.cached_mention_key = None;
         self.inline_trigger_scroll.set_offset(Point::default());
         self.inline_trigger_scroll.scroll_to_item(0);
     }
@@ -570,14 +610,14 @@ impl PromptLens {
             return;
         }
 
-        let picked_mention = {
-            let s = self.st.read(cx);
-            match_mention_triggers_at(&s.project_files, s.project.is_some(), &text, cursor)
-                .and_then(|lookup| {
-                    let chosen = lookup.matches.get(index)?;
-                    Some((chosen.mention.clone(), lookup.range))
-                })
-        };
+        let picked_mention = self
+            .inline_triggers
+            .cached_mention
+            .as_ref()
+            .and_then(|lookup| {
+                let chosen = lookup.matches.get(index)?;
+                Some((chosen.mention.clone(), lookup.range.clone()))
+            });
         let Some((mention, range)) = picked_mention else {
             self.clear_inline_triggers();
             cx.notify();
@@ -651,10 +691,30 @@ fn extract_mention_token(text: &str, cursor: usize) -> Option<(&str, std::ops::R
     Some((token, start..cursor))
 }
 
-/// Detecta um token `@query` no cursor e devolve provedores de contexto (`@git-diff`, pastas e
-/// arquivos do workspace). Retorna `None` quando não há projeto selecionado.
-pub(crate) fn match_mention_triggers_at(
-    files: &[String],
+/// Insere um candidato `(rank, path)` em um vetor já ordenado limitado a `limit` itens,
+/// evitando alocações por item e ordenações `O(N log N)`.
+fn insert_top_k<'a>(top: &mut Vec<(u8, &'a str)>, limit: usize, rank: u8, path: &'a str) {
+    if limit == 0 {
+        return;
+    }
+    let key = (rank, path);
+    if top.len() == limit && top.last().is_some_and(|last| key >= *last) {
+        return;
+    }
+    let pos = top.partition_point(|item| *item <= key);
+    if pos < limit {
+        top.insert(pos, key);
+        if top.len() > limit {
+            top.pop();
+        }
+    }
+}
+
+/// Detecta um token `@query` no cursor usando um `ProjectMentionIndex` pré-normalizado e
+/// seleção top-K limitada (sem reconstruir `BTreeSet`, sem `to_ascii_lowercase` por item e sem
+/// ordenação completa `O(N log N)`).
+pub(crate) fn match_mention_triggers_indexed(
+    index: &crate::state::ProjectMentionIndex,
     has_project: bool,
     text: &str,
     cursor: usize,
@@ -667,7 +727,7 @@ pub(crate) fn match_mention_triggers_at(
     let (token, range) = extract_mention_token(text, cursor)?;
     let query = token[1..].to_ascii_lowercase();
 
-    let mut matches = Vec::new();
+    let mut matches = Vec::with_capacity(MAX_MENTION_RESULTS);
     if query.is_empty() || "git-diff".contains(&query) || "diff".contains(&query) {
         matches.push(MentionCandidate {
             mention: promptlens_core::context::EphemeralMention::GitDiff,
@@ -676,77 +736,59 @@ pub(crate) fn match_mention_triggers_at(
         });
     }
 
-    // Deriva prefixos de diretórios únicos a partir dos arquivos do projeto.
-    let mut folders = std::collections::BTreeSet::new();
-    for file in files {
-        let mut rest = file.as_str();
-        while let Some((dir, _)) = rest.rsplit_once('/') {
-            if !dir.is_empty() {
-                folders.insert(dir.to_owned());
-            }
-            rest = dir;
-        }
+    let folder_quota = if query.ends_with('/') { 6 } else { 3 };
+    let folder_limit = folder_quota.min(MAX_MENTION_RESULTS.saturating_sub(matches.len()));
+    let mut top_folders: Vec<(u8, &str)> = Vec::with_capacity(folder_limit + 1);
+    for folder in &index.folders {
+        let rank = if query.is_empty() {
+            1
+        } else if folder.lower.starts_with(&query) {
+            0
+        } else if folder.lower.contains(&query) {
+            2
+        } else {
+            continue;
+        };
+        insert_top_k(&mut top_folders, folder_limit, rank, &folder.path);
     }
 
-    let mut scored_folders: Vec<(u8, String)> = folders
-        .into_iter()
-        .filter_map(|dir| {
-            let lower = dir.to_ascii_lowercase();
-            let rank = if query.is_empty() {
-                1
-            } else if lower.starts_with(&query) {
-                0
-            } else if lower.contains(&query) {
-                2
-            } else {
-                return None;
-            };
-            Some((rank, dir))
-        })
-        .collect();
-    scored_folders.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-
-    let mut scored_files: Vec<(u8, &String)> = files
-        .iter()
-        .filter_map(|file| {
-            let lower = file.to_ascii_lowercase();
-            let name = lower.rsplit('/').next().unwrap_or(&lower);
-            let rank = if query.is_empty() {
-                2
-            } else if name.starts_with(&query) || lower.starts_with(&query) {
-                0
-            } else if name.contains(&query) {
-                1
-            } else if lower.contains(&query) {
-                2
-            } else {
-                return None;
-            };
-            Some((rank, file))
-        })
-        .collect();
-    scored_files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-
-    let folder_quota = if query.ends_with('/') { 6 } else { 3 };
-    for (_, dir) in scored_folders.into_iter().take(folder_quota) {
+    for (_, dir) in top_folders {
         if matches.len() >= MAX_MENTION_RESULTS {
             break;
         }
         let label = format!("{dir}/");
         matches.push(MentionCandidate {
-            mention: promptlens_core::context::EphemeralMention::Folder(dir),
+            mention: promptlens_core::context::EphemeralMention::Folder(dir.to_owned()),
             label,
             kind_key: "ui.mention_kind_folder",
         });
     }
 
-    for (_, file) in scored_files {
+    let file_limit = MAX_MENTION_RESULTS.saturating_sub(matches.len());
+    let mut top_files: Vec<(u8, &str)> = Vec::with_capacity(file_limit + 1);
+    for file in &index.files {
+        let name = &file.lower[file.basename_offset..];
+        let rank = if query.is_empty() {
+            2
+        } else if name.starts_with(&query) || file.lower.starts_with(&query) {
+            0
+        } else if name.contains(&query) {
+            1
+        } else if file.lower.contains(&query) {
+            2
+        } else {
+            continue;
+        };
+        insert_top_k(&mut top_files, file_limit, rank, &file.path);
+    }
+
+    for (_, file) in top_files {
         if matches.len() >= MAX_MENTION_RESULTS {
             break;
         }
         matches.push(MentionCandidate {
-            mention: promptlens_core::context::EphemeralMention::File(file.clone()),
-            label: file.clone(),
+            mention: promptlens_core::context::EphemeralMention::File(file.to_owned()),
+            label: file.to_owned(),
             kind_key: "ui.mention_kind_file",
         });
     }
@@ -760,4 +802,20 @@ pub(crate) fn match_mention_triggers_at(
         range,
         matches,
     })
+}
+
+/// Detecta um token `@query` no cursor e devolve provedores de contexto (`@git-diff`, pastas e
+/// arquivos do workspace). Retorna `None` quando não há projeto selecionado.
+#[cfg(test)]
+pub(crate) fn match_mention_triggers_at(
+    files: &[String],
+    has_project: bool,
+    text: &str,
+    cursor: usize,
+) -> Option<MentionLookup> {
+    if !has_project {
+        return None;
+    }
+    let index = crate::state::ProjectMentionIndex::from_files(files, 0);
+    match_mention_triggers_indexed(&index, has_project, text, cursor)
 }

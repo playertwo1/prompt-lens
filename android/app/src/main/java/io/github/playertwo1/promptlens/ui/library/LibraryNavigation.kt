@@ -10,10 +10,13 @@ import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import io.github.playertwo1.promptlens.AppGraph
 import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.core.runQuick
+import io.github.playertwo1.promptlens.editor.phoneVariables
 import io.github.playertwo1.promptlens.navigation.LensDestination
 import io.github.playertwo1.promptlens.navigation.LensRoutes
 import io.github.playertwo1.promptlens.ui.navigation.AreaFrame
 import io.github.playertwo1.promptlens.ui.navigation.DetailFrame
+import java.time.LocalDateTime
 
 /**
  * Rotas da área Biblioteca: início, Prompts rápidos, editor de prompt e Regras.
@@ -49,6 +52,13 @@ fun NavGraphBuilder.libraryRoutes(
                 state = state,
                 onOpenPrompt = { id, slot ->
                     navController.navigate(LensRoutes.promptRoute(id ?: LensRoutes.NEW_PROMPT_ID, slot))
+                },
+                onInsertPrompt = { prompt ->
+                    val resolved = runQuick(prompt, phoneVariables(LocalDateTime.now())).text
+                    if (resolved.isNotBlank()) {
+                        graph.editor.insertText(resolved)
+                        onOpenEditor()
+                    }
                 },
             )
         }

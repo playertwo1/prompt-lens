@@ -21,7 +21,7 @@ use promptlens_core::storage::{
     Project, ProjectFilters, Settings, Storage, StorageError, SyncScope, backup_corrupt_file,
     canonical_project_key,
 };
-use promptlens_core::tools_mcp::{McpConfigStore, McpHttpClient};
+use promptlens_core::tools_mcp::{McpClient, McpConfigStore};
 use promptlens_platform::autostart::is_autostart_enabled;
 use promptlens_platform::secrets::WindowsSecretStore;
 use promptlens_platform::traits::SecretStore;
@@ -129,7 +129,7 @@ pub struct Backend {
     pub secrets: WindowsSecretStore,
     pub engine: Arc<ContextEngine>,
     http_client: Mutex<Option<HttpClient>>,
-    mcp_client: Mutex<Option<Arc<McpHttpClient>>>,
+    mcp_client: Mutex<Option<Arc<McpClient>>>,
 }
 
 /// Domínio de armazenamento local cuja leitura falhou e caiu nos valores padrão.
@@ -410,21 +410,21 @@ impl Backend {
         Ok(client)
     }
 
-    /// Retorna o cliente MCP Streamable HTTP compartilhado deste `Backend`, reutilizando o
-    /// `reqwest::Client` de [`Backend::http_client`].
-    pub fn mcp_client(&self) -> Result<Arc<McpHttpClient>, LlmError> {
+    /// Retorna o cliente MCP unificado (Streamable HTTP + stdio local) compartilhado deste
+    /// `Backend`, reutilizando o `reqwest::Client` de [`Backend::http_client`].
+    pub fn mcp_client(&self) -> Result<Arc<McpClient>, LlmError> {
         let mut guard = self.mcp_client.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(client) = guard.as_ref() {
             return Ok(Arc::clone(client));
         }
         let http = self.http_client()?;
-        let client = Arc::new(McpHttpClient::with_client(http));
+        let client = Arc::new(McpClient::with_http_client(http));
         *guard = Some(Arc::clone(&client));
         Ok(client)
     }
 
     /// Retorna o cliente MCP apenas se já tiver sido inicializado (evita criar cliente ao desconectar).
-    pub fn mcp_client_if_initialized(&self) -> Option<Arc<McpHttpClient>> {
+    pub fn mcp_client_if_initialized(&self) -> Option<Arc<McpClient>> {
         self.mcp_client
             .lock()
             .unwrap_or_else(|e| e.into_inner())

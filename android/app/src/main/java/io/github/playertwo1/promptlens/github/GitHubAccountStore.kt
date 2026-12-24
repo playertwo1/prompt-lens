@@ -14,6 +14,7 @@ data class GitHubAccountState(
     val deviceCodePrompt: GitHubDeviceCodePrompt? = null,
     val deviceFlowError: GitHubDeviceFlowError? = null,
     val isConnecting: Boolean = false,
+    val isRefreshingRepos: Boolean = false,
     val lastError: String? = null,
     val operationEpoch: Long = 0L,
 ) {
@@ -57,12 +58,23 @@ class GitHubAccountStore(
         }
     }
 
+    internal fun pendingJobCount(): Int = synchronized(pendingJobs) { pendingJobs.size }
+
     fun setConnecting(connecting: Boolean) {
         _state.update { it.copy(isConnecting = connecting, lastError = null, deviceFlowError = null) }
     }
 
     fun setDeviceCodePrompt(prompt: GitHubDeviceCodePrompt?) {
         _state.update { it.copy(deviceCodePrompt = prompt) }
+    }
+
+    fun setRefreshingRepos(refreshing: Boolean) {
+        _state.update {
+            it.copy(
+                isRefreshingRepos = refreshing,
+                lastError = if (refreshing) null else it.lastError,
+            )
+        }
     }
 
     fun setConnected(
@@ -79,17 +91,25 @@ class GitHubAccountStore(
                 deviceCodePrompt = null,
                 deviceFlowError = null,
                 isConnecting = false,
+                isRefreshingRepos = false,
                 lastError = null,
             )
         }
     }
 
     fun updateAuthorizedRepos(repos: List<GitHubRepoSummary>) {
-        _state.update { it.copy(authorizedRepos = repos) }
+        _state.update { it.copy(authorizedRepos = repos, isRefreshingRepos = false, lastError = null) }
     }
 
     fun setError(message: String?) {
-        _state.update { it.copy(isConnecting = false, lastError = message, deviceFlowError = null) }
+        _state.update {
+            it.copy(
+                isConnecting = false,
+                isRefreshingRepos = false,
+                lastError = message,
+                deviceFlowError = null,
+            )
+        }
     }
 
     fun setDeviceFlowError(error: GitHubDeviceFlowError, message: String) {
@@ -98,6 +118,7 @@ class GitHubAccountStore(
                 deviceCodePrompt = null,
                 deviceFlowError = error,
                 isConnecting = false,
+                isRefreshingRepos = false,
                 lastError = message,
             )
         }

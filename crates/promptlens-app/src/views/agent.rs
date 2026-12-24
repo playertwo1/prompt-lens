@@ -5,7 +5,7 @@
 
 use crate::app::PromptLens;
 use crate::i18n::L;
-use crate::state::{AgentSubTab, AppState, SwarmStatus};
+use crate::state::{AgentSubTab, AppState, SwarmStatus, Tab};
 use crate::theme::{RADIUS_FULL, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
@@ -277,6 +277,8 @@ fn render_session(
                     .flex_col()
                     .gap(px(8.))
                     .children(turns.iter().enumerate().map(|(i, turn)| {
+                        let turn_content = turn.content.clone();
+                        let can_copy_turn = !turn_content.trim().is_empty();
                         div()
                             .id(("agent-turn", i))
                             .flex()
@@ -306,7 +308,27 @@ fn render_session(
                                         )
                                         .text_color(p.muted()),
                                     )
-                                    .child(turn_state_badge(ui, turn.state)),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(turn_state_badge(ui, turn.state))
+                                            .child(
+                                                ui.btn_secondary_state(
+                                                    ("agent-turn-copy", i),
+                                                    ui.l.t("ui.copy"),
+                                                    can_copy_turn,
+                                                    this.focus
+                                                        .get(format!("agent-turn-copy-{i}"), cx),
+                                                )
+                                                .when(can_copy_turn, |el| {
+                                                    el.on_activate(cx, move |this, _window, cx| {
+                                                        this.copy_text(turn_content.clone(), cx);
+                                                    })
+                                                }),
+                                            ),
+                                    ),
                             )
                             .child(ui.body_sm(turn.content.clone()))
                     }))
@@ -518,6 +540,14 @@ fn render_memory(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
     let agent = &s.agent;
     let lang = ui.l.lang();
 
+    let handoff_text = agent
+        .last_handoff_preview
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .map(str::to_owned);
+    let has_handoff = handoff_text.is_some();
+    let copy_handoff = handoff_text.clone();
+    let send_handoff = handoff_text;
     let preview = agent
         .last_handoff_preview
         .clone()
@@ -537,18 +567,55 @@ fn render_memory(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLe
                 .gap(px(8.))
                 .child(ui.headline_md(ui.l.t("ui.agent_tab_memory")))
                 .child(
-                    ui.btn_primary(
-                        "agent-build-handoff",
-                        ui.l.t("ui.agent_build_handoff"),
-                        None,
-                        this.focus.get("agent-build-handoff", cx),
-                    )
-                    .on_activate(cx, move |this, _window, cx| {
-                        this.st.update(cx, |s, cx| {
-                            let _ = s.agent.build_sanitized_handoff(lang);
-                            cx.notify();
-                        });
-                    }),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            ui.btn_primary(
+                                "agent-build-handoff",
+                                ui.l.t("ui.agent_build_handoff"),
+                                None,
+                                this.focus.get("agent-build-handoff", cx),
+                            )
+                            .on_activate(
+                                cx,
+                                move |this, _window, cx| {
+                                    this.st.update(cx, |s, cx| {
+                                        let _ = s.agent.build_sanitized_handoff(lang);
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        )
+                        .child(
+                            ui.btn_secondary_state(
+                                "agent-copy-handoff",
+                                ui.l.t("ui.agent_copy_handoff"),
+                                has_handoff,
+                                this.focus.get("agent-copy-handoff", cx),
+                            )
+                            .when_some(copy_handoff, |el, text| {
+                                el.on_activate(cx, move |this, _window, cx| {
+                                    this.copy_text(text.clone(), cx);
+                                })
+                            }),
+                        )
+                        .child(
+                            ui.btn_secondary_state(
+                                "agent-send-to-improve",
+                                ui.l.t("ui.agent_send_to_improve"),
+                                has_handoff,
+                                this.focus.get("agent-send-to-improve", cx),
+                            )
+                            .when_some(send_handoff, |el, text| {
+                                el.on_activate(cx, move |this, window, cx| {
+                                    this.set_composer(&text, window, cx);
+                                    this.set_tab(Tab::Improve, window, cx);
+                                })
+                            }),
+                        ),
                 ),
         )
         .child(
@@ -852,9 +919,9 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                                 .child(ui.micro(status_label).text_color(status_fg))
                         });
 
-                        let is_remote = server.transport == McpTransport::HttpsRemote;
+                        let is_local = server.transport == McpTransport::LocalRestricted;
                         let is_connected = server.state == McpServerState::Connected;
-                        let can_connect = is_remote && !is_disabled && !server.is_connecting;
+                        let can_connect = !is_disabled && !server.is_connecting;
                         let connect_id = server_id.clone();
                         let disconnect_id = server_id.clone();
 
@@ -871,26 +938,60 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                                 });
                             })
                             .into_any_element()
+                        } else if is_local {
+                            let connect_label = if server.state == McpServerState::Error {
+                                ui.l.t("ui.agent_mcp_reconnect")
+                            } else {
+                                ui.l.t("ui.agent_mcp_connect")
+                            };
+                            let confirm_key = format!("mcp-connect:{server_id}");
+                            let armed = this.is_armed(&confirm_key);
+                            let label = if armed {
+                                ui.l.t("ui.agent_mcp_confirm_launch")
+                            } else {
+                                connect_label
+                            };
+                            let tip = ui.l.t("ui.agent_mcp_stdio_confirm_tip");
+                            let btn = ui
+                                .btn_secondary_state(
+                                    ("agent-mcp-connect", i),
+                                    label,
+                                    can_connect,
+                                    this.focus.get(format!("agent-mcp-connect:{i}"), cx),
+                                )
+                                .when(armed && can_connect, |d| {
+                                    d.bg(p.warning())
+                                        .border_color(p.warning())
+                                        .text_color(p.on_semantic())
+                                        .hover(move |s| {
+                                            s.bg(p.warning())
+                                                .border_color(p.warning())
+                                                .text_color(p.on_semantic())
+                                        })
+                                })
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(tip.clone())
+                                        .build(window, cx)
+                                });
+                            btn.when(can_connect, |d| {
+                                d.on_activate(cx, move |this, _window, cx| {
+                                    this.connect_local_mcp_server_confirmed(&connect_id, cx);
+                                })
+                            })
+                            .into_any_element()
                         } else {
                             let connect_label = if server.state == McpServerState::Error {
                                 ui.l.t("ui.agent_mcp_reconnect")
                             } else {
                                 ui.l.t("ui.agent_mcp_connect")
                             };
-                            let mut btn = ui.btn_secondary_state(
+                            ui.btn_secondary_state(
                                 ("agent-mcp-connect", i),
                                 connect_label,
                                 can_connect,
                                 this.focus.get(format!("agent-mcp-connect:{i}"), cx),
-                            );
-                            if !is_remote {
-                                let tip = ui.l.t("ui.agent_mcp_stdio_unsupported_tip");
-                                btn = btn.tooltip(move |window, cx| {
-                                    gpui_component::tooltip::Tooltip::new(tip.clone())
-                                        .build(window, cx)
-                                });
-                            }
-                            btn.when(can_connect, |d| {
+                            )
+                            .when(can_connect, |d| {
                                 d.on_activate(cx, move |this, _window, cx| {
                                     let id = connect_id.clone();
                                     this.st.update(cx, |s, cx| {
@@ -1221,5 +1322,22 @@ mod tests {
         assert_eq!(format_task_count(en, 1), "1 task");
         assert_eq!(format_task_count(pt, 3), "3 tarefas");
         assert_eq!(format_task_count(en, 3), "3 tasks");
+    }
+
+    #[test]
+    fn handoff_and_turn_copy_labels_localize_in_both_languages() {
+        for lang in [Lang::PtBr, Lang::En] {
+            let l = L(lang);
+            for key in [
+                "ui.agent_copy_handoff",
+                "ui.agent_send_to_improve",
+                "ui.copy",
+                "ui.copied",
+            ] {
+                let text = l.t(key);
+                assert_ne!(text, key, "missing translation for {key} in {lang:?}");
+                assert!(!text.is_empty());
+            }
+        }
     }
 }

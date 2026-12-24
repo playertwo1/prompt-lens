@@ -167,6 +167,12 @@ pub struct InlineTriggerState {
     /// Rascunho e posição do cursor para os quais o usuário dispensou o popover com `Esc`
     /// (mover o cursor ou editar o texto reabilita o autocomplete).
     pub dismissed: Option<(String, usize)>,
+    /// Resultado em cache da última busca de `@`-menções (reutilizado no render e na navegação).
+    pub(crate) cached_mention: Option<crate::app::MentionLookup>,
+    /// Versão de `ProjectMentionIndex` usada para calcular `cached_mention`.
+    pub(crate) cached_mention_index_version: u64,
+    /// Chave `(draft, cursor, has_project)` correspondente a `cached_mention`.
+    pub(crate) cached_mention_key: Option<(String, usize, bool)>,
 }
 
 impl InlineTriggerState {
@@ -182,6 +188,8 @@ impl InlineTriggerState {
         self.token = None;
         self.range = None;
         self.selected = 0;
+        self.cached_mention = None;
+        self.cached_mention_key = None;
     }
 }
 

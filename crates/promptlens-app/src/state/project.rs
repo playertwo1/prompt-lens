@@ -1,7 +1,7 @@
 use super::*;
 
 impl AppState {
-    pub(super) fn apply_select_project_state(&mut self, project: Option<Project>) {
+    pub(crate) fn apply_select_project_state(&mut self, project: Option<Project>) {
         let project_changed = self.project.as_ref().map(|p| p.key.as_str())
             != project.as_ref().map(|p| p.key.as_str());
         if project_changed {
@@ -17,7 +17,7 @@ impl AppState {
         self.omitted_context.clear();
         self.excluded.clear();
         self.ephemeral_mentions.clear();
-        self.project_files.clear();
+        self.reset_project_files_scan();
         self.ignore_files = IgnoreFilesInfo::default();
         self.undo.clear();
     }
@@ -233,8 +233,8 @@ impl AppState {
         }
     }
 
-    /// Conecta a um servidor MCP remoto (`HttpsRemote`) e descobre suas ferramentas (`tools/list`)
-    /// em segundo plano no runtime Tokio compartilhado, sem bloquear a thread de UI.
+    /// Conecta a um servidor MCP (`HttpsRemote` ou `LocalRestricted`) e descobre suas ferramentas
+    /// (`tools/list`) em segundo plano no runtime Tokio compartilhado, sem bloquear a thread de UI.
     pub fn connect_mcp_server(&mut self, server_id: &str, cx: &mut Context<Self>) {
         const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -244,9 +244,7 @@ impl AppState {
         let Some(server) = self.agent.mcp_catalog().get(server_id).cloned() else {
             return;
         };
-        if server.transport != McpTransport::HttpsRemote
-            || self.agent.is_mcp_server_disabled(&server)
-        {
+        if self.agent.is_mcp_server_disabled(&server) {
             return;
         }
 
