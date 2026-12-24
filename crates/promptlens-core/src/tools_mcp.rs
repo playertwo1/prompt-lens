@@ -1,7 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,7 +10,9 @@ use reqwest::Url;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 use crate::context::secrets::redact_secrets;
@@ -39,9 +42,18 @@ pub const MAX_MCP_SSE_LINE_BYTES: usize = 512 * 1024;
 /// Maximum allowed byte size for an MCP Streamable HTTP JSON response body or SSE event payload.
 pub const MAX_MCP_BODY_BYTES: usize = 4 * 1024 * 1024;
 
+/// Maximum allowed byte length for a single newline-delimited JSON-RPC line over stdio.
+pub const MAX_MCP_STDIO_LINE_BYTES: usize = MAX_MCP_BODY_BYTES;
+
+/// Maximum retained bytes of child `stderr` diagnostics per stdio MCP session.
+pub const MAX_MCP_STDERR_BYTES: usize = 16 * 1024;
+
 const MCP_CLIENT_NAME: &str = "PromptLens";
 const MCP_CLIENT_VERSION: &str = "0.3.0";
 const MCP_DELETE_TIMEOUT: Duration = Duration::from_secs(5);
+const MCP_KILL_GRACE: Duration = Duration::from_millis(200);
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Maximum allowed size in bytes for a skill's markdown content.
 pub const MAX_SKILL_CONTENT_BYTES: usize = 64 * 1024;
@@ -764,6 +776,12 @@ impl McpCatalog {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.servers.is_empty()
+    }
+
+    /// Returns an iterator over all registered MCP server configurations without allocating or
+    /// sorting.
+    pub fn iter(&self) -> impl Iterator<Item = &McpServerConfig> {
+        self.servers.values()
     }
 
     /// Returns all registered servers sorted deterministically (project-scoped first, then global,
@@ -1722,6 +1740,30 @@ impl McpHttpClient {
         self.disconnect(server_id).await;
     }
 
+    /// Cancels all active HTTP requests and disconnects every tracked remote session.
+    pub async fn disconnect_all(&self) {
+        let server_ids: Vec<String> = {
+            let sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cancels = self
+                .active_cancels
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sessions
+                .keys()
+                .chain(cancels.keys())
+                .cloned()
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        for server_id in server_ids {
+            self.disconnect(&server_id).await;
+        }
+    }
+
     /// Establishes an MCP Streamable HTTP session (`initialize` + `notifications/initialized`).
     pub async fn initialize(
         &self,
@@ -2458,6 +2500,1433 @@ fn flush_sse_event(
     extract_matching_from_value(parsed, request_id)
 }
 
+// ---------------------------------------------------------------------------
+// Persistent stdio MCP transport + unified MCP client facade
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StdioConfigFingerprint {
+    endpoint: String,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+    env_file: Option<String>,
+}
+
+impl StdioConfigFingerprint {
+    fn from_config(server: &McpServerConfig) -> Self {
+        Self {
+            endpoint: server.endpoint.clone(),
+            args: server.args.clone(),
+            env: server.env.clone(),
+            env_file: server.env_file.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct StderrRingBuffer {
+    buf: VecDeque<u8>,
+    truncated: bool,
+}
+
+impl StderrRingBuffer {
+    fn push(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if self.buf.len() >= MAX_MCP_STDERR_BYTES {
+                self.buf.pop_front();
+                self.truncated = true;
+            }
+            self.buf.push_back(b);
+        }
+    }
+
+    fn redacted_summary(&self) -> Option<String> {
+        if self.buf.is_empty() {
+            return None;
+        }
+        let raw: Vec<u8> = self.buf.iter().copied().collect();
+        let text = String::from_utf8_lossy(&raw);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let redacted = redact_secrets(trimmed);
+        if self.truncated {
+            Some(format!("…{redacted}"))
+        } else {
+            Some(redacted)
+        }
+    }
+}
+
+type PendingRpcMap = HashMap<u64, oneshot::Sender<Result<Value, McpClientError>>>;
+
+struct StdioSession {
+    fingerprint: StdioConfigFingerprint,
+    pid: Option<u32>,
+    stdin: tokio::sync::Mutex<Option<ChildStdin>>,
+    child: tokio::sync::Mutex<Child>,
+    pending: Arc<Mutex<PendingRpcMap>>,
+    stderr_tail: Arc<Mutex<StderrRingBuffer>>,
+    dead: Arc<AtomicBool>,
+    dead_reason: Arc<Mutex<Option<String>>>,
+    initialized: AtomicBool,
+    killed: Arc<AtomicBool>,
+    reader_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    stderr_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl fmt::Debug for StdioSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StdioSession")
+            .field("pid", &self.pid)
+            .field("initialized", &self.initialized.load(Ordering::Acquire))
+            .field("dead", &self.dead.load(Ordering::Acquire))
+            .finish()
+    }
+}
+
+impl StdioSession {
+    fn is_dead(&self) -> bool {
+        self.dead.load(Ordering::Acquire)
+    }
+
+    fn is_initialized(&self) -> bool {
+        self.initialized.load(Ordering::Acquire)
+    }
+
+    fn dead_error(&self) -> McpClientError {
+        let reason = self
+            .dead_reason
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(msg) = reason {
+            return McpClientError::Transport(msg);
+        }
+        let stderr = self
+            .stderr_tail
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .redacted_summary();
+        let detail = match stderr {
+            Some(s) => format!("local MCP stdio process exited unexpectedly: {s}"),
+            None => "local MCP stdio process exited unexpectedly".to_owned(),
+        };
+        McpClientError::Transport(detail)
+    }
+
+    fn fail_all_pending(&self, err: McpClientError) {
+        let waiters: Vec<oneshot::Sender<Result<Value, McpClientError>>> = {
+            let mut pending = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending.drain().map(|(_, tx)| tx).collect()
+        };
+        for tx in waiters {
+            let _ = tx.send(Err(err.clone()));
+        }
+    }
+
+    fn abort_tasks(&self) {
+        if let Some(handle) = self
+            .reader_task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            handle.abort();
+        }
+        if let Some(handle) = self
+            .stderr_task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            handle.abort();
+        }
+    }
+
+    async fn shutdown(&self) {
+        self.dead.store(true, Ordering::Release);
+        self.fail_all_pending(McpClientError::Cancelled);
+        {
+            let mut stdin = self.stdin.lock().await;
+            let _ = stdin.take();
+        }
+        if !self.killed.swap(true, Ordering::AcqRel) {
+            let mut child = self.child.lock().await;
+            kill_stdio_tree(self.pid, &mut child).await;
+        }
+        self.abort_tasks();
+    }
+}
+
+impl Drop for StdioSession {
+    fn drop(&mut self) {
+        self.dead.store(true, Ordering::Release);
+        self.fail_all_pending(McpClientError::Cancelled);
+        self.abort_tasks();
+        if !self.killed.swap(true, Ordering::AcqRel)
+            && let Some(pid) = self.pid
+        {
+            kill_stdio_tree_sync(pid);
+        }
+    }
+}
+
+struct StdioCancelGuard<'a> {
+    client: &'a McpStdioClient,
+    server_id: String,
+    tx: watch::Sender<bool>,
+}
+
+impl Drop for StdioCancelGuard<'_> {
+    fn drop(&mut self) {
+        self.client.unregister_cancel(&self.server_id, &self.tx);
+    }
+}
+
+/// Async persistent MCP stdio (JSON-RPC 2.0 over newline-delimited stdin/stdout) client.
+///
+/// - Spawns `McpTransport::LocalRestricted` commands via `tokio::process::Command` with
+///   `kill_on_drop(true)`, Windows `CREATE_NO_WINDOW`, and Unix process-group isolation.
+/// - Runs `initialize` (`protocolVersion: "2025-03-26"`) + `notifications/initialized` once per
+///   process and reuses the live child for subsequent `tools/list` and `tools/call` requests.
+/// - Drains `stderr` into a bounded redacted buffer, enforces bounded stdout line lengths,
+///   request timeouts, cancellation via [`McpStdioClient::cancel_server_calls`], and mandatory
+///   [`McpGate`] authorization on every `tools/call`.
+#[derive(Debug)]
+pub struct McpStdioClient {
+    request_id: AtomicU64,
+    sessions: Mutex<HashMap<String, Arc<StdioSession>>>,
+    active_cancels: Mutex<HashMap<String, Vec<watch::Sender<bool>>>>,
+    init_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl Default for McpStdioClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl McpStdioClient {
+    /// Creates a new [`McpStdioClient`] with no active child sessions.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            request_id: AtomicU64::new(1),
+            sessions: Mutex::new(HashMap::new()),
+            active_cancels: Mutex::new(HashMap::new()),
+            init_locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Returns `true` when `server_id` currently has a live, initialized stdio child session.
+    #[must_use]
+    pub fn has_active_session(&self, server_id: &str) -> bool {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions
+            .get(server_id)
+            .is_some_and(|s| s.is_initialized() && !s.is_dead())
+    }
+
+    /// Returns the OS process ID of the active stdio session for `server_id`, if any.
+    #[must_use]
+    pub fn session_pid(&self, server_id: &str) -> Option<u32> {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions
+            .get(server_id)
+            .filter(|s| !s.is_dead())
+            .and_then(|s| s.pid)
+    }
+
+    /// Cancels all in-flight stdio requests associated with `server_id`.
+    pub fn cancel_server_calls(&self, server_id: &str) {
+        let senders = {
+            let mut cancels = self
+                .active_cancels
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cancels.remove(server_id).unwrap_or_default()
+        };
+        for tx in senders {
+            let _ = tx.send(true);
+        }
+    }
+
+    /// Cancels active requests and terminates the child process tree for `server_id`.
+    pub async fn disconnect(&self, server_id: &str) {
+        self.cancel_server_calls(server_id);
+        let removed = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sessions.remove(server_id)
+        };
+        if let Some(session) = removed {
+            session.shutdown().await;
+        }
+    }
+
+    /// Cancels active requests and terminates every live stdio child process tree.
+    pub async fn disconnect_all(&self) {
+        let all_ids: Vec<String> = {
+            let sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cancels = self
+                .active_cancels
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sessions
+                .keys()
+                .chain(cancels.keys())
+                .cloned()
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        for server_id in all_ids {
+            self.disconnect(&server_id).await;
+        }
+    }
+
+    /// Revokes all permissions for `server_id` on `gate` and terminates the stdio session.
+    pub async fn revoke_server(&self, server_id: &str, gate: &mut McpGate) {
+        gate.revoke_server(server_id);
+        self.disconnect(server_id).await;
+    }
+
+    /// Spawns (or respawns) the local stdio process and completes the MCP `initialize` +
+    /// `notifications/initialized` handshake.
+    pub async fn initialize(
+        &self,
+        server: &McpServerConfig,
+        timeout: Duration,
+    ) -> Result<(), McpClientError> {
+        validate_stdio_server(server)?;
+        let _ = self.ensure_session(server, timeout, true).await?;
+        Ok(())
+    }
+
+    /// Lists all tools exposed by a local stdio `server`, following `nextCursor` pagination up to
+    /// [`MAX_MCP_TOOLS_LIST_PAGES`], reusing an active initialized session when available.
+    pub async fn list_tools(
+        &self,
+        server: &McpServerConfig,
+        timeout: Duration,
+    ) -> Result<Vec<McpToolDescriptor>, McpClientError> {
+        validate_stdio_server(server)?;
+        let session = self.ensure_session(server, timeout, false).await?;
+
+        let mut tools = Vec::new();
+        let mut seen_cursors = HashSet::new();
+        let mut cursor: Option<String> = None;
+        let mut pages = 0usize;
+
+        loop {
+            if pages >= MAX_MCP_TOOLS_LIST_PAGES {
+                return Err(McpClientError::PageLimitExceeded {
+                    max_pages: MAX_MCP_TOOLS_LIST_PAGES,
+                });
+            }
+            pages += 1;
+
+            let params = match &cursor {
+                Some(c) => json!({ "cursor": c }),
+                None => json!({}),
+            };
+
+            let response = self
+                .send_json_rpc_request(&session, &server.id, "tools/list", params, timeout)
+                .await?;
+
+            let result = response
+                .get("result")
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    McpClientError::Protocol("tools/list response missing `result` object".into())
+                })?;
+
+            if let Some(arr) = result.get("tools").and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(desc) = parse_tool_descriptor(item) {
+                        tools.push(desc);
+                    }
+                }
+            }
+
+            let next_cursor = result
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+
+            let Some(next) = next_cursor else {
+                break;
+            };
+            if !seen_cursors.insert(next.clone()) {
+                return Err(McpClientError::Protocol(
+                    "repeated nextCursor detected in tools/list pagination".into(),
+                ));
+            }
+            cursor = Some(next);
+        }
+
+        Ok(tools)
+    }
+
+    /// Discovers tools from a local stdio `server` and updates `catalog` with the discovered tools
+    /// and [`McpServerState::Connected`] (or [`McpServerState::Error`] on failure).
+    pub async fn discover_tools(
+        &self,
+        server: &McpServerConfig,
+        catalog: &mut McpCatalog,
+        timeout: Duration,
+    ) -> Result<Vec<McpToolDescriptor>, McpClientError> {
+        match self.list_tools(server, timeout).await {
+            Ok(tools) => {
+                let _ = catalog.update_discovered_tools(
+                    &server.id,
+                    tools.clone(),
+                    McpServerState::Connected,
+                );
+                Ok(tools)
+            }
+            Err(err) => {
+                let _ = catalog.set_state(&server.id, McpServerState::Error);
+                Err(err)
+            }
+        }
+    }
+
+    /// Invokes a tool on a local stdio `server` via `tools/call` after enforcing [`McpGate`]
+    /// authorization, reusing the active persistent session when available.
+    pub async fn call_tool(
+        &self,
+        server: &McpServerConfig,
+        gate: &mut McpGate,
+        project_id: &str,
+        tool_name: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> Result<Value, McpClientError> {
+        validate_stdio_server(server)?;
+        let key = McpPermissionKey::new(&server.id, tool_name, project_id);
+        let audit_detail = format!("tools/call {tool_name}");
+        if !gate.check_and_record(&key, &audit_detail) {
+            return Err(McpClientError::PermissionDenied {
+                server_id: server.id.clone(),
+                tool_name: tool_name.to_owned(),
+            });
+        }
+
+        // If an existing session already died mid-session, surface the failure and evict it so
+        // the caller transitions to Error and can explicitly reconnect.
+        let dead_session = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if sessions.get(&server.id).is_some_and(|s| s.is_dead()) {
+                sessions.remove(&server.id)
+            } else {
+                None
+            }
+        };
+        if let Some(dead) = dead_session {
+            let err = dead.dead_error();
+            dead.shutdown().await;
+            return Err(err);
+        }
+
+        let session = self.ensure_session(server, timeout, false).await?;
+        let params = json!({
+            "name": tool_name,
+            "arguments": arguments,
+        });
+        let response = self
+            .send_json_rpc_request(&session, &server.id, "tools/call", params, timeout)
+            .await?;
+
+        Ok(response.get("result").cloned().unwrap_or(response))
+    }
+
+    async fn ensure_session(
+        &self,
+        server: &McpServerConfig,
+        timeout: Duration,
+        force_reinit: bool,
+    ) -> Result<Arc<StdioSession>, McpClientError> {
+        let fingerprint = StdioConfigFingerprint::from_config(server);
+        if !force_reinit && let Some(existing) = self.live_session(&server.id, &fingerprint) {
+            return Ok(existing);
+        }
+
+        let lock = self.init_lock_for(&server.id);
+        let _guard = lock.lock().await;
+        if !force_reinit && let Some(existing) = self.live_session(&server.id, &fingerprint) {
+            return Ok(existing);
+        }
+
+        // Tear down any stale or dead previous session before spawning a replacement.
+        let stale = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sessions.remove(&server.id)
+        };
+        if let Some(old) = stale {
+            old.shutdown().await;
+        }
+
+        let session = spawn_stdio_session(server, fingerprint)?;
+
+        let init_params = json!({
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {
+                "name": MCP_CLIENT_NAME,
+                "version": MCP_CLIENT_VERSION,
+            }
+        });
+
+        let init_res = self
+            .send_json_rpc_request(&session, &server.id, "initialize", init_params, timeout)
+            .await;
+        if let Err(err) = init_res {
+            session.shutdown().await;
+            return Err(err);
+        }
+
+        let notif_res = self
+            .send_notification(&session, &server.id, "notifications/initialized", timeout)
+            .await;
+        if let Err(err) = notif_res {
+            session.shutdown().await;
+            return Err(err);
+        }
+
+        session.initialized.store(true, Ordering::Release);
+        {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sessions.insert(server.id.clone(), Arc::clone(&session));
+        }
+        Ok(session)
+    }
+
+    fn live_session(
+        &self,
+        server_id: &str,
+        fingerprint: &StdioConfigFingerprint,
+    ) -> Option<Arc<StdioSession>> {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sessions
+            .get(server_id)
+            .filter(|s| s.is_initialized() && !s.is_dead() && s.fingerprint == *fingerprint)
+            .cloned()
+    }
+
+    async fn send_json_rpc_request(
+        &self,
+        session: &Arc<StdioSession>,
+        server_id: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, McpClientError> {
+        if session.is_dead() {
+            return Err(session.dead_error());
+        }
+
+        let req_id = self.request_id.fetch_add(1, Ordering::Relaxed);
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": method,
+            "params": params,
+        });
+        let mut line = serde_json::to_string(&payload)
+            .map_err(|e| McpClientError::Protocol(redact_secrets(&e.to_string())))?;
+        line.push('\n');
+
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        self.register_cancel(server_id, cancel_tx.clone());
+        let _cancel_guard = StdioCancelGuard {
+            client: self,
+            server_id: server_id.to_owned(),
+            tx: cancel_tx,
+        };
+        let deadline = Instant::now() + timeout;
+
+        let (resp_tx, resp_rx) = oneshot::channel();
+        {
+            let mut pending = session
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if session.is_dead() {
+                return Err(session.dead_error());
+            }
+            pending.insert(req_id, resp_tx);
+        }
+
+        let write_result = tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => Err(McpClientError::Cancelled),
+            () = tokio::time::sleep_until(deadline) => Err(McpClientError::Timeout),
+            res = write_stdio_line(&session.stdin, line.as_bytes()) => res,
+        };
+
+        if let Err(err) = write_result {
+            let mut pending = session
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending.remove(&req_id);
+            if session.is_dead()
+                && !matches!(err, McpClientError::Cancelled | McpClientError::Timeout)
+            {
+                return Err(session.dead_error());
+            }
+            return Err(err);
+        }
+
+        let rpc_obj = tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => {
+                let mut pending = session
+                    .pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                pending.remove(&req_id);
+                return Err(McpClientError::Cancelled);
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                let mut pending = session
+                    .pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                pending.remove(&req_id);
+                return Err(McpClientError::Timeout);
+            }
+            res = resp_rx => match res {
+                Ok(inner) => inner?,
+                Err(_) => return Err(session.dead_error()),
+            },
+        };
+
+        if let Some(err_val) = rpc_obj.get("error").filter(|v| !v.is_null()) {
+            let code = err_val.get("code").and_then(Value::as_i64);
+            let message = err_val
+                .get("message")
+                .and_then(Value::as_str)
+                .map(redact_secrets)
+                .unwrap_or_else(|| redact_secrets(&err_val.to_string()));
+            return Err(McpClientError::JsonRpc { code, message });
+        }
+
+        Ok(rpc_obj)
+    }
+
+    async fn send_notification(
+        &self,
+        session: &Arc<StdioSession>,
+        server_id: &str,
+        method: &str,
+        timeout: Duration,
+    ) -> Result<(), McpClientError> {
+        if session.is_dead() {
+            return Err(session.dead_error());
+        }
+
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "method": method,
+        });
+        let mut line = serde_json::to_string(&payload)
+            .map_err(|e| McpClientError::Protocol(redact_secrets(&e.to_string())))?;
+        line.push('\n');
+
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        self.register_cancel(server_id, cancel_tx.clone());
+        let _cancel_guard = StdioCancelGuard {
+            client: self,
+            server_id: server_id.to_owned(),
+            tx: cancel_tx,
+        };
+        let deadline = Instant::now() + timeout;
+
+        tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => Err(McpClientError::Cancelled),
+            () = tokio::time::sleep_until(deadline) => Err(McpClientError::Timeout),
+            res = write_stdio_line(&session.stdin, line.as_bytes()) => res,
+        }
+    }
+
+    fn init_lock_for(&self, server_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .init_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks
+            .entry(server_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    fn register_cancel(&self, server_id: &str, tx: watch::Sender<bool>) {
+        let mut cancels = self
+            .active_cancels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cancels.entry(server_id.to_owned()).or_default().push(tx);
+    }
+
+    fn unregister_cancel(&self, server_id: &str, tx: &watch::Sender<bool>) {
+        let mut cancels = self
+            .active_cancels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(list) = cancels.get_mut(server_id) {
+            list.retain(|entry| !entry.same_channel(tx));
+            if list.is_empty() {
+                cancels.remove(server_id);
+            }
+        }
+    }
+}
+
+impl Drop for McpStdioClient {
+    fn drop(&mut self) {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for session in sessions.values() {
+            session.dead.store(true, Ordering::Release);
+            session.abort_tasks();
+            if !session.killed.swap(true, Ordering::AcqRel)
+                && let Some(pid) = session.pid
+            {
+                kill_stdio_tree_sync(pid);
+            }
+        }
+    }
+}
+
+/// Unified MCP client facade dispatching both remote Streamable HTTP (`McpTransport::HttpsRemote`)
+/// and persistent local stdio (`McpTransport::LocalRestricted`) servers consistently.
+#[derive(Debug)]
+pub struct McpClient {
+    http: McpHttpClient,
+    stdio: McpStdioClient,
+}
+
+impl Default for McpClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl McpClient {
+    /// Creates a new unified [`McpClient`] with a default `reqwest::Client`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_http_client(reqwest::Client::new())
+    }
+
+    /// Creates a new unified [`McpClient`] reusing a caller-supplied `reqwest::Client`.
+    #[must_use]
+    pub fn with_http_client(client: reqwest::Client) -> Self {
+        Self {
+            http: McpHttpClient::with_client(client),
+            stdio: McpStdioClient::new(),
+        }
+    }
+
+    /// Associates a Bearer token with `server_id` for HTTP remote servers.
+    pub fn set_credential(&self, server_id: &str, token: &str) -> Result<(), McpClientError> {
+        self.http.set_credential(server_id, token)
+    }
+
+    /// Removes any stored Bearer token for `server_id`.
+    pub fn clear_credential(&self, server_id: &str) {
+        self.http.clear_credential(server_id);
+    }
+
+    /// Returns the currently tracked `Mcp-Session-Id` for an HTTP remote `server_id`, if any.
+    #[must_use]
+    pub fn session_id(&self, server_id: &str) -> Option<String> {
+        self.http.session_id(server_id)
+    }
+
+    /// Returns `true` when `server_id` has a live, initialized local stdio session.
+    #[must_use]
+    pub fn has_active_stdio_session(&self, server_id: &str) -> bool {
+        self.stdio.has_active_session(server_id)
+    }
+
+    /// Returns the OS process ID of the active local stdio session for `server_id`, if any.
+    #[must_use]
+    pub fn stdio_session_pid(&self, server_id: &str) -> Option<u32> {
+        self.stdio.session_pid(server_id)
+    }
+
+    /// Cancels all in-flight calls (HTTP or stdio) associated with `server_id`.
+    pub fn cancel_server_calls(&self, server_id: &str) {
+        self.http.cancel_server_calls(server_id);
+        self.stdio.cancel_server_calls(server_id);
+    }
+
+    /// Cancels active calls and terminates any HTTP or stdio session for `server_id`.
+    pub async fn disconnect(&self, server_id: &str) {
+        self.http.disconnect(server_id).await;
+        self.stdio.disconnect(server_id).await;
+    }
+
+    /// Cancels active calls and terminates all active HTTP and stdio sessions.
+    pub async fn disconnect_all(&self) {
+        self.http.disconnect_all().await;
+        self.stdio.disconnect_all().await;
+    }
+
+    /// Cancels active calls and terminates all active HTTP and stdio sessions within `timeout`.
+    pub async fn disconnect_all_with_timeout(&self, timeout: Duration) {
+        let _ = tokio::time::timeout(timeout, self.disconnect_all()).await;
+    }
+
+    /// Revokes all permissions for `server_id` on `gate` and disconnects the server session.
+    pub async fn revoke_server(&self, server_id: &str, gate: &mut McpGate) {
+        gate.revoke_server(server_id);
+        self.disconnect(server_id).await;
+    }
+
+    /// Establishes an MCP session (`initialize` + `notifications/initialized`) for `server`.
+    pub async fn initialize(
+        &self,
+        server: &McpServerConfig,
+        timeout: Duration,
+    ) -> Result<(), McpClientError> {
+        match server.transport {
+            McpTransport::HttpsRemote => self.http.initialize(server, timeout).await,
+            McpTransport::LocalRestricted => self.stdio.initialize(server, timeout).await,
+        }
+    }
+
+    /// Lists all tools exposed by `server`, following `nextCursor` pagination up to
+    /// [`MAX_MCP_TOOLS_LIST_PAGES`].
+    pub async fn list_tools(
+        &self,
+        server: &McpServerConfig,
+        timeout: Duration,
+    ) -> Result<Vec<McpToolDescriptor>, McpClientError> {
+        match server.transport {
+            McpTransport::HttpsRemote => self.http.list_tools(server, timeout).await,
+            McpTransport::LocalRestricted => self.stdio.list_tools(server, timeout).await,
+        }
+    }
+
+    /// Discovers tools from `server` and updates `catalog` with the discovered tools and
+    /// [`McpServerState::Connected`] (or [`McpServerState::Error`] on failure).
+    pub async fn discover_tools(
+        &self,
+        server: &McpServerConfig,
+        catalog: &mut McpCatalog,
+        timeout: Duration,
+    ) -> Result<Vec<McpToolDescriptor>, McpClientError> {
+        match self.list_tools(server, timeout).await {
+            Ok(tools) => {
+                let _ = catalog.update_discovered_tools(
+                    &server.id,
+                    tools.clone(),
+                    McpServerState::Connected,
+                );
+                Ok(tools)
+            }
+            Err(err) => {
+                let _ = catalog.set_state(&server.id, McpServerState::Error);
+                Err(err)
+            }
+        }
+    }
+
+    /// Invokes an MCP tool via `tools/call` after enforcing [`McpGate`] authorization.
+    pub async fn call_tool(
+        &self,
+        server: &McpServerConfig,
+        gate: &mut McpGate,
+        project_id: &str,
+        tool_name: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> Result<Value, McpClientError> {
+        match server.transport {
+            McpTransport::HttpsRemote => {
+                self.http
+                    .call_tool(server, gate, project_id, tool_name, arguments, timeout)
+                    .await
+            }
+            McpTransport::LocalRestricted => {
+                self.stdio
+                    .call_tool(server, gate, project_id, tool_name, arguments, timeout)
+                    .await
+            }
+        }
+    }
+}
+
+fn validate_stdio_server(server: &McpServerConfig) -> Result<(), McpClientError> {
+    if server.transport != McpTransport::LocalRestricted {
+        return Err(McpClientError::InvalidTransport(server.id.clone()));
+    }
+    if server.endpoint.trim().is_empty() {
+        return Err(McpClientError::Transport(
+            "local MCP server command must not be empty".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_env_file_path(server: &McpServerConfig, raw_env_file: &str) -> PathBuf {
+    let candidate = Path::new(raw_env_file);
+    if candidate.is_absolute() {
+        return candidate.to_path_buf();
+    }
+    if let McpServerOrigin::JsonImport(origin_path) = &server.origin
+        && let Some(parent) = Path::new(origin_path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let joined = parent.join(candidate);
+        if joined.exists() {
+            return joined;
+        }
+    }
+    candidate.to_path_buf()
+}
+
+fn parse_dotenv_entries(content: &str) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let line = trimmed
+            .strip_prefix("export ")
+            .map(str::trim)
+            .unwrap_or(trimmed);
+        let Some((raw_key, raw_val)) = line.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let val = raw_val.trim();
+        let parsed_val = if val.len() >= 2 && val.starts_with('"') && val.ends_with('"') {
+            let inner = &val[1..val.len() - 1];
+            let mut out = String::with_capacity(inner.len());
+            let mut chars = inner.chars();
+            while let Some(ch) = chars.next() {
+                if ch == '\\' {
+                    match chars.next() {
+                        Some('n') => out.push('\n'),
+                        Some('r') => out.push('\r'),
+                        Some('t') => out.push('\t'),
+                        Some('"') => out.push('"'),
+                        Some('\\') => out.push('\\'),
+                        Some(other) => {
+                            out.push('\\');
+                            out.push(other);
+                        }
+                        None => out.push('\\'),
+                    }
+                } else {
+                    out.push(ch);
+                }
+            }
+            out
+        } else if val.len() >= 2 && val.starts_with('\'') && val.ends_with('\'') {
+            val[1..val.len() - 1].to_owned()
+        } else {
+            val.to_owned()
+        };
+        entries.push((key.to_owned(), parsed_val));
+    }
+    entries
+}
+
+fn expand_env_placeholders(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find('}') {
+            let var_name = &after[..end];
+            if !var_name.is_empty()
+                && var_name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && let Ok(resolved) = std::env::var(var_name)
+            {
+                out.push_str(&resolved);
+            } else {
+                out.push_str(&rest[start..start + 2 + end + 1]);
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(&rest[start..]);
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn collect_stdio_env(server: &McpServerConfig) -> Result<BTreeMap<String, String>, McpClientError> {
+    let mut merged = BTreeMap::new();
+    if let Some(raw_env_file) = &server.env_file {
+        let path = resolve_env_file_path(server, raw_env_file);
+        let content = std::fs::read_to_string(&path).map_err(|e| {
+            McpClientError::Transport(format!(
+                "failed to read MCP env_file `{}`: {}",
+                redact_secrets(&path.to_string_lossy()),
+                redact_secrets(&e.to_string())
+            ))
+        })?;
+        for (k, v) in parse_dotenv_entries(&content) {
+            merged.insert(k, v);
+        }
+    }
+    for (k, v) in &server.env {
+        merged.insert(k.clone(), expand_env_placeholders(v));
+    }
+    Ok(merged)
+}
+
+fn spawn_stdio_session(
+    server: &McpServerConfig,
+    fingerprint: StdioConfigFingerprint,
+) -> Result<Arc<StdioSession>, McpClientError> {
+    let extra_env = collect_stdio_env(server)?;
+    let mut cmd = Command::new(&server.endpoint);
+    cmd.args(&server.args)
+        .envs(extra_env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    let mut child = cmd.spawn().map_err(|e| {
+        McpClientError::Transport(format!(
+            "failed to launch local MCP server `{}`: {}",
+            redact_secrets(&server.endpoint),
+            redact_secrets(&e.to_string())
+        ))
+    })?;
+
+    let pid = child.id();
+    let stdin = child.stdin.take().ok_or_else(|| {
+        McpClientError::Transport("failed to capture local MCP server stdin".to_owned())
+    })?;
+    let stdout = child.stdout.take().ok_or_else(|| {
+        McpClientError::Transport("failed to capture local MCP server stdout".to_owned())
+    })?;
+    let stderr = child.stderr.take().ok_or_else(|| {
+        McpClientError::Transport("failed to capture local MCP server stderr".to_owned())
+    })?;
+
+    let pending: Arc<Mutex<PendingRpcMap>> = Arc::new(Mutex::new(HashMap::new()));
+    let stderr_tail = Arc::new(Mutex::new(StderrRingBuffer::default()));
+    let (stderr_done_tx, stderr_done_rx) = watch::channel(false);
+    let dead = Arc::new(AtomicBool::new(false));
+    let dead_reason = Arc::new(Mutex::new(None));
+    let killed = Arc::new(AtomicBool::new(false));
+
+    let stderr_task = {
+        let stderr_tail = Arc::clone(&stderr_tail);
+        tokio::spawn(async move {
+            let mut reader = stderr;
+            let mut chunk = [0u8; 4096];
+            loop {
+                match reader.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let mut guard = stderr_tail
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        guard.push(&chunk[..n]);
+                    }
+                }
+            }
+            let _ = stderr_done_tx.send(true);
+        })
+    };
+
+    let reader_task = {
+        let pending = Arc::clone(&pending);
+        let stderr_tail = Arc::clone(&stderr_tail);
+        let dead = Arc::clone(&dead);
+        let dead_reason = Arc::clone(&dead_reason);
+        tokio::spawn(async move {
+            run_stdio_stdout_loop(
+                stdout,
+                pending,
+                stderr_tail,
+                stderr_done_rx,
+                dead,
+                dead_reason,
+            )
+            .await;
+        })
+    };
+
+    Ok(Arc::new(StdioSession {
+        fingerprint,
+        pid,
+        stdin: tokio::sync::Mutex::new(Some(stdin)),
+        child: tokio::sync::Mutex::new(child),
+        pending,
+        stderr_tail,
+        dead,
+        dead_reason,
+        initialized: AtomicBool::new(false),
+        killed,
+        reader_task: Mutex::new(Some(reader_task)),
+        stderr_task: Mutex::new(Some(stderr_task)),
+    }))
+}
+
+async fn write_stdio_line(
+    stdin_mutex: &tokio::sync::Mutex<Option<ChildStdin>>,
+    bytes: &[u8],
+) -> Result<(), McpClientError> {
+    let mut guard = stdin_mutex.lock().await;
+    let Some(stdin) = guard.as_mut() else {
+        return Err(McpClientError::Transport(
+            "local MCP stdio stdin is closed".to_owned(),
+        ));
+    };
+    stdin
+        .write_all(bytes)
+        .await
+        .map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?;
+    stdin
+        .flush()
+        .await
+        .map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?;
+    Ok(())
+}
+
+async fn read_bounded_stdio_line(
+    reader: &mut BufReader<ChildStdout>,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> Result<Option<String>, McpClientError> {
+    buf.clear();
+    loop {
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|e| McpClientError::Transport(redact_secrets(&e.to_string())))?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = memchr::memchr(b'\n', available) {
+            let to_copy = pos;
+            if buf.len().saturating_add(to_copy) > max_bytes {
+                reader.consume(pos + 1);
+                return Err(McpClientError::Protocol(format!(
+                    "stdio JSON-RPC line exceeded limit of {max_bytes} bytes"
+                )));
+            }
+            buf.extend_from_slice(&available[..to_copy]);
+            reader.consume(pos + 1);
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+            break;
+        }
+        let len = available.len();
+        if buf.len().saturating_add(len) > max_bytes {
+            reader.consume(len);
+            return Err(McpClientError::Protocol(format!(
+                "stdio JSON-RPC line exceeded limit of {max_bytes} bytes"
+            )));
+        }
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+
+    Ok(Some(String::from_utf8(std::mem::take(buf)).unwrap_or_else(
+        |err| String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    )))
+}
+
+async fn run_stdio_stdout_loop(
+    stdout: ChildStdout,
+    pending: Arc<Mutex<PendingRpcMap>>,
+    stderr_tail: Arc<Mutex<StderrRingBuffer>>,
+    mut stderr_done: watch::Receiver<bool>,
+    dead: Arc<AtomicBool>,
+    dead_reason: Arc<Mutex<Option<String>>>,
+) {
+    let mut reader = BufReader::new(stdout);
+    let mut buf = Vec::new();
+    let mut failure: Option<McpClientError> = None;
+
+    loop {
+        match read_bounded_stdio_line(&mut reader, &mut buf, MAX_MCP_STDIO_LINE_BYTES).await {
+            Ok(Some(line)) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let parsed: Value = match serde_json::from_str(trimmed) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        failure = Some(McpClientError::Protocol(
+                            "invalid JSON-RPC line from local stdio server".to_owned(),
+                        ));
+                        break;
+                    }
+                };
+                dispatch_stdio_message(&pending, parsed);
+            }
+            Ok(None) => break,
+            Err(err) => {
+                failure = Some(err);
+                break;
+            }
+        }
+    }
+
+    // Give the stderr drainer a brief window to flush trailing diagnostics on process exit.
+    let _ = tokio::time::timeout(
+        Duration::from_millis(100),
+        stderr_done.wait_for(|done| *done),
+    )
+    .await;
+    let stderr_summary = stderr_tail
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .redacted_summary();
+
+    let terminal_error = match failure {
+        Some(err) => err,
+        None => {
+            let msg = match stderr_summary {
+                Some(s) => format!("local MCP stdio process exited unexpectedly: {s}"),
+                None => "local MCP stdio process exited unexpectedly".to_owned(),
+            };
+            McpClientError::Transport(msg)
+        }
+    };
+
+    {
+        let mut reason = dead_reason
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if reason.is_none() {
+            *reason = Some(redact_secrets(&terminal_error.to_string()));
+        }
+    }
+    dead.store(true, Ordering::Release);
+
+    let waiters: Vec<oneshot::Sender<Result<Value, McpClientError>>> = {
+        let mut map = pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.drain().map(|(_, tx)| tx).collect()
+    };
+    for tx in waiters {
+        let _ = tx.send(Err(terminal_error.clone()));
+    }
+}
+
+fn dispatch_stdio_message(pending: &Arc<Mutex<PendingRpcMap>>, message: Value) {
+    match message {
+        Value::Object(map) => {
+            if let Some(req_id) = extract_response_id(&map) {
+                let sender = {
+                    let mut guard = pending
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.remove(&req_id)
+                };
+                if let Some(tx) = sender {
+                    let _ = tx.send(Ok(Value::Object(map)));
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                if let Value::Object(map) = item {
+                    dispatch_stdio_message(pending, Value::Object(map));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_response_id(obj: &serde_json::Map<String, Value>) -> Option<u64> {
+    if !obj.contains_key("result") && !obj.contains_key("error") {
+        return None;
+    }
+    match obj.get("id") {
+        Some(Value::Number(n)) => n.as_u64(),
+        Some(Value::String(s)) => s.parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+fn stdio_process_group_alive_sync(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    std::process::Command::new("kill")
+        .args(["-s", "0", "--", &format!("-{pid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(unix)]
+async fn stdio_process_group_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    Command::new("kill")
+        .args(["-s", "0", "--", &format!("-{pid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|s| s.success())
+}
+
+async fn kill_stdio_tree(pid: Option<u32>, child: &mut Child) {
+    let Some(pid) = pid else {
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(MCP_KILL_GRACE, child.wait()).await;
+        return;
+    };
+    #[cfg(windows)]
+    {
+        let mut k = Command::new("taskkill");
+        k.args(["/pid", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        k.creation_flags(CREATE_NO_WINDOW);
+        let _ = k.status().await;
+        let _ = tokio::time::timeout(MCP_KILL_GRACE, child.wait()).await;
+    }
+    #[cfg(unix)]
+    {
+        if pid > 0 {
+            let pgid = format!("-{pid}");
+            let _ = Command::new("kill")
+                .args(["-s", "TERM", "--", &pgid])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+            let exited = tokio::time::timeout(MCP_KILL_GRACE, child.wait())
+                .await
+                .is_ok();
+            let group_still_alive = stdio_process_group_alive(pid).await;
+            if !exited || group_still_alive {
+                let _ = Command::new("kill")
+                    .args(["-s", "KILL", "--", &pgid])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+                let _ = child.start_kill();
+                let _ = tokio::time::timeout(MCP_KILL_GRACE, child.wait()).await;
+                let kill_deadline = Instant::now() + Duration::from_millis(100);
+                while stdio_process_group_alive(pid).await && Instant::now() < kill_deadline {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        }
+    }
+}
+
+fn kill_stdio_tree_sync(pid: u32) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/pid", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        if pid > 0 {
+            let pgid = format!("-{pid}");
+            let _ = std::process::Command::new("kill")
+                .args(["-s", "TERM", "--", &pgid])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let deadline = std::time::Instant::now() + MCP_KILL_GRACE;
+            while stdio_process_group_alive_sync(pid) {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-s", "KILL", "--", &pgid])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    let kill_deadline = std::time::Instant::now() + Duration::from_millis(100);
+                    while stdio_process_group_alive_sync(pid)
+                        && std::time::Instant::now() < kill_deadline
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    break;
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(10)));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2834,6 +4303,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(catalog.server_count(), 2);
+        assert_eq!(catalog.iter().count(), 2);
         assert_eq!(catalog.connected_server_count(), 2);
         assert_eq!(catalog.total_discovered_tool_count(), 3);
 
@@ -2850,6 +4320,7 @@ mod tests {
         );
         assert_eq!(catalog.discovered_tools("project:proj-a:repo-mcp").len(), 1);
         assert_eq!(catalog.server_count(), 1);
+        assert_eq!(catalog.iter().count(), 1);
         assert_eq!(catalog.connected_server_count(), 1);
         assert_eq!(catalog.total_discovered_tool_count(), 1);
 
@@ -4255,6 +5726,508 @@ mod tests {
             2,
             "changing endpoint URL for the same server ID must re-initialize the session"
         );
+        let _ = server_task.await;
+    }
+
+    fn python_executable() -> &'static str {
+        for candidate in ["python3", "python"] {
+            if std::process::Command::new(candidate)
+                .arg("--version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                return candidate;
+            }
+        }
+        panic!("python3 or python is required to run stdio MCP integration tests");
+    }
+
+    fn make_python_stdio_server(id: &str, script: &str) -> McpServerConfig {
+        let mut cfg = McpServerConfig::new(
+            id,
+            format!("Stdio {id}"),
+            McpTransport::LocalRestricted,
+            python_executable(),
+        );
+        cfg.args = vec!["-u".to_owned(), "-c".to_owned(), script.to_owned()];
+        cfg
+    }
+
+    const MOCK_STATEFUL_STDIO_MCP_PY: &str = r#"
+import json, os, sys, time
+
+initialized = False
+counter = 0
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+
+    if method == "initialize":
+        resp = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": params.get("protocolVersion", "2025-03-26"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "mock-stdio", "version": "1.0"}
+            }
+        }
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif method == "notifications/initialized":
+        initialized = True
+    elif method == "tools/list":
+        if not initialized:
+            resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32002, "message": "not initialized"}}
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+            continue
+        # Emit an unsolicited server notification before replying to verify reader ignores it.
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/message", "params": {"info": "ok"}}) + "\n")
+        cursor = params.get("cursor")
+        if cursor is None:
+            resp = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "tools": [
+                        {"name": "increment", "description": "Increment counter", "annotations": {"readOnlyHint": False}}
+                    ],
+                    "nextCursor": "page-2"
+                }
+            }
+        else:
+            resp = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "tools": [
+                        {"name": "read_env", "description": "Read env vars", "annotations": {"readOnlyHint": True}},
+                        {"name": "slow", "description": "Sleep briefly", "annotations": {"readOnlyHint": True}},
+                        {"name": "crash", "description": "Exit unexpectedly", "annotations": {"readOnlyHint": True}}
+                    ]
+                }
+            }
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif method == "tools/call":
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        if name == "increment":
+            counter += 1
+            resp = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"count": counter, "pid": os.getpid()}
+            }
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+        elif name == "read_env":
+            keys = args.get("keys") or []
+            resp = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {k: os.environ.get(k, "") for k in keys}
+            }
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+        elif name == "slow":
+            time.sleep(float(args.get("secs", 2.0)))
+            resp = {"jsonrpc": "2.0", "id": req_id, "result": {"ok": True}}
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+        elif name == "crash":
+            detail = args.get("detail", "")
+            sys.stderr.write(f"fatal crash detail {detail}\n")
+            sys.stderr.flush()
+            sys.exit(2)
+"#;
+
+    #[tokio::test]
+    async fn mcp_stdio_handshake_paginated_list_persistent_calls_and_gating() {
+        let server = make_python_stdio_server("stdio-stateful", MOCK_STATEFUL_STDIO_MCP_PY);
+        let mut catalog = McpCatalog::new();
+        catalog.register(server.clone()).unwrap();
+
+        let client = McpClient::new();
+        let tools = client
+            .discover_tools(&server, &mut catalog, Duration::from_secs(5))
+            .await
+            .unwrap();
+
+        assert_eq!(catalog.state(&server.id), Some(McpServerState::Connected));
+        assert_eq!(tools.len(), 4);
+        assert_eq!(tools[0].name, "increment");
+        assert!(tools[0].is_write_operation);
+        assert_eq!(tools[1].name, "read_env");
+        assert!(!tools[1].is_write_operation);
+        assert!(client.has_active_stdio_session(&server.id));
+        let pid_after_list = client.stdio_session_pid(&server.id).unwrap();
+
+        // Repeated tools/list reuses the live process.
+        let tools_again = client
+            .list_tools(&server, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(tools_again.len(), 4);
+        assert_eq!(client.stdio_session_pid(&server.id), Some(pid_after_list));
+
+        // McpGate denies without permission.
+        let mut gate = McpGate::new();
+        let denied = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-1",
+                "increment",
+                json!({}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(denied, McpClientError::PermissionDenied { .. }));
+        assert_eq!(gate.denied_count(), 1);
+
+        // AllowOnce permits exactly one call and reuses the persistent child process.
+        let key = McpPermissionKey::new(&server.id, "increment", "proj-1");
+        gate.set_permission(key.clone(), McpPermission::AllowOnce);
+        let res1 = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-1",
+                "increment",
+                json!({}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res1["count"], json!(1));
+        assert_eq!(res1["pid"].as_u64(), Some(u64::from(pid_after_list)));
+
+        // Second call is denied after AllowOnce is consumed.
+        let denied_again = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-1",
+                "increment",
+                json!({}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            denied_again,
+            McpClientError::PermissionDenied { .. }
+        ));
+
+        // AllowSession permits repeated stateful calls on the same process.
+        gate.set_permission(key, McpPermission::AllowSession);
+        let res2 = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-1",
+                "increment",
+                json!({}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res2["count"], json!(2));
+        assert_eq!(res2["pid"].as_u64(), Some(u64::from(pid_after_list)));
+
+        // revoke_server revokes permissions and tears down the child process.
+        client.revoke_server(&server.id, &mut gate).await;
+        assert!(!client.has_active_stdio_session(&server.id));
+        #[cfg(unix)]
+        assert!(!stdio_process_group_alive(pid_after_list).await);
+    }
+
+    #[tokio::test]
+    async fn mcp_stdio_env_and_env_file_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_path = dir.path().join(".env.mcp");
+        std::fs::write(
+            &env_path,
+            "# comment\nFROM_FILE=\"hello world\"\nexport OVERRIDE_ME='from_file'\n",
+        )
+        .unwrap();
+
+        let mut server = make_python_stdio_server("stdio-env", MOCK_STATEFUL_STDIO_MCP_PY);
+        server.env_file = Some(env_path.to_string_lossy().into_owned());
+        server
+            .env
+            .insert("OVERRIDE_ME".to_owned(), "from_env".to_owned());
+        server.env.insert("DIRECT".to_owned(), "yes".to_owned());
+
+        let client = McpClient::new();
+        let mut gate = McpGate::new();
+        gate.set_permission(
+            McpPermissionKey::new(&server.id, "read_env", "proj-env"),
+            McpPermission::AllowSession,
+        );
+
+        let res = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-env",
+                "read_env",
+                json!({ "keys": ["FROM_FILE", "OVERRIDE_ME", "DIRECT"] }),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(res["FROM_FILE"], json!("hello world"));
+        assert_eq!(res["OVERRIDE_ME"], json!("from_env"));
+        assert_eq!(res["DIRECT"], json!("yes"));
+
+        client.disconnect(&server.id).await;
+    }
+
+    #[tokio::test]
+    async fn mcp_stdio_startup_failure_crash_redacted_stderr_and_reconnect() {
+        // 1. Missing binary transitions catalog to Error.
+        let missing = McpServerConfig::new(
+            "stdio-missing",
+            "Missing Bin",
+            McpTransport::LocalRestricted,
+            "promptlens_definitely_nonexistent_mcp_binary_xyz",
+        );
+        let mut catalog = McpCatalog::new();
+        catalog.register(missing.clone()).unwrap();
+        let client = McpClient::new();
+        let err = client
+            .discover_tools(&missing, &mut catalog, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, McpClientError::Transport(_)));
+        assert_eq!(catalog.state(&missing.id), Some(McpServerState::Error));
+
+        // 2. Mid-session crash captures redacted stderr and allows clean Reconnect.
+        let server = make_python_stdio_server("stdio-crash", MOCK_STATEFUL_STDIO_MCP_PY);
+        catalog.register(server.clone()).unwrap();
+        let tools = client
+            .discover_tools(&server, &mut catalog, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(tools.len(), 4);
+        let first_pid = client.stdio_session_pid(&server.id).unwrap();
+
+        let mut gate = McpGate::new();
+        gate.set_permission(
+            McpPermissionKey::new(&server.id, "crash", "proj-crash"),
+            McpPermission::AllowSession,
+        );
+        let fake_secret = concat!("ghp_", "0123456789abcdef0123456789abcdef0123");
+        let crash_err = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-crash",
+                "crash",
+                json!({ "detail": fake_secret }),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap_err();
+        let msg = crash_err.to_string();
+        assert!(
+            matches!(crash_err, McpClientError::Transport(_)),
+            "expected Transport error on crash, got {crash_err:?}"
+        );
+        assert!(
+            msg.contains("fatal crash"),
+            "expected stderr diagnostic in error message, got: {msg}"
+        );
+        assert!(
+            !msg.contains(fake_secret),
+            "secret must be redacted from stderr diagnostics: {msg}"
+        );
+
+        // Reconnect spawns a fresh child process and succeeds.
+        let tools_reconnected = client
+            .discover_tools(&server, &mut catalog, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(tools_reconnected.len(), 4);
+        assert_eq!(catalog.state(&server.id), Some(McpServerState::Connected));
+        let second_pid = client.stdio_session_pid(&server.id).unwrap();
+        assert_ne!(first_pid, second_pid);
+
+        client.disconnect(&server.id).await;
+    }
+
+    #[tokio::test]
+    async fn mcp_stdio_invalid_json_rpc_line_returns_protocol_error() {
+        let bad_script = r#"
+import sys
+sys.stdin.readline()
+sys.stdout.write("not valid json at all\n")
+sys.stdout.flush()
+"#;
+        let server = make_python_stdio_server("stdio-bad-json", bad_script);
+        let client = McpClient::new();
+        let err = client
+            .list_tools(&server, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, McpClientError::Protocol(ref m) if m.contains("invalid JSON-RPC line")),
+            "expected Protocol error, got {err:?}"
+        );
+        assert!(!client.has_active_stdio_session(&server.id));
+    }
+
+    #[tokio::test]
+    async fn mcp_stdio_timeout_and_cancellation() {
+        let server = make_python_stdio_server("stdio-slow", MOCK_STATEFUL_STDIO_MCP_PY);
+        let client = Arc::new(McpClient::new());
+        client
+            .initialize(&server, Duration::from_secs(5))
+            .await
+            .unwrap();
+
+        let mut gate = McpGate::new();
+        gate.set_permission(
+            McpPermissionKey::new(&server.id, "slow", "proj-slow"),
+            McpPermission::AllowSession,
+        );
+
+        // 1. Timeout.
+        let timeout_err = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-slow",
+                "slow",
+                json!({ "secs": 3.0 }),
+                Duration::from_millis(150),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(timeout_err, McpClientError::Timeout);
+
+        // 2. Cancellation via cancel_server_calls.
+        let cancel_client = Arc::clone(&client);
+        let server_id = server.id.clone();
+        let cancel_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            cancel_client.cancel_server_calls(&server_id);
+        });
+        let cancel_err = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-slow",
+                "slow",
+                json!({ "secs": 5.0 }),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap_err();
+        let _ = cancel_task.await;
+        assert_eq!(cancel_err, McpClientError::Cancelled);
+
+        client.disconnect(&server.id).await;
+    }
+
+    #[tokio::test]
+    async fn mcp_unified_client_dispatches_http_and_stdio_and_disconnects_all() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let (headers, body) = read_http_request_raw(&mut stream).await;
+                let resp = if headers.starts_with("DELETE ") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                } else if body.contains("\"initialize\"") {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = parsed["id"].as_u64().unwrap_or(1);
+                    let resp_body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": MCP_PROTOCOL_VERSION }
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: unified-http\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    )
+                } else if body.contains("\"notifications/initialized\"") {
+                    "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                } else {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = parsed["id"].as_u64().unwrap_or(2);
+                    let resp_body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "tools": [{ "name": "remote_ping", "description": "Remote ping" }] }
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    )
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let http_srv = McpServerConfig::new(
+            "srv-http",
+            "HTTP Server",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+        let stdio_srv = make_python_stdio_server("srv-stdio", MOCK_STATEFUL_STDIO_MCP_PY);
+
+        let client = McpClient::new();
+        let http_tools = client
+            .list_tools(&http_srv, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let stdio_tools = client
+            .list_tools(&stdio_srv, Duration::from_secs(5))
+            .await
+            .unwrap();
+
+        assert_eq!(http_tools.len(), 1);
+        assert_eq!(http_tools[0].name, "remote_ping");
+        assert_eq!(
+            client.session_id("srv-http").as_deref(),
+            Some("unified-http")
+        );
+        assert_eq!(stdio_tools.len(), 4);
+        assert!(client.has_active_stdio_session("srv-stdio"));
+        let stdio_pid = client.stdio_session_pid("srv-stdio").unwrap();
+        assert!(stdio_pid > 0);
+
+        client.disconnect_all().await;
+        assert!(client.session_id("srv-http").is_none());
+        assert!(!client.has_active_stdio_session("srv-stdio"));
+        #[cfg(unix)]
+        assert!(!stdio_process_group_alive(stdio_pid).await);
+
         let _ = server_task.await;
     }
 }

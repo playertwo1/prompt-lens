@@ -1692,6 +1692,7 @@ fn quick_and_folder_edit_dirty_checks() {
         range: Some(6..10),
         selected: 1,
         dismissed: None,
+        ..InlineTriggerState::default()
     };
     trigger_state.dismiss("Check :rev before merge".into(), 10);
     assert_eq!(trigger_state.token, None);
@@ -1756,13 +1757,17 @@ fn custom_style_and_eval_case_edit_dirty_checks() {
     style.color = CustomStyleColor::Amber;
     assert!(!style.is_dirty("Concise", "Keep answers brief"));
 
-    let eval_case = EvalCaseEdit {
+    let mut eval_case = EvalCaseEdit {
         id: Some("ec1".into()),
         name: "Case 1".into(),
         enabled: true,
+        out_must_be_json: false,
         request_error: None,
         regex_error: None,
         max_chars_error: None,
+        out_regex_error: None,
+        out_max_chars_error: None,
+        out_max_latency_error: None,
         initial: EvalCaseEditSnapshot {
             request: "Fix login bug".into(),
             must_keep: "OAuth, token".into(),
@@ -1770,6 +1775,12 @@ fn custom_style_and_eval_case_edit_dirty_checks() {
             lead_cmd: "/fix".into(),
             language: "en".into(),
             max_chars: "1200".into(),
+            out_contains: "steps".into(),
+            out_forbidden: "TBD".into(),
+            out_sections: "Plan".into(),
+            out_max_chars: "800".into(),
+            out_max_latency: "2500".into(),
+            out_must_be_json: false,
         },
     };
     assert!(!eval_case.is_dirty(
@@ -1778,7 +1789,12 @@ fn custom_style_and_eval_case_edit_dirty_checks() {
         "TODO",
         "/fix",
         "en",
-        "1200"
+        "1200",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
     ));
     assert!(eval_case.is_dirty(
         "Fix signup bug",
@@ -1786,16 +1802,38 @@ fn custom_style_and_eval_case_edit_dirty_checks() {
         "TODO",
         "/fix",
         "en",
-        "1200"
+        "1200",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
     ));
-    assert!(eval_case.is_dirty("Fix login bug", "OAuth", "TODO", "/fix", "en", "1200"));
+    assert!(eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth",
+        "TODO",
+        "/fix",
+        "en",
+        "1200",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
+    ));
     assert!(eval_case.is_dirty(
         "Fix login bug",
         "OAuth, token",
         "FIXME",
         "/fix",
         "en",
-        "1200"
+        "1200",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
     ));
     assert!(eval_case.is_dirty(
         "Fix login bug",
@@ -1803,7 +1841,12 @@ fn custom_style_and_eval_case_edit_dirty_checks() {
         "TODO",
         "/debug",
         "en",
-        "1200"
+        "1200",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
     ));
     assert!(eval_case.is_dirty(
         "Fix login bug",
@@ -1811,9 +1854,53 @@ fn custom_style_and_eval_case_edit_dirty_checks() {
         "TODO",
         "/fix",
         "pt-BR",
-        "1200"
+        "1200",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
     ));
-    assert!(eval_case.is_dirty("Fix login bug", "OAuth, token", "TODO", "/fix", "en", "800"));
+    assert!(eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth, token",
+        "TODO",
+        "/fix",
+        "en",
+        "800",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
+    ));
+    assert!(eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth, token",
+        "TODO",
+        "/fix",
+        "en",
+        "1200",
+        "other",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
+    ));
+    eval_case.out_must_be_json = true;
+    assert!(eval_case.is_dirty(
+        "Fix login bug",
+        "OAuth, token",
+        "TODO",
+        "/fix",
+        "en",
+        "1200",
+        "steps",
+        "TBD",
+        "Plan",
+        "800",
+        "2500",
+    ));
 }
 
 #[test]
@@ -2245,15 +2332,18 @@ fn refine_and_continue_truncated_reset_draft_delivered_for_disk_persistence() {
         paste_recovery: None,
         manual_retry_only: false,
     };
-    assert!(disk_draft_for_snapshot(true, &snap).is_none());
-    let saved = disk_draft_for_snapshot(false, &snap).expect("unsaved draft persisted");
+    assert!(disk_draft_for_snapshot(true, false, &snap).is_none());
+    assert!(disk_draft_for_snapshot(false, true, &snap).is_none());
+    assert!(disk_draft_for_snapshot(true, true, &snap).is_none());
+    let saved = disk_draft_for_snapshot(false, false, &snap).expect("unsaved draft persisted");
     assert_eq!(saved.composer, "improve parser error handling");
 
     let empty_snap = SessionSnapshot {
         composer: "   ".into(),
         ..snap
     };
-    assert!(disk_draft_for_snapshot(false, &empty_snap).is_none());
+    assert!(disk_draft_for_snapshot(false, false, &empty_snap).is_none());
+    assert!(disk_draft_for_snapshot(false, true, &empty_snap).is_none());
 
     let src = include_str!("composer.rs");
     for (sig, end_marker) in [
@@ -2645,14 +2735,24 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         lead_cmd: "/fix".into(),
         language: "en".into(),
         max_chars: "1200".into(),
+        out_contains: String::new(),
+        out_forbidden: String::new(),
+        out_sections: String::new(),
+        out_max_chars: String::new(),
+        out_max_latency: String::new(),
+        out_must_be_json: false,
     };
     let mut eval_edit = Some(EvalCaseEdit {
         id: Some("ec1".into()),
         name: "Case 1".into(),
         enabled: true,
+        out_must_be_json: false,
         request_error: None,
         regex_error: None,
         max_chars_error: None,
+        out_regex_error: None,
+        out_max_chars_error: None,
+        out_max_latency_error: None,
         initial: eval_snapshot.clone(),
     });
     assert!(!invalidate_eval_case_edit(&mut eval_edit, "ec2"));
@@ -2664,9 +2764,13 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         id: None,
         name: String::new(),
         enabled: true,
+        out_must_be_json: false,
         request_error: None,
         regex_error: None,
         max_chars_error: None,
+        out_regex_error: None,
+        out_max_chars_error: None,
+        out_max_latency_error: None,
         initial: eval_snapshot,
     });
     assert!(!invalidate_eval_case_edit(&mut new_eval, "ec1"));
@@ -2930,6 +3034,14 @@ fn persistent_entity_deletes_use_confirm_buttons_and_centralized_helpers() {
     assert!(agent_src.contains("s.toggle_workspace_mcp_server(&id, cx)"));
     assert!(agent_src.contains("ui.agent_mcp_reload_no_project_tip"));
     assert!(!agent_src.contains("s.remove_mcp_server("));
+}
+
+#[test]
+fn local_stdio_mcp_connect_requires_explicit_confirmation() {
+    let agent_src = include_str!("../views/agent.rs");
+    assert!(agent_src.contains("this.connect_local_mcp_server_confirmed(&connect_id, cx)"));
+    assert!(agent_src.contains("ui.agent_mcp_confirm_launch"));
+    assert!(agent_src.contains("ui.agent_mcp_stdio_confirm_tip"));
 }
 
 fn make_ctx_entry(
@@ -3223,6 +3335,59 @@ fn packed_context_preview_cache_reduces_repeated_frame_work_at_level_max_budget(
 }
 
 #[test]
+fn provider_model_picker_cache_reduces_repeated_frame_work_for_500_models() {
+    use crate::views::models::{ModelPickerCache, cached_ranked_models_in, filter_and_rank_models};
+    use promptlens_core::providers::ModelInfo;
+
+    let models: Vec<ModelInfo> = (0..500)
+        .map(|i| ModelInfo {
+            id: format!("provider/model-{i:03}"),
+            name: format!("Provider Model {i:03}"),
+        })
+        .collect();
+
+    const FRAMES: usize = 60;
+    let uncached_start = Instant::now();
+    let mut uncached_matched = 0usize;
+    for _ in 0..FRAMES {
+        let ranked = filter_and_rank_models(
+            &models,
+            "model-",
+            "provider/model-420",
+            "provider/model-010",
+        );
+        uncached_matched = ranked.matched_count;
+    }
+    let uncached_elapsed = uncached_start.elapsed();
+
+    let cache: ModelPickerCache = RefCell::new(None);
+    let rev = crate::state::next_models_revision();
+    let cached_start = Instant::now();
+    let mut cached_matched = 0usize;
+    for _ in 0..FRAMES {
+        let ranked = cached_ranked_models_in(
+            &cache,
+            rev,
+            &models,
+            "model-",
+            "provider/model-420",
+            "provider/model-010",
+        );
+        cached_matched = ranked.matched_count;
+    }
+    let cached_elapsed = cached_start.elapsed();
+
+    assert_eq!(cached_matched, uncached_matched);
+    assert!(
+        cached_elapsed < uncached_elapsed,
+        "expected cached 60-frame model ranking ({cached_elapsed:?}) to be faster than uncached ({uncached_elapsed:?})"
+    );
+    eprintln!(
+        "ModelPicker (500 models) x {FRAMES} frames: uncached={uncached_elapsed:?}, cached={cached_elapsed:?}"
+    );
+}
+
+#[test]
 fn edit_quick_prefill_body_initializes_clean_snapshot_and_tracks_edits() {
     let prefill = "Review the diff and list any edge cases.".to_string();
     let (title, trigger, text, mut edit) =
@@ -3394,4 +3559,108 @@ fn match_mention_triggers_at_requires_project_ignores_emails_and_matches_provide
             .iter()
             .any(|m| m.mention == EphemeralMention::Folder("src".to_owned()))
     );
+}
+
+#[test]
+fn project_files_scan_deduplicates_inflight_and_empty_repo_and_cancels_on_switch() {
+    use crate::state::ProjectFilesLoadStatus;
+    use promptlens_core::storage::Project;
+
+    let mut state = AppState::new();
+    let proj_a = Project {
+        key: "c:/work/alpha".into(),
+        name: "alpha".into(),
+        path: "C:/Work/alpha".into(),
+        pinned: false,
+        last_used_ms: 0,
+    };
+    let proj_b = Project {
+        key: "c:/work/beta".into(),
+        name: "beta".into(),
+        path: "C:/Work/beta".into(),
+        pinned: false,
+        last_used_ms: 0,
+    };
+    state.project = Some(proj_a);
+
+    // First scan begins and marks Loading; repeated calls while in-flight return None.
+    let scan1 = state
+        .begin_project_files_scan()
+        .expect("initial scan should start");
+    assert_eq!(state.project_files_status, ProjectFilesLoadStatus::Loading);
+    assert!(state.begin_project_files_scan().is_none());
+    assert!(!scan1.cancel.is_cancelled());
+
+    // Completing with empty files records Loaded and prevents redundant rescans.
+    assert!(state.finish_project_files_scan(
+        scan1.generation,
+        scan1.expected_key.as_deref(),
+        Vec::new()
+    ));
+    assert_eq!(state.project_files_status, ProjectFilesLoadStatus::Loaded);
+    assert!(state.begin_project_files_scan().is_none());
+
+    // Resetting (e.g., filter edit or project switch) allows a fresh scan and cancels active tokens.
+    state.reset_project_files_scan();
+    let scan2 = state
+        .begin_project_files_scan()
+        .expect("scan after reset should start");
+    state.apply_select_project_state(Some(proj_b));
+    assert!(scan2.cancel.is_cancelled());
+    assert_eq!(state.project_files_status, ProjectFilesLoadStatus::Idle);
+    assert!(
+        !state.finish_project_files_scan(
+            scan2.generation,
+            scan2.expected_key.as_deref(),
+            vec!["stale.rs".into()]
+        ),
+        "stale scan results from previous project must be ignored"
+    );
+    assert!(state.project_files.is_empty());
+}
+
+#[test]
+fn indexed_mention_matching_preserves_ranking_and_handles_8000_files_fast() {
+    use crate::state::ProjectMentionIndex;
+    use promptlens_core::context::EphemeralMention;
+
+    let mut files = Vec::with_capacity(8_000);
+    for dir in 0..80 {
+        for i in 0..100 {
+            files.push(format!("crates/mod_{dir:02}/src/file_{i:03}.rs"));
+        }
+    }
+    let index = ProjectMentionIndex::from_files(&files, 1);
+
+    // Verify queries: empty, prefix, basename, substring, trailing-slash folder.
+    for (text, cursor) in [
+        ("@", 1),
+        ("@crates/mod_0", 13),
+        ("@file_042", 9),
+        ("@mod_15/src/", 12),
+        ("@099.rs", 7),
+    ] {
+        let indexed = match_mention_triggers_indexed(&index, true, text, cursor);
+        let direct = match_mention_triggers_at(&files, true, text, cursor);
+        assert_eq!(indexed, direct, "mismatch for query {text}");
+    }
+
+    let trailing = match_mention_triggers_indexed(&index, true, "@crates/", 8)
+        .expect("trailing slash query should match");
+    let folder_count = trailing
+        .matches
+        .iter()
+        .filter(|m| matches!(m.mention, EphemeralMention::Folder(_)))
+        .count();
+    assert_eq!(folder_count, 6);
+    assert!(trailing.matches.len() <= 12);
+
+    let start = Instant::now();
+    for _ in 0..20 {
+        let lookup = match_mention_triggers_indexed(&index, true, "@file_04", 8)
+            .expect("indexed 8000-file lookup should match");
+        assert!(lookup.matches.len() <= 12);
+    }
+    let elapsed = start.elapsed();
+    eprintln!("Indexed mention lookup (8,000 files x 20): {elapsed:?}");
 }

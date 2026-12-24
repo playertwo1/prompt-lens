@@ -335,6 +335,7 @@ private fun LensNavHost(
         }
         navigation(startDestination = LensDestination.Configuracoes.id, route = LensDestination.Configuracoes.graphRoute) {
             composable(LensDestination.Configuracoes.id) {
+                val githubAccountState by graph.githubController.accountState.collectAsStateWithLifecycle()
                 AreaFrame(onOpenSettings = openSettings) {
                     SettingsScreen(
                         onOpenAppearance = { navController.navigate(LensRoutes.APPEARANCE) },
@@ -343,6 +344,7 @@ private fun LensNavHost(
                         agents = graph.agents,
                         onOpenAccounts = { navController.navigate(LensRoutes.CONTAS) },
                         onOpenGitHub = { navController.navigate(LensRoutes.GITHUB) },
+                        githubAccountState = githubAccountState,
                     )
                 }
             }
@@ -363,6 +365,7 @@ private fun LensNavHost(
                         onCancelDeviceFlow = { githubController.cancelDeviceFlow() },
                         onConnectToken = { token -> githubController.connectWithPersonalToken(token) },
                         onDisconnect = { githubController.disconnect() },
+                        onRefreshRepos = { githubController.refreshRepositories() },
                         onSelectRepo = { repoSummary -> githubController.selectRepository(repoSummary) },
                         onApproveAndPublish = { pushHash, prTitle, prBody, prBase ->
                             githubController.approveAndPublishProposal(

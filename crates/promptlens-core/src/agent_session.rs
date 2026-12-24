@@ -309,17 +309,12 @@ impl AgentSessionStore {
         Some((turn_id, revision))
     }
 
-    /// Appends a streaming chunk to an active turn if `revision` matches the session's current
-    /// revision.
-    ///
-    /// Events carrying an older revision or targeting a cancelled/terminal turn are discarded and
-    /// return `false`.
-    pub fn append_chunk(
+    fn mutate_active_turn(
         &self,
         session_id: &AgentSessionId,
         turn_id: u64,
         revision: u64,
-        chunk: &str,
+        mutate: impl FnOnce(&mut AgentTurn),
     ) -> bool {
         let mut inner = self
             .inner
@@ -342,9 +337,26 @@ impl AgentSessionStore {
             return false;
         }
 
-        turn.state = TurnState::Streaming;
-        turn.content.push_str(chunk);
+        mutate(turn);
         true
+    }
+
+    /// Appends a streaming chunk to an active turn if `revision` matches the session's current
+    /// revision.
+    ///
+    /// Events carrying an older revision or targeting a cancelled/terminal turn are discarded and
+    /// return `false`.
+    pub fn append_chunk(
+        &self,
+        session_id: &AgentSessionId,
+        turn_id: u64,
+        revision: u64,
+        chunk: &str,
+    ) -> bool {
+        self.mutate_active_turn(session_id, turn_id, revision, |turn| {
+            turn.state = TurnState::Streaming;
+            turn.content.push_str(chunk);
+        })
     }
 
     /// Clears an active turn's accumulated content and resets its state back to
@@ -358,30 +370,10 @@ impl AgentSessionStore {
         turn_id: u64,
         revision: u64,
     ) -> bool {
-        let mut inner = self
-            .inner
-            .lock()
-            .expect("agent session store mutex poisoned");
-        let Some(entry) = inner.sessions.get_mut(session_id) else {
-            return false;
-        };
-        let session = &mut entry.session;
-
-        if session.revision != revision {
-            return false;
-        }
-
-        let Some(turn) = session.turns.iter_mut().find(|t| t.id == turn_id) else {
-            return false;
-        };
-
-        if !turn.state.is_active() || turn.revision != revision {
-            return false;
-        }
-
-        turn.content.clear();
-        turn.state = TurnState::Pending;
-        true
+        self.mutate_active_turn(session_id, turn_id, revision, |turn| {
+            turn.content.clear();
+            turn.state = TurnState::Pending;
+        })
     }
 
     /// Marks an active turn as [`TurnState::Completed`] if `revision` matches.
@@ -389,29 +381,9 @@ impl AgentSessionStore {
     /// Returns `false` if the session/turn is missing, the revision is stale, or the turn is
     /// already terminal.
     pub fn complete_turn(&self, session_id: &AgentSessionId, turn_id: u64, revision: u64) -> bool {
-        let mut inner = self
-            .inner
-            .lock()
-            .expect("agent session store mutex poisoned");
-        let Some(entry) = inner.sessions.get_mut(session_id) else {
-            return false;
-        };
-        let session = &mut entry.session;
-
-        if session.revision != revision {
-            return false;
-        }
-
-        let Some(turn) = session.turns.iter_mut().find(|t| t.id == turn_id) else {
-            return false;
-        };
-
-        if !turn.state.is_active() || turn.revision != revision {
-            return false;
-        }
-
-        turn.state = TurnState::Completed;
-        true
+        self.mutate_active_turn(session_id, turn_id, revision, |turn| {
+            turn.state = TurnState::Completed;
+        })
     }
 
     /// Replaces an active turn's content with `final_content` and marks it
@@ -426,30 +398,10 @@ impl AgentSessionStore {
         revision: u64,
         final_content: impl Into<String>,
     ) -> bool {
-        let mut inner = self
-            .inner
-            .lock()
-            .expect("agent session store mutex poisoned");
-        let Some(entry) = inner.sessions.get_mut(session_id) else {
-            return false;
-        };
-        let session = &mut entry.session;
-
-        if session.revision != revision {
-            return false;
-        }
-
-        let Some(turn) = session.turns.iter_mut().find(|t| t.id == turn_id) else {
-            return false;
-        };
-
-        if !turn.state.is_active() || turn.revision != revision {
-            return false;
-        }
-
-        turn.content = final_content.into();
-        turn.state = TurnState::Completed;
-        true
+        self.mutate_active_turn(session_id, turn_id, revision, |turn| {
+            turn.content = final_content.into();
+            turn.state = TurnState::Completed;
+        })
     }
 
     /// Marks an active turn as [`TurnState::Failed`] if `revision` matches.
@@ -457,29 +409,9 @@ impl AgentSessionStore {
     /// Returns `false` if the session/turn is missing, the revision is stale, or the turn is
     /// already terminal.
     pub fn fail_turn(&self, session_id: &AgentSessionId, turn_id: u64, revision: u64) -> bool {
-        let mut inner = self
-            .inner
-            .lock()
-            .expect("agent session store mutex poisoned");
-        let Some(entry) = inner.sessions.get_mut(session_id) else {
-            return false;
-        };
-        let session = &mut entry.session;
-
-        if session.revision != revision {
-            return false;
-        }
-
-        let Some(turn) = session.turns.iter_mut().find(|t| t.id == turn_id) else {
-            return false;
-        };
-
-        if !turn.state.is_active() || turn.revision != revision {
-            return false;
-        }
-
-        turn.state = TurnState::Failed;
-        true
+        self.mutate_active_turn(session_id, turn_id, revision, |turn| {
+            turn.state = TurnState::Failed;
+        })
     }
 
     /// Cancels an active turn and increments the session revision so late responses are discarded.

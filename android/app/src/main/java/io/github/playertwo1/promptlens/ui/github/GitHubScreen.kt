@@ -77,6 +77,7 @@ fun GitHubPanel(
     onStartDeviceFlow: (() -> Unit)? = null,
     onCancelDeviceFlow: () -> Unit = onDisconnect,
     onOpenBrowser: ((String) -> Boolean)? = null,
+    onRefreshRepos: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val colors = LensTheme.colors
@@ -90,7 +91,7 @@ fun GitHubPanel(
     var browserErrorRes by remember { mutableStateOf<Int?>(null) }
 
     val activePrompt = accountState.deviceCodePrompt
-    val isBusy = accountState.isConnecting || workspaceState.isLoading
+    val isBusy = accountState.isConnecting || accountState.isRefreshingRepos || workspaceState.isLoading
 
     LaunchedEffect(activePrompt?.userCode) {
         codeCopied = false
@@ -263,13 +264,37 @@ fun GitHubPanel(
                 }
             }
 
-            LensSectionTitle(text = stringResource(R.string.github_repos_section_title))
+            LensSectionTitle(
+                text = stringResource(R.string.github_repos_section_title),
+                action = if (onRefreshRepos != null && accountState.authorizedRepos.isNotEmpty()) {
+                    {
+                        TextButton(
+                            onClick = onRefreshRepos,
+                            enabled = !isBusy,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.github_repos_refresh),
+                                color = if (isBusy) colors.textSecondary else colors.accent,
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+            )
             if (accountState.authorizedRepos.isEmpty()) {
                 LensEmptyState(
                     icon = R.drawable.ic_branch,
                     title = stringResource(R.string.github_repos_empty_title),
                     body = stringResource(R.string.github_repos_empty_body),
                 )
+                if (onRefreshRepos != null) {
+                    LensSecondaryButton(
+                        text = stringResource(R.string.github_repos_refresh),
+                        onClick = onRefreshRepos,
+                        enabled = !isBusy,
+                    )
+                }
             } else {
                 accountState.authorizedRepos.forEach { repo ->
                     val isSelected = workspaceState.selectedRepo?.id == repo.id ||

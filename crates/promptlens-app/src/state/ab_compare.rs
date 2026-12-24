@@ -33,6 +33,7 @@ pub enum AbSlotPhase {
     Done {
         enhanced: Box<Enhanced>,
         raw_model: Option<String>,
+        assertion_report: Option<OutputAssertionReport>,
     },
     Failed {
         message: String,
@@ -206,6 +207,7 @@ pub struct AbCompareState {
     pub gather_cancel: CancellationToken,
     pub prepared: Option<Arc<PreparedAbJob>>,
     pub context_block: Option<ContextBlock>,
+    pub assertions: OutputAssertions,
 }
 
 impl AbCompareState {
@@ -324,6 +326,30 @@ impl AppState {
             })
             .or_else(|| struct_a.clone());
         (struct_a, struct_b)
+    }
+
+    /// Atualiza as asserções determinísticas de saída usadas na próxima comparação A/B.
+    pub fn set_ab_assertions(&mut self, assertions: OutputAssertions, cx: &mut Context<Self>) {
+        self.ab_assertions = assertions.sanitize();
+        self.ab_assertions_case_id = None;
+        cx.notify();
+    }
+
+    /// Seleciona um `EvalCase` existente como preset de asserções de saída para o A/B (`None` limpa).
+    pub fn select_ab_assertion_case(&mut self, case_id: Option<String>, cx: &mut Context<Self>) {
+        match case_id {
+            Some(id) => {
+                if let Some(case) = self.eval_cases.iter().find(|c| c.id == id) {
+                    self.ab_assertions = case.output_assertions.clone().sanitize();
+                    self.ab_assertions_case_id = Some(id);
+                }
+            }
+            None => {
+                self.ab_assertions = OutputAssertions::default();
+                self.ab_assertions_case_id = None;
+            }
+        }
+        cx.notify();
     }
 
     /// Atualiza o modelo escolhido para o slot A ou B.
@@ -562,6 +588,7 @@ impl AppState {
             gather_cancel: gather_cancel.clone(),
             prepared: None,
             context_block: None,
+            assertions: self.ab_assertions.clone().sanitize(),
         });
 
         let live_vars_gen = self.live_vars_gen;
@@ -991,15 +1018,25 @@ impl AppState {
             self.sync_process_cache(cx);
         }
         let lang = self.lang;
+        let active_assertions = self
+            .ab_compare
+            .as_ref()
+            .filter(|ab| ab.generation == generation)
+            .map(|ab| ab.assertions.clone())
+            .unwrap_or_default();
         let built = match &outcome.result {
             Ok(out) => {
                 if let Some(pid) = &out.profile_id {
                     self.conn.insert(pid.clone(), Conn::Ok(out.ms));
                 }
                 let enhanced = self.build_enhanced(out, block, &outcome, original, quick, lang);
+                let assertion_report = (!active_assertions.is_empty()).then(|| {
+                    evaluate_output_assertions(&enhanced.text, enhanced.ms, &active_assertions)
+                });
                 AbSlotPhase::Done {
                     enhanced: Box::new(enhanced),
                     raw_model: out.model.clone(),
+                    assertion_report,
                 }
             }
             Err(error) => {
@@ -1063,6 +1100,7 @@ impl AppState {
         let AbSlotPhase::Done {
             enhanced,
             raw_model,
+            ..
         } = &ab.slot(slot_id).phase
         else {
             return None;

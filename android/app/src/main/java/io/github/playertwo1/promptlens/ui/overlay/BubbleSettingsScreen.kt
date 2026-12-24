@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -130,7 +129,7 @@ fun BubbleSettingsScreen(
 
 @Composable
 private fun FirstAccessBubble(onEnable: () -> Unit, onLater: () -> Unit) {
-    Column(modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp)) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         LensScreenTitle(text = stringResource(R.string.bubble_title))
         Text(
             text = stringResource(R.string.bubble_explain),
@@ -148,7 +147,7 @@ private fun FirstAccessBubble(onEnable: () -> Unit, onLater: () -> Unit) {
 @Composable
 private fun DeniedBubble(onOpenSettings: () -> Unit, onBack: () -> Unit) {
     val colors = LensTheme.colors
-    Column(modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp)) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         LensScreenTitle(text = stringResource(R.string.bubble_denied_title))
         LensCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -186,7 +185,7 @@ private fun ActiveBubble(
     onTurnOff: () -> Unit,
 ) {
     val colors = LensTheme.colors
-    Column(modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp)) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         LensScreenTitle(text = stringResource(R.string.bubble_title))
         LensCard {
             Row(verticalAlignment = Alignment.CenterVertically) {

@@ -44,11 +44,13 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.EditorPanel
+import io.github.playertwo1.promptlens.ui.editor.ImproveErrorBanner
 import io.github.playertwo1.promptlens.ui.editor.LensContextStrip
 import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.editor.ReceivedTextContent
 import io.github.playertwo1.promptlens.ui.editor.ResultContent
+import io.github.playertwo1.promptlens.ui.editor.improveFailureMessage
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 /**
@@ -196,11 +198,15 @@ private fun InicioEditorColumn(
         compact = false,
         onOpenModes = onOpenModes,
         onOpenAccounts = onOpenAccounts,
-        connectFirst = firstAccess,
+        connectFirst = true,
     )
     if (operation is ImproveState.Failed) {
         Spacer(Modifier.height(12.dp))
-        LensNote(stringResource(failureMessage(operation.reason)))
+        ImproveErrorBanner(
+            reason = operation.reason,
+            onOpenAccounts = onOpenAccounts,
+            onRetry = session::improve,
+        )
     }
     if (showResultLink && operation is ImproveState.Done) {
         Spacer(Modifier.height(12.dp))
@@ -324,15 +330,4 @@ private fun ResultPane(
     }
 }
 
-internal fun failureMessage(reason: FailureReason): Int = when (reason) {
-    FailureReason.NoProvider -> R.string.failure_no_provider
-    FailureReason.Unexpected -> R.string.failure_unexpected
-    FailureReason.RedactionFailed -> R.string.failure_redaction
-    FailureReason.ReauthRequired -> R.string.failure_reauth
-    FailureReason.UsageLimit -> R.string.failure_usage_limit
-    FailureReason.Offline -> R.string.failure_offline
-    FailureReason.Forbidden -> R.string.failure_forbidden
-    FailureReason.ServiceUnavailable -> R.string.failure_service
-    FailureReason.ModelRemoved -> R.string.contas_model_removed
-    FailureReason.ChosenUnavailable -> R.string.failure_chosen_unavailable
-}
+internal fun failureMessage(reason: FailureReason): Int = improveFailureMessage(reason)

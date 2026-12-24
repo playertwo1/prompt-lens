@@ -220,6 +220,8 @@ class OverlayPanelStatesTest {
         showPanel(session)
         expand()
         composeRule.onNodeWithText(str(R.string.failure_no_provider)).assertIsDisplayed()
+        composeRule.onNodeWithText(str(R.string.action_open_accounts)).assertIsDisplayed().performClick()
+        assertTrue(openedRoutes.contains(LensRoutes.CONTAS))
     }
 
     @Test

@@ -46,7 +46,7 @@ class EditorPresentationTest {
     }
 
     @Test
-    fun blankProviderSourceMapsToNoneAndConnectAccountOnlyWhenConnectFirstAndDraftBlank() {
+    fun blankProviderSourceMapsToNoneAndConnectAccountWhenConnectFirstRegardlessOfDraftText() {
         val emptyOnHomeBlank = mapEditorAccountPresentation(
             source = ResultSource.Provider(""),
             connectFirst = true,
@@ -72,16 +72,54 @@ class EditorPresentationTest {
         )
         assertEquals(EditorAccountLabel.None, noAccountWithText.label)
         assertFalse(noAccountWithText.hasConnectedAccount)
-        assertEquals(EditorPrimaryAction.Improve, noAccountWithText.primaryAction)
+        assertEquals(EditorPrimaryAction.ConnectAccount, noAccountWithText.primaryAction)
 
-        val noAccountInOverlay = mapEditorAccountPresentation(
+        val noAccountConnectFirstDisabled = mapEditorAccountPresentation(
             source = ResultSource.Provider(""),
             connectFirst = false,
             isDraftBlank = true,
         )
-        assertEquals(EditorAccountLabel.None, noAccountInOverlay.label)
-        assertFalse(noAccountInOverlay.hasConnectedAccount)
-        assertEquals(EditorPrimaryAction.Improve, noAccountInOverlay.primaryAction)
+        assertEquals(EditorAccountLabel.None, noAccountConnectFirstDisabled.label)
+        assertFalse(noAccountConnectFirstDisabled.hasConnectedAccount)
+        assertEquals(EditorPrimaryAction.Improve, noAccountConnectFirstDisabled.primaryAction)
+    }
+
+    @Test
+    fun improveRecoveryActionMapsAllTenFailureReasons() {
+        val openAccountsReasons = listOf(
+            FailureReason.NoProvider,
+            FailureReason.ReauthRequired,
+            FailureReason.ChosenUnavailable,
+            FailureReason.ModelRemoved,
+            FailureReason.Forbidden,
+        )
+        openAccountsReasons.forEach { reason ->
+            assertEquals(
+                "Expected OpenAccounts for $reason",
+                ImproveRecoveryAction.OpenAccounts,
+                improveRecoveryAction(reason),
+            )
+        }
+
+        val retryReasons = listOf(
+            FailureReason.Offline,
+            FailureReason.ServiceUnavailable,
+            FailureReason.UsageLimit,
+            FailureReason.Unexpected,
+        )
+        retryReasons.forEach { reason ->
+            assertEquals(
+                "Expected Retry for $reason",
+                ImproveRecoveryAction.Retry,
+                improveRecoveryAction(reason),
+            )
+        }
+
+        assertEquals(null, improveRecoveryAction(FailureReason.RedactionFailed))
+        assertEquals(
+            FailureReason.entries.size,
+            openAccountsReasons.size + retryReasons.size + 1,
+        )
     }
 
     @Test
