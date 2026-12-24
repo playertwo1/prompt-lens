@@ -6522,6 +6522,7 @@ time.sleep(2.0)
         });
 
         let child_pid = wait_for_pid_file(&pid_path).await;
+        assert!(child_pid > 0);
         if use_disconnect_all {
             client.disconnect_all().await;
         } else {
