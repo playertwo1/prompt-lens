@@ -208,9 +208,9 @@ class GitHubRepository(
 
                     val result = try {
                         api.pollDeviceAccessToken(trimmedClientId, prompt.deviceCode)
-                    } catch (_: GitHubError.NetworkTimeout) {
-                        // Sem rede enquanto a pessoa está no navegador: espera mais e tenta até o código expirar.
-                        intervalSeconds = (intervalSeconds * 2).coerceAtMost(MAX_OFFLINE_INTERVAL_SECONDS)
+                    } catch (e: GitHubError) {
+                        // O Android corta a rede do app enquanto a pessoa está no navegador: tenta até o código expirar.
+                        if (!e.isConnectionFailure) throw e
                         continue
                     }
                     when (result) {
@@ -610,6 +610,5 @@ class GitHubRepository(
     companion object {
         const val DEFAULT_MAX_CONCURRENT_FETCHES = 4
         const val SLOW_DOWN_INCREMENT_SECONDS = 5
-        private const val MAX_OFFLINE_INTERVAL_SECONDS = 60
     }
 }

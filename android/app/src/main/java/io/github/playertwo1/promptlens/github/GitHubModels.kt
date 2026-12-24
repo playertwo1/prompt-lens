@@ -115,6 +115,10 @@ sealed class GitHubError(override val message: String) : Exception(message) {
         GitHubError("GitHub API error ($statusCode): $detail")
     class DeviceFlowExpired : GitHubError("GitHub device authorization code expired. Please sign in again.")
     class DeviceFlowDenied : GitHubError("GitHub authorization was denied. Please try again.")
+
+    /** O pedido não teve resposta do GitHub: sem rede (status 0) ou tempo esgotado. */
+    val isConnectionFailure: Boolean
+        get() = this is NetworkTimeout || (this is ApiFailure && statusCode == 0)
 }
 
 /**

@@ -44,6 +44,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -257,15 +258,14 @@ class OAuthFallbackCoordinatorTest {
     }
 
     @Test
-    fun `provider registry wires non-null oauth coordinator for codex and the official Claude API`() {
+    fun `provider registry signs in to codex with the documented flow and uses the official Claude API`() {
         val tempDir = Files.createTempDirectory("promptlens-registry-test").toFile()
         try {
             val legacy = java.io.File(tempDir, "claude_vault.bin").apply { writeText("antigo") }
-            val host = AndroidOAuthKmpSessionHost(context = null)
-            val adapters = ProviderRegistry.realAdapters(tempDir, host)
+            val adapters = ProviderRegistry.realAdapters(tempDir)
             val codex = adapters.filterIsInstance<CodexAdapter>().single()
 
-            assertNotNull("CodexAdapter deve ter oauthCoordinator conectado", codex.oauthCoordinator)
+            assertNull("a OpenAI recusa o pedido do oauth-kmp", codex.oauthCoordinator)
             assertEquals(1, adapters.filterIsInstance<AnthropicApiAdapter>().size)
             assertFalse("credencial antiga apagada", legacy.exists())
         } finally {

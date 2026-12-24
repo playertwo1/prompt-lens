@@ -5,8 +5,6 @@ import io.github.playertwo1.promptlens.agent.anthropic.AnthropicApiAdapter
 import io.github.playertwo1.promptlens.agent.anthropic.KeystoreAnthropicKeyVault
 import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
 import io.github.playertwo1.promptlens.agent.codex.KeystoreCodexVault
-import io.github.playertwo1.promptlens.agent.oauth.AndroidOAuthKmpSessionHost
-import io.github.playertwo1.promptlens.agent.oauth.ProviderOAuthFactories
 import java.io.File
 import okhttp3.OkHttpClient
 
@@ -26,10 +24,8 @@ object ProviderRegistry {
 
     private val sharedHttpClient: OkHttpClient by lazy { OkHttpClient() }
 
-    fun adapters(
-        context: Context,
-        oauthHost: AndroidOAuthKmpSessionHost = AndroidOAuthKmpSessionHost.shared(context),
-    ): List<AgentAdapter> = simulatedAdapters() + realAdapters(context.applicationContext.noBackupFilesDir, oauthHost)
+    fun adapters(context: Context): List<AgentAdapter> =
+        simulatedAdapters() + realAdapters(context.applicationContext.noBackupFilesDir)
 
     /** Provedores listados em Contas sem adaptador nesta versão. O motivo vem de docs/qa/android/compatibilidade.md. */
     val unavailable: List<UnavailableProvider> = listOf(
@@ -45,24 +41,15 @@ object ProviderRegistry {
         ),
     )
 
-    /** Adaptadores reais, em debug e em release. `oauth-kmp` é primário com fallback automático para loopback. */
-    internal fun realAdapters(
-        noBackupFilesDir: File,
-        oauthHost: AndroidOAuthKmpSessionHost,
-    ): List<AgentAdapter> {
-        val codexVault = KeystoreCodexVault(noBackupFilesDir)
+    /**
+     * Adaptadores reais, em debug e em release. O Codex entra direto pelo fluxo documentado da OpenAI: ela recusa
+     * o pedido montado pelo `oauth-kmp` ("Invalid authorize request"), e o login ficava preso nele até o tempo acabar.
+     */
+    internal fun realAdapters(noBackupFilesDir: File): List<AgentAdapter> {
         // Credencial da assinatura Claude, de versões anteriores: não serve mais e não deve ficar no aparelho.
         File(noBackupFilesDir, LEGACY_CLAUDE_VAULT).delete()
         return listOf(
-            CodexAdapter(
-                vault = codexVault,
-                http = sharedHttpClient,
-                oauthCoordinator = ProviderOAuthFactories.codexCoordinator(
-                    vault = codexVault,
-                    platformPKCEFlow = oauthHost,
-                    http = sharedHttpClient,
-                ),
-            ),
+            CodexAdapter(vault = KeystoreCodexVault(noBackupFilesDir), http = sharedHttpClient),
             AnthropicApiAdapter(
                 vault = KeystoreAnthropicKeyVault(noBackupFilesDir),
                 catalogDir = File(noBackupFilesDir, "anthropic_catalog"),

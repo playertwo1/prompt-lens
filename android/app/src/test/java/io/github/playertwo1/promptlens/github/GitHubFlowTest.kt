@@ -25,6 +25,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -717,6 +718,35 @@ class GitHubFlowTest {
         assertEquals(requestCountBefore + 2, server.requestCount)
         assertNull(accountStore.state.value.deviceCodePrompt)
         assertEquals(GitHubDeviceFlowError.EXPIRED, accountStore.state.value.deviceFlowError)
+    }
+
+    @Test
+    fun `device_flow_survives_losing_the_network_while_the_person_is_in_the_browser`() = runTest {
+        var fakeNow = 2_500_000L
+        val deviceRepo = GitHubRepository(
+            accountStore = accountStore,
+            api = api,
+            cache = cache,
+            oauthClientId = "Iv1.testclientid",
+            nowMillis = { fakeNow },
+            delayMillis = { ms -> fakeNow += ms },
+        )
+        val device = MockResponse().setBody(
+            """{"device_code":"dev_offline","user_code":"OFFL-1234","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}""",
+        )
+        server.enqueue(device)
+        // A conexão cai sem resposta, como quando o Android corta a rede do app em segundo plano.
+        repeat(2) { server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)) }
+        server.enqueue(MockResponse().setBody("""{"access_token":"gho_after_offline"}"""))
+        server.enqueue(MockResponse().setBody("""{"login":"octocat"}""").addHeader("X-OAuth-Scopes", "repo, read:user"))
+        server.enqueue(MockResponse().setBody("[]"))
+
+        assertEquals("octocat", deviceRepo.signInWithDeviceFlow().login)
+        assertEquals("gho_after_offline", accountStore.currentToken())
+
+        // Resposta de erro do próprio GitHub não é falta de rede: continua encerrando.
+        assertTrue(GitHubError.ApiFailure(0, "Unable to resolve host").isConnectionFailure)
+        assertFalse(GitHubError.ApiFailure(500, "server").isConnectionFailure)
     }
 
     @Test
