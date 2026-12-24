@@ -1692,6 +1692,7 @@ fn quick_and_folder_edit_dirty_checks() {
         range: Some(6..10),
         selected: 1,
         dismissed: None,
+        ..InlineTriggerState::default()
     };
     trigger_state.dismiss("Check :rev before merge".into(), 10);
     assert_eq!(trigger_state.token, None);
