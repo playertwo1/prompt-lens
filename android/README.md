@@ -24,12 +24,13 @@ Versões em `gradle/libs.versions.toml`. Não há cor dinâmica: a paleta vem se
 Execute a partir de `android/` no PowerShell ou no Git Bash:
 
 ```bash
-./gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --console=plain
-./gradlew.bat :app:assembleRelease --console=plain
+./gradlew :core:test :codex:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --console=plain
+./gradlew.bat :core:test :codex:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --console=plain
 ```
 
 - Debug: `io.github.playertwo1.promptlens.debug`, com `applicationIdSuffix ".debug"`.
-- Release: R8 e shrinkResources ligados; **sem assinatura configurada**. O APK sai como `app-release-unsigned.apk`. A assinatura entra só na publicação.
+- Release: R8 e `shrinkResources` ligados. Sem variáveis de assinatura, o build gera `app-release-unsigned.apk`. Para assinar localmente, forneça `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` e `ANDROID_KEY_PASSWORD` (como propriedades Gradle ou variáveis de ambiente).
+- Publicação: criar e enviar a tag `android-vX.Y.Z` (com `versionName = "X.Y.Z"` em `android/app/build.gradle.kts`) dispara `.github/workflows/android-release.yml`, que executa testes, lint (`lintDebug` e `lintRelease`), `hygiene.yml`, assina o APK com os secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` e `ANDROID_KEY_PASSWORD`, gera `SHA256SUMS.txt`, emite build provenance e publica no GitHub Releases.
 - Regenerar os ícones a partir de `assets/promptlens-icon.png` (não altera `assets/`):
 
 ```bash

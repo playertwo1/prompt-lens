@@ -111,6 +111,9 @@ impl AppState {
 
     /// Reage à entrada em uma aba do Workbench (sondas externas rodam sob demanda, fora da UI).
     pub fn on_tab_entered(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if tab != Tab::Rules {
+            self.cancel_live_structure_eval(cx);
+        }
         match tab {
             Tab::History => self.search_history(cx),
             Tab::Settings => self.refresh_autostart_status(cx),

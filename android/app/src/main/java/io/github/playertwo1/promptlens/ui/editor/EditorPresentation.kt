@@ -24,8 +24,8 @@ data class EditorAccountPresentation(
 
 /**
  * Mapeia [source], [connectFirst] e [isDraftBlank] para o rótulo de conta e o botão principal do editor.
- * Mostra "Conectar uma conta" apenas quando [connectFirst] está ativo, o rascunho está em branco e nenhuma
- * conta está conectada; com conta conectada, mostra sempre "Melhorar".
+ * Mostra "Conectar uma conta" sempre que [connectFirst] está ativo e nenhuma conta está conectada,
+ * independentemente de o rascunho estar em branco ou preenchido; com conta conectada, mostra "Melhorar".
  */
 fun mapEditorAccountPresentation(
     source: ResultSource,
@@ -40,7 +40,7 @@ fun mapEditorAccountPresentation(
         }
     }
     val hasConnectedAccount = label !is EditorAccountLabel.None
-    val primaryAction = if (connectFirst && isDraftBlank && !hasConnectedAccount) {
+    val primaryAction = if (connectFirst && !hasConnectedAccount) {
         EditorPrimaryAction.ConnectAccount
     } else {
         EditorPrimaryAction.Improve

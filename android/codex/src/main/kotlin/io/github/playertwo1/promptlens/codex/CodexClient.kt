@@ -2,6 +2,8 @@ package io.github.playertwo1.promptlens.codex
 
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -72,10 +74,14 @@ class CodexClient(
      */
     fun respond(accountId: String, request: CodexRequest): Flow<CodexEvent> = channelFlow {
         withContext(Dispatchers.IO) {
-            var activeCall: Call? = null
+            val cancelled = AtomicBoolean(false)
+            val activeCall = AtomicReference<Call?>(null)
             try {
-                cancelCallOnCancel({ activeCall?.cancel() }) {
-                    runRespond(accountId, request, { activeCall = it }) { send(it) }
+                cancelCallOnCancel({
+                    cancelled.set(true)
+                    activeCall.get()?.cancel()
+                }) {
+                    runRespond(accountId, request, cancelled, activeCall) { send(it) }
                 }
             } catch (e: CodexException) {
                 if (isActive) send(CodexEvent.Failed(e.error))
@@ -193,17 +199,19 @@ class CodexClient(
     private suspend fun runRespond(
         accountId: String,
         request: CodexRequest,
-        setCall: (Call) -> Unit,
+        cancelled: AtomicBoolean,
+        activeCall: AtomicReference<Call?>,
         emit: suspend (CodexEvent) -> Unit,
     ) {
         val payload = requestBody(request)
         var tokens = fresh(accountId, stale = null)
         currentCoroutineContext().ensureActive()
-        var response = open(tokens.access, payload, setCall)
+        var response = open(tokens.access, payload, cancelled, activeCall)
         if (response.code == 401) {
             response.close()
             tokens = fresh(accountId, stale = tokens.access)
-            response = open(tokens.access, payload, setCall)
+            currentCoroutineContext().ensureActive()
+            response = open(tokens.access, payload, cancelled, activeCall)
             if (response.code == 401) {
                 response.close()
                 throw CodexException(CodexError.ReauthRequired)
@@ -218,7 +226,12 @@ class CodexClient(
         }
     }
 
-    private fun open(accessToken: String, payload: String, setCall: (Call) -> Unit): Response {
+    private suspend fun open(
+        accessToken: String,
+        payload: String,
+        cancelled: AtomicBoolean,
+        activeCall: AtomicReference<Call?>,
+    ): Response {
         val request = Request.Builder()
             .url("${endpoints.apiBase}/responses")
             .header("Authorization", "Bearer $accessToken")
@@ -226,7 +239,11 @@ class CodexClient(
             .post(payload.toRequestBody(JSON_MEDIA))
             .build()
         val call = transport.newCall(request)
-        setCall(call)
+        activeCall.set(call)
+        if (cancelled.get()) {
+            call.cancel()
+            currentCoroutineContext().ensureActive()
+        }
         return call.execute()
     }
 

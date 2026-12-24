@@ -304,6 +304,76 @@ class GitHubScreenTest {
         rule.onNode(hasContentDescription(str(R.string.github_repo_selected_cd))).assertIsDisplayed()
     }
 
+    @Test
+    fun refreshReposButtonTriggersCallbackInEmptyAndPopulatedStates() {
+        val account = GitHubAccount(login = "octocat", scopes = listOf("repo"))
+        val repoA = GitHubRepoSummary(
+            id = 1L,
+            owner = "octocat",
+            name = "alpha",
+            fullName = "octocat/alpha",
+            defaultBranch = "main",
+            isPrivate = false,
+        )
+        var accountState by mutableStateOf(GitHubAccountState(account = account, authorizedRepos = emptyList()))
+        var refreshClicks = 0
+
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                GitHubPanel(
+                    accountState = accountState,
+                    workspaceState = GitHubWorkspaceState(),
+                    onConnectToken = {},
+                    onDisconnect = {},
+                    onSelectRepo = {},
+                    onApproveAndPublish = { _, _, _, _ -> },
+                    onCancelProposal = {},
+                    deviceFlowEnabled = false,
+                    onRefreshRepos = { refreshClicks++ },
+                )
+            }
+        }
+
+        rule.onNode(hasText(str(R.string.github_repos_refresh))).assertIsDisplayed().assertIsEnabled().performClick()
+        assertEquals(1, refreshClicks)
+
+        rule.runOnUiThread {
+            accountState = GitHubAccountState(account = account, authorizedRepos = listOf(repoA))
+        }
+        rule.waitForIdle()
+
+        rule.onNode(hasText(str(R.string.github_repos_refresh))).assertIsDisplayed().assertIsEnabled().performClick()
+        assertEquals(2, refreshClicks)
+    }
+
+    @Test
+    fun refreshingReposStateDisablesRefreshAndDisconnectActions() {
+        val account = GitHubAccount(login = "octocat", scopes = listOf("repo"))
+
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                GitHubPanel(
+                    accountState = GitHubAccountState(
+                        account = account,
+                        authorizedRepos = emptyList(),
+                        isRefreshingRepos = true,
+                    ),
+                    workspaceState = GitHubWorkspaceState(),
+                    onConnectToken = {},
+                    onDisconnect = {},
+                    onSelectRepo = {},
+                    onApproveAndPublish = { _, _, _, _ -> },
+                    onCancelProposal = {},
+                    deviceFlowEnabled = false,
+                    onRefreshRepos = {},
+                )
+            }
+        }
+
+        rule.onNode(hasText(str(R.string.github_disconnect))).assertIsNotEnabled()
+        rule.onNode(hasText(str(R.string.github_repos_refresh))).assertIsNotEnabled()
+    }
+
     private fun sampleProposal(hash: String): GitHubCommitProposal = GitHubCommitProposal(
         accountLogin = "octocat",
         owner = "octocat",

@@ -96,8 +96,8 @@ import io.github.playertwo1.promptlens.ui.components.LensEmptyState
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.editor.EditorPanel
+import io.github.playertwo1.promptlens.ui.editor.ImproveErrorBanner
 import io.github.playertwo1.promptlens.ui.editor.ResultContent
-import io.github.playertwo1.promptlens.ui.screens.failureMessage
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import androidx.compose.ui.graphics.graphicsLayer
 
@@ -422,8 +422,14 @@ private fun OverlayPanel(
                     compact = true,
                     onOpenModes = { actions.onOpenApp(LensRoutes.MODES) },
                     onOpenAccounts = { actions.onOpenApp(LensRoutes.CONTAS) },
+                    connectFirst = true,
                 )
-                ActivityNote(activity = activity, failure = failure)
+                ActivityNote(
+                    activity = activity,
+                    failure = failure,
+                    onOpenAccounts = { actions.onOpenApp(LensRoutes.CONTAS) },
+                    onRetry = session::improve,
+                )
             }
         }
     }
@@ -526,14 +532,19 @@ private fun OverlayChip(
 
 /** Texto de estado do painel: ponto de atividade com descrição, sem o conteúdo da melhoria. */
 @Composable
-private fun ActivityNote(activity: OverlayActivity, failure: FailureReason?) {
+private fun ActivityNote(
+    activity: OverlayActivity,
+    failure: FailureReason?,
+    onOpenAccounts: () -> Unit,
+    onRetry: () -> Unit,
+) {
     when (activity) {
         OverlayActivity.Idle, OverlayActivity.Done -> Unit
         OverlayActivity.Running -> LensCaption(stringResource(R.string.overlay_state_running))
-        OverlayActivity.Failed -> LensNote(
-            text = stringResource(
-                failureMessage(failure ?: FailureReason.Unexpected),
-            ),
+        OverlayActivity.Failed -> ImproveErrorBanner(
+            reason = failure ?: FailureReason.Unexpected,
+            onOpenAccounts = onOpenAccounts,
+            onRetry = onRetry,
         )
     }
 }
