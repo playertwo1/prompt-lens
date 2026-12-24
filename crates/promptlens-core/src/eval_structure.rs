@@ -32,7 +32,299 @@ fn default_language() -> String {
     "auto".to_string()
 }
 
-/// Caso de avaliação offline de estruturas de prompt.
+/// Asserções determinísticas aplicadas à saída ao vivo do modelo e metadados de execução.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputAssertions {
+    /// Substrings obrigatórias que devem aparecer na saída gerada.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contains: Vec<String>,
+    /// Padrões regex proibidos na saída gerada (compilados com limites de memória e DFA).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        alias = "forbidden_regex"
+    )]
+    pub forbidden_regex: Vec<String>,
+    /// Exige que a saída (após `trim`) seja um documento JSON sintaticamente válido.
+    #[serde(default, skip_serializing_if = "is_false", alias = "must_be_json")]
+    pub must_be_json: bool,
+    /// Títulos de seção obrigatórios na saída (ex.: `## Goal`, `Constraints:`, etc.).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        alias = "required_sections"
+    )]
+    pub required_sections: Vec<String>,
+    /// Limite máximo de caracteres Unicode na saída gerada.
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "max_chars")]
+    pub max_chars: Option<usize>,
+    /// Latência máxima permitida (em milissegundos) para a resposta do modelo.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "max_latency_ms"
+    )]
+    pub max_latency_ms: Option<u64>,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+impl OutputAssertions {
+    /// `true` quando nenhuma asserção determinística de saída está configurada.
+    pub fn is_empty(&self) -> bool {
+        self.contains.is_empty()
+            && self.forbidden_regex.is_empty()
+            && !self.must_be_json
+            && self.required_sections.is_empty()
+            && self.max_chars.is_none()
+            && self.max_latency_ms.is_none()
+    }
+
+    /// Quantidade total de verificações determinísticas configuradas.
+    pub fn assertion_count(&self) -> usize {
+        self.contains.len()
+            + self.forbidden_regex.len()
+            + usize::from(self.must_be_json)
+            + self.required_sections.len()
+            + usize::from(self.max_chars.is_some())
+            + usize::from(self.max_latency_ms.is_some())
+    }
+
+    /// Normaliza os campos removendo entradas vazias e limites inválidos (`0`).
+    pub fn sanitize(self) -> Self {
+        Self {
+            contains: self
+                .contains
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            forbidden_regex: self
+                .forbidden_regex
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            must_be_json: self.must_be_json,
+            required_sections: self
+                .required_sections
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            max_chars: self.max_chars.filter(|&n| n > 0),
+            max_latency_ms: self.max_latency_ms.filter(|&n| n > 0),
+        }
+    }
+}
+
+/// Tipo de asserção determinística executada sobre uma resposta ao vivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AssertionKind {
+    Contains,
+    ForbiddenRegex,
+    ValidJson,
+    RequiredSection,
+    MaxChars,
+    MaxLatencyMs,
+}
+
+/// Resultado individual de uma asserção determinística sobre a saída do modelo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssertionCheckResult {
+    pub kind: AssertionKind,
+    pub target: String,
+    pub passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Relatório estruturado das asserções determinísticas sobre uma resposta ao vivo.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputAssertionReport {
+    pub checks: Vec<AssertionCheckResult>,
+    pub output_chars: usize,
+    pub latency_ms: u64,
+}
+
+impl OutputAssertionReport {
+    /// `true` quando todas as asserções configuradas passaram (ou quando não há asserções).
+    pub fn passed(&self) -> bool {
+        self.checks.iter().all(|c| c.passed)
+    }
+
+    pub fn passed_count(&self) -> usize {
+        self.checks.iter().filter(|c| c.passed).count()
+    }
+
+    pub fn total_count(&self) -> usize {
+        self.checks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.checks.is_empty()
+    }
+
+    pub fn failure_reasons(&self) -> Vec<&str> {
+        self.checks
+            .iter()
+            .filter(|c| !c.passed)
+            .filter_map(|c| c.reason.as_deref())
+            .collect()
+    }
+}
+
+/// Verifica se a saída contém um título de seção obrigatório (ex.: `## Goal`, `**Goal**`, `Goal:`).
+fn output_contains_section_heading(output: &str, section: &str) -> bool {
+    let target = section.trim().to_lowercase();
+    if target.is_empty() {
+        return true;
+    }
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Strip leading markdown heading hashes (`#`, `##`, etc.)
+        let without_hashes = trimmed.trim_start_matches('#').trim();
+        // Strip surrounding bold/italic markers (`**Section**`, `__Section__`)
+        let cleaned = without_hashes
+            .trim_matches('*')
+            .trim_matches('_')
+            .trim()
+            .trim_end_matches(':')
+            .trim()
+            .to_lowercase();
+        if cleaned == target {
+            return true;
+        }
+        // Also match if line starts with `#` heading containing the section name as prefix (e.g. `## Goal (v2)`)
+        if trimmed.starts_with('#') && cleaned.starts_with(&target) {
+            let rest = &cleaned[target.len()..];
+            if rest.is_empty() || !rest.chars().next().unwrap_or(' ').is_alphanumeric() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Avalia todas as asserções determinísticas configuradas contra a saída ao vivo e a latência.
+pub fn evaluate_output_assertions(
+    output: &str,
+    latency_ms: u64,
+    assertions: &OutputAssertions,
+) -> OutputAssertionReport {
+    let output_chars = output.chars().count();
+    let mut checks = Vec::with_capacity(assertions.assertion_count());
+
+    for needle in &assertions.contains {
+        let trimmed = needle.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let passed = output.contains(trimmed);
+        checks.push(AssertionCheckResult {
+            kind: AssertionKind::Contains,
+            target: trimmed.to_string(),
+            passed,
+            reason: (!passed).then(|| format!("Missing required text: \"{trimmed}\"")),
+        });
+    }
+
+    for pattern in &assertions.forbidden_regex {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match validate_forbidden_pattern(trimmed) {
+            Ok(re) => {
+                let matched = re.is_match(output);
+                checks.push(AssertionCheckResult {
+                    kind: AssertionKind::ForbiddenRegex,
+                    target: trimmed.to_string(),
+                    passed: !matched,
+                    reason: matched.then(|| format!("Matched forbidden regex: /{trimmed}/")),
+                });
+            }
+            Err(err) => {
+                checks.push(AssertionCheckResult {
+                    kind: AssertionKind::ForbiddenRegex,
+                    target: trimmed.to_string(),
+                    passed: false,
+                    reason: Some(format!("Invalid regex \"{trimmed}\": {err}")),
+                });
+            }
+        }
+    }
+
+    if assertions.must_be_json {
+        let trimmed = output.trim();
+        match serde_json::from_str::<serde_json::Value>(trimmed) {
+            Ok(_) => checks.push(AssertionCheckResult {
+                kind: AssertionKind::ValidJson,
+                target: "json".to_string(),
+                passed: true,
+                reason: None,
+            }),
+            Err(err) => checks.push(AssertionCheckResult {
+                kind: AssertionKind::ValidJson,
+                target: "json".to_string(),
+                passed: false,
+                reason: Some(format!("Output is not valid JSON: {err}")),
+            }),
+        }
+    }
+
+    for section in &assertions.required_sections {
+        let trimmed = section.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let passed = output_contains_section_heading(output, trimmed);
+        checks.push(AssertionCheckResult {
+            kind: AssertionKind::RequiredSection,
+            target: trimmed.to_string(),
+            passed,
+            reason: (!passed).then(|| format!("Missing required section heading: \"{trimmed}\"")),
+        });
+    }
+
+    if let Some(max) = assertions.max_chars {
+        let passed = output_chars <= max;
+        checks.push(AssertionCheckResult {
+            kind: AssertionKind::MaxChars,
+            target: max.to_string(),
+            passed,
+            reason: (!passed)
+                .then(|| format!("Output length {output_chars} exceeds max {max} chars")),
+        });
+    }
+
+    if let Some(max_ms) = assertions.max_latency_ms {
+        let passed = latency_ms <= max_ms;
+        checks.push(AssertionCheckResult {
+            kind: AssertionKind::MaxLatencyMs,
+            target: max_ms.to_string(),
+            passed,
+            reason: (!passed).then(|| format!("Latency {latency_ms} ms exceeds max {max_ms} ms")),
+        });
+    }
+
+    OutputAssertionReport {
+        checks,
+        output_chars,
+        latency_ms,
+    }
+}
+
+/// Caso de avaliação offline e ao vivo de estruturas de prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvalCase {
@@ -54,6 +346,12 @@ pub struct EvalCase {
     pub max_chars: Option<usize>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "OutputAssertions::is_empty",
+        alias = "output_assertions"
+    )]
+    pub output_assertions: OutputAssertions,
 }
 
 impl EvalCase {
@@ -103,6 +401,7 @@ pub fn default_eval_cases() -> Vec<EvalCase> {
             expected_lead_command: None,
             max_chars: None,
             enabled: true,
+            output_assertions: OutputAssertions::default(),
         },
         EvalCase {
             id: "default-en".into(),
@@ -114,6 +413,7 @@ pub fn default_eval_cases() -> Vec<EvalCase> {
             expected_lead_command: None,
             max_chars: None,
             enabled: true,
+            output_assertions: OutputAssertions::default(),
         },
     ]
 }
@@ -132,6 +432,7 @@ pub fn reference_eval_cases() -> Vec<EvalCase> {
             expected_lead_command: None,
             max_chars: Some(800),
             enabled: true,
+            output_assertions: OutputAssertions::default(),
         },
         EvalCase {
             id: "eval-follow-up-detailed".into(),
@@ -143,6 +444,7 @@ pub fn reference_eval_cases() -> Vec<EvalCase> {
             expected_lead_command: None,
             max_chars: Some(300),
             enabled: true,
+            output_assertions: OutputAssertions::default(),
         },
         EvalCase {
             id: "eval-slash-tdd-vietnamese".into(),
@@ -154,6 +456,7 @@ pub fn reference_eval_cases() -> Vec<EvalCase> {
             expected_lead_command: Some("/tdd".into()),
             max_chars: None,
             enabled: true,
+            output_assertions: OutputAssertions::default(),
         },
         EvalCase {
             id: "eval-speckit-specify-what-why".into(),
@@ -165,6 +468,7 @@ pub fn reference_eval_cases() -> Vec<EvalCase> {
             expected_lead_command: Some("/speckit.specify".into()),
             max_chars: None,
             enabled: true,
+            output_assertions: OutputAssertions::default(),
         },
         EvalCase {
             id: "eval-bare-command-no-llm".into(),
@@ -176,6 +480,7 @@ pub fn reference_eval_cases() -> Vec<EvalCase> {
             expected_lead_command: Some("/speckit.implement".into()),
             max_chars: None,
             enabled: true,
+            output_assertions: OutputAssertions::default(),
         },
         EvalCase {
             id: "eval-not-command-dollar-home".into(),
@@ -187,6 +492,7 @@ pub fn reference_eval_cases() -> Vec<EvalCase> {
             expected_lead_command: None,
             max_chars: None,
             enabled: true,
+            output_assertions: OutputAssertions::default(),
         },
         EvalCase {
             id: "eval-target-codex-bullets".into(),
@@ -198,6 +504,7 @@ pub fn reference_eval_cases() -> Vec<EvalCase> {
             expected_lead_command: None,
             max_chars: None,
             enabled: true,
+            output_assertions: OutputAssertions::default(),
         },
         EvalCase {
             id: "eval-english-naming-vi-labels".into(),
@@ -209,6 +516,7 @@ pub fn reference_eval_cases() -> Vec<EvalCase> {
             expected_lead_command: None,
             max_chars: None,
             enabled: true,
+            output_assertions: OutputAssertions::default(),
         },
     ]
 }
@@ -269,6 +577,7 @@ pub fn sanitize_eval_cases(cases: Vec<EvalCase>) -> Vec<EvalCase> {
             .map(|c| c.trim().to_string())
             .filter(|c| !c.is_empty());
         case.max_chars = case.max_chars.filter(|&n| n > 0);
+        case.output_assertions = case.output_assertions.sanitize();
         let mut id = case.id.trim().to_string();
         if id.is_empty() {
             id = format!("case-{}", idx + 1);
@@ -332,6 +641,8 @@ struct FixtureCaseRaw {
     max_chars: Option<usize>,
     #[serde(default = "default_true")]
     enabled: bool,
+    #[serde(default, alias = "outputAssertions", alias = "output_assertions")]
+    output_assertions: OutputAssertions,
 }
 
 impl From<FixtureCaseRaw> for EvalCase {
@@ -357,6 +668,7 @@ impl From<FixtureCaseRaw> for EvalCase {
             expected_lead_command: raw.expected_lead_command,
             max_chars: raw.max_chars,
             enabled: raw.enabled,
+            output_assertions: raw.output_assertions,
         }
     }
 }
@@ -819,6 +1131,7 @@ mod tests {
             expected_lead_command: Some("/tdd".into()),
             max_chars: Some(100),
             enabled: true,
+            output_assertions: OutputAssertions::default(),
         };
         let report = evaluate_structure(&structure, &[case], &EvalContext::default());
         assert!(!report.passed());
@@ -859,6 +1172,7 @@ mod tests {
             expected_lead_command: None,
             max_chars: None,
             enabled: true,
+            output_assertions: OutputAssertions::default(),
         };
         let report = evaluate_structure(&structure, &[case], &ctx);
         assert!(report.passed());
@@ -899,6 +1213,7 @@ mod tests {
             expected_lead_command: None,
             max_chars: None,
             enabled: true,
+            output_assertions: OutputAssertions::default(),
         };
         let report = evaluate_structure(&structure, &[case], &EvalContext::default());
         assert!(!report.passed());
@@ -945,5 +1260,148 @@ mod tests {
         assert_eq!(parsed[0].max_chars, Some(800));
         assert_eq!(parsed[2].expected_lead_command.as_deref(), Some("/tdd"));
         assert!(!parsed[3].forbidden_patterns.is_empty());
+        assert!(parsed.iter().all(|c| c.output_assertions.is_empty()));
+    }
+
+    #[test]
+    fn output_assertions_evaluate_every_deterministic_rule_type() {
+        let assertions = OutputAssertions {
+            contains: vec!["auth.ts".into(), "zero downtime".into()],
+            forbidden_regex: vec![r"(?i)\bTODO\b".into()],
+            must_be_json: false,
+            required_sections: vec!["Goal".into(), "Verification".into()],
+            max_chars: Some(200),
+            max_latency_ms: Some(1500),
+        };
+        let passing_output =
+            "## Goal\nUpdate auth.ts with zero downtime.\n\n## Verification\nRun tests.";
+        let pass_report = evaluate_output_assertions(passing_output, 850, &assertions);
+        assert!(pass_report.passed(), "expected pass: {pass_report:?}");
+        assert_eq!(pass_report.passed_count(), 7);
+        assert_eq!(pass_report.total_count(), 7);
+        assert!(pass_report.failure_reasons().is_empty());
+
+        let failing_output = "## Goal\nTODO: fix auth.ts\n".repeat(12);
+        let fail_report = evaluate_output_assertions(&failing_output, 2200, &assertions);
+        assert!(!fail_report.passed());
+        assert!(
+            fail_report
+                .checks
+                .iter()
+                .any(|c| c.kind == AssertionKind::Contains && !c.passed)
+        );
+        assert!(
+            fail_report
+                .checks
+                .iter()
+                .any(|c| c.kind == AssertionKind::ForbiddenRegex && !c.passed)
+        );
+        assert!(
+            fail_report
+                .checks
+                .iter()
+                .any(|c| c.kind == AssertionKind::RequiredSection && !c.passed)
+        );
+        assert!(
+            fail_report
+                .checks
+                .iter()
+                .any(|c| c.kind == AssertionKind::MaxChars && !c.passed)
+        );
+        assert!(
+            fail_report
+                .checks
+                .iter()
+                .any(|c| c.kind == AssertionKind::MaxLatencyMs && !c.passed)
+        );
+        assert_eq!(fail_report.failure_reasons().len(), 5);
+    }
+
+    #[test]
+    fn output_assertions_validate_json_and_handle_invalid_or_oversized_regex() {
+        let json_assertions = OutputAssertions {
+            must_be_json: true,
+            ..Default::default()
+        };
+        assert!(
+            evaluate_output_assertions(r#"{"ok": true, "items": [1, 2]}"#, 10, &json_assertions)
+                .passed()
+        );
+        let bad_json = evaluate_output_assertions("not json {", 10, &json_assertions);
+        assert!(!bad_json.passed());
+        assert_eq!(bad_json.checks[0].kind, AssertionKind::ValidJson);
+
+        let bad_regex_assertions = OutputAssertions {
+            forbidden_regex: vec!["[unclosed".into(), "a{1000000}".into()],
+            ..Default::default()
+        };
+        let bad_re_report = evaluate_output_assertions("hello world", 10, &bad_regex_assertions);
+        assert!(!bad_re_report.passed());
+        assert_eq!(bad_re_report.passed_count(), 0);
+        assert_eq!(bad_re_report.total_count(), 2);
+        assert!(bad_re_report.checks.iter().all(|c| {
+            c.kind == AssertionKind::ForbiddenRegex
+                && !c.passed
+                && c.reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("Invalid regex"))
+        }));
+    }
+
+    #[test]
+    fn eval_case_backward_compatible_json_deserialization_with_and_without_output_assertions() {
+        let legacy_json = r#"{
+            "version": 1,
+            "cases": [
+                {
+                    "id": "legacy-1",
+                    "name": "Legacy",
+                    "request": "Refactor parser",
+                    "language": "en",
+                    "mustKeep": ["parser"],
+                    "enabled": true
+                }
+            ]
+        }"#;
+        let legacy = parse_eval_cases_json(legacy_json).unwrap();
+        assert_eq!(legacy.len(), 1);
+        assert!(legacy[0].output_assertions.is_empty());
+
+        let with_assertions_json = r#"{
+            "version": 1,
+            "cases": [
+                {
+                    "id": "live-1",
+                    "request": "Return JSON summary",
+                    "outputAssertions": {
+                        "contains": ["summary"],
+                        "forbiddenRegex": ["(?i)error"],
+                        "mustBeJson": true,
+                        "requiredSections": ["Goal"],
+                        "maxChars": 500,
+                        "maxLatencyMs": 2000
+                    }
+                }
+            ]
+        }"#;
+        let parsed = parse_eval_cases_json(with_assertions_json).unwrap();
+        assert_eq!(parsed.len(), 1);
+        let oa = &parsed[0].output_assertions;
+        assert_eq!(oa.contains, vec!["summary"]);
+        assert_eq!(oa.forbidden_regex, vec!["(?i)error"]);
+        assert!(oa.must_be_json);
+        assert_eq!(oa.required_sections, vec!["Goal"]);
+        assert_eq!(oa.max_chars, Some(500));
+        assert_eq!(oa.max_latency_ms, Some(2000));
+
+        // Round-trip serialization preserves outputAssertions and omits it when empty.
+        let serialized_legacy = serde_json::to_string(&legacy[0]).unwrap();
+        assert!(!serialized_legacy.contains("outputAssertions"));
+        let serialized_live = serde_json::to_string(&parsed[0]).unwrap();
+        assert!(serialized_live.contains("outputAssertions"));
+        assert_eq!(
+            parse_eval_cases_json(&format!("[{serialized_live}]")).unwrap(),
+            parsed
+        );
     }
 }

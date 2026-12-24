@@ -369,12 +369,7 @@ pub fn inline_trigger_popover(
             .collect();
         ("ui.trigger_pop_title", "ui.trigger_pop_expand", rows)
     } else {
-        let lookup = crate::app::match_mention_triggers_at(
-            &s.project_files,
-            s.project.is_some(),
-            &draft,
-            cursor,
-        )?;
+        let lookup = this.inline_triggers.cached_mention.as_ref()?;
         let sel = this
             .inline_triggers
             .selected

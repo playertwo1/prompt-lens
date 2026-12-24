@@ -120,6 +120,19 @@ impl PromptLens {
         true
     }
 
+    pub fn connect_local_mcp_server_confirmed(
+        &mut self,
+        server_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.confirm_click(&format!("mcp-connect:{server_id}"), cx) {
+            return false;
+        }
+        self.st
+            .update(cx, |s, cx| s.connect_mcp_server(server_id, cx));
+        true
+    }
+
     pub(super) fn visible_inline_edit(&self, cx: &App) -> Option<VisibleInlineEdit> {
         let s = self.st.read(cx);
         visible_inline_edit(
@@ -293,6 +306,11 @@ impl PromptLens {
                 &self.inp.eval_case_lead_cmd.read(cx).value(),
                 &self.inp.eval_case_language.read(cx).value(),
                 &self.inp.eval_case_max_chars.read(cx).value(),
+                &self.inp.eval_case_out_contains.read(cx).value(),
+                &self.inp.eval_case_out_forbidden.read(cx).value(),
+                &self.inp.eval_case_out_sections.read(cx).value(),
+                &self.inp.eval_case_out_max_chars.read(cx).value(),
+                &self.inp.eval_case_out_max_latency.read(cx).value(),
             )
         })
     }

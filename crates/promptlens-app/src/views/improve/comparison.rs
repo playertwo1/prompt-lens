@@ -665,6 +665,49 @@ pub(crate) fn ab_panel(
             ),
             crate::state::AbSlotPhase::Failed { .. } => None,
         };
+        let assertion_badge: Option<AnyElement> = match &slot.phase {
+            crate::state::AbSlotPhase::Done {
+                assertion_report: Some(report),
+                ..
+            } if !report.is_empty() => {
+                let (fg, bg, border, label_key) = if report.passed() {
+                    (
+                        p.success(),
+                        p.alpha(p.success, 24),
+                        p.success(),
+                        "improve.ab_assertions_pass",
+                    )
+                } else {
+                    (
+                        p.danger(),
+                        p.alpha(p.danger, 24),
+                        p.danger(),
+                        "improve.ab_assertions_fail",
+                    )
+                };
+                Some(
+                    div()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(border)
+                        .bg(bg)
+                        .flex_none()
+                        .child(
+                            ui.micro(format!(
+                                "{} ({}/{})",
+                                ui.l.t(label_key),
+                                report.passed_count(),
+                                report.total_count()
+                            ))
+                            .text_color(fg),
+                        )
+                        .into_any_element(),
+                )
+            }
+            _ => None,
+        };
 
         let slot_idx: usize = match slot_id {
             crate::state::AbSlotId::A => 0,
@@ -702,6 +745,7 @@ pub(crate) fn ab_panel(
                     .items_center()
                     .gap(px(6.))
                     .flex_none()
+                    .children(assertion_badge)
                     .children(latency_badge)
                     .when(slot.phase.busy(), |d| {
                         d.child(
@@ -744,7 +788,49 @@ pub(crate) fn ab_panel(
                         .into_any_element()
                 })
                 .into_any_element(),
-            crate::state::AbSlotPhase::Done { enhanced, .. } => {
+            crate::state::AbSlotPhase::Done {
+                enhanced,
+                assertion_report,
+                ..
+            } => {
+                let assertion_strip: Option<AnyElement> = assertion_report
+                    .as_ref()
+                    .filter(|r| !r.is_empty())
+                    .map(|report| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .p(px(8.))
+                            .mb(px(8.))
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .border_color(if report.passed() {
+                                p.success()
+                            } else {
+                                p.danger()
+                            })
+                            .bg(if report.passed() {
+                                p.alpha(p.success, 24)
+                            } else {
+                                p.alpha(p.danger, 24)
+                            })
+                            .children(report.checks.iter().map(|chk| {
+                                let label =
+                                    ui.l.t(crate::views::rules::assertion_kind_key(chk.kind));
+                                let mark = if chk.passed { "✓" } else { "✕" };
+                                let fg = if chk.passed { p.success() } else { p.danger() };
+                                let line = if chk.passed {
+                                    format!("{mark} {label}")
+                                } else if let Some(reason) = &chk.reason {
+                                    format!("{mark} {label}: {reason}")
+                                } else {
+                                    format!("{mark} {label}")
+                                };
+                                ui.micro(line).text_color(fg)
+                            }))
+                            .into_any_element()
+                    });
                 let content: AnyElement =
                     match resolve_ab_slot_diff(diff_mode, &ab.original_prompt, &other.phase) {
                         AbSlotDiffView::Plain => div()
@@ -811,6 +897,7 @@ pub(crate) fn ab_panel(
                     .min_h_0()
                     .overflow_y_scroll()
                     .p(px(12.))
+                    .children(assertion_strip)
                     .child(content)
                     .into_any_element()
             }
@@ -1111,6 +1198,7 @@ fn resolve_ab_slot_diff_handles_off_original_and_cross_ab_states() {
             dropped_attachments: vec![],
         }),
         raw_model: Some("claude-sonnet".into()),
+        assertion_report: None,
     };
 
     assert_eq!(

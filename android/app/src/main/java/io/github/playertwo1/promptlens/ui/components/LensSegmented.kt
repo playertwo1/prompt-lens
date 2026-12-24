@@ -8,9 +8,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -73,7 +76,10 @@ fun LensSegmented(
         ) {
             if (wrapped) {
                 options.chunked(WRAP_COLUMNS).forEachIndexed { row, rowOptions ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         rowOptions.forEachIndexed { column, label ->
                             val index = row * WRAP_COLUMNS + column
                             Segment(
@@ -82,7 +88,7 @@ fun LensSegmented(
                                 selected = index == selectedIndex,
                                 enabled = enabled,
                                 wrap = true,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
                                 onClick = { onSelect(index) },
                             )
                         }
@@ -132,7 +138,7 @@ private fun Segment(
         modifier = modifier
             // 48 dp é a área de toque mínima e também a altura visível: a pílula ativa fica com 4 dp
             // de folga (padding do contêiner) em cima e embaixo, como na referência 01.
-            .height(SegmentHeight)
+            .heightIn(min = SegmentHeight)
             .clip(shape)
             // Selecionado: fundo tangerina translúcido (referência V2), não cinza.
             .background(if (selected) colors.accent.copy(alpha = SelectedAlpha) else Color.Transparent)

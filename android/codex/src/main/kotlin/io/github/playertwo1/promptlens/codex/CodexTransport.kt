@@ -1,6 +1,8 @@
 package io.github.playertwo1.promptlens.codex
 
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
@@ -18,16 +20,18 @@ import okhttp3.Request
  * Usa API pública: um observador que aguarda o cancelamento e então cancela a chamada OkHttp.
  */
 internal suspend fun <T> cancelCallOnCancel(onCancel: () -> Unit, block: suspend () -> T): T = coroutineScope {
-    val watcher = launch {
+    val completed = AtomicBoolean(false)
+    val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
         try {
             awaitCancellation()
         } finally {
-            onCancel()
+            if (!completed.get()) onCancel()
         }
     }
     try {
         block()
     } finally {
+        completed.set(true)
         watcher.cancel()
     }
 }

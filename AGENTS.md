@@ -90,19 +90,21 @@ Tagging `windows-vX.Y.Z` runs `.github/workflows/release.yml`, which verifies `[
 
 ### Android — Gradle Checks (`android-check`)
 
-Run the Android unit tests across all three Gradle modules (`:core`, `:codex`, `:app`), Android lint, and the debug APK build with JDK 21 from `android/`:
+Run the Android unit tests across all three Gradle modules (`:core`, `:codex`, `:app`), Android lint, debug APK, and minified release APK build with JDK 21 from `android/`:
 
 ```bash
 cd android
-./gradlew :core:test :codex:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --console=plain
+./gradlew :core:test :codex:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --console=plain
 ```
 
 On Windows PowerShell, invoke the batch wrapper instead:
 
 ```powershell
 cd android
-.\gradlew.bat :core:test :codex:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --console=plain
+.\gradlew.bat :core:test :codex:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --console=plain
 ```
+
+Tagging `android-vX.Y.Z` runs `.github/workflows/android-release.yml`, which verifies `versionName` parity in `android/app/build.gradle.kts`, runs Android unit tests, `:app:lintDebug`, `:app:lintRelease`, and the reusable `hygiene.yml` workflow, decodes the release keystore from GitHub Actions secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), signs the release APK, generates and verifies `SHA256SUMS.txt`, attests build provenance, and publishes the GitHub Release idempotently. Local `:app:assembleRelease` builds produce an unsigned APK when `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` are not provided.
 
 ## Lint Hygiene Rules
 

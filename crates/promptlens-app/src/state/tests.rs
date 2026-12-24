@@ -1062,6 +1062,7 @@ fn provider_draft_dirty_check_tracks_all_fields() {
         effort: initial.effort.clone(),
         conn: None,
         models: Vec::new(),
+        models_revision: 0,
         model_highlight: 0,
         url_error: None,
         key_error: None,
@@ -4523,6 +4524,7 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
                 gather_cancel: CancellationToken::new(),
                 prepared: None,
                 context_block: None,
+                assertions: promptlens_core::eval_structure::OutputAssertions::default(),
             });
             s
         });
@@ -4595,6 +4597,7 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
                 AbSlotPhase::Done {
                     enhanced,
                     raw_model,
+                    ..
                 } => {
                     assert_eq!(enhanced.model, "OpenAI Work (OpenAI)");
                     assert_eq!(raw_model.as_deref(), Some(expected_raw_a.as_str()));
@@ -4696,6 +4699,7 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
         dropped_attachments: vec![],
         prepared: None,
         context_block: None,
+        assertions: promptlens_core::eval_structure::OutputAssertions::default(),
     };
     assert!(ab.is_busy());
     ab.slot_mut(AbSlotId::A).cancel.cancel();
@@ -4856,6 +4860,7 @@ fn adopt_ab_slot_state_is_idempotent_and_avoids_duplicate_undo() {
             phase: AbSlotPhase::Done {
                 enhanced: Box::new(make_enhanced("Result A", "Claude Sonnet 4", "pa")),
                 raw_model: Some("claude-sonnet-4".into()),
+                assertion_report: None,
             },
             cancel: CancellationToken::new(),
         },
@@ -4868,6 +4873,7 @@ fn adopt_ab_slot_state_is_idempotent_and_avoids_duplicate_undo() {
             phase: AbSlotPhase::Done {
                 enhanced: Box::new(make_enhanced("Result B", "GPT-4o", "pb")),
                 raw_model: Some("gpt-4o".into()),
+                assertion_report: None,
             },
             cancel: CancellationToken::new(),
         },
@@ -4879,6 +4885,7 @@ fn adopt_ab_slot_state_is_idempotent_and_avoids_duplicate_undo() {
         gather_cancel: CancellationToken::new(),
         prepared: None,
         context_block: None,
+        assertions: promptlens_core::eval_structure::OutputAssertions::default(),
     });
 
     // First adoption of Slot A succeeds and records one undo entry.
@@ -4950,6 +4957,7 @@ fn is_enhance_or_ab_busy_covers_single_and_ab_flows() {
         gather_cancel: CancellationToken::new(),
         prepared: None,
         context_block: None,
+        assertions: promptlens_core::eval_structure::OutputAssertions::default(),
     });
     assert!(state.is_enhance_or_ab_busy());
 
@@ -5171,6 +5179,7 @@ fn retry_ab_slot_preserves_slot_quick_for_adopt_ab_slot_state() {
                 gather_cancel: CancellationToken::new(),
                 prepared: Some(prepared_for_test.clone()),
                 context_block: Some(ContextBlock::default()),
+                assertions: promptlens_core::eval_structure::OutputAssertions::default(),
             });
             s
         });
@@ -5292,6 +5301,7 @@ fn retry_ab_slot_persists_composer_models_only_in_models_mode_and_preserves_vari
             gather_cancel: CancellationToken::new(),
             prepared: None,
             context_block: None,
+            assertions: promptlens_core::eval_structure::OutputAssertions::default(),
         };
 
     // Style mode: retrying a failed slot with a new model does NOT overwrite composer picks,
@@ -6213,4 +6223,227 @@ fn save_history_entry_respects_private_mode_and_resumes_when_disabled() {
         );
     });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ab_compare_evaluates_deterministic_output_assertions_on_slot_completion() {
+    use promptlens_core::eval_structure::{AssertionKind, OutputAssertions};
+    use promptlens_core::pipeline::EnhanceOutput;
+
+    run_headless_gpui_test(move |cx| async move {
+        let entity = cx.update(|cx| {
+            cx.new(|_| {
+                let mut s = AppState::new();
+                s.ab_compare = Some(AbCompareState {
+                    generation: 7,
+                    mode: AbCompareMode::Models,
+                    original_prompt: "Return JSON".into(),
+                    sent_prompt: "Return JSON".into(),
+                    slot_a: AbSlot {
+                        slot: AbSlotId::A,
+                        profile_id: "pa".into(),
+                        label: "Model A".into(),
+                        variant_label: "Balanced".into(),
+                        quick: QuickSel::Auto,
+                        phase: AbSlotPhase::Gathering,
+                        cancel: CancellationToken::new(),
+                    },
+                    slot_b: AbSlot {
+                        slot: AbSlotId::B,
+                        profile_id: "pb".into(),
+                        label: "Model B".into(),
+                        variant_label: "Balanced".into(),
+                        quick: QuickSel::Auto,
+                        phase: AbSlotPhase::Gathering,
+                        cancel: CancellationToken::new(),
+                    },
+                    adopted: None,
+                    secrets: 0,
+                    masked_labels: vec![],
+                    redactions: vec![],
+                    dropped_attachments: vec![],
+                    gather_cancel: CancellationToken::new(),
+                    prepared: None,
+                    context_block: None,
+                    assertions: OutputAssertions {
+                        contains: vec!["status".into()],
+                        forbidden_regex: vec!["TODO".into()],
+                        must_be_json: true,
+                        max_latency_ms: Some(500),
+                        ..Default::default()
+                    },
+                });
+                s
+            })
+        });
+
+        let block = ContextBlock::default();
+        let pass_out = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: r#"{"status":"ok"}"#.into(),
+                truncated: false,
+                profile_id: Some("pa".into()),
+                model: Some("gpt-4o".into()),
+                bypassed: false,
+                attempts: Vec::new(),
+                ms: 120,
+            }),
+            labels: HashMap::new(),
+            prompt_secrets: 0,
+            sent_prompt: "Return JSON".into(),
+            redactions: vec![],
+            redacted_files: vec![],
+            dropped_attachments: vec![],
+            telemetry: None,
+        };
+        let fail_out = RunOutcome {
+            result: Ok(EnhanceOutput {
+                text: "TODO: plain text".into(),
+                truncated: false,
+                profile_id: Some("pb".into()),
+                model: Some("claude".into()),
+                bypassed: false,
+                attempts: Vec::new(),
+                ms: 900,
+            }),
+            labels: HashMap::new(),
+            prompt_secrets: 0,
+            sent_prompt: "Return JSON".into(),
+            redactions: vec![],
+            redacted_files: vec![],
+            dropped_attachments: vec![],
+            telemetry: None,
+        };
+
+        cx.update(|cx| {
+            entity.update(cx, |s, cx| {
+                s.finish_ab_slot(
+                    7,
+                    AbSlotId::A,
+                    pass_out,
+                    &block,
+                    "Return JSON".into(),
+                    QuickSel::Auto,
+                    cx,
+                );
+                s.finish_ab_slot(
+                    7,
+                    AbSlotId::B,
+                    fail_out,
+                    &block,
+                    "Return JSON".into(),
+                    QuickSel::Auto,
+                    cx,
+                );
+            });
+        });
+
+        cx.update(|cx| {
+            let s = entity.read(cx);
+            let ab = s.ab_compare.as_ref().unwrap();
+            match &ab.slot_a.phase {
+                AbSlotPhase::Done {
+                    assertion_report, ..
+                } => {
+                    let rep = assertion_report
+                        .as_ref()
+                        .expect("slot A should have assertion report");
+                    assert!(rep.passed());
+                    assert_eq!(rep.total_count(), 4);
+                    assert_eq!(rep.passed_count(), 4);
+                }
+                other => panic!("expected Done for slot A, got {other:?}"),
+            }
+            match &ab.slot_b.phase {
+                AbSlotPhase::Done {
+                    assertion_report, ..
+                } => {
+                    let rep = assertion_report
+                        .as_ref()
+                        .expect("slot B should have assertion report");
+                    assert!(!rep.passed());
+                    assert_eq!(rep.total_count(), 4);
+                    assert_eq!(rep.passed_count(), 0);
+                    assert!(
+                        rep.checks
+                            .iter()
+                            .any(|c| c.kind == AssertionKind::ValidJson && !c.passed)
+                    );
+                    assert!(
+                        rep.checks
+                            .iter()
+                            .any(|c| c.kind == AssertionKind::MaxLatencyMs && !c.passed)
+                    );
+                }
+                other => panic!("expected Done for slot B, got {other:?}"),
+            }
+        });
+    });
+}
+
+#[test]
+fn live_eval_mode_cancel_and_ab_assertion_case_selection() {
+    use promptlens_core::eval_structure::{EvalCase, OutputAssertions};
+
+    run_headless_gpui_test(move |cx| async move {
+        let entity = cx.update(|cx| {
+            cx.new(|_| {
+                let mut s = AppState::new();
+                s.eval_cases = vec![EvalCase {
+                    id: "case-json".into(),
+                    name: "JSON case".into(),
+                    request: "Produce JSON".into(),
+                    language: "en".into(),
+                    must_keep: vec![],
+                    forbidden_patterns: vec![],
+                    expected_lead_command: None,
+                    max_chars: None,
+                    enabled: true,
+                    output_assertions: OutputAssertions {
+                        must_be_json: true,
+                        contains: vec!["ok".into()],
+                        ..Default::default()
+                    },
+                }];
+                s
+            })
+        });
+
+        let token = CancellationToken::new();
+        let token_check = token.clone();
+
+        cx.update(|cx| {
+            entity.update(cx, |s, cx| {
+                assert_eq!(s.eval_mode, EvalMode::Offline);
+                s.set_eval_mode(EvalMode::Live, cx);
+                assert_eq!(s.eval_mode, EvalMode::Live);
+
+                s.eval_live_run = Some(LiveEvalRunState {
+                    generation: 1,
+                    running: true,
+                    completed: 1,
+                    total: 4,
+                    report: None,
+                    error: None,
+                    cancel: token,
+                });
+                assert!(s.is_live_eval_running());
+
+                // Switching back to Offline must immediately cancel any in-flight live run.
+                s.set_eval_mode(EvalMode::Offline, cx);
+                assert!(!s.is_live_eval_running());
+                assert!(token_check.is_cancelled());
+
+                // Selecting an EvalCase populates A/B assertions; clearing resets them.
+                s.select_ab_assertion_case(Some("case-json".into()), cx);
+                assert_eq!(s.ab_assertions_case_id.as_deref(), Some("case-json"));
+                assert!(s.ab_assertions.must_be_json);
+                assert_eq!(s.ab_assertions.contains, vec!["ok".to_string()]);
+
+                s.select_ab_assertion_case(None, cx);
+                assert!(s.ab_assertions_case_id.is_none());
+                assert!(s.ab_assertions.is_empty());
+            });
+        });
+    });
 }

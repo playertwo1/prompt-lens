@@ -13,8 +13,10 @@
     <string name="action_back_to_original">Back to original</string>
     <string name="action_improve">Improve prompt</string>
     <string name="action_modes">Improvement modes</string>
+    <string name="action_open_accounts">Accounts and models</string>
     <string name="action_open_settings">Open settings</string>
     <string name="action_send_to_agent">Send to agent</string>
+    <string name="action_try_again">Try again</string>
     <string name="agents_empty_title">No conversation yet</string>
     <string name="app_name">PromptLens</string>
     <string name="appearance_title">Appearance</string>
@@ -158,11 +160,6 @@
     <string name="library_prompts_detail">%1$d saved · slots 1 to 8</string>
     <string name="library_rules_title">Rules</string>
     <string name="library_rules_detail">%1$d active</string>
-    <string name="library_skills_title">Skills</string>
-    <string name="library_profiles_title">Agent profiles</string>
-    <string name="library_mcp_title">MCP</string>
-    <string name="library_unavailable_detail">Not available in this version</string>
-    <string name="library_soon_detail">Coming soon</string>
     <string name="library_notice_read_failed">Could not read the library. Editing stays off until you reopen the app.</string>
     <string name="library_notice_unsupported">This library comes from a newer app version. Editing stays off so the data is not overwritten.</string>
     <string name="library_notice_recovered">The library file was corrupt. It was kept as .corrupt and a new library was started.</string>
@@ -173,6 +170,7 @@
     <string name="quick_slot_label">Slot %1$02d</string>
     <string name="quick_others">Other prompts</string>
     <string name="quick_others_empty">No other saved prompts.</string>
+    <string name="quick_edit_prompt_cd">Edit %1$s</string>
     <string name="quick_new">New prompt</string>
     <string name="library_prompt_title">Quick prompt</string>
     <string name="prompt_missing">This prompt no longer exists.</string>

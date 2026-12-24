@@ -319,8 +319,7 @@ impl AgentHubState {
     #[must_use]
     pub fn mcp_server_count(&self) -> usize {
         self.mcp_catalog
-            .list()
-            .into_iter()
+            .iter()
             .filter(|server| !self.is_mcp_server_disabled(server))
             .count()
     }
@@ -415,13 +414,16 @@ impl AgentHubState {
 
         let disabled_loaded_ids: Vec<String> = self
             .mcp_catalog
-            .list()
-            .into_iter()
+            .iter()
             .filter(|srv| self.is_mcp_server_disabled(srv))
             .map(|srv| srv.id.clone())
             .collect();
         for id in disabled_loaded_ids {
             self.mcp_gate.revoke_server(&id);
+            self.clear_mcp_runtime_state(&id);
+            let _ =
+                self.mcp_catalog
+                    .update_discovered_tools(&id, Vec::new(), McpServerState::Disabled);
         }
         self.rebuild_mcp_server_views();
     }
@@ -1876,6 +1878,84 @@ mod tests {
     }
 
     #[test]
+    fn hydrate_mcp_config_clears_connected_and_tool_counts_for_removed_or_renamed_global_server() {
+        let mut state = AgentHubState::new();
+        let report = state.import_global_mcp_json(
+            r#"{
+                "mcpServers": {
+                    "docs": { "url": "https://docs.example.com/mcp" }
+                }
+            }"#,
+            "claude.json",
+        );
+        assert_eq!(report.imported.len(), 1);
+
+        let tools = vec![
+            McpToolDescriptor {
+                name: "search_docs".to_owned(),
+                description: "Search documentation".to_owned(),
+                is_write_operation: false,
+            },
+            McpToolDescriptor {
+                name: "edit_doc".to_owned(),
+                description: "Edit doc".to_owned(),
+                is_write_operation: true,
+            },
+        ];
+        assert!(state.apply_mcp_discovery_ok("global:docs", tools));
+        assert_eq!(state.mcp_connected_count(), 1);
+        assert_eq!(state.mcp_discovered_tool_count(), 2);
+
+        // Renaming the global server via hydrate_mcp_config drops stale state and tool counts.
+        let mut renamed = McpServerConfig::new(
+            "global:docs-v2",
+            "docs-v2",
+            McpTransport::HttpsRemote,
+            "https://docs.example.com/mcp",
+        );
+        renamed.scope = McpServerScope::Global;
+        state.hydrate_mcp_config(McpConfigStore {
+            global_servers: vec![renamed],
+            disabled_workspace_servers: BTreeMap::new(),
+        });
+        assert!(state.mcp_catalog.get("global:docs").is_none());
+        assert_eq!(state.mcp_catalog.state("global:docs"), None);
+        assert!(state.mcp_catalog.discovered_tools("global:docs").is_empty());
+        assert!(state.mcp_catalog.get("global:docs-v2").is_some());
+        assert_eq!(state.mcp_connected_count(), 0);
+        assert_eq!(state.mcp_discovered_tool_count(), 0);
+        assert_eq!(
+            state.mcp_server_views(),
+            expected_views_from_catalog(&state)
+        );
+
+        // Connecting the renamed server and then removing all global servers resets counts to zero.
+        assert!(state.apply_mcp_discovery_ok(
+            "global:docs-v2",
+            vec![McpToolDescriptor {
+                name: "read_doc".to_owned(),
+                description: "Read doc".to_owned(),
+                is_write_operation: false,
+            }],
+        ));
+        assert_eq!(state.mcp_connected_count(), 1);
+        assert_eq!(state.mcp_discovered_tool_count(), 1);
+
+        state.hydrate_mcp_config(McpConfigStore::default());
+        assert_eq!(state.mcp_server_count(), 0);
+        assert_eq!(state.mcp_connected_count(), 0);
+        assert_eq!(state.mcp_discovered_tool_count(), 0);
+        assert_eq!(state.mcp_catalog.state("global:docs-v2"), None);
+        assert!(
+            state
+                .mcp_catalog
+                .discovered_tools("global:docs-v2")
+                .is_empty()
+        );
+        assert!(state.mcp_server_views().is_empty());
+    }
+
+    #[test]
     fn visible_sub_tabs_exclude_unwired_tabs() {
         assert_eq!(
             AgentSubTab::ALL,
@@ -1926,5 +2006,59 @@ mod tests {
         state.record_user_turn("Prompt after private mode off");
         assert!(state.begin_assistant_turn("ok").is_some());
         assert_eq!(state.turn_count(), 4);
+    }
+
+    #[test]
+    fn hydrate_mcp_config_resets_disabled_workspace_servers_and_counts_enabled() {
+        let mut state = AgentHubState::new();
+        let mut ws_srv = McpServerConfig::new(
+            "ws-srv",
+            "Workspace Server",
+            McpTransport::HttpsRemote,
+            "https://example.com/ws",
+        );
+        ws_srv.scope = McpServerScope::Project("proj-1".into());
+        let global_srv = McpServerConfig::new(
+            "global-srv",
+            "Global Server",
+            McpTransport::HttpsRemote,
+            "https://example.com/global",
+        );
+        state.mcp_catalog.register(ws_srv).unwrap();
+        state.mcp_catalog.register(global_srv.clone()).unwrap();
+        state
+            .mcp_catalog
+            .update_discovered_tools(
+                "ws-srv",
+                vec![promptlens_core::tools_mcp::McpToolDescriptor {
+                    name: "ws_tool".into(),
+                    description: "workspace tool".into(),
+                    is_write_operation: false,
+                }],
+                McpServerState::Connected,
+            )
+            .unwrap();
+        assert_eq!(state.mcp_server_count(), 2);
+        assert_eq!(state.mcp_connected_count(), 1);
+        assert_eq!(state.mcp_discovered_tool_count(), 1);
+
+        let mut disabled = std::collections::BTreeMap::new();
+        disabled.insert(
+            "proj-1".to_owned(),
+            std::collections::BTreeSet::from(["ws-srv".to_owned()]),
+        );
+        state.hydrate_mcp_config(McpConfigStore {
+            global_servers: vec![global_srv],
+            disabled_workspace_servers: disabled,
+        });
+
+        assert_eq!(state.mcp_server_count(), 1);
+        assert_eq!(state.mcp_connected_count(), 0);
+        assert_eq!(state.mcp_discovered_tool_count(), 0);
+        assert_eq!(
+            state.mcp_catalog().state("ws-srv"),
+            Some(McpServerState::Disabled)
+        );
+        assert!(state.mcp_catalog().discovered_tools("ws-srv").is_empty());
     }
 }

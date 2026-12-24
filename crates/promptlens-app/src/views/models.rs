@@ -2,7 +2,7 @@
 
 use crate::app::{ModalFocusTarget, PromptLens, framed_input, framed_input_state};
 use crate::i18n::L;
-use crate::state::{AppState, Conn, ProviderDraft, ProviderDraftSnapshot};
+use crate::state::{AppState, Conn, ProviderDraft, ProviderDraftSnapshot, next_models_revision};
 use crate::theme::{RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{conn_label, editor_action_buttons};
 use crate::widgets::{KeyboardControl as _, Ui, trap_modal_tab};
@@ -21,6 +21,8 @@ use promptlens_core::presets::{
 };
 use promptlens_core::providers::{ModelInfo, is_local_url};
 use promptlens_core::storage::new_id;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Provedores oferecidos no modal (ordem do Stitch + os que o núcleo já suporta).
 pub const MODAL_PRESETS: [&str; 11] = [
@@ -233,12 +235,144 @@ fn cli_section(
 pub const MODEL_PICKER_MAX_VISIBLE: usize = 50;
 
 /// Resultado filtrado e ranqueado do seletor inline de modelos.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "retained for direct non-cached ranking callers and parity tests"
+    )
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RankedModels<'a> {
     pub visible: Vec<&'a ModelInfo>,
     pub matched_count: usize,
     pub total_count: usize,
     pub remaining_count: usize,
+}
+
+/// Snapshot owned e reutilizável do seletor inline de modelos entre frames do modal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedRankedModels {
+    pub visible: Vec<ModelInfo>,
+    pub matched_count: usize,
+    pub total_count: usize,
+    pub remaining_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModelPickerQueryKey {
+    query: String,
+    active_model: String,
+    preset_default: String,
+}
+
+/// Entrada de cache de ranqueamento e strings pré-normalizadas para o seletor de modelos.
+#[derive(Debug)]
+pub struct ModelPickerCacheEntry {
+    models_revision: u64,
+    models_len: usize,
+    lowered: Vec<(String, String)>,
+    last_key: Option<ModelPickerQueryKey>,
+    last_result: Option<Rc<CachedRankedModels>>,
+}
+
+/// Cache lazy por instância de `PromptLens` para o seletor de modelos do modal de provedor.
+pub type ModelPickerCache = RefCell<Option<ModelPickerCacheEntry>>;
+
+/// Filtra e ranqueia `models` reutilizando strings normalizadas por `models_revision` e o
+/// snapshot `Rc<CachedRankedModels>` quando a chave de busca e contexto não muda.
+pub fn cached_ranked_models_in(
+    cache: &ModelPickerCache,
+    models_revision: u64,
+    models: &[ModelInfo],
+    query: &str,
+    active_model: &str,
+    preset_default: &str,
+) -> Rc<CachedRankedModels> {
+    let mut slot = cache.borrow_mut();
+    let entry = match slot.as_mut() {
+        Some(existing)
+            if existing.models_revision == models_revision
+                && existing.models_len == models.len() =>
+        {
+            existing
+        }
+        _ => {
+            let lowered = models
+                .iter()
+                .map(|m| (m.id.to_lowercase(), m.name.to_lowercase()))
+                .collect();
+            *slot = Some(ModelPickerCacheEntry {
+                models_revision,
+                models_len: models.len(),
+                lowered,
+                last_key: None,
+                last_result: None,
+            });
+            slot.as_mut().expect("model picker cache initialized")
+        }
+    };
+
+    if let (Some(last_key), Some(last_result)) = (&entry.last_key, &entry.last_result)
+        && last_key.query == query
+        && last_key.active_model == active_model
+        && last_key.preset_default == preset_default
+    {
+        return Rc::clone(last_result);
+    }
+
+    let total_count = models.len();
+    let q = query.trim().to_lowercase();
+    let active = active_model.trim();
+    let default_id = preset_default.trim();
+
+    let mut ranked: Vec<(u8, &str, &ModelInfo)> = models
+        .iter()
+        .zip(entry.lowered.iter())
+        .filter_map(|(m, (id_lower, name_lower))| {
+            if !q.is_empty() && !id_lower.contains(&q) && !name_lower.contains(&q) {
+                return None;
+            }
+            let tier = if !active.is_empty() && m.id == active {
+                0
+            } else if !default_id.is_empty() && m.id == default_id {
+                1
+            } else if !q.is_empty() && (id_lower.starts_with(&q) || name_lower.starts_with(&q)) {
+                2
+            } else {
+                3
+            };
+            Some((tier, id_lower.as_str(), m))
+        })
+        .collect();
+
+    let matched_count = ranked.len();
+    let cmp_key = |a: &(u8, &str, &ModelInfo), b: &(u8, &str, &ModelInfo)| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(b.1))
+            .then_with(|| a.2.id.cmp(&b.2.id))
+    };
+    if ranked.len() > MODEL_PICKER_MAX_VISIBLE {
+        ranked.select_nth_unstable_by(MODEL_PICKER_MAX_VISIBLE, cmp_key);
+        ranked.truncate(MODEL_PICKER_MAX_VISIBLE);
+    }
+    ranked.sort_by(cmp_key);
+
+    let visible: Vec<ModelInfo> = ranked.into_iter().map(|(_, _, m)| m.clone()).collect();
+    let remaining_count = matched_count.saturating_sub(visible.len());
+    let result = Rc::new(CachedRankedModels {
+        visible,
+        matched_count,
+        total_count,
+        remaining_count,
+    });
+    entry.last_key = Some(ModelPickerQueryKey {
+        query: query.to_string(),
+        active_model: active_model.to_string(),
+        preset_default: preset_default.to_string(),
+    });
+    entry.last_result = Some(Rc::clone(&result));
+    result
 }
 
 /// Filtra `models` por substring case-insensitive em `id` ou `name` e ranqueia colocando:
@@ -248,6 +382,13 @@ pub struct RankedModels<'a> {
 /// 4) correspondências por substring em ordem alfabética.
 ///
 /// Limita as linhas visíveis a `MODEL_PICKER_MAX_VISIBLE` para manter a UI leve.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "retained for direct non-cached ranking callers and parity tests"
+    )
+)]
 pub fn filter_and_rank_models<'a>(
     models: &'a [ModelInfo],
     query: &str,
@@ -1108,6 +1249,7 @@ impl PromptLens {
                 effort,
                 conn: None,
                 models: cached,
+                models_revision: next_models_revision(),
                 model_highlight: 0,
                 url_error: None,
                 key_error: None,
@@ -1188,6 +1330,7 @@ impl PromptLens {
             s.draft = None;
             cx.notify();
         });
+        self.clear_model_picker_cache();
         self.refocus(window, cx);
     }
 
@@ -1225,7 +1368,7 @@ impl PromptLens {
                 d.preset = id;
                 d.effort = None;
                 d.conn = None;
-                d.models = cached;
+                d.set_models(cached);
                 d.model_highlight = 0;
                 d.url_error = None;
                 d.key_error = None;
@@ -1512,24 +1655,24 @@ pub fn provider_modal(
     let has_live_models = !is_cli && !draft.models.is_empty();
     let model_search_query = this.inp.prov_model_search.read(cx).value().to_string();
     let ranked_models = if has_live_models {
-        Some(filter_and_rank_models(
+        Some(this.cached_ranked_models(
+            draft.models_revision,
             &draft.models,
             &model_search_query,
             &current_model,
             preset.model,
         ))
     } else {
+        this.clear_model_picker_cache();
         None
     };
-    let visible_model_ids: Vec<String> = ranked_models
-        .as_ref()
-        .map(|r| r.visible.iter().map(|m| m.id.clone()).collect())
-        .unwrap_or_default();
-    let highlighted_idx = if visible_model_ids.is_empty() {
+    let visible_len = ranked_models.as_ref().map_or(0, |r| r.visible.len());
+    let highlighted_idx = if visible_len == 0 {
         0
     } else {
-        draft.model_highlight.min(visible_model_ids.len() - 1)
+        draft.model_highlight.min(visible_len - 1)
     };
+    let keydown_ranked = ranked_models.clone();
 
     let suggestions: Vec<String> = if is_cli {
         suggested_models(preset.id)
@@ -1904,7 +2047,7 @@ pub fn provider_modal(
                         } else {
                             let mut items: Vec<AnyElement> = ranked
                                 .visible
-                                .into_iter()
+                                .iter()
                                 .enumerate()
                                 .map(|(idx, m)| {
                                     let value = m.id.clone();
@@ -2302,10 +2445,12 @@ pub fn provider_modal(
                         if no_mods
                             && !event.keystroke.modifiers.shift
                             && picker_focused
-                            && !visible_model_ids.is_empty() =>
+                            && keydown_ranked
+                                .as_ref()
+                                .is_some_and(|r| !r.visible.is_empty()) =>
                     {
                         let down = event.keystroke.key.as_str() == "down";
-                        let len = visible_model_ids.len();
+                        let len = keydown_ranked.as_ref().map_or(0, |r| r.visible.len());
                         cx.stop_propagation();
                         let next = this.st.update(cx, |s, cx| {
                             let next = s.draft.as_mut().map(|d| {
@@ -2322,7 +2467,11 @@ pub fn provider_modal(
                     }
                     "enter" if no_mods && !event.keystroke.modifiers.shift && picker_focused => {
                         cx.stop_propagation();
-                        if let Some(model_id) = visible_model_ids.get(highlighted_idx).cloned() {
+                        if let Some(model_id) = keydown_ranked
+                            .as_ref()
+                            .and_then(|r| r.visible.get(highlighted_idx))
+                            .map(|m| m.id.clone())
+                        {
                             this.inp
                                 .prov_model
                                 .update(cx, |i, cx| i.set_value(model_id, window, cx));
@@ -2763,6 +2912,7 @@ mod tests {
             effort: None,
             conn: None,
             models: Vec::new(),
+            models_revision: 0,
             model_highlight: 0,
             url_error: None,
             key_error: None,
@@ -2872,6 +3022,7 @@ mod tests {
             effort: None,
             conn: None,
             models: Vec::new(),
+            models_revision: 0,
             model_highlight: 0,
             url_error: Some("ui.base_url_required"),
             key_error: Some("ui.api_key_required"),
@@ -3005,5 +3156,88 @@ mod tests {
         assert_eq!(step_model_highlight(0, 3, false), 2);
         assert_eq!(step_model_highlight(2, 3, false), 1);
         assert_eq!(step_model_highlight(10, 3, true), 0);
+    }
+
+    #[test]
+    fn cached_ranked_models_reuses_rc_and_invalidates_on_key_or_revision_changes() {
+        let models: Vec<ModelInfo> = (0..80)
+            .map(|i| ModelInfo {
+                id: format!("openai/model-{i:03}"),
+                name: format!("Model {i:03}"),
+            })
+            .collect();
+        let cache: ModelPickerCache = RefCell::new(None);
+        let rev1 = next_models_revision();
+
+        let first = cached_ranked_models_in(
+            &cache,
+            rev1,
+            &models,
+            "model-",
+            "openai/model-077",
+            "openai/model-010",
+        );
+        let second = cached_ranked_models_in(
+            &cache,
+            rev1,
+            &models,
+            "model-",
+            "openai/model-077",
+            "openai/model-010",
+        );
+        assert!(Rc::ptr_eq(&first, &second));
+
+        // Parity with filter_and_rank_models
+        let direct =
+            filter_and_rank_models(&models, "model-", "openai/model-077", "openai/model-010");
+        assert_eq!(first.matched_count, direct.matched_count);
+        assert_eq!(first.total_count, direct.total_count);
+        assert_eq!(first.remaining_count, direct.remaining_count);
+        let first_ids: Vec<&str> = first.visible.iter().map(|m| m.id.as_str()).collect();
+        let direct_ids: Vec<&str> = direct.visible.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(first_ids, direct_ids);
+
+        // Invalidation on query, active_model, preset_default, and models_revision
+        let by_query = cached_ranked_models_in(
+            &cache,
+            rev1,
+            &models,
+            "077",
+            "openai/model-077",
+            "openai/model-010",
+        );
+        assert!(!Rc::ptr_eq(&first, &by_query));
+        assert_eq!(by_query.matched_count, 1);
+
+        let by_active = cached_ranked_models_in(
+            &cache,
+            rev1,
+            &models,
+            "model-",
+            "openai/model-001",
+            "openai/model-010",
+        );
+        assert_eq!(by_active.visible[0].id, "openai/model-001");
+
+        let by_default = cached_ranked_models_in(
+            &cache,
+            rev1,
+            &models,
+            "model-",
+            "openai/model-001",
+            "openai/model-002",
+        );
+        assert_eq!(by_default.visible[1].id, "openai/model-002");
+
+        let rev2 = next_models_revision();
+        let by_rev = cached_ranked_models_in(
+            &cache,
+            rev2,
+            &models,
+            "model-",
+            "openai/model-001",
+            "openai/model-002",
+        );
+        assert!(!Rc::ptr_eq(&by_default, &by_rev));
     }
 }

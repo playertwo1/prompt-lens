@@ -58,6 +58,8 @@ class GitHubAccountStore(
         }
     }
 
+    internal fun pendingJobCount(): Int = synchronized(pendingJobs) { pendingJobs.size }
+
     fun setConnecting(connecting: Boolean) {
         _state.update { it.copy(isConnecting = connecting, lastError = null, deviceFlowError = null) }
     }
