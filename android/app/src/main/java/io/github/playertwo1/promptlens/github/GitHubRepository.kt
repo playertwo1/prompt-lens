@@ -58,8 +58,8 @@ class GitHubRepository(
         require(trimmed.isNotEmpty()) { "Token cannot be empty" }
         val epoch = accountStore.currentEpoch()
         val opJob = Job(currentCoroutineContext()[Job])
-        accountStore.registerPendingJob(opJob)
-        accountStore.setConnecting(true)
+        accountStore.registerPendingJob(opJob, expectedEpoch = epoch)
+        accountStore.setConnecting(true, expectedEpoch = epoch)
         return try {
             withContext(opJob) {
                 val user = api.fetchUser(trimmed).copy(authMethod = GitHubAuthMethod.PERSONAL_ACCESS_TOKEN)
@@ -67,20 +67,18 @@ class GitHubRepository(
                     throw CancellationException("GitHub personal token sign-in cancelled")
                 }
                 val repos = api.fetchRepositories(trimmed)
-                if (!accountStore.isOperationEpochCurrent(epoch)) {
+                if (!accountStore.setConnected(user, trimmed, repos, expectedEpoch = epoch)) {
                     throw CancellationException("GitHub personal token sign-in cancelled")
                 }
-                accountStore.setConnected(user, trimmed, repos)
                 user
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (accountStore.isOperationEpochCurrent(epoch)) {
-                accountStore.setError(
-                    sanitizeErrorMessage(e.message, "Failed to connect GitHub account", trimmed),
-                )
-            }
+            accountStore.setError(
+                sanitizeErrorMessage(e.message, "Failed to connect GitHub account", trimmed),
+                expectedEpoch = epoch,
+            )
             throw e
         } finally {
             accountStore.unregisterPendingJob(opJob)
@@ -95,8 +93,8 @@ class GitHubRepository(
         }
         val epoch = accountStore.currentEpoch()
         val opJob = Job(currentCoroutineContext()[Job])
-        accountStore.registerPendingJob(opJob)
-        accountStore.setConnecting(true)
+        accountStore.registerPendingJob(opJob, expectedEpoch = epoch)
+        accountStore.setConnecting(true, expectedEpoch = epoch)
         return try {
             withContext(opJob) {
                 val prompt = api.requestDeviceCode(trimmedClientId, GitHubAccountState.DEFAULT_REQUIRED_SCOPES)
@@ -106,15 +104,18 @@ class GitHubRepository(
                 if (!LoginFlow.isAllowedLoginUrl(prompt.verificationUri)) {
                     throw GitHubError.PolicyViolation("GitHub verification URL must use HTTPS")
                 }
-                accountStore.setDeviceCodePrompt(prompt)
+                if (!accountStore.setDeviceCodePrompt(prompt, expectedEpoch = epoch)) {
+                    throw CancellationException("GitHub device flow cancelled")
+                }
                 prompt
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (accountStore.isOperationEpochCurrent(epoch)) {
-                accountStore.setError(sanitizeErrorMessage(e.message, "Failed to start device flow"))
-            }
+            accountStore.setError(
+                sanitizeErrorMessage(e.message, "Failed to start device flow"),
+                expectedEpoch = epoch,
+            )
             throw e
         } finally {
             accountStore.unregisterPendingJob(opJob)
@@ -139,25 +140,20 @@ class GitHubRepository(
                 val token = result.accessToken
                 val user = api.fetchUser(token).copy(authMethod = GitHubAuthMethod.OAUTH_DEVICE_FLOW)
                 val repos = api.fetchRepositories(token)
-                if (!accountStore.isOperationEpochCurrent(epoch)) {
+                if (!accountStore.setConnected(user, token, repos, expectedEpoch = epoch)) {
                     throw CancellationException("GitHub device flow cancelled")
                 }
-                accountStore.setConnected(user, token, repos)
                 user
             }
             DeviceTokenPollResult.Pending, is DeviceTokenPollResult.SlowDown -> null
             DeviceTokenPollResult.Expired -> {
                 val err = GitHubError.DeviceFlowExpired()
-                if (accountStore.isOperationEpochCurrent(epoch)) {
-                    accountStore.setDeviceFlowError(GitHubDeviceFlowError.EXPIRED, err.message)
-                }
+                accountStore.setDeviceFlowError(GitHubDeviceFlowError.EXPIRED, err.message, expectedEpoch = epoch)
                 throw err
             }
             DeviceTokenPollResult.Denied -> {
                 val err = GitHubError.DeviceFlowDenied()
-                if (accountStore.isOperationEpochCurrent(epoch)) {
-                    accountStore.setDeviceFlowError(GitHubDeviceFlowError.DENIED, err.message)
-                }
+                accountStore.setDeviceFlowError(GitHubDeviceFlowError.DENIED, err.message, expectedEpoch = epoch)
                 throw err
             }
         }
@@ -173,7 +169,7 @@ class GitHubRepository(
         }
         val epoch = accountStore.currentEpoch()
         val opJob = Job(currentCoroutineContext()[Job])
-        accountStore.registerPendingJob(opJob)
+        accountStore.registerPendingJob(opJob, expectedEpoch = epoch)
         val deadlineMillis = nowMillis() + prompt.expiresInSeconds.coerceAtLeast(1) * 1000L
         var intervalSeconds = prompt.intervalSeconds.coerceAtLeast(1)
 
@@ -186,9 +182,11 @@ class GitHubRepository(
                     }
                     if (nowMillis() >= deadlineMillis) {
                         val err = GitHubError.DeviceFlowExpired()
-                        if (accountStore.isOperationEpochCurrent(epoch)) {
-                            accountStore.setDeviceFlowError(GitHubDeviceFlowError.EXPIRED, err.message)
-                        }
+                        accountStore.setDeviceFlowError(
+                            GitHubDeviceFlowError.EXPIRED,
+                            err.message,
+                            expectedEpoch = epoch,
+                        )
                         throw err
                     }
 
@@ -200,9 +198,11 @@ class GitHubRepository(
                     }
                     if (nowMillis() >= deadlineMillis) {
                         val err = GitHubError.DeviceFlowExpired()
-                        if (accountStore.isOperationEpochCurrent(epoch)) {
-                            accountStore.setDeviceFlowError(GitHubDeviceFlowError.EXPIRED, err.message)
-                        }
+                        accountStore.setDeviceFlowError(
+                            GitHubDeviceFlowError.EXPIRED,
+                            err.message,
+                            expectedEpoch = epoch,
+                        )
                         throw err
                     }
 
@@ -224,17 +224,16 @@ class GitHubRepository(
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                if (accountStore.isOperationEpochCurrent(epoch)) {
-                                    accountStore.setDeviceCodePrompt(null)
-                                    accountStore.setError(
-                                        sanitizeErrorMessage(
-                                            e.message,
-                                            "Failed to finish GitHub sign-in",
-                                            prompt.deviceCode,
-                                            token,
-                                        ),
-                                    )
-                                }
+                                accountStore.setDeviceCodePrompt(null, expectedEpoch = epoch)
+                                accountStore.setError(
+                                    sanitizeErrorMessage(
+                                        e.message,
+                                        "Failed to finish GitHub sign-in",
+                                        prompt.deviceCode,
+                                        token,
+                                    ),
+                                    expectedEpoch = epoch,
+                                )
                                 throw e
                             }
                             val repos = try {
@@ -242,23 +241,21 @@ class GitHubRepository(
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                if (accountStore.isOperationEpochCurrent(epoch)) {
-                                    accountStore.setDeviceCodePrompt(null)
-                                    accountStore.setError(
-                                        sanitizeErrorMessage(
-                                            e.message,
-                                            "Failed to load GitHub repositories",
-                                            prompt.deviceCode,
-                                            token,
-                                        ),
-                                    )
-                                }
+                                accountStore.setDeviceCodePrompt(null, expectedEpoch = epoch)
+                                accountStore.setError(
+                                    sanitizeErrorMessage(
+                                        e.message,
+                                        "Failed to load GitHub repositories",
+                                        prompt.deviceCode,
+                                        token,
+                                    ),
+                                    expectedEpoch = epoch,
+                                )
                                 throw e
                             }
-                            if (!accountStore.isOperationEpochCurrent(epoch)) {
+                            if (!accountStore.setConnected(user, token, repos, expectedEpoch = epoch)) {
                                 throw CancellationException("GitHub device flow cancelled")
                             }
-                            accountStore.setConnected(user, token, repos)
                             return@withContext user
                         }
                         DeviceTokenPollResult.Pending -> Unit
@@ -268,16 +265,20 @@ class GitHubRepository(
                         }
                         DeviceTokenPollResult.Expired -> {
                             val err = GitHubError.DeviceFlowExpired()
-                            if (accountStore.isOperationEpochCurrent(epoch)) {
-                                accountStore.setDeviceFlowError(GitHubDeviceFlowError.EXPIRED, err.message)
-                            }
+                            accountStore.setDeviceFlowError(
+                                GitHubDeviceFlowError.EXPIRED,
+                                err.message,
+                                expectedEpoch = epoch,
+                            )
                             throw err
                         }
                         DeviceTokenPollResult.Denied -> {
                             val err = GitHubError.DeviceFlowDenied()
-                            if (accountStore.isOperationEpochCurrent(epoch)) {
-                                accountStore.setDeviceFlowError(GitHubDeviceFlowError.DENIED, err.message)
-                            }
+                            accountStore.setDeviceFlowError(
+                                GitHubDeviceFlowError.DENIED,
+                                err.message,
+                                expectedEpoch = epoch,
+                            )
                             throw err
                         }
                     }
@@ -291,16 +292,15 @@ class GitHubRepository(
         } catch (e: GitHubError.DeviceFlowDenied) {
             throw e
         } catch (e: Exception) {
-            if (accountStore.isOperationEpochCurrent(epoch)) {
-                accountStore.setDeviceCodePrompt(null)
-                accountStore.setError(
-                    sanitizeErrorMessage(
-                        e.message,
-                        "Failed to complete GitHub sign-in",
-                        prompt.deviceCode,
-                    ),
-                )
-            }
+            accountStore.setDeviceCodePrompt(null, expectedEpoch = epoch)
+            accountStore.setError(
+                sanitizeErrorMessage(
+                    e.message,
+                    "Failed to complete GitHub sign-in",
+                    prompt.deviceCode,
+                ),
+                expectedEpoch = epoch,
+            )
             throw e
         } finally {
             accountStore.unregisterPendingJob(opJob)
@@ -320,34 +320,45 @@ class GitHubRepository(
     fun cancelDeviceFlow() = accountStore.cancelPending()
 
     fun disconnect() {
-        accountStore.disconnect()
-        _workspace.value = GitHubWorkspaceState()
+        accountStore.disconnect {
+            _workspace.value = GitHubWorkspaceState()
+        }
     }
 
     suspend fun refreshRepositories(): List<GitHubRepoSummary> {
-        val token = accountStore.currentToken() ?: throw GitHubError.AccessRevoked("Not connected")
         val epoch = accountStore.currentEpoch()
+        val token = accountStore.currentToken() ?: throw GitHubError.AccessRevoked("Not connected")
         val opJob = Job(currentCoroutineContext()[Job])
-        accountStore.registerPendingJob(opJob)
-        accountStore.setRefreshingRepos(true)
+        accountStore.registerPendingJob(opJob, expectedEpoch = epoch)
+        if (!accountStore.runIfEpochValid(epoch) {
+                accountStore.setRefreshingRepos(true, expectedEpoch = epoch)
+            }
+        ) {
+            accountStore.unregisterPendingJob(opJob)
+            opJob.complete()
+            throw CancellationException("GitHub repository refresh cancelled")
+        }
         return try {
             withContext(opJob) {
                 val repos = api.fetchRepositories(token)
-                if (!accountStore.isEpochValid(epoch)) {
+                val applied = accountStore.runIfEpochValid(epoch) {
+                    accountStore.updateAuthorizedRepos(repos, expectedEpoch = epoch)
+                }
+                if (!applied) {
                     throw CancellationException("GitHub repository refresh cancelled")
                 }
-                accountStore.updateAuthorizedRepos(repos)
                 repos
             }
         } catch (e: CancellationException) {
-            if (accountStore.isEpochValid(epoch)) {
-                accountStore.setRefreshingRepos(false)
+            accountStore.runIfEpochValid(epoch) {
+                accountStore.setRefreshingRepos(false, expectedEpoch = epoch)
             }
             throw e
         } catch (e: Exception) {
-            if (accountStore.isEpochValid(epoch)) {
+            accountStore.runIfEpochValid(epoch) {
                 accountStore.setError(
                     sanitizeErrorMessage(e.message, "Failed to load GitHub repositories", token),
+                    expectedEpoch = epoch,
                 )
             }
             throw e
@@ -358,28 +369,37 @@ class GitHubRepository(
     }
 
     suspend fun selectRepository(repo: GitHubRepoSummary) {
-        val token = accountStore.currentToken() ?: throw GitHubError.AccessRevoked("Not connected")
         val epoch = accountStore.currentEpoch()
+        val token = accountStore.currentToken() ?: throw GitHubError.AccessRevoked("Not connected")
         val opJob = Job(currentCoroutineContext()[Job])
-        accountStore.registerPendingJob(opJob)
-        _workspace.update { it.copy(selectedRepo = repo, isLoading = true, lastError = null) }
+        accountStore.registerPendingJob(opJob, expectedEpoch = epoch)
+        if (!accountStore.runIfEpochValid(epoch) {
+                _workspace.update { it.copy(selectedRepo = repo, isLoading = true, lastError = null) }
+            }
+        ) {
+            accountStore.unregisterPendingJob(opJob)
+            opJob.complete()
+            throw CancellationException("GitHub repository selection cancelled")
+        }
         try {
             val defaultBr = withContext(opJob) {
                 val branches = api.fetchBranches(token, repo.owner, repo.name)
-                if (!accountStore.isEpochValid(epoch)) {
-                    throw CancellationException("GitHub repository selection cancelled")
-                }
                 val selected = branches.firstOrNull { it.name == repo.defaultBranch } ?: branches.firstOrNull()
-                _workspace.update {
-                    it.copy(
-                        branches = branches,
-                        selectedBranch = selected,
-                        treeEntries = emptyList(),
-                        activeContext = null,
-                        pendingProposal = null,
-                        publishResult = null,
-                        isLoading = false,
-                    )
+                val applied = accountStore.runIfEpochValid(epoch) {
+                    _workspace.update {
+                        it.copy(
+                            branches = branches,
+                            selectedBranch = selected,
+                            treeEntries = emptyList(),
+                            activeContext = null,
+                            pendingProposal = null,
+                            publishResult = null,
+                            isLoading = false,
+                        )
+                    }
+                }
+                if (!applied) {
+                    throw CancellationException("GitHub repository selection cancelled")
                 }
                 selected
             }
@@ -387,15 +407,13 @@ class GitHubRepository(
                 loadBranchTree(repo, defaultBr)
             }
         } catch (e: CancellationException) {
-            if (accountStore.isEpochValid(epoch)) {
+            accountStore.runIfEpochValid(epoch) {
                 _workspace.update { it.copy(isLoading = false) }
             }
             throw e
         } catch (e: Exception) {
-            if (accountStore.isEpochValid(epoch)) {
+            accountStore.runIfEpochValid(epoch) {
                 _workspace.update { it.copy(isLoading = false, lastError = e.message) }
-            } else {
-                _workspace.update { it.copy(isLoading = false) }
             }
             throw e
         } finally {
@@ -405,19 +423,23 @@ class GitHubRepository(
     }
 
     suspend fun loadBranchTree(repo: GitHubRepoSummary, branch: GitHubBranch) {
+        val epoch = accountStore.currentEpoch()
         val token = accountStore.currentToken() ?: throw GitHubError.AccessRevoked("Not connected")
         val login = accountStore.state.value.account?.login
             ?: throw GitHubError.AccessRevoked("Not connected")
-        val epoch = accountStore.currentEpoch()
         val opJob = Job(currentCoroutineContext()[Job])
-        accountStore.registerPendingJob(opJob)
-        _workspace.update { it.copy(selectedBranch = branch, isLoading = true, lastError = null) }
+        accountStore.registerPendingJob(opJob, expectedEpoch = epoch)
+        if (!accountStore.runIfEpochValid(epoch) {
+                _workspace.update { it.copy(selectedBranch = branch, isLoading = true, lastError = null) }
+            }
+        ) {
+            accountStore.unregisterPendingJob(opJob)
+            opJob.complete()
+            throw CancellationException("GitHub branch tree load cancelled")
+        }
         try {
             withContext(opJob) {
                 val entries = api.fetchTree(token, repo.owner, repo.name, branch.headSha)
-                if (!accountStore.isEpochValid(epoch)) {
-                    throw CancellationException("GitHub branch tree load cancelled")
-                }
                 val context = GitHubProjectContext(
                     accountLogin = login,
                     owner = repo.owner,
@@ -426,24 +448,27 @@ class GitHubRepository(
                     branch = branch.name,
                     headSha = branch.headSha,
                 )
-                _workspace.update {
-                    it.copy(
-                        treeEntries = entries,
-                        activeContext = context,
-                        isLoading = false,
-                    )
+                val applied = accountStore.runIfEpochValid(epoch) {
+                    _workspace.update {
+                        it.copy(
+                            treeEntries = entries,
+                            activeContext = context,
+                            isLoading = false,
+                        )
+                    }
+                }
+                if (!applied) {
+                    throw CancellationException("GitHub branch tree load cancelled")
                 }
             }
         } catch (e: CancellationException) {
-            if (accountStore.isEpochValid(epoch)) {
+            accountStore.runIfEpochValid(epoch) {
                 _workspace.update { it.copy(isLoading = false) }
             }
             throw e
         } catch (e: Exception) {
-            if (accountStore.isEpochValid(epoch)) {
+            accountStore.runIfEpochValid(epoch) {
                 _workspace.update { it.copy(isLoading = false, lastError = e.message) }
-            } else {
-                _workspace.update { it.copy(isLoading = false) }
             }
             throw e
         } finally {
@@ -456,8 +481,8 @@ class GitHubRepository(
      * Baixa apenas os arquivos solicitados para o cache isolado (`filesDir/github_cache/<account>/<owner>_<repo>`).
      */
     suspend fun fetchSelectiveFiles(paths: List<String>): GitHubProjectContext {
-        val token = accountStore.currentToken() ?: throw GitHubError.AccessRevoked("Not connected")
         val epoch = accountStore.currentEpoch()
+        val token = accountStore.currentToken() ?: throw GitHubError.AccessRevoked("Not connected")
         val ctx = _workspace.value.activeContext
             ?: throw GitHubError.PolicyViolation("No active GitHub repository context")
         val uniquePaths = paths.distinct()
@@ -465,8 +490,15 @@ class GitHubRepository(
             return ctx
         }
         val opJob = Job(currentCoroutineContext()[Job])
-        accountStore.registerPendingJob(opJob)
-        _workspace.update { it.copy(isLoading = true, lastError = null) }
+        accountStore.registerPendingJob(opJob, expectedEpoch = epoch)
+        if (!accountStore.runIfEpochValid(epoch) {
+                _workspace.update { it.copy(isLoading = true, lastError = null) }
+            }
+        ) {
+            accountStore.unregisterPendingJob(opJob)
+            opJob.complete()
+            throw GitHubError.AccessRevoked("GitHub account disconnected")
+        }
         return try {
             withContext(opJob) {
                 val semaphore = Semaphore(maxConcurrentFetches)
@@ -476,10 +508,12 @@ class GitHubRepository(
                         try {
                             async(ioDispatcher) {
                                 val content = api.fetchFileContent(token, ctx.owner, ctx.repo, path, ctx.headSha)
-                                if (!accountStore.isEpochValid(epoch)) {
+                                val written = accountStore.runIfEpochValid(epoch) {
+                                    cache.writeFile(ctx.accountLogin, ctx.owner, ctx.repo, path, content)
+                                }
+                                if (!written) {
                                     throw GitHubError.AccessRevoked("GitHub account disconnected")
                                 }
-                                cache.writeFile(ctx.accountLogin, ctx.owner, ctx.repo, path, content)
                                 path to content
                             }.also { deferred ->
                                 deferred.invokeOnCompletion { semaphore.release() }
@@ -490,27 +524,27 @@ class GitHubRepository(
                         }
                     }.awaitAll()
                 }
-                if (!accountStore.isEpochValid(epoch)) {
-                    throw GitHubError.AccessRevoked("GitHub account disconnected")
-                }
                 val downloaded = ctx.cachedFiles.toMutableMap()
                 for ((path, content) in fetched) {
                     downloaded[path] = content
                 }
                 val updated = ctx.copy(cachedFiles = downloaded)
-                _workspace.update { it.copy(activeContext = updated, isLoading = false) }
+                val applied = accountStore.runIfEpochValid(epoch) {
+                    _workspace.update { it.copy(activeContext = updated, isLoading = false) }
+                }
+                if (!applied) {
+                    throw GitHubError.AccessRevoked("GitHub account disconnected")
+                }
                 updated
             }
         } catch (e: CancellationException) {
-            if (accountStore.isEpochValid(epoch)) {
+            accountStore.runIfEpochValid(epoch) {
                 _workspace.update { it.copy(isLoading = false) }
             }
             throw e
         } catch (e: Exception) {
-            if (accountStore.isEpochValid(epoch)) {
+            accountStore.runIfEpochValid(epoch) {
                 _workspace.update { it.copy(isLoading = false, lastError = e.message) }
-            } else {
-                _workspace.update { it.copy(isLoading = false) }
             }
             throw e
         } finally {
@@ -548,8 +582,15 @@ class GitHubRepository(
             .associate { it.path to it.mode }
         val epoch = accountStore.currentEpoch()
         val opJob = Job(currentCoroutineContext()[Job])
-        accountStore.registerPendingJob(opJob)
-        _workspace.update { it.copy(isLoading = true, lastError = null) }
+        accountStore.registerPendingJob(opJob, expectedEpoch = epoch)
+        if (!accountStore.runIfEpochValid(epoch) {
+                _workspace.update { it.copy(isLoading = true, lastError = null) }
+            }
+        ) {
+            accountStore.unregisterPendingJob(opJob)
+            opJob.complete()
+            throw GitHubError.AccessRevoked("Operation invalidated because GitHub account disconnected")
+        }
         return try {
             withContext(opJob) {
                 val result = publishService.publishProposal(
@@ -562,29 +603,29 @@ class GitHubRepository(
                     createPrBaseBranch = createPrBaseBranch,
                     fileModes = fileModes,
                 )
-                if (!accountStore.isEpochValid(epoch)) {
-                    throw GitHubError.AccessRevoked("Operation invalidated because GitHub account disconnected")
+                val applied = accountStore.runIfEpochValid(epoch) {
+                    _workspace.update {
+                        it.copy(
+                            publishResult = result,
+                            pendingProposal = null,
+                            isLoading = false,
+                        )
+                    }
                 }
-                _workspace.update {
-                    it.copy(
-                        publishResult = result,
-                        pendingProposal = null,
-                        isLoading = false,
-                    )
+                if (!applied) {
+                    throw GitHubError.AccessRevoked("Operation invalidated because GitHub account disconnected")
                 }
                 result
             }
         } catch (e: CancellationException) {
-            if (accountStore.isEpochValid(epoch)) {
+            accountStore.runIfEpochValid(epoch) {
                 _workspace.update { it.copy(isLoading = false) }
             }
             throw e
         } catch (e: Exception) {
             // Preserva a proposta local em qualquer falha (A8b.5)
-            if (accountStore.isEpochValid(epoch)) {
+            accountStore.runIfEpochValid(epoch) {
                 _workspace.update { it.copy(isLoading = false, lastError = e.message) }
-            } else {
-                _workspace.update { it.copy(isLoading = false) }
             }
             throw e
         } finally {
