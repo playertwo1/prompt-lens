@@ -1408,11 +1408,13 @@ fn left_column(
         .when(ab_bar_visible, |d| {
             d.child(ab_model_pair_bar(this, ui, s, cx))
         })
+        .children(clarify::panel(this, ui, s, cx))
         .children(deepen::strip(this, ui, s, cx))
         .child(options_row(this, ui, s, viewport_w, cx))
         .child(context_checklist(this, ui, s, stacked, cx))
 }
 
+pub(crate) mod clarify;
 pub(crate) mod comparison;
 mod deepen;
 pub(crate) mod fidelity;

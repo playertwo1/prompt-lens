@@ -78,10 +78,11 @@
   - **Benefício** — Texto mais curto e sem conflito com a ferramenta quando ela mudar.
   - **Andamento de 25/12/2026** — Concluída no núcleo e nas telas do Windows e do Android (`lean_mode` / `leanMode`, default `false` mantendo o formato atual como opção; `Boost` enxuto omite etapas internas e `Teamwork` enxuto omite papéis/portões internos e pede verificação objetiva por requisito), com 4 casos novos em `docs/qa/refinamento/enxame-casos.json` idênticos em Rust e Kotlin e revisão independente aprovada. Comparação paga no R1: NOT_RUN.
 
-- [ ] **R7 · Perguntar só o que muda o resultado**
+- [x] **R7 · Perguntar só o que muda o resultado**
   - **Melhorar** — Antes de Melhorar, oferecer no máximo três perguntas que a pessoa consiga responder, com "seguir assim mesmo". Pedido claro ou continuação de conversa não gera pergunta.
   - **Justificativa** — Interagir melhorou o desempenho em até 74% nos pedidos incompletos, mas os modelos têm dificuldade de reconhecer quais são [C4]. Relevância e facilidade de resposta definem uma boa pergunta [P8].
   - **Benefício** — Menos suposição e retrabalho. O risco é incomodar; medir a taxa de perguntas dispensadas.
+  - **Andamento de 25/12/2026** — Concluída no núcleo (`clarify.rs` / `Clarify.kt`) e nas telas do Windows (`views/improve/clarify.rs`, `composer.rs`) e do Android (`EditorPanel.kt`), com 15 casos compartilhados em `docs/qa/refinamento/perguntas-casos.json` idênticos em Rust e Kotlin, botão "Seguir assim mesmo", contadores em memória de oferta/dispensa e correção pós-auditoria independente. Taxa de dispensa em uso real: NOT_RUN.
 
 - [ ] **R8 · Dicas por destino, com data e fonte**
   - **Melhorar** — Mover as dicas para uma tabela com destino, modelo opcional, fonte e data. Incluir Antigravity. Só criar dica por modelo quando o R1 mostrar o problema. Testar pedido antes ou depois do contexto longo.

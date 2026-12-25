@@ -551,6 +551,11 @@ impl PromptLens {
             ab_assert_forbidden: input(window, cx, &lang.t("improve.ab_assert_forbidden_ph")),
             ab_assert_max_chars: input(window, cx, &lang.t("improve.ab_assert_max_chars_ph")),
             ab_assert_max_latency: input(window, cx, &lang.t("improve.ab_assert_max_ms_ph")),
+            clarify_answers: [
+                input(window, cx, &lang.t("ui.clarify_answer_ph")),
+                input(window, cx, &lang.t("ui.clarify_answer_ph")),
+                input(window, cx, &lang.t("ui.clarify_answer_ph")),
+            ],
             quick_title: input(window, cx, &lang.t("ui.quick_title_label")),
             quick_trigger: input(window, cx, &lang.t("ui.quick_trigger_placeholder")),
             quick_text: textarea(window, cx, "", (6, 12)),
@@ -659,6 +664,7 @@ impl PromptLens {
                         if !s.phase.busy() {
                             s.mini_review_pending = false;
                         }
+                        s.clarify.clear_if_text_changed(&text);
                         s.refresh_context(text, cx);
                     });
                     this.sync_inline_triggers(cx);
