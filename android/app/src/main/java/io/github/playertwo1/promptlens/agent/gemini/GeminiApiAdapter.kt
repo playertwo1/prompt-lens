@@ -570,23 +570,6 @@ class GeminiApiAdapter(
         else -> AgentFailure.Unexpected
     }
 
-    /** Cancela a chamada HTTP quando a coroutine é cancelada, mesmo presa numa leitura. */
-    private suspend fun <T> cancellingWith(call: Call, block: suspend () -> T): T = coroutineScope {
-        val done = AtomicBoolean(false)
-        val watcher = launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
-            try {
-                awaitCancellation()
-            } finally {
-                if (!done.get()) call.cancel()
-            }
-        }
-        try {
-            block().also { done.set(true) }
-        } finally {
-            watcher.cancel()
-        }
-    }
-
     private fun readBoundedUtf8(body: ResponseBody?, maxBytes: Long, throwOnOverflow: Boolean): String {
         if (body == null) return ""
         val contentLength = body.contentLength()
