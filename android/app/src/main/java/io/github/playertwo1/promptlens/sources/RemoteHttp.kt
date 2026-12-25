@@ -33,6 +33,7 @@ internal class RemoteHttp(
     private val httpClient: OkHttpClient = client.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
         .build()
 
     suspend fun <T> get(
