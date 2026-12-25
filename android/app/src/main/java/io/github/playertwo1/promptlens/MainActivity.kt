@@ -138,8 +138,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun routeFrom(intent: Intent?): String? =
-        intent?.getStringExtra(LensDestination.EXTRA_ROUTE)?.takeIf { it.isNotBlank() }
+    private fun routeFrom(intent: Intent?): String? = intent?.getStringExtra(LensDestination.EXTRA_ROUTE)?.takeIf { it.isNotBlank() }
 
     private companion object {
         /** Limite do texto no SavedState. Acima disso o texto não é salvo (a sessão do processo continua).. */

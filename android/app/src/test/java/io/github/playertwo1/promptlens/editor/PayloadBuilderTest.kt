@@ -26,8 +26,7 @@ class PayloadBuilderTest {
         structureId = structureId,
     )
 
-    private fun attachment(id: String, name: String, text: String) =
-        Attachment(id, name, AttachmentKind.File, text)
+    private fun attachment(id: String, name: String, text: String) = Attachment(id, name, AttachmentKind.File, text)
 
     private fun ready(result: PayloadResult): PreparedPayload {
         if (result !is PayloadResult.Ready) throw AssertionError("esperava Ready e veio $result")

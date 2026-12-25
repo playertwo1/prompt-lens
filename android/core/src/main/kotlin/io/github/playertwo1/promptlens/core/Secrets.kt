@@ -35,8 +35,7 @@ data class RedactionReport(
 
 private const val MAX_SECRET_NAME_PAD = 80
 
-private fun isAlreadyRedacted(value: String): Boolean =
-    value.startsWith(REDACTED) || value.startsWith("[REDACTED_")
+private fun isAlreadyRedacted(value: String): Boolean = value.startsWith(REDACTED) || value.startsWith("[REDACTED_")
 
 /** O valor é só uma marca, sem nada do segredo sobrando em volta. */
 private fun isExactMarker(value: String): Boolean {
@@ -72,7 +71,8 @@ private fun isRustWordCp(cp: Int): Boolean {
     return when (Character.getType(cp)) {
         Character.NON_SPACING_MARK.toInt(), Character.COMBINING_SPACING_MARK.toInt(),
         Character.ENCLOSING_MARK.toInt(), Character.DECIMAL_DIGIT_NUMBER.toInt(),
-        Character.CONNECTOR_PUNCTUATION.toInt() -> true
+        Character.CONNECTOR_PUNCTUATION.toInt(),
+        -> true
         else -> false
     }
 }
@@ -98,8 +98,7 @@ private const val B = Rx.B
  */
 private class FormatSpec(val pattern: Pattern, val kind: String, val anyOf: List<String>, val boundaryGroup: Boolean)
 
-private fun spec(regex: String, kind: String, anyOf: List<String>, boundaryGroup: Boolean = false) =
-    FormatSpec(Rx.compile(regex), kind, anyOf, boundaryGroup)
+private fun spec(regex: String, kind: String, anyOf: List<String>, boundaryGroup: Boolean = false) = FormatSpec(Rx.compile(regex), kind, anyOf, boundaryGroup)
 
 private val SECRET_PATTERN_SPECS: List<FormatSpec> = listOf(
     spec("$B(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}", "STRIPE_KEY", listOf("_live_", "_test_")),
@@ -117,7 +116,7 @@ private val SECRET_PATTERN_SPECS: List<FormatSpec> = listOf(
     spec("${B}SG\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}", "SENDGRID_KEY", listOf("SG.")),
     spec("${B}whsec_[A-Za-z0-9+/=]{24,}", "WEBHOOK_SECRET", listOf("whsec_")),
     spec("${B}do[por]_v1_[a-f0-9]{64}$B", "DIGITALOCEAN_TOKEN", listOf("_v1_")),
-    spec("${B}[0-9]{8,10}:AA[A-Za-z0-9_-]{33}(?:\\z|([^A-Za-z0-9_-]))", "TELEGRAM_BOT_TOKEN", listOf(":AA"), true),
+    spec("$B[0-9]{8,10}:AA[A-Za-z0-9_-]{33}(?:\\z|([^A-Za-z0-9_-]))", "TELEGRAM_BOT_TOKEN", listOf(":AA"), true),
     spec("${B}hooks\\.slack\\.com/services/[A-Za-z0-9_/-]{20,}", "SLACK_WEBHOOK", listOf("hooks.slack.com/services/")),
 )
 
@@ -127,16 +126,16 @@ private const val SECRET_WORD =
 private val SECRET_WORD_GATE: Pattern = Rx.compile(SECRET_WORD, true)
 
 private val URL_PASSWORD: Pattern = Rx.compile(
-    "${B}([a-z][a-z0-9+.-]{1,20}://[^${Rx.SPACE_BODY}:@/]*:)([^${Rx.SPACE_BODY}@/]+)@",
+    "$B([a-z][a-z0-9+.-]{1,20}://[^${Rx.SPACE_BODY}:@/]*:)([^${Rx.SPACE_BODY}@/]+)@",
     true,
 )
-private val BEARER: Pattern = Rx.compile("${B}(Bearer[ \\t]+)([A-Za-z0-9._~+/=-]{16,})")
+private val BEARER: Pattern = Rx.compile("$B(Bearer[ \\t]+)([A-Za-z0-9._~+/=-]{16,})")
 private val AUTH_HEADER: Pattern = Rx.compile(
-    "${B}(authorization[\"']?[ \\t]*[:=][ \\t]*[\"']?(?:[A-Za-z]+[ \\t]+)?)([^${Rx.SPACE_BODY}\"',;]{6,})",
+    "$B(authorization[\"']?[ \\t]*[:=][ \\t]*[\"']?(?:[A-Za-z]+[ \\t]+)?)([^${Rx.SPACE_BODY}\"',;]{6,})",
     true,
 )
 private val ACCOUNT_KEY: Pattern = Rx.compile(
-    "${B}(AccountKey[ \\t]*=[ \\t]*)([^${Rx.SPACE_BODY}\"',;]{6,})",
+    "$B(AccountKey[ \\t]*=[ \\t]*)([^${Rx.SPACE_BODY}\"',;]{6,})",
     true,
 )
 private val USER_FLAG: Pattern = Rx.compile(
@@ -179,11 +178,9 @@ private val CONFIG_NAME: Pattern = Rx.compile(
 )
 
 /** Contagens como `max_tokens: 200000` não são segredos. */
-private fun isCount(name: String, value: String): Boolean =
-    TOKENS_NAME.matcher(name).find() && DIGITS_VALUE.matcher(value).find()
+private fun isCount(name: String, value: String): Boolean = TOKENS_NAME.matcher(name).find() && DIGITS_VALUE.matcher(value).find()
 
-private fun hasDashedPrefix(text: String): Boolean =
-    text.contains("sk-") || text.contains("pk-") || text.contains("rk-")
+private fun hasDashedPrefix(text: String): Boolean = text.contains("sk-") || text.contains("pk-") || text.contains("rk-")
 
 /** `\b` do Rust antes de [idx], onde o identificador começa. */
 private fun isWordBoundaryBefore(s: String, idx: Int): Boolean {
@@ -497,9 +494,18 @@ private fun redactCodeText(text: String, tracker: Tracker): String {
         val value: String
         val quote: Char
         when {
-            c.group(2) != null -> { value = c.group(2); quote = '"' }
-            c.group(3) != null -> { value = c.group(3); quote = '\'' }
-            c.group(4) != null -> { value = c.group(4); quote = '`' }
+            c.group(2) != null -> {
+                value = c.group(2)
+                quote = '"'
+            }
+            c.group(3) != null -> {
+                value = c.group(3)
+                quote = '\''
+            }
+            c.group(4) != null -> {
+                value = c.group(4)
+                quote = '`'
+            }
             else -> return@subSecretIdentHits null
         }
         val plausible = value.any { isAsciiAlpha(it) } && value.any { it in '0'..'9' } && !PLAIN_URL.matcher(value).find()
@@ -592,5 +598,4 @@ fun containsSecret(text: String): Boolean {
 }
 
 /** O texto já traz alguma marca de segredo mascarado (`[redacted]` ou `[REDACTED_*]`). */
-fun containsRedactionMarker(text: String): Boolean =
-    text.contains(REDACTED) || text.contains("[REDACTED_")
+fun containsRedactionMarker(text: String): Boolean = text.contains(REDACTED) || text.contains("[REDACTED_")

@@ -3,22 +3,20 @@ package io.github.playertwo1.promptlens.agent.history
 import io.github.playertwo1.promptlens.agent.AgentRole
 import io.github.playertwo1.promptlens.agent.MessageState
 import io.github.playertwo1.promptlens.skills.InterviewCodec
-import java.io.File
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /** Exemplos versionados divididos com o desktop. O mesmo arquivo é lido pelos testes em Rust. */
 class ContractFixturesTest {
-    private fun cases(contract: String): List<Triple<String, String, JsonObject>> =
-        root().getValue("cases").jsonArray.map { it.jsonObject }
-            .filter { it.str("contract") == contract }
-            .map { Triple(it.str("name"), it.str("expect"), it.getValue("value").jsonObject) }
+    private fun cases(contract: String): List<Triple<String, String, JsonObject>> = root().getValue("cases").jsonArray.map { it.jsonObject }
+        .filter { it.str("contract") == contract }
+        .map { Triple(it.str("name"), it.str("expect"), it.getValue("value").jsonObject) }
 
     private fun outcome(result: Decoded<*>): String = when (result) {
         is Decoded.Ok -> "ok"

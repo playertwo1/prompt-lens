@@ -5,9 +5,6 @@ import io.github.playertwo1.promptlens.agent.KeystoreBlobStore
 import io.github.playertwo1.promptlens.agent.VaultKeys
 import io.github.playertwo1.promptlens.agent.reqLong
 import io.github.playertwo1.promptlens.agent.str
-import java.io.File
-import java.security.SecureRandom
-import java.util.Base64
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
@@ -16,6 +13,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import java.io.File
+import java.security.SecureRandom
+import java.util.Base64
 
 /**
  * Cofre das chaves da API Gemini em [dir] (`noBackupFilesDir`), cifrado com Android Keystore
@@ -38,11 +38,9 @@ class KeystoreGeminiKeyVault internal constructor(
         dispatcher = dispatcher,
     )
 
-    override suspend fun accounts(): List<GeminiAccount> =
-        store.read()?.entries?.map { it.account }.orEmpty()
+    override suspend fun accounts(): List<GeminiAccount> = store.read()?.entries?.map { it.account }.orEmpty()
 
-    override suspend fun key(accountId: String): String? =
-        store.read()?.entries?.firstOrNull { it.account.id == accountId }?.key
+    override suspend fun key(accountId: String): String? = store.read()?.entries?.firstOrNull { it.account.id == accountId }?.key
 
     override suspend fun salt(): ByteArray {
         store.read()?.let { return it.salt }
@@ -70,15 +68,20 @@ class KeystoreGeminiKeyVault internal constructor(
     private fun encodeState(state: State): String = buildJsonObject {
         put("v", 1)
         put("salt", Base64.getEncoder().encodeToString(state.salt))
-        put("accounts", buildJsonArray {
-            state.entries.forEach { entry ->
-                add(buildJsonObject {
-                    put("id", entry.account.id)
-                    put("suffix", entry.account.keySuffix)
-                    put("key", entry.key)
-                })
-            }
-        })
+        put(
+            "accounts",
+            buildJsonArray {
+                state.entries.forEach { entry ->
+                    add(
+                        buildJsonObject {
+                            put("id", entry.account.id)
+                            put("suffix", entry.account.keySuffix)
+                            put("key", entry.key)
+                        },
+                    )
+                }
+            },
+        )
     }.toString()
 
     private fun decodeState(text: String): State {

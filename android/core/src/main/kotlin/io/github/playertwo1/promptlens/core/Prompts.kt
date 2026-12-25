@@ -6,41 +6,51 @@ import java.util.regex.Pattern
 /** Estilo de prompt (`Style` do Rust), com o id estável e a regra de forma (`STYLE_RULES`). */
 enum class Style(val id: String, val label: String, val rule: String) {
     BALANCED(
-        "balanced", "Balanced",
+        "balanced",
+        "Balanced",
         "Shape: a one-line goal, then short sections only where useful: Context, Requirements, Constraints, Done when. Keep it compact; small requests stay small.",
     ),
     CONCISE(
-        "concise", "Concise",
+        "concise",
+        "Concise",
         "Shape: a tight, unambiguous prompt of at most four lines, each a single sentence of at most about 25 words (about 500 characters in all). The first line is the task; the lines after it say only what the agent could not work out from the project itself. Fix grammar and vagueness; remove filler. No sections or headings; add one open question only if it blocks the task. The last line names the one command that checks the change and asks for its output, in one sentence. Brevity wins here: apply the other rules in as few words as possible, and leave out reasons, assumptions, anything the project's rule files already say, files and search hints the agent can find itself, things to leave alone that the request did not mention, and the \"Larger tasks\" additions.",
     ),
     DETAILED(
-        "detailed", "Detailed spec",
+        "detailed",
+        "Detailed spec",
         "Shape: a full spec with sections: Goal, Background, Requirements (numbered), Constraints / non-goals, Edge cases, Acceptance criteria, Deliverables. Be thorough but do not pad.",
     ),
     BUGFIX(
-        "bugfix", "Bug fix",
+        "bugfix",
+        "Bug fix",
         "Shape: a bug-fix brief: Symptom (actual vs expected), Reproduction steps (if known), Suspected area (only if given), Investigation steps (find the root cause before changing code), Fix requirements (minimal change, no unrelated refactors; other problems found on the way are reported, not fixed), Verification (add or update a regression test, run the relevant tests).",
     ),
     FEATURE(
-        "feature", "New feature",
+        "feature",
+        "New feature",
         "Shape: a feature brief: Goal and user value, Behaviour / requirements, UI or API surface (if relevant), Constraints (match existing patterns, no new dependencies unless needed), Tests to add, Done when.",
     ),
     REFACTOR(
-        "refactor", "Refactor",
+        "refactor",
+        "Refactor",
         "Shape: a refactor brief: Target code, Motivation, Desired structure, Scope (inside the target code the agent may merge repeated code and reshape it as it sees fit; code outside it stays as it is), Hard constraint that behaviour must not change, Steps in small safe increments, Verification (existing tests pass; add tests first if coverage is missing).",
     ),
     REVIEW(
-        "review", "Code review",
+        "review",
+        "Code review",
         "Shape: a code-review request: What to review (diff, branch or files), Focus areas (correctness, edge cases, security, performance, readability, tests), Output format (findings grouped by severity with file:line and a suggested fix). Tell the agent not to modify code unless asked.",
     ),
     PLAN(
-        "plan", "Plan first",
+        "plan",
+        "Plan first",
         "Shape: ask the agent to plan before coding: first explore the relevant code and write a short step-by-step plan with risks and open questions, then wait for confirmation (or proceed if the plan is low-risk, say which). Include the goal and requirements.",
     ),
     CUSTOM(
-        "custom", "Custom only",
+        "custom",
+        "Custom only",
         "Follow the custom instructions below for the shape and content of the prompt.",
-    );
+    ),
+    ;
 
     companion object {
         fun parse(id: String): Style? = entries.firstOrNull { it.id == id }
@@ -74,8 +84,7 @@ private val AGENT_HINTS: List<Pair<Pattern, String>> = listOf(
 )
 
 /** Dica específica do agente alvo (primeira regra que casa), ou null. */
-internal fun agentHint(agent: String): String? =
-    AGENT_HINTS.firstOrNull { it.first.matcher(agent).find() }?.second
+internal fun agentHint(agent: String): String? = AGENT_HINTS.firstOrNull { it.first.matcher(agent).find() }?.second
 
 private val SDD_PATTERNS: List<Pattern> = listOf(
     "^(?:speckit\\.)?specify\\z",
@@ -156,8 +165,7 @@ fun structureShape(sections: List<String>): String {
 private const val SKILLS_CATALOG_GUIDANCE =
     "The project context lists installed skills and slash commands available to the agent. Treat them as capabilities the agent already has: do not spell out procedures a listed skill already covers, and name a command or skill only when the request directly asks for that workflow."
 
-private fun commandGuidance(command: String): String =
-    "The prompt invokes the agent command or skill `$command`. Write only the argument text that follows it (do not repeat `$command` itself, as it is prepended automatically), starting with a concise first line that reads naturally right after `$command`. Follow any conventions shown for it in the project context."
+private fun commandGuidance(command: String): String = "The prompt invokes the agent command or skill `$command`. Write only the argument text that follows it (do not repeat `$command` itself, as it is prepended automatically), starting with a concise first line that reads naturally right after `$command`. Follow any conventions shown for it in the project context."
 
 /** Diretriz extra para comandos embutidos de coordenação (`/swarm`, `/boost`, `/teamwork`). */
 internal fun swarmCommandGuidance(activeCommand: String?): String? {

@@ -8,8 +8,7 @@ fun assertTrue(actual: Boolean, message: String? = null) = Assert.assertTrue(mes
 
 fun assertFalse(actual: Boolean, message: String? = null) = Assert.assertFalse(message ?: "esperado false", actual)
 
-fun <T> assertEquals(expected: T, actual: T, message: String? = null) =
-    Assert.assertEquals(message, expected, actual)
+fun <T> assertEquals(expected: T, actual: T, message: String? = null) = Assert.assertEquals(message, expected, actual)
 
 fun assertNull(actual: Any?, message: String? = null) = Assert.assertNull(message, actual)
 
@@ -38,7 +37,7 @@ inline fun <reified T : Throwable> assertFailsWith(block: () -> Unit): T {
 fun waitUntil(timeoutMs: Long = 5_000, condition: () -> Boolean) {
     val deadline = System.currentTimeMillis() + timeoutMs
     while (!condition()) {
-        if (System.currentTimeMillis() > deadline) Assert.fail("condição não ocorreu em ${timeoutMs} ms")
+        if (System.currentTimeMillis() > deadline) Assert.fail("condição não ocorreu em $timeoutMs ms")
         Thread.sleep(10)
     }
 }

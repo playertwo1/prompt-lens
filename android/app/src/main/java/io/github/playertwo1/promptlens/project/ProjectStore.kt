@@ -1,8 +1,8 @@
 package io.github.playertwo1.promptlens.project
 
+import kotlinx.coroutines.ensureActive
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
-import kotlinx.coroutines.ensureActive
 
 /**
  * Abstração do backend de árvore de arquivos (SAF no Android, em memória/temp nos testes JVM).
@@ -35,8 +35,7 @@ class InMemoryProjectBackupStorage : ProjectBackupStorage {
         records[record.backupId] = record
     }
 
-    override fun listBackups(projectId: String): List<FileBackupRecord> =
-        records.values.filter { it.projectId == projectId }.sortedByDescending { it.createdAt }
+    override fun listBackups(projectId: String): List<FileBackupRecord> = records.values.filter { it.projectId == projectId }.sortedByDescending { it.createdAt }
 
     override fun getBackup(backupId: String): FileBackupRecord? = records[backupId]
 }

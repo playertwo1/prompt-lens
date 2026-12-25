@@ -23,12 +23,11 @@ class ShareIntentTest {
         graph.editor.updateText("")
     }
 
-    private fun shareIntent(text: String): Intent =
-        Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java).apply {
-            action = Intent.ACTION_SEND
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, text)
-        }
+    private fun shareIntent(text: String): Intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java).apply {
+        action = Intent.ACTION_SEND
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
 
     @Test
     fun sharedTextFillsEmptyDraftWithoutRunningImprover() {

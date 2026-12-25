@@ -15,7 +15,11 @@ import androidx.savedstate.SavedStateRegistryOwner
  * Donos de lifecycle, saved state, ViewModelStore e Voltar para o ComposeView da janela.
  * Um Service não tem Activity: estes objetos são criados aqui e destruídos junto com a janela.
  */
-class OverlayComposeOwner : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner, OnBackPressedDispatcherOwner {
+class OverlayComposeOwner :
+    LifecycleOwner,
+    SavedStateRegistryOwner,
+    ViewModelStoreOwner,
+    OnBackPressedDispatcherOwner {
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedStateController = SavedStateRegistryController.create(this)
     private val store = ViewModelStore()

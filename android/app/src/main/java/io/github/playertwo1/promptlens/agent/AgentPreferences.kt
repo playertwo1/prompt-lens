@@ -24,6 +24,7 @@ class AgentPreferences(context: Context) {
     val conversation: StateFlow<FunctionChoice> = _conversation.asStateFlow()
 
     private val _swarm = MutableStateFlow(readChoice(KEY_SWARM))
+
     /** Conta e modelo com que um plano novo do enxame começa. */
     val swarm: StateFlow<FunctionChoice> = _swarm.asStateFlow()
 
@@ -33,8 +34,8 @@ class AgentPreferences(context: Context) {
     private val _aliases = MutableStateFlow(readAliases())
     val aliases: StateFlow<Map<AccountRef, String>> = _aliases.asStateFlow()
 
-    private val _projectChoices = MutableStateFlow<Map<Pair<String, AgentFunction>, FunctionChoice>>(emptyMap())
-    private val _sessionChoices = MutableStateFlow<Map<Pair<String, AgentFunction>, FunctionChoice>>(emptyMap())
+    private val projectChoices = MutableStateFlow<Map<Pair<String, AgentFunction>, FunctionChoice>>(emptyMap())
+    private val sessionChoices = MutableStateFlow<Map<Pair<String, AgentFunction>, FunctionChoice>>(emptyMap())
 
     private val _affectedProjects = MutableStateFlow<Set<String>>(emptySet())
     val affectedProjects: StateFlow<Set<String>> = _affectedProjects.asStateFlow()
@@ -57,21 +58,20 @@ class AgentPreferences(context: Context) {
     fun setProjectChoice(projectId: String, function: AgentFunction, choice: FunctionChoice) {
         val key = projectKey(projectId, function)
         writeChoice(key, choice)
-        _projectChoices.value = _projectChoices.value + ((projectId to function) to choice)
+        projectChoices.value = projectChoices.value + ((projectId to function) to choice)
     }
 
     fun projectChoice(projectId: String, function: AgentFunction): FunctionChoice {
-        val cached = _projectChoices.value[projectId to function]
+        val cached = projectChoices.value[projectId to function]
         if (cached != null) return cached
         return readChoice(projectKey(projectId, function))
     }
 
     fun setSessionChoice(sessionId: String, function: AgentFunction, choice: FunctionChoice) {
-        _sessionChoices.value = _sessionChoices.value + ((sessionId to function) to choice)
+        sessionChoices.value = sessionChoices.value + ((sessionId to function) to choice)
     }
 
-    fun sessionChoice(sessionId: String, function: AgentFunction): FunctionChoice? =
-        _sessionChoices.value[sessionId to function]
+    fun sessionChoice(sessionId: String, function: AgentFunction): FunctionChoice? = sessionChoices.value[sessionId to function]
 
     /** Precedência: sessão > projeto > padrão geral (separando Melhorar e Agente). */
     fun resolveEffectiveChoice(
@@ -127,8 +127,8 @@ class AgentPreferences(context: Context) {
         if (ref in _aliases.value) setAlias(ref, "")
 
         val newlyAffected = mutableSetOf<String>()
-        val updatedProjects = _projectChoices.value.toMutableMap()
-        for ((k, v) in _projectChoices.value) {
+        val updatedProjects = projectChoices.value.toMutableMap()
+        for ((k, v) in projectChoices.value) {
             if (v.account == ref) {
                 newlyAffected.add(k.first)
                 val cleared = FunctionChoice(null, null)
@@ -136,23 +136,22 @@ class AgentPreferences(context: Context) {
                 writeChoice(projectKey(k.first, k.second), cleared)
             }
         }
-        _projectChoices.value = updatedProjects
+        projectChoices.value = updatedProjects
 
-        val updatedSessions = _sessionChoices.value.toMutableMap()
-        for ((k, v) in _sessionChoices.value) {
+        val updatedSessions = sessionChoices.value.toMutableMap()
+        for ((k, v) in sessionChoices.value) {
             if (v.account == ref) {
                 updatedSessions.remove(k)
             }
         }
-        _sessionChoices.value = updatedSessions
+        sessionChoices.value = updatedSessions
 
         if (newlyAffected.isNotEmpty()) {
             _affectedProjects.value = _affectedProjects.value + newlyAffected
         }
     }
 
-    private fun projectKey(projectId: String, function: AgentFunction): String =
-        "project.$projectId.${function.name.lowercase()}"
+    private fun projectKey(projectId: String, function: AgentFunction): String = "project.$projectId.${function.name.lowercase()}"
 
     private fun aliasKey(ref: AccountRef): String = "alias.${encode(ref)}"
 
@@ -184,15 +183,13 @@ class AgentPreferences(context: Context) {
             .apply()
     }
 
-    private fun readPaused(): Set<AccountRef> =
-        prefs.getStringSet(KEY_PAUSED, emptySet()).orEmpty().mapNotNull(::decode).toSet()
+    private fun readPaused(): Set<AccountRef> = prefs.getStringSet(KEY_PAUSED, emptySet()).orEmpty().mapNotNull(::decode).toSet()
 
-    private fun encode(ref: AccountRef): String =
-        if (ref.organizationId.isNullOrBlank()) {
-            "${ref.providerId}|${ref.accountId}"
-        } else {
-            "${ref.providerId}|${ref.accountId}|${ref.organizationId}"
-        }
+    private fun encode(ref: AccountRef): String = if (ref.organizationId.isNullOrBlank()) {
+        "${ref.providerId}|${ref.accountId}"
+    } else {
+        "${ref.providerId}|${ref.accountId}|${ref.organizationId}"
+    }
 
     private fun decode(value: String): AccountRef? {
         val parts = value.split("|", limit = 3)

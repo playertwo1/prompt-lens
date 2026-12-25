@@ -12,6 +12,13 @@ import com.collectiveidea.oauth.TokenResponse
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentAccount
 import io.github.playertwo1.promptlens.agent.AgentFailure
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.lang.ref.WeakReference
@@ -27,13 +34,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Configuração de um provedor OAuth PKCE para o fluxo `collectiveidea/oauth-kmp` (0.1.2).
@@ -145,11 +145,9 @@ class AndroidOAuthKmpSessionHost(
         @Volatile
         private var sharedInstance: AndroidOAuthKmpSessionHost? = null
 
-        fun shared(context: Context): AndroidOAuthKmpSessionHost {
-            return sharedInstance ?: synchronized(this) {
-                sharedInstance ?: AndroidOAuthKmpSessionHost(context.applicationContext).also {
-                    sharedInstance = it
-                }
+        fun shared(context: Context): AndroidOAuthKmpSessionHost = sharedInstance ?: synchronized(this) {
+            sharedInstance ?: AndroidOAuthKmpSessionHost(context.applicationContext).also {
+                sharedInstance = it
             }
         }
     }
@@ -585,14 +583,11 @@ class OAuthKmpAuthenticator(
         }.toMap(LinkedHashMap())
     }
 
-    private fun encodeQueryComponent(value: String): String =
-        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    private fun encodeQueryComponent(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
-    private fun generateState(): String {
-        return buildString(STATE_LENGTH) {
-            repeat(STATE_LENGTH) {
-                append(STATE_CHARSET[secureRandom.nextInt(STATE_CHARSET.length)])
-            }
+    private fun generateState(): String = buildString(STATE_LENGTH) {
+        repeat(STATE_LENGTH) {
+            append(STATE_CHARSET[secureRandom.nextInt(STATE_CHARSET.length)])
         }
     }
 

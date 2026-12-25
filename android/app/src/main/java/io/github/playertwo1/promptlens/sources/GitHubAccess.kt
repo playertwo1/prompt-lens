@@ -12,12 +12,12 @@ import io.github.playertwo1.promptlens.github.GitHubDeviceCodePrompt
 import io.github.playertwo1.promptlens.github.GitHubError
 import io.github.playertwo1.promptlens.github.GitHubRepository
 import io.github.playertwo1.promptlens.github.gitHubVaultKey
-import java.io.File
-import java.io.IOException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
+import java.io.IOException
 
 /** Conta do GitHub usada como fonte. O token fica no cofre do módulo GitHub, na chave do [id]. */
 data class GitHubSourceAccount(val id: String, val login: String, val scopes: List<String> = emptyList()) {
@@ -70,8 +70,7 @@ class KeystoreGitHubSourceAccounts internal constructor(
 
     override suspend fun all(): List<GitHubSourceAccount> = blob.read().orEmpty()
 
-    override suspend fun save(account: GitHubSourceAccount) =
-        blob.update { current -> current.orEmpty().filterNot { it.id == account.id } + account }
+    override suspend fun save(account: GitHubSourceAccount) = blob.update { current -> current.orEmpty().filterNot { it.id == account.id } + account }
 
     override suspend fun remove(id: String) = blob.updateIfPresent { current -> current.filterNot { it.id == id } }
 }
@@ -91,8 +90,7 @@ class GitHubAccess(
     }
 
     /** Fluxo de dispositivo oficial. [onPrompt] mostra o código que a pessoa digita no GitHub. */
-    suspend fun signIn(onPrompt: (GitHubDeviceCodePrompt) -> Unit): GitHubSourceAccount =
-        remember(github().signInWithDeviceFlow(onPromptReady = onPrompt))
+    suspend fun signIn(onPrompt: (GitHubDeviceCodePrompt) -> Unit): GitHubSourceAccount = remember(github().signInWithDeviceFlow(onPromptReady = onPrompt))
 
     /** Token criado pela pessoa no GitHub. Vai direto para o cofre. */
     suspend fun useToken(token: String): GitHubSourceAccount = remember(github().connectWithPersonalToken(token))

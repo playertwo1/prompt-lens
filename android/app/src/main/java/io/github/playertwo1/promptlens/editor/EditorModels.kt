@@ -72,6 +72,7 @@ enum class FailureReason {
     Refused,
     OutputLimit,
     RequestTooLarge,
+
     /** A conta escolhida está pausada ou desconectada: pede nova escolha, sem trocar em silêncio. */
     ChosenUnavailable,
 

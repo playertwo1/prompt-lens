@@ -18,21 +18,16 @@ data class OverlayPanelState(
 enum class BackAction { HideKeyboard, Collapse, PassThrough }
 
 /** Toque na lente expande só se ela estiver recolhida e visível. */
-fun OverlayPanelState.onLensTap(): OverlayPanelState =
-    if (expanded || hiddenByApp || hiddenByPicker) this else copy(expanded = true)
+fun OverlayPanelState.onLensTap(): OverlayPanelState = if (expanded || hiddenByApp || hiddenByPicker) this else copy(expanded = true)
 
-fun OverlayPanelState.expand(): OverlayPanelState =
-    if (expanded || hiddenByApp || hiddenByPicker) this else copy(expanded = true)
+fun OverlayPanelState.expand(): OverlayPanelState = if (expanded || hiddenByApp || hiddenByPicker) this else copy(expanded = true)
 
 /** Recolhe e fecha o teclado: sem painel não há campo com foco. A aba fica como estava. */
-fun OverlayPanelState.collapse(): OverlayPanelState =
-    if (!expanded && !imeVisible) this else copy(expanded = false, imeVisible = false)
+fun OverlayPanelState.collapse(): OverlayPanelState = if (!expanded && !imeVisible) this else copy(expanded = false, imeVisible = false)
 
-fun OverlayPanelState.selectTab(tab: OverlayTab): OverlayPanelState =
-    if (this.tab == tab) this else copy(tab = tab)
+fun OverlayPanelState.selectTab(tab: OverlayTab): OverlayPanelState = if (this.tab == tab) this else copy(tab = tab)
 
-fun OverlayPanelState.withIme(visible: Boolean): OverlayPanelState =
-    if (imeVisible == visible) this else copy(imeVisible = visible)
+fun OverlayPanelState.withIme(visible: Boolean): OverlayPanelState = if (imeVisible == visible) this else copy(imeVisible = visible)
 
 /** Ocultar fecha o painel. Mostrar não expande sozinho: o usuário decide. */
 fun OverlayPanelState.withHiddenByApp(hidden: Boolean): OverlayPanelState {

@@ -27,7 +27,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -68,9 +67,9 @@ import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensProgress
-import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.skills.DiffLines
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.Dispatchers
@@ -289,11 +288,17 @@ private fun AccountChips(
             LensFilterChip(label = stringResource(R.string.gh_change_account), selected = false, onClick = { open = true })
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 accounts.filter { it.id != state.account?.id }.forEach { account ->
-                    DropdownMenuItem(text = { Text(account.login) }, onClick = { open = false; onUse(account) })
+                    DropdownMenuItem(text = { Text(account.login) }, onClick = {
+                        open = false
+                        onUse(account)
+                    })
                 }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.gh_other_account)) },
-                    onClick = { open = false; onOther() },
+                    onClick = {
+                        open = false
+                        onOther()
+                    },
                 )
             }
         }

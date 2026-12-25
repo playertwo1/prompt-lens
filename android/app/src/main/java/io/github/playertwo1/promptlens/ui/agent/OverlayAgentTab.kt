@@ -1,12 +1,5 @@
 package io.github.playertwo1.promptlens.ui.agent
 
-import io.github.playertwo1.promptlens.ui.skills.SkillView
-import io.github.playertwo1.promptlens.ui.skills.SkillPicker
-import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
-import io.github.playertwo1.promptlens.ui.skills.InterviewPanel
-import io.github.playertwo1.promptlens.ui.skills.ActiveSkillBar
-import io.github.playertwo1.promptlens.ui.skills.SectionConflictBanner
-import io.github.playertwo1.promptlens.ui.skills.SkillSectionCustomizationPanel
 import android.content.ActivityNotFoundException
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,8 +12,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -36,7 +29,13 @@ import io.github.playertwo1.promptlens.overlay.OverlayDocumentPickerActivity
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
 import io.github.playertwo1.promptlens.ui.components.LensNote
-import kotlinx.coroutines.Job
+import io.github.playertwo1.promptlens.ui.skills.ActiveSkillBar
+import io.github.playertwo1.promptlens.ui.skills.InterviewPanel
+import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
+import io.github.playertwo1.promptlens.ui.skills.SectionConflictBanner
+import io.github.playertwo1.promptlens.ui.skills.SkillPicker
+import io.github.playertwo1.promptlens.ui.skills.SkillSectionCustomizationPanel
+import io.github.playertwo1.promptlens.ui.skills.SkillView
 import kotlinx.coroutines.launch
 
 /** Quantas mensagens recentes o balão mostra. A conversa completa abre em "Expandir". */
@@ -84,8 +83,11 @@ fun OverlayAgentTab(
         rememberSaveable(currentId) { mutableStateOf(false) }
     }
     val sectionEditorOpen = showSectionEditor && canCustomizeSection
-    val interviewOpen = skillHost != null && session?.loaded == true && session.interview != null &&
-        skillView != SkillView.Messages && !retired
+    val interviewOpen = skillHost != null &&
+        session?.loaded == true &&
+        session.interview != null &&
+        skillView != SkillView.Messages &&
+        !retired
     var loadFailed by remember(currentId) { mutableStateOf(false) }
     LaunchedEffect(currentId, session?.loaded) {
         loadFailed = session != null && !store.load(session.id)

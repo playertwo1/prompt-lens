@@ -234,17 +234,15 @@ private fun tokenCandidates(chars: IntArray, out: MutableList<Candidate>) {
 private fun text(chars: IntArray, from: Int, to: Int): String = String(chars, from, to - from)
 
 /** Mesmo conjunto do `char::is_whitespace` do Rust (propriedade White_Space). */
-private fun isSpace(c: Int): Boolean =
-    c in 9..13 || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680 || c in 0x2000..0x200A ||
-        c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+private fun isSpace(c: Int): Boolean = c in 9..13 || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680 || c in 0x2000..0x200A ||
+    c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
 
 private fun isAsciiDigit(c: Int): Boolean = c in '0'.code..'9'.code
 
 private fun isAsciiLetter(c: Int): Boolean = c in 'a'.code..'z'.code || c in 'A'.code..'Z'.code
 
-private fun isWord(c: Int): Boolean =
-    isAsciiLetter(c) || isAsciiDigit(c) || c == '_'.code ||
-        (c >= 0xC0 && c != 0xD7 && c != 0xF7 && c !in 0x2000..0x206F && c !in 0x3000..0x303F)
+private fun isWord(c: Int): Boolean = isAsciiLetter(c) || isAsciiDigit(c) || c == '_'.code ||
+    (c >= 0xC0 && c != 0xD7 && c != 0xF7 && c !in 0x2000..0x206F && c !in 0x3000..0x303F)
 
 private fun isWordPart(c: Int): Boolean = isWord(c) || c == '\''.code || c == '’'.code
 
@@ -379,8 +377,7 @@ private fun numberCandidate(chars: IntArray, start: Int, end: Int): Candidate? {
     return Candidate(textStart, FindingKind.Number, text(chars, textStart, end))
 }
 
-private fun isFence(chars: IntArray, at: Int): Boolean =
-    at + 2 < chars.size && chars[at] == '`'.code && chars[at + 1] == '`'.code && chars[at + 2] == '`'.code
+private fun isFence(chars: IntArray, at: Int): Boolean = at + 2 < chars.size && chars[at] == '`'.code && chars[at + 1] == '`'.code && chars[at + 2] == '`'.code
 
 /** Trechos entre crases (inline) e blocos com ``` (vale a primeira linha não vazia do bloco). */
 private fun snippets(chars: IntArray): List<Pair<Int, String>> {
@@ -489,8 +486,7 @@ private fun words(chars: IntArray, start: Int, end: Int): List<String> {
 }
 
 /** Radical de comparação: 4 primeiros caracteres de palavras com 4+ caracteres. */
-private fun stem(word: String): String? =
-    if (word.codePointCount(0, word.length) >= 4) word.substring(0, word.offsetByCodePoints(0, 4)) else null
+private fun stem(word: String): String? = if (word.codePointCount(0, word.length) >= 4) word.substring(0, word.offsetByCodePoints(0, 4)) else null
 
 /** O negador na posição [k] abre uma ordem ("não altere", "sem mudar", "do not touch"). */
 private fun isOrder(tokens: List<String>, k: Int): Boolean {
@@ -521,17 +517,15 @@ private fun prohibitionCandidates(chars: IntArray): List<Candidate> {
     return out
 }
 
-private fun improvedRestrictions(chars: IntArray): List<Restriction> =
-    clauseSpans(chars).map { (start, end) ->
-        val tokens = words(chars, start, end)
-        val restricts = tokens.any { token ->
-            token in NEGATORS || KEEP_PREFIXES.any { token.startsWith(it) }
-        }
-        Restriction(restricts, tokens.mapNotNull(::stem).toHashSet())
+private fun improvedRestrictions(chars: IntArray): List<Restriction> = clauseSpans(chars).map { (start, end) ->
+    val tokens = words(chars, start, end)
+    val restricts = tokens.any { token ->
+        token in NEGATORS || KEEP_PREFIXES.any { token.startsWith(it) }
     }
+    Restriction(restricts, tokens.mapNotNull(::stem).toHashSet())
+}
 
-private fun restrictionPresent(stems: List<String>, clauses: List<Restriction>): Boolean =
-    clauses.any { clause -> clause.restricts && stems.any { it in clause.stems } }
+private fun restrictionPresent(stems: List<String>, clauses: List<Restriction>): Boolean = clauses.any { clause -> clause.restricts && stems.any { it in clause.stems } }
 
 /** Forma comparável: minúsculas, `\` como `/`, sem espaço e pontuação nas pontas. */
 private fun normalize(s: String): String = s.lowercase().replace('\\', '/').rustTrim().trim(::isEdge)

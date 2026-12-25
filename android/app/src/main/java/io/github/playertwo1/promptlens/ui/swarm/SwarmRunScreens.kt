@@ -327,32 +327,32 @@ private fun Problems(run: SwarmRun, actions: SwarmRunActions) {
                 run.tasks[it.id]?.lastFailure == null
         }
         .forEach { spec ->
-        val status = taskStatus(run, spec.id)
-        val code = run.tasks[spec.id]?.lastFailure
-        val reason = when {
-            stoppedByLimit(run, spec.id) -> R.string.swarm_fail_limit
-            status == SwarmTaskStatus.Uncertain -> R.string.swarm_fail_uncertain
-            status == SwarmTaskStatus.Blocked && code == null -> R.string.swarm_fail_dependency
-            else -> failureText(code)
-        }
-        LensCard {
-            Text(
-                text = "${spec.title} · ${stringResource(status.label)}",
-                style = LensTheme.type.action,
-                color = LensTheme.colors.text,
-            )
-            Text(text = stringResource(reason), style = LensTheme.type.body, color = LensTheme.colors.text)
-            if (canRetry(run, spec.id) && !actions.otherProject) {
-                Spacer(Modifier.height(Gap))
-                LensSecondaryButton(
-                    text = stringResource(R.string.swarm_run_retry, spec.title),
-                    onClick = { actions.onRetry(spec.id) },
-                    icon = R.drawable.ic_send,
-                    modifier = Modifier.testTag("swarm_retry_${spec.id}"),
+            val status = taskStatus(run, spec.id)
+            val code = run.tasks[spec.id]?.lastFailure
+            val reason = when {
+                stoppedByLimit(run, spec.id) -> R.string.swarm_fail_limit
+                status == SwarmTaskStatus.Uncertain -> R.string.swarm_fail_uncertain
+                status == SwarmTaskStatus.Blocked && code == null -> R.string.swarm_fail_dependency
+                else -> failureText(code)
+            }
+            LensCard {
+                Text(
+                    text = "${spec.title} · ${stringResource(status.label)}",
+                    style = LensTheme.type.action,
+                    color = LensTheme.colors.text,
                 )
+                Text(text = stringResource(reason), style = LensTheme.type.body, color = LensTheme.colors.text)
+                if (canRetry(run, spec.id) && !actions.otherProject) {
+                    Spacer(Modifier.height(Gap))
+                    LensSecondaryButton(
+                        text = stringResource(R.string.swarm_run_retry, spec.title),
+                        onClick = { actions.onRetry(spec.id) },
+                        icon = R.drawable.ic_send,
+                        modifier = Modifier.testTag("swarm_retry_${spec.id}"),
+                    )
+                }
             }
         }
-    }
 }
 
 @Composable

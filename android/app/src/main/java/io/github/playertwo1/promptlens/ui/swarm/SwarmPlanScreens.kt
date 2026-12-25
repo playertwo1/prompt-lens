@@ -82,9 +82,6 @@ import io.github.playertwo1.promptlens.swarm.validatePlan
 import io.github.playertwo1.promptlens.swarm.withDelivery
 import io.github.playertwo1.promptlens.swarm.withIsolatedRoutineStep
 import io.github.playertwo1.promptlens.swarm.withoutDelivery
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonPrimitive
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
@@ -98,6 +95,9 @@ import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.project.RowArrow
 import io.github.playertwo1.promptlens.ui.project.RowDivider
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 
 /** Conta que pode entrar no plano, com os modelos que o provedor confirmou. */
 data class SwarmAccount(val ref: AccountRef, val name: String, val models: List<AgentModel>)
@@ -833,8 +833,7 @@ internal fun SwarmPlan.addDelivery(id: String, titles: (SwarmRole, Int) -> Strin
     return if (added === this) this else added.reestimated()
 }
 
-internal fun SwarmTaskSpec.seated(account: SwarmAccount, model: AgentModel): SwarmTaskSpec =
-    copy(account = account.ref, accountName = account.name, modelId = model.id, modelName = model.name, effort = null)
+internal fun SwarmTaskSpec.seated(account: SwarmAccount, model: AgentModel): SwarmTaskSpec = copy(account = account.ref, accountName = account.name, modelId = model.id, modelName = model.name, effort = null)
 
 /** Copia a conta e o modelo de uma tarefa para todas. */
 internal fun SwarmPlan.seatAll(fromId: String): SwarmPlan {
@@ -842,23 +841,26 @@ internal fun SwarmPlan.seatAll(fromId: String): SwarmPlan {
     return copy(
         tasks = tasks.map {
             it.copy(
-                account = from.account, accountName = from.accountName,
-                modelId = from.modelId, modelName = from.modelName, effort = from.effort,
+                account = from.account,
+                accountName = from.accountName,
+                modelId = from.modelId,
+                modelName = from.modelName,
+                effort = from.effort,
             )
         },
     )
 }
 
 /** Só vale conta recebida e modelo que o provedor confirmou para ela. */
-internal fun hasSeat(task: SwarmTaskSpec, accounts: List<SwarmAccount>): Boolean =
-    accounts.any { account -> account.ref == task.account && account.models.any { it.id == task.modelId } }
+internal fun hasSeat(task: SwarmTaskSpec, accounts: List<SwarmAccount>): Boolean = accounts.any { account -> account.ref == task.account && account.models.any { it.id == task.modelId } }
 
-internal fun missingSeat(plan: SwarmPlan, accounts: List<SwarmAccount>): List<SwarmTaskSpec> =
-    plan.tasks.filterNot { hasSeat(it, accounts) }
+internal fun missingSeat(plan: SwarmPlan, accounts: List<SwarmAccount>): List<SwarmTaskSpec> = plan.tasks.filterNot { hasSeat(it, accounts) }
 
-internal fun canStart(draft: SwarmDraft, accounts: List<SwarmAccount>, starting: Boolean): Boolean =
-    !starting && !draft.needsConsent() && validatePlan(draft.plan).isEmpty() &&
-        accounts.isNotEmpty() && missingSeat(draft.plan, accounts).isEmpty()
+internal fun canStart(draft: SwarmDraft, accounts: List<SwarmAccount>, starting: Boolean): Boolean = !starting &&
+    !draft.needsConsent() &&
+    validatePlan(draft.plan).isEmpty() &&
+    accounts.isNotEmpty() &&
+    missingSeat(draft.plan, accounts).isEmpty()
 
 /** Seção da variante de rotina por projeto (S18): oferta, prévia comparativa, conflito e Desfazer. */
 @Composable
@@ -1072,8 +1074,7 @@ internal fun parseRoutineInputDraft(text: String, type: RoutineValueType): JsonE
 internal fun criteriaLines(text: String): List<String> = if (text.isEmpty()) emptyList() else text.split("\n")
 
 /** A resposta da entrevista é o critério que começa com [prefix]. */
-internal fun answerOf(criteria: List<String>, prefix: String): String =
-    criteria.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix).orEmpty()
+internal fun answerOf(criteria: List<String>, prefix: String): String = criteria.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix).orEmpty()
 
 internal fun withAnswer(criteria: List<String>, prefix: String, answer: String): List<String> {
     val line = prefix + answer.replace('\n', ' ')

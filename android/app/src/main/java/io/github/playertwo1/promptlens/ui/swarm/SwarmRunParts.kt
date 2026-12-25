@@ -64,16 +64,16 @@ import io.github.playertwo1.promptlens.ui.agent.clockTime
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensListRow
-import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensMarkdown
+import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
-import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
-import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
 import io.github.playertwo1.promptlens.ui.components.plainMarkdown
 import io.github.playertwo1.promptlens.ui.components.previewLine
+import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
+import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 // Primeiro a lógica pura (o que mostrar a partir da execução), depois o corpo de cada modo.
@@ -106,25 +106,25 @@ internal fun runState(run: SwarmRun): RunState = when {
     else -> RunState.Partial
 }
 
-internal fun canResume(run: SwarmRun): Boolean =
-    run.status == SwarmTaskStatus.Interrupted || run.status == SwarmTaskStatus.Cancelled
+internal fun canResume(run: SwarmRun): Boolean = run.status == SwarmTaskStatus.Interrupted || run.status == SwarmTaskStatus.Cancelled
 
 /**
  * Chamadas em andamento quando a pessoa parou a execução. O resultado delas é desconhecido e retomar as
  * repete, então a tela avisa antes.
  */
-internal fun stoppedInFlight(run: SwarmRun): Int =
-    if (!canResume(run)) {
-        0
-    } else {
-        run.tasks.values.count { it.status == SwarmTaskStatus.Interrupted || it.status == SwarmTaskStatus.Cancelled }
-    }
+internal fun stoppedInFlight(run: SwarmRun): Int = if (!canResume(run)) {
+    0
+} else {
+    run.tasks.values.count { it.status == SwarmTaskStatus.Interrupted || it.status == SwarmTaskStatus.Cancelled }
+}
 
 /** A cota acabou antes desta tarefa, que já podia começar. Sem este aviso ela ficaria parada sem saída. */
-internal fun stoppedByLimit(run: SwarmRun, taskId: String): Boolean =
-    run.status != SwarmTaskStatus.Running && !canResume(run) && run.outcome == SwarmOutcome.Partial &&
-        run.callsSpent >= run.plan.budget.maxCalls && taskStatus(run, taskId) == SwarmTaskStatus.Pending &&
-        run.spec(taskId)?.dependsOn.orEmpty().all { taskStatus(run, it) == SwarmTaskStatus.Completed }
+internal fun stoppedByLimit(run: SwarmRun, taskId: String): Boolean = run.status != SwarmTaskStatus.Running &&
+    !canResume(run) &&
+    run.outcome == SwarmOutcome.Partial &&
+    run.callsSpent >= run.plan.budget.maxCalls &&
+    taskStatus(run, taskId) == SwarmTaskStatus.Pending &&
+    run.spec(taskId)?.dependsOn.orEmpty().all { taskStatus(run, it) == SwarmTaskStatus.Completed }
 
 /** Repetir vale só para o ramo que falhou, ficou incerto ou parou no limite, com o enxame parado. */
 internal fun canRetry(run: SwarmRun, taskId: String): Boolean {
@@ -133,8 +133,7 @@ internal fun canRetry(run: SwarmRun, taskId: String): Boolean {
     return status == SwarmTaskStatus.Failed || status == SwarmTaskStatus.Uncertain || stoppedByLimit(run, taskId)
 }
 
-internal fun taskStatus(run: SwarmRun, taskId: String): SwarmTaskStatus =
-    run.tasks[taskId]?.status ?: SwarmTaskStatus.Pending
+internal fun taskStatus(run: SwarmRun, taskId: String): SwarmTaskStatus = run.tasks[taskId]?.status ?: SwarmTaskStatus.Pending
 
 @get:StringRes
 internal val SwarmTaskStatus.label: Int
@@ -208,23 +207,19 @@ internal fun taskSeconds(run: SwarmRun, taskId: String): Long? {
     return attempt.finishedAt?.let { (it - attempt.startedAt) / 1000 }
 }
 
-internal fun latestArtifact(run: SwarmRun, taskId: String): SwarmArtifact? =
-    run.tasks[taskId]?.latestArtifactId?.let(run::latestValidArtifact)
+internal fun latestArtifact(run: SwarmRun, taskId: String): SwarmArtifact? = run.tasks[taskId]?.latestArtifactId?.let(run::latestValidArtifact)
 
 internal fun SwarmArtifact.ref() = ArtifactRef(id, version)
 
-internal fun findArtifact(run: SwarmRun, ref: ArtifactRef): SwarmArtifact? =
-    run.artifacts.lastOrNull { it.id == ref.artifactId && it.version == ref.version }
+internal fun findArtifact(run: SwarmRun, ref: ArtifactRef): SwarmArtifact? = run.artifacts.lastOrNull { it.id == ref.artifactId && it.version == ref.version }
 
-internal fun isStale(run: SwarmRun, artifact: SwarmArtifact): Boolean =
-    artifact.invalidated || run.artifacts.any { it.id == artifact.id && it.version > artifact.version }
+internal fun isStale(run: SwarmRun, artifact: SwarmArtifact): Boolean = artifact.invalidated || run.artifacts.any { it.id == artifact.id && it.version > artifact.version }
 
 /** Pareceres chegam em JSON; a tela mostra o resumo, nunca o JSON. */
 internal val SwarmRole.answersWithVerdict: Boolean
     get() = this == SwarmRole.Verifier || this == SwarmRole.Challenger || this == SwarmRole.Reviewer || this == SwarmRole.Arbiter
 
-internal fun arbiterReview(run: SwarmRun): SwarmReview? =
-    run.reviews.lastOrNull { it.reviewerRole == SwarmRole.Arbiter && !it.invalidated }
+internal fun arbiterReview(run: SwarmRun): SwarmReview? = run.reviews.lastOrNull { it.reviewerRole == SwarmRole.Arbiter && !it.invalidated }
 
 internal fun arbiterText(review: SwarmReview): String = VerdictParser.parse(review.rawText).summary ?: review.rawText
 
@@ -240,11 +235,9 @@ internal fun finalAuthors(run: SwarmRun): List<SwarmTaskSpec> {
 }
 
 /** Tarefas do contador no Paralelo: só as entregas, ou todas as etapas quando é uma rotina. */
-internal fun countedTasks(run: SwarmRun): List<SwarmTaskSpec> =
-    if (run.plan.routine != null) run.plan.tasks else run.plan.tasks.filter { it.role.produces }
+internal fun countedTasks(run: SwarmRun): List<SwarmTaskSpec> = if (run.plan.routine != null) run.plan.tasks else run.plan.tasks.filter { it.role.produces }
 
-internal fun milestones(run: SwarmRun): List<SwarmTaskSpec> =
-    run.plan.tasks.filter { it.role == SwarmRole.Executor || it.role == SwarmRole.Worker }
+internal fun milestones(run: SwarmRun): List<SwarmTaskSpec> = run.plan.tasks.filter { it.role == SwarmRole.Executor || it.role == SwarmRole.Worker }
 
 internal fun reviewerFor(run: SwarmRun, executorId: String): SwarmTaskSpec? {
     val reviewers = run.plan.tasks.filter { it.role == SwarmRole.Reviewer || it.role == SwarmRole.Verifier }
@@ -254,8 +247,10 @@ internal fun reviewerFor(run: SwarmRun, executorId: String): SwarmTaskSpec? {
 internal fun isAccepted(run: SwarmRun, executorId: String): Boolean {
     val artifact = latestArtifact(run, executorId) ?: return false
     return run.reviews.any {
-        !it.invalidated && it.verdict == Verdict.Approve &&
-            it.targetArtifactId == artifact.id && it.targetArtifactVersion == artifact.version
+        !it.invalidated &&
+            it.verdict == Verdict.Approve &&
+            it.targetArtifactId == artifact.id &&
+            it.targetArtifactVersion == artifact.version
     }
 }
 
@@ -325,18 +320,15 @@ internal fun boostStages(run: SwarmRun): List<BoostStage> {
     )
 }
 
-internal fun boostFraction(run: SwarmRun, stages: List<BoostStage>): Float =
-    if (run.outcome == SwarmOutcome.Complete) 1f else stages.count { it.state == StageState.Done } / stages.size.toFloat()
+internal fun boostFraction(run: SwarmRun, stages: List<BoostStage>): Float = if (run.outcome == SwarmOutcome.Complete) 1f else stages.count { it.state == StageState.Done } / stages.size.toFloat()
 
 /** Resultado revisado: só o Teamwork que terminou com todos os marcos aprovados. */
-internal fun isRevised(run: SwarmRun): Boolean =
-    run.plan.mode == SwarmMode.Teamwork && runState(run) == RunState.Complete
+internal fun isRevised(run: SwarmRun): Boolean = run.plan.mode == SwarmMode.Teamwork && runState(run) == RunState.Complete
 
 internal fun approvedMilestones(run: SwarmRun): Int = milestones(run).count { isAccepted(run, it.id) }
 
 /** Maior versão entregue entre os marcos. */
-internal fun deliveredVersion(run: SwarmRun): Int =
-    milestones(run).maxOfOrNull { latestArtifact(run, it.id)?.version ?: 0 } ?: 0
+internal fun deliveredVersion(run: SwarmRun): Int = milestones(run).maxOfOrNull { latestArtifact(run, it.id)?.version ?: 0 } ?: 0
 
 /**
  * Pedidos do revisor sobre versões anteriores à aceita. A versão nova invalida o parecer antigo, então a
@@ -345,14 +337,15 @@ internal fun deliveredVersion(run: SwarmRun): Int =
 internal fun fixedObjections(run: SwarmRun): List<String> = run.reviews.filter { review ->
     val accepted = latestArtifact(run, review.targetArtifactId)?.takeIf { isAccepted(run, it.id) }
     val target = ArtifactRef(review.targetArtifactId, review.targetArtifactVersion)
-    accepted != null && target.version < accepted.version && review.verdict != Verdict.Approve &&
+    accepted != null &&
+        target.version < accepted.version &&
+        review.verdict != Verdict.Approve &&
         run.artifacts.any { "${it.id}@${it.version}" == review.id && target in it.inputRefs }
 }.flatMap { it.objections }.distinct()
 
 /** Parecer do verificador do Paralelo que não aprovou o resultado, se houver. */
-internal fun refusingReview(run: SwarmRun, taskId: String): SwarmReview? =
-    run.reviews.lastOrNull { it.taskId == taskId && it.reviewerRole == SwarmRole.Verifier }
-        ?.takeIf { if (it.invalidated) run.discardedReview(taskId) != null else it.verdict != Verdict.Approve }
+internal fun refusingReview(run: SwarmRun, taskId: String): SwarmReview? = run.reviews.lastOrNull { it.taskId == taskId && it.reviewerRole == SwarmRole.Verifier }
+    ?.takeIf { if (it.invalidated) run.discardedReview(taskId) != null else it.verdict != Verdict.Approve }
 
 private val SwarmReview.outcomeLabel: Int
     @StringRes get() = if (invalidated) R.string.swarm_review_discarded else verdict.label
@@ -457,8 +450,7 @@ internal fun Field(label: Int, value: String) {
 }
 
 @Composable
-internal fun roleName(role: SwarmRole, name: String): String =
-    stringResource(R.string.swarm_run_role_name, stringResource(role.label), name)
+internal fun roleName(role: SwarmRole, name: String): String = stringResource(R.string.swarm_run_role_name, stringResource(role.label), name)
 
 @Composable
 private fun TaskRow(run: SwarmRun, spec: SwarmTaskSpec, onOpen: (ArtifactRef) -> Unit) {
@@ -686,7 +678,10 @@ internal fun RevisedBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
             LensListRow(
                 headline = stringResource(R.string.swarm_run_check_sources),
                 supporting = pluralStringResource(
-                    R.plurals.swarm_source_files, names.size, names.joinToString(", "), names.size,
+                    R.plurals.swarm_source_files,
+                    names.size,
+                    names.joinToString(", "),
+                    names.size,
                 ),
                 leading = { LensTile(icon = R.drawable.ic_file) },
                 trailing = { ChevronIcon() },

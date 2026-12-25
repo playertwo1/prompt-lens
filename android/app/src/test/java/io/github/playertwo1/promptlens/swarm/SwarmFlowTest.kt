@@ -38,12 +38,23 @@ class SwarmFlowTest {
     private val silent: () -> Flow<AgentEvent> = { flow { awaitCancellation() } }
 
     private fun task(id: String, vararg dependsOn: String) = SwarmTaskSpec(
-        id = id, title = id, role = SwarmRole.Worker, account = account, modelId = "m", dependsOn = dependsOn.toList(),
+        id = id,
+        title = id,
+        role = SwarmRole.Worker,
+        account = account,
+        modelId = "m",
+        dependsOn = dependsOn.toList(),
     )
 
     private fun plan(vararg tasks: SwarmTaskSpec = arrayOf(task("A"), task("B", "A"))) = SwarmPlan(
-        "p", 1, SwarmMode.Parallel, "objetivo", budget = SwarmBudget(4, 1, 1), tasks = tasks.toList(),
-        projectName = atlas.name, projectId = atlas.id,
+        "p",
+        1,
+        SwarmMode.Parallel,
+        "objetivo",
+        budget = SwarmBudget(4, 1, 1),
+        tasks = tasks.toList(),
+        projectName = atlas.name,
+        projectId = atlas.id,
     )
 
     /** Um processo novo sobre a mesma pasta, com o projeto do plano aberto. */
@@ -58,8 +69,16 @@ class SwarmFlowTest {
         val scope = CoroutineScope(StandardTestDispatcher(test.testScheduler) + Job())
         private var seq = 0
         val hub = SwarmHub(
-            scope = scope, store = SwarmRunStore(dir), send = { sent += it; reply() }, isUsable = { true },
-            redact = { it }, ids = { "$name${seq++}" }, io = StandardTestDispatcher(test.testScheduler),
+            scope = scope,
+            store = SwarmRunStore(dir),
+            send = {
+                sent += it
+                reply()
+            },
+            isUsable = { true },
+            redact = { it },
+            ids = { "$name${seq++}" },
+            io = StandardTestDispatcher(test.testScheduler),
             isRetired = { _, _ -> retired },
         ).also { it.project = atlas }
 
@@ -79,8 +98,17 @@ class SwarmFlowTest {
         var sends = 0
         val saved = mutableListOf<Pair<Int, String>>()
         val engine = SwarmEngine(
-            send = { sends++; ok() }, scope = scope, ids = { "i${saved.size}-$sends" }, clock = { 7L },
-            persist = { saved += sends to SwarmCodec.encodeRun(it); true },
+            send = {
+                sends++
+                ok()
+            },
+            scope = scope,
+            ids = { "i${saved.size}-$sends" },
+            clock = { 7L },
+            persist = {
+                saved += sends to SwarmCodec.encodeRun(it)
+                true
+            },
         )
         assertTrue(engine.start(plan(task("A"))))
         advanceUntilIdle()

@@ -1,15 +1,5 @@
 package io.github.playertwo1.promptlens.codex
 
-import java.net.InetAddress
-import java.security.KeyPair
-import java.security.KeyPairGenerator
-import java.security.MessageDigest
-import java.security.Signature
-import java.util.Base64
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -20,6 +10,16 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
+import java.net.InetAddress
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.security.Signature
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Relógio controlado pelo teste. */
 class FakeClock(var now: Long = START) : CodexClock {
@@ -40,16 +40,27 @@ class FakeOpenAi(val clock: FakeClock) {
     enum class Tamper { NONE, NONCE, AUD, SIGNATURE, ALG_NONE, ALG_HS256, EXPIRED, ISS }
 
     @Volatile var tamper: Tamper = Tamper.NONE
+
     @Volatile var authorizeDenied = false
+
     @Volatile var omitClientIdInCallback = false
+
     @Volatile var subject = "user-test-1"
+
     @Volatile var refreshBodyDelayMs = 0L
+
     @Volatile var refreshError: String? = null
+
     @Volatile var refreshSocketPolicy: SocketPolicy? = null
+
     @Volatile var revokeStatus = 200
+
     @Volatile var revokeSocketPolicy: SocketPolicy? = null
+
     @Volatile var lastAuthorizeUrl: String? = null
+
     @Volatile var lastVerifier: String? = null
+
     @Volatile var lastCode: String? = null
     val issuedClientId = "oaiapp_test_client_1"
 
@@ -242,25 +253,33 @@ class FakeOpenAi(val clock: FakeClock) {
     private fun jwks(): String {
         val pub = KEYS.public as java.security.interfaces.RSAPublicKey
         return buildJsonObject {
-            put("keys", kotlinx.serialization.json.buildJsonArray {
-                add(buildJsonObject {
-                    put("kty", "RSA")
-                    put("kid", "test-key")
-                    put("alg", "RS256")
-                    put("use", "sig")
-                    put("n", b64(unsigned(pub.modulus)))
-                    put("e", b64(unsigned(pub.publicExponent)))
-                })
-            })
+            put(
+                "keys",
+                kotlinx.serialization.json.buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("kty", "RSA")
+                            put("kid", "test-key")
+                            put("alg", "RS256")
+                            put("use", "sig")
+                            put("n", b64(unsigned(pub.modulus)))
+                            put("e", b64(unsigned(pub.publicExponent)))
+                        },
+                    )
+                },
+            )
         }.toString()
     }
 
     private fun modelsBody(): String = buildJsonObject {
-        put("models", kotlinx.serialization.json.buildJsonArray {
-            add(model("gpt-test-a", "Teste A", "list"))
-            add(model("gpt-hidden", "Oculto", "hide"))
-            add(model("gpt-test-b", "Teste B", "list"))
-        })
+        put(
+            "models",
+            kotlinx.serialization.json.buildJsonArray {
+                add(model("gpt-test-a", "Teste A", "list"))
+                add(model("gpt-hidden", "Oculto", "hide"))
+                add(model("gpt-test-b", "Teste B", "list"))
+            },
+        )
     }.toString()
 
     private fun model(slug: String, name: String, visibility: String): JsonObject = buildJsonObject {
@@ -269,11 +288,9 @@ class FakeOpenAi(val clock: FakeClock) {
         put("visibility", visibility)
     }
 
-    private fun oauthError(status: Int, code: String): MockResponse =
-        MockResponse().setResponseCode(status).setBody("""{"error":"$code"}""")
+    private fun oauthError(status: Int, code: String): MockResponse = MockResponse().setResponseCode(status).setBody("""{"error":"$code"}""")
 
-    private fun json(status: Int, body: String): MockResponse =
-        MockResponse().setResponseCode(status).addHeader("Content-Type", "application/json").setBody(body)
+    private fun json(status: Int, body: String): MockResponse = MockResponse().setResponseCode(status).addHeader("Content-Type", "application/json").setBody(body)
 
     companion object {
         const val ISSUER = "https://auth.openai.com"
@@ -290,12 +307,11 @@ class FakeOpenAi(val clock: FakeClock) {
 
         fun s256(verifier: String): String = b64(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
 
-        fun parseForm(body: String): Map<String, String> =
-            body.split('&').filter { it.isNotEmpty() }.associate { pair ->
-                val name = java.net.URLDecoder.decode(pair.substringBefore('='), "UTF-8")
-                val value = java.net.URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8")
-                name to value
-            }
+        fun parseForm(body: String): Map<String, String> = body.split('&').filter { it.isNotEmpty() }.associate { pair ->
+            val name = java.net.URLDecoder.decode(pair.substringBefore('='), "UTF-8")
+            val value = java.net.URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8")
+            name to value
+        }
 
         /** Evento SSE do Responses no formato event:/data: */
         fun event(type: String, data: String): String = "event: $type\ndata: $data\n\n"
@@ -356,6 +372,5 @@ object Browser {
 
     fun location(url: String): String? = visit(url).second
 
-    fun withState(callbackUrl: String, state: String): String =
-        callbackUrl.toHttpUrl().newBuilder().setQueryParameter("state", state).build().toString()
+    fun withState(callbackUrl: String, state: String): String = callbackUrl.toHttpUrl().newBuilder().setQueryParameter("state", state).build().toString()
 }

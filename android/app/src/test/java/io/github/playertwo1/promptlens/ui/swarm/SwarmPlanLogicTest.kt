@@ -4,10 +4,9 @@ import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentModel
 import io.github.playertwo1.promptlens.agent.FunctionChoice
 import io.github.playertwo1.promptlens.core.MAX_QUICK_TEXT_CHARS
-import io.github.playertwo1.promptlens.core.SwarmPromptDraft
-import io.github.playertwo1.promptlens.core.WorkerSlice
 import io.github.playertwo1.promptlens.core.SwarmTemplateId
 import io.github.playertwo1.promptlens.core.TeamworkPath
+import io.github.playertwo1.promptlens.core.WorkerSlice
 import io.github.playertwo1.promptlens.core.WorkspaceIsolation
 import io.github.playertwo1.promptlens.core.allSwarmTemplateSpecs
 import io.github.playertwo1.promptlens.core.renderSwarmPrompt
@@ -28,7 +27,6 @@ import io.github.playertwo1.promptlens.swarm.pilotRoutine
 import io.github.playertwo1.promptlens.swarm.privacyReviewVariant
 import io.github.playertwo1.promptlens.swarm.validatePlan
 import io.github.playertwo1.promptlens.swarm.withIsolatedRoutineStep
-import java.nio.file.Files
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,6 +37,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
 
 class SwarmPlanLogicTest {
     private val first = SwarmAccount(AccountRef("p", "a"), "Conta A", listOf(AgentModel("m1", "Modelo 1")))
@@ -49,8 +48,14 @@ class SwarmPlanLogicTest {
 
     private fun draft() = SwarmDraft(
         SwarmPlan(
-            id = "plano", version = 1, mode = SwarmMode.Parallel, goal = "objetivo", criteria = listOf("um"),
-            budget = SwarmBudget(1, 2, 1), tasks = emptyList(), context = listOf(SwarmContext("c", "nota", "texto")),
+            id = "plano",
+            version = 1,
+            mode = SwarmMode.Parallel,
+            goal = "objetivo",
+            criteria = listOf("um"),
+            budget = SwarmBudget(1, 2, 1),
+            tasks = emptyList(),
+            context = listOf(SwarmContext("c", "nota", "texto")),
         ),
     ).withFirstCrew(listOf(first), newId, titles)
 

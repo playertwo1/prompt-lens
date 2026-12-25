@@ -1,15 +1,15 @@
 package io.github.playertwo1.promptlens.sources
 
-import java.io.IOException
-import java.net.ConnectException
-import java.net.NoRouteToHostException
-import java.net.UnknownHostException
 import kotlinx.coroutines.runInterruptible
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 
 /** Não houve token porque o aparelho está sem rede. */
 class TokenOfflineException : IOException("sem rede para confirmar o acesso")
@@ -104,8 +104,7 @@ internal class RemoteHttp(
 
     private fun failed(code: Int? = null, reason: String) = RemoteResult.Failure(SourceState.Failed(code, reason))
 
-    private fun isSameOrigin(a: HttpUrl, b: HttpUrl): Boolean =
-        a.scheme == b.scheme && a.host == b.host && a.port == b.port
+    private fun isSameOrigin(a: HttpUrl, b: HttpUrl): Boolean = a.scheme == b.scheme && a.host == b.host && a.port == b.port
 
     companion object {
         const val NETWORK = "network"

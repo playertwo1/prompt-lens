@@ -20,8 +20,7 @@ enum class SwarmTemplateId(val wireName: String) {
     ;
 
     companion object {
-        fun fromWireName(wireName: String): SwarmTemplateId? =
-            entries.firstOrNull { it.wireName == wireName }
+        fun fromWireName(wireName: String): SwarmTemplateId? = entries.firstOrNull { it.wireName == wireName }
     }
 }
 
@@ -250,8 +249,7 @@ private fun isPt(lang: String): Boolean {
     return lower.isEmpty() || lower.startsWith("pt")
 }
 
-private fun nonEmptyLines(items: List<String>): List<String> =
-    items.map { it.trim() }.filter { it.isNotEmpty() }
+private fun nonEmptyLines(items: List<String>): List<String> = items.map { it.trim() }.filter { it.isNotEmpty() }
 
 private const val NAME_MAX = 32
 
@@ -413,8 +411,7 @@ private fun pushSection(out: StringBuilder, heading: String, body: String) {
     out.append("## ").append(heading).append('\n').append(trimmed)
 }
 
-private fun formatBullets(items: List<String>): String =
-    items.joinToString("\n") { "- $it" }
+private fun formatBullets(items: List<String>): String = items.joinToString("\n") { "- $it" }
 
 /**
  * Renderiza um prompt reutilizável pronto para colar/usar. Nunca executa tarefas nem agentes.

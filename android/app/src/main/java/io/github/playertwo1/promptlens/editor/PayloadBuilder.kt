@@ -6,15 +6,14 @@ import io.github.playertwo1.promptlens.core.EnhanceParams
 import io.github.playertwo1.promptlens.core.Item
 import io.github.playertwo1.promptlens.core.RedactionReport
 import io.github.playertwo1.promptlens.core.Rule
-import io.github.playertwo1.promptlens.core.applicableRules
 import io.github.playertwo1.promptlens.core.Structure
-import io.github.playertwo1.promptlens.core.Variables
-import io.github.playertwo1.promptlens.core.expand
 import io.github.playertwo1.promptlens.core.Style
 import io.github.playertwo1.promptlens.core.SystemPromptInput
+import io.github.playertwo1.promptlens.core.Variables
 import io.github.playertwo1.promptlens.core.buildEnhanceInput
 import io.github.playertwo1.promptlens.core.buildSystemPrompt
 import io.github.playertwo1.promptlens.core.buildUserMessageWithRefinement
+import io.github.playertwo1.promptlens.core.expand
 import io.github.playertwo1.promptlens.core.findStructure
 import io.github.playertwo1.promptlens.core.fitBudget
 import io.github.playertwo1.promptlens.core.itemOf

@@ -438,7 +438,10 @@ private fun expandRoutine(
                 for (requiredField in BUILTIN_SKILL_REQUIRED_INPUTS[skillName].orEmpty()) {
                     if (requiredField !in step.inputs) {
                         errors += RoutineValidationError.MissingRequiredInput(
-                            routine.id, step.id, skillName, requiredField,
+                            routine.id,
+                            step.id,
+                            skillName,
+                            requiredField,
                         )
                     }
                 }
@@ -486,11 +489,18 @@ private fun expandRoutine(
                 val provided = resolvedInputs[expectedField]
                 if (provided == null) {
                     errors += RoutineValidationError.MissingInputReference(
-                        routine.id, step.id, expectedField, "input.$expectedField",
+                        routine.id,
+                        step.id,
+                        expectedField,
+                        "input.$expectedField",
                     )
                 } else if (provided.valueType != expectedType) {
                     errors += RoutineValidationError.TypeMismatch(
-                        routine.id, step.id, expectedField, expectedType, provided.valueType,
+                        routine.id,
+                        step.id,
+                        expectedField,
+                        expectedType,
+                        provided.valueType,
                     )
                 }
             }
@@ -515,11 +525,18 @@ private fun expandRoutine(
                 val produced = childResult.outputSources[outField]
                 if (produced == null) {
                     errors += RoutineValidationError.MissingInputReference(
-                        routine.id, step.id, outField, "$childId.$outField",
+                        routine.id,
+                        step.id,
+                        outField,
+                        "$childId.$outField",
                     )
                 } else if (produced.type != expectedType) {
                     errors += RoutineValidationError.TypeMismatch(
-                        routine.id, step.id, outField, expectedType, produced.type,
+                        routine.id,
+                        step.id,
+                        outField,
+                        expectedType,
+                        produced.type,
                     )
                 } else {
                     mappedOutputs[outField] = produced
@@ -881,23 +898,31 @@ object RoutineCodec {
     fun encodeSpec(spec: RoutineSpec): JsonObject = buildJsonObject {
         put("id", spec.id)
         put("version", spec.version)
-        put("steps", buildJsonArray {
-            spec.steps.forEach { step ->
-                add(buildJsonObject {
-                    put("id", step.id)
-                    step.skill?.let { put("skill", it) }
-                    step.routine?.let { put("routine", it) }
-                    put("inputs", buildJsonObject { step.inputs.forEach { (k, v) -> put(k, v) } })
-                    put("outputs", buildJsonObject { step.outputs.forEach { (k, v) -> put(k, v.wireName) } })
-                    put("dependsOn", buildJsonArray { step.dependsOn.forEach { add(JsonPrimitive(it)) } })
-                })
-            }
-        })
+        put(
+            "steps",
+            buildJsonArray {
+                spec.steps.forEach { step ->
+                    add(
+                        buildJsonObject {
+                            put("id", step.id)
+                            step.skill?.let { put("skill", it) }
+                            step.routine?.let { put("routine", it) }
+                            put("inputs", buildJsonObject { step.inputs.forEach { (k, v) -> put(k, v) } })
+                            put("outputs", buildJsonObject { step.outputs.forEach { (k, v) -> put(k, v.wireName) } })
+                            put("dependsOn", buildJsonArray { step.dependsOn.forEach { add(JsonPrimitive(it)) } })
+                        },
+                    )
+                }
+            },
+        )
         put("inputs", buildJsonObject { spec.inputs.forEach { (k, v) -> put(k, v.wireName) } })
-        put("budget", buildJsonObject {
-            put("maxCalls", spec.budget.maxCalls)
-            put("maxDepth", spec.budget.maxDepth)
-        })
+        put(
+            "budget",
+            buildJsonObject {
+                put("maxCalls", spec.budget.maxCalls)
+                put("maxDepth", spec.budget.maxDepth)
+            },
+        )
     }
 
     fun decodeSpec(obj: JsonObject): RoutineSpec {
@@ -944,14 +969,20 @@ object RoutineCodec {
     fun encodeSwarmRoutine(routine: SwarmRoutine): JsonObject = buildJsonObject {
         put("spec", encodeSpec(routine.spec))
         if (routine.subroutines.isNotEmpty()) {
-            put("subroutines", buildJsonObject {
-                routine.subroutines.forEach { (k, v) -> put(k, encodeSpec(v)) }
-            })
+            put(
+                "subroutines",
+                buildJsonObject {
+                    routine.subroutines.forEach { (k, v) -> put(k, encodeSpec(v)) }
+                },
+            )
         }
         if (routine.inputValues.isNotEmpty()) {
-            put("inputValues", buildJsonObject {
-                routine.inputValues.forEach { (k, v) -> put(k, v) }
-            })
+            put(
+                "inputValues",
+                buildJsonObject {
+                    routine.inputValues.forEach { (k, v) -> put(k, v) }
+                },
+            )
         }
         routine.isolatedStepId?.let { put("isolatedStepId", it) }
         if (routine.variantConflict) put("variantConflict", true)

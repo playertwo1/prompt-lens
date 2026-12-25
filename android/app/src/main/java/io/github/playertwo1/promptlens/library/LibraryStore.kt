@@ -8,7 +8,6 @@ import io.github.playertwo1.promptlens.core.QuickScope
 import io.github.playertwo1.promptlens.core.Rule
 import io.github.playertwo1.promptlens.core.sanitizeLibrary
 import io.github.playertwo1.promptlens.core.sanitizeRules
-import java.io.IOException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -17,6 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.IOException
 
 /** Versão do esquema do arquivo. Arquivos de versão maior que esta não são sobrescritos. */
 const val LIBRARY_SCHEMA_VERSION = 1
@@ -76,10 +76,13 @@ internal object LibraryCodec {
     fun encode(quick: QuickLibrary, rules: List<Rule>): ByteArray {
         val root = buildJsonObject {
             put("schema", LIBRARY_SCHEMA_VERSION)
-            put("quick", buildJsonObject {
-                put("folders", buildJsonArray { quick.folders.forEach { add(folderJson(it)) } })
-                put("prompts", buildJsonArray { quick.prompts.forEach { add(promptJson(it)) } })
-            })
+            put(
+                "quick",
+                buildJsonObject {
+                    put("folders", buildJsonArray { quick.folders.forEach { add(folderJson(it)) } })
+                    put("prompts", buildJsonArray { quick.prompts.forEach { add(promptJson(it)) } })
+                },
+            )
             put("rules", buildJsonArray { rules.forEach { add(ruleJson(it)) } })
         }
         return root.toString().toByteArray(Charsets.UTF_8)
@@ -200,8 +203,7 @@ internal object LibraryCodec {
         return value.content
     }
 
-    private fun JsonObject.strOrNull(key: String): String? =
-        this[key]?.takeIf { it !is JsonNull }?.let { (it as JsonPrimitive).content }
+    private fun JsonObject.strOrNull(key: String): String? = this[key]?.takeIf { it !is JsonNull }?.let { (it as JsonPrimitive).content }
 
     private fun JsonObject.bool(key: String): Boolean {
         val value = getValue(key) as JsonPrimitive

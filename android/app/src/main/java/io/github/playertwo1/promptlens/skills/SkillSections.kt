@@ -4,8 +4,6 @@ import io.github.playertwo1.promptlens.agent.history.Decoded
 import io.github.playertwo1.promptlens.agent.history.str
 import io.github.playertwo1.promptlens.agent.history.versioned
 import io.github.playertwo1.promptlens.library.LibraryFile
-import java.io.IOException
-import java.text.Normalizer
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +18,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.IOException
+import java.text.Normalizer
 
 /**
  * Personalização de uma seção autorizada de uma skill por projeto (S16).
@@ -35,8 +35,7 @@ data class SkillSectionOverride(
     val project: String,
 ) {
     /** Nunca expõe corpo da personalização em logs ou snapshots. */
-    override fun toString(): String =
-        "SkillSectionOverride(base=$base, digest=$digest, anchor=$anchor, project=$project)"
+    override fun toString(): String = "SkillSectionOverride(base=$base, digest=$digest, anchor=$anchor, project=$project)"
 }
 
 /** Motivo de recusa de uma declaração ou substituição de seção (S16). */
@@ -165,8 +164,7 @@ object SkillSections {
         """(?m)(^\s*(\$\s+)?|`(\$\s+)?)(python3?|perl|ruby|php|node|deno|bun|npx|npm|pnpm|yarn|pip3?|uvx?|bash|sh|zsh|pwsh|powershell|curl|wget|docker|git|gh)\s+[\w./@-]+""",
     )
 
-    fun isAllowedTarget(base: String, anchor: String): Boolean =
-        base == ALLOWED_BASE && anchor == ALLOWED_ANCHOR
+    fun isAllowedTarget(base: String, anchor: String): Boolean = base == ALLOWED_BASE && anchor == ALLOWED_ANCHOR
 
     /** Valida a substituição de uma âncora. Retorna `null` se válida, ou o motivo exato da recusa. */
     fun validateReplacement(anchor: String, replacement: String): SectionRejection? {
@@ -331,11 +329,9 @@ object SkillSections {
         }
     }
 
-    private fun normalizeEol(text: String): String =
-        text.replace("\r\n", "\n").replace('\r', '\n')
+    private fun normalizeEol(text: String): String = text.replace("\r\n", "\n").replace('\r', '\n')
 
-    private fun detectEol(text: String): String =
-        if (text.contains("\r\n")) "\r\n" else "\n"
+    private fun detectEol(text: String): String = if (text.contains("\r\n")) "\r\n" else "\n"
 
     private fun mentionsPermissionsOrTools(text: String): Boolean {
         if (SCRIPT_REF_REGEX.containsMatchIn(text) || SHELL_COMMAND_REGEX.containsMatchIn(text)) {
@@ -699,7 +695,9 @@ class SkillSectionStore(
             file = object : LibraryFile {
                 private var bytes: ByteArray? = null
                 override fun read(): ByteArray? = bytes
-                override fun write(bytes: ByteArray) { this.bytes = bytes }
+                override fun write(bytes: ByteArray) {
+                    this.bytes = bytes
+                }
                 override fun quarantine(): Boolean = false
             },
             mask = mask,
