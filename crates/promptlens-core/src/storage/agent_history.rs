@@ -111,6 +111,19 @@ pub struct Listing {
 struct Db {
     conn: Connection,
     deleted: HashSet<String>,
+    known_readable: HashSet<String>,
+    data_version: i64,
+}
+
+impl Db {
+    fn sync_data_version(&mut self) -> Result<(), HistoryError> {
+        let current = data_version(&self.conn)?;
+        if current != self.data_version {
+            self.known_readable.clear();
+            self.data_version = current;
+        }
+        Ok(())
+    }
 }
 
 /// Histórico de conversas em disco.
@@ -138,10 +151,13 @@ impl AgentHistoryStore {
             }
             Err(e) => return Err(e.into()),
         };
+        let data_version = data_version(&conn)?;
         Ok(Self {
             db: Mutex::new(Db {
                 conn,
                 deleted: HashSet::new(),
+                known_readable: HashSet::new(),
+                data_version,
             }),
             status,
         })
@@ -167,14 +183,20 @@ impl AgentHistoryStore {
         if consent != HistoryConsent::PersistentOptIn {
             return Err(HistoryError::NoConsent);
         }
-        let db = self.lock();
+        let mut db = self.lock();
         if db.deleted.contains(&conversation.id) {
             return Err(HistoryError::Deleted);
         }
-        match read(&db.conn, &conversation.id) {
-            Ok(_) | Err(HistoryError::NotFound) => write(&db.conn, conversation),
-            Err(e) => Err(e),
+        db.sync_data_version()?;
+        if !db.known_readable.contains(&conversation.id) {
+            match read(&db.conn, &conversation.id) {
+                Ok(_) | Err(HistoryError::NotFound) => {}
+                Err(e) => return Err(e),
+            }
         }
+        write(&db.conn, conversation)?;
+        db.known_readable.insert(conversation.id.clone());
+        Ok(())
     }
 
     pub fn load(&self, id: &str) -> Result<Conversation, HistoryError> {
@@ -249,6 +271,7 @@ impl AgentHistoryStore {
     pub fn delete(&self, id: &str) -> Result<(), HistoryError> {
         let mut db = self.lock();
         db.deleted.insert(id.to_owned());
+        db.known_readable.remove(id);
         db.conn
             .execute("DELETE FROM conversations WHERE id = ?1", [id])?;
         // Tira do diário os bytes já apagados do banco; se outro leitor impedir, fica para depois.
@@ -310,6 +333,11 @@ fn parse(text: &str) -> Option<Conversation> {
         Decoded::Ok(conversation) => Some(*conversation),
         Decoded::Future | Decoded::Invalid => None,
     }
+}
+
+fn data_version(conn: &Connection) -> Result<i64, HistoryError> {
+    conn.query_row("PRAGMA data_version", [], |r| r.get(0))
+        .map_err(HistoryError::from)
 }
 
 fn read(conn: &Connection, id: &str) -> Result<Conversation, HistoryError> {
@@ -1043,5 +1071,49 @@ mod tests {
             )
             .unwrap();
         assert_eq!(still_there, corrupt);
+    }
+
+    #[test]
+    fn cached_readability_invalidates_on_external_corruption() {
+        let dir = tempdir().unwrap();
+        let history = open(&dir);
+        let chat = ChatStore::new();
+        let id = chat.create(new(None, "a"));
+        let conv = talk(&chat, &id, "primeira", "ok");
+
+        history.save(&conv, OPT_IN).unwrap();
+        let version_after_first = {
+            let db = history.lock();
+            assert!(db.known_readable.contains(&id));
+            db.data_version
+        };
+
+        // Segunda gravação pela mesma conexão reaproveita o cache sem mudar `data_version`.
+        let conv = talk(&chat, &id, "segunda", "ok 2");
+        history.save(&conv, OPT_IN).unwrap();
+        {
+            let db = history.lock();
+            assert!(db.known_readable.contains(&id));
+            assert_eq!(db.data_version, version_after_first);
+        }
+
+        // Corrupção externa por outra conexão invalida `known_readable` via `PRAGMA data_version`
+        // mesmo sem chamar `load` ou `list` antes de `save`.
+        for broken in ["{\"schema\":99}", "não é json"] {
+            raw(&dir)
+                .execute(
+                    "UPDATE conversations SET data = ?1 WHERE id = ?2",
+                    params![broken, id],
+                )
+                .unwrap();
+            assert_eq!(history.save(&conv, OPT_IN), Err(HistoryError::Unreadable));
+            assert!(!history.lock().known_readable.contains(&id));
+            let kept: String = raw(&dir)
+                .query_row("SELECT data FROM conversations WHERE id = ?1", [&id], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(kept, broken);
+        }
     }
 }
