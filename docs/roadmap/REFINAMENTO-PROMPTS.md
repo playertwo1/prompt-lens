@@ -84,10 +84,11 @@
   - **Benefício** — Menos suposição e retrabalho. O risco é incomodar; medir a taxa de perguntas dispensadas.
   - **Andamento de 25/12/2026** — Concluída no núcleo (`clarify.rs` / `Clarify.kt`) e nas telas do Windows (`views/improve/clarify.rs`, `composer.rs`) e do Android (`EditorPanel.kt`), com 15 casos compartilhados em `docs/qa/refinamento/perguntas-casos.json` idênticos em Rust e Kotlin, botão "Seguir assim mesmo", contadores em memória de oferta/dispensa e correção pós-auditoria independente. Taxa de dispensa em uso real: NOT_RUN.
 
-- [ ] **R8 · Dicas por destino, com data e fonte**
+- [x] **R8 · Dicas por destino, com data e fonte**
   - **Melhorar** — Mover as dicas para uma tabela com destino, modelo opcional, fonte e data. Incluir Antigravity. Só criar dica por modelo quando o R1 mostrar o problema. Testar pedido antes ou depois do contexto longo.
   - **Justificativa** — Os guias oficiais já são por modelo [O5]. Instruções feitas para um modelo antigo podem atrapalhar o novo [E4]. A posição da informação afetou modelos em artigo de periódico, com modelos de 2023 [C5].
   - **Benefício** — Atualizar um modelo sem mexer no prompt inteiro.
+  - **Andamento de 25/12/2026** — Concluída no núcleo Rust (`prompts/mod.rs`) e Kotlin (`Prompts.kt`): `AgentHintEntry` + `AGENT_HINT_TABLE` com destino, `model_pattern` opcional (vazio até medição no R1), fonte oficial e data (`2026-12-25`), inclusão do Google Antigravity (`antigravity|\bagy\b`), 14 casos compartilhados em `docs/qa/refinamento/dicas-destino.json` validados em Rust e Kotlin, e revisão independente aprovada. Experimento pago de posição do pedido antes/depois do contexto longo: NOT_RUN (aguarda R1).
 
 - [x] **R9 · Investigação com hipóteses rivais**
   - **Melhorar** — Corrigir a perda de instruções quando há fatias. Pedir, por hipótese, evidência a favor, contra, teste que a refuta e confiança. Separar fato de inferência.
