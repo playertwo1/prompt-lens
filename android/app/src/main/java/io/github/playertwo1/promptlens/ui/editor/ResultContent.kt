@@ -182,6 +182,7 @@ fun ResultContent(
             TAB_ORIGINAL -> OriginalText(text = state.draft.text)
             else -> EditResult(value = current, onChange = session::editResult)
         }
+        FidelityPanel(result, current)
         if (compact) {
             LensPrimaryButton(
                 text = stringResource(R.string.action_use_result),

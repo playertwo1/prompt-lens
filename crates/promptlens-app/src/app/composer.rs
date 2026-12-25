@@ -155,6 +155,21 @@ impl PromptLens {
         });
     }
 
+    /// Preenche o campo de refinamento sem enviar.
+    pub(crate) fn set_followup(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.followup_has_text = true;
+        self.inp.followup.update(cx, |i, cx| {
+            i.set_value(text, window, cx);
+            i.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     pub fn refine(&mut self, cx: &mut Context<Self>) {
         let instruction = self.inp.followup.read(cx).value().to_string();
         if instruction.trim().is_empty() {

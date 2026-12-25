@@ -5,6 +5,7 @@ import io.github.playertwo1.promptlens.agent.AgentModel
 import io.github.playertwo1.promptlens.agent.FunctionChoice
 import io.github.playertwo1.promptlens.core.MAX_QUICK_TEXT_CHARS
 import io.github.playertwo1.promptlens.core.SwarmPromptDraft
+import io.github.playertwo1.promptlens.core.WorkerSlice
 import io.github.playertwo1.promptlens.core.SwarmTemplateId
 import io.github.playertwo1.promptlens.core.TeamworkPath
 import io.github.playertwo1.promptlens.core.WorkspaceIsolation
@@ -186,7 +187,7 @@ class SwarmPlanLogicTest {
         assertFalse(specs.any { it.id.wireName.contains("debate", ignoreCase = true) })
 
         val promptDraft = swarmPromptDraftFrom(draft(), SwarmTemplateId.SwarmCrossModel).copy(
-            slices = splitPromptLines("modA.kt\nmodB.kt"),
+            slices = splitPromptLines("modA.kt\nmodB.kt").map { WorkerSlice(owns = it) },
             workspaceIsolation = WorkspaceIsolation.PerWorkerCopy,
             verifierModel = "Claude Opus",
             verification = "rodar testes",
@@ -266,7 +267,7 @@ class SwarmPlanLogicTest {
             assertEquals(1_048_576, created.contextNotes.single().second.length)
 
             hub.editPromptDraft(bigDraft.plan.id, initial) {
-                it.copy(template = SwarmTemplateId.SwarmInvestigation, slices = listOf("hipotese-1"))
+                it.copy(template = SwarmTemplateId.SwarmInvestigation, slices = listOf(WorkerSlice(owns = "hipotese-1")))
             }
             val stored = hub.promptDraft.value
             assertEquals("plano-1mib", stored?.first)
@@ -325,7 +326,7 @@ class SwarmPlanLogicTest {
                     template = SwarmTemplateId.Teamwork,
                     teamworkPath = TeamworkPath.IterativeCoding,
                     goal = "Objetivo editado pelo usuário",
-                    slices = listOf("passo-1"),
+                    slices = listOf(WorkerSlice(owns = "passo-1")),
                 )
             }
 
@@ -335,7 +336,7 @@ class SwarmPlanLogicTest {
             assertEquals(SwarmTemplateId.Teamwork, resumed.template)
             assertEquals(TeamworkPath.IterativeCoding, resumed.teamworkPath)
             assertEquals("Objetivo editado pelo usuário", resumed.goal)
-            assertEquals(listOf("passo-1"), resumed.slices)
+            assertEquals(listOf("passo-1"), resumed.slices.map { it.owns })
 
             // Abrir de outra origem (novo plan.id) descarta o rascunho anterior.
             val originB = originA.copy(plan = originA.plan.copy(id = "plano-outro", goal = "Outro objetivo"))
@@ -379,7 +380,7 @@ class SwarmPlanLogicTest {
                 it.copy(
                     template = SwarmTemplateId.SwarmCrossModel,
                     goal = "Objetivo editado",
-                    slices = listOf("modulo-a"),
+                    slices = listOf(WorkerSlice(owns = "modulo-a")),
                 )
             }
 
@@ -392,7 +393,7 @@ class SwarmPlanLogicTest {
             val afterDraft = checkNotNull(hub.promptDraft.value).second
             assertEquals(SwarmTemplateId.SwarmCrossModel, afterDraft.template)
             assertEquals("Objetivo editado", afterDraft.goal)
-            assertEquals(listOf("modulo-a"), afterDraft.slices)
+            assertEquals(listOf("modulo-a"), afterDraft.slices.map { it.owns })
             assertEquals(listOf("spec.md" to "texto local permitido"), afterDraft.contextNotes)
 
             val after = renderSwarmPrompt(afterDraft, "pt-BR")

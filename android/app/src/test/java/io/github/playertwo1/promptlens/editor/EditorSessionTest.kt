@@ -78,6 +78,20 @@ class EditorSessionTest {
     }
 
     @Test
+    fun successfulImproveChecksFidelity() = runTest {
+        val improver = ScriptedImprover()
+        val session = session(improver)
+        session.updateText("corrigir src/busca.kt")
+        session.improve()
+        improver.gate.complete(Unit)
+        advanceUntilIdle()
+
+        val done = session.state.value.operation as ImproveState.Done
+        // O resultado roteirizado repete o pedido: conferiu e não achou nada.
+        assertTrue(done.result.fidelity!!.missing.isEmpty())
+    }
+
+    @Test
     fun improverReceivesPayloadNotRawDraft() = runTest {
         val improver = ScriptedImprover()
         val session = session(improver)

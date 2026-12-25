@@ -2,6 +2,7 @@
 
 use crate::i18n::L;
 use promptlens_core::i18n::Lang;
+use promptlens_core::swarm::templates::WorkerSlice;
 use promptlens_core::swarm::{
     ArtifactRef, SwarmArtifact, SwarmMode, SwarmPlan, SwarmPromptDraft, SwarmReview, SwarmRole,
     SwarmRun, SwarmTaskSpec, SwarmTaskStatus, SwarmTemplateGroup, SwarmTemplateId, TeamworkPath,
@@ -174,6 +175,36 @@ pub fn parse_lines(raw: &str) -> Vec<String> {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .map(ToOwned::to_owned)
+        .collect()
+}
+
+/// Refaz as fatias a partir das linhas do campo sem perder o contrato já preenchido.
+pub fn merge_slices(old: &[WorkerSlice], lines: &[String]) -> Vec<WorkerSlice> {
+    let mut used = vec![false; old.len()];
+    let mut paired: Vec<Option<usize>> = lines
+        .iter()
+        .map(|line| {
+            let found = (0..old.len()).find(|&i| !used[i] && old[i].owns == *line)?;
+            used[found] = true;
+            Some(found)
+        })
+        .collect();
+    if old.len() == lines.len() {
+        for (i, pair) in paired.iter_mut().enumerate() {
+            if pair.is_none() && !used[i] {
+                used[i] = true;
+                *pair = Some(i);
+            }
+        }
+    }
+    lines
+        .iter()
+        .zip(paired)
+        .map(|(line, pair)| {
+            let mut slice = pair.map(|i| old[i].clone()).unwrap_or_default();
+            slice.owns.clone_from(line);
+            slice
+        })
         .collect()
 }
 
@@ -736,6 +767,58 @@ mod tests {
             parse_lines("  a.rs \n\n  b.rs  \n   \nc.rs"),
             vec!["a.rs", "b.rs", "c.rs"]
         );
+    }
+
+    fn filled(owns: &str, name: &str) -> WorkerSlice {
+        WorkerSlice {
+            name: name.into(),
+            owns: owns.into(),
+            ..Default::default()
+        }
+    }
+
+    fn merged(old: &[WorkerSlice], lines: &[&str]) -> Vec<(String, String)> {
+        let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        merge_slices(old, &lines)
+            .into_iter()
+            .map(|s| (s.owns, s.name))
+            .collect()
+    }
+
+    fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+        expected
+            .iter()
+            .map(|(o, n)| (o.to_string(), n.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn merge_slices_keeps_contracts() {
+        let old = [filled("a", "1"), filled("b", "2"), filled("c", "3")];
+        // editar uma linha
+        assert_eq!(
+            merged(&old, &["a", "b2", "c"]),
+            pairs(&[("a", "1"), ("b2", "2"), ("c", "3")])
+        );
+        // inserir no meio
+        assert_eq!(
+            merged(&old, &["a", "x", "b", "c"]),
+            pairs(&[("a", "1"), ("x", ""), ("b", "2"), ("c", "3")])
+        );
+        // remover no meio
+        assert_eq!(merged(&old, &["a", "c"]), pairs(&[("a", "1"), ("c", "3")]));
+        // reordenar
+        assert_eq!(
+            merged(&old, &["c", "a", "b"]),
+            pairs(&[("c", "3"), ("a", "1"), ("b", "2")])
+        );
+        // duas linhas iguais
+        let twins = [filled("a", "1"), filled("a", "2")];
+        assert_eq!(
+            merged(&twins, &["a", "a"]),
+            pairs(&[("a", "1"), ("a", "2")])
+        );
+        assert_eq!(merged(&twins, &["a"]), pairs(&[("a", "1")]));
     }
 
     #[test]

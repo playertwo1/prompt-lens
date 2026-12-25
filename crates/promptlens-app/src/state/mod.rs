@@ -13,6 +13,9 @@ mod background;
 mod bootstrap;
 mod context_preview;
 mod enhance;
+pub use enhance::Fidelity;
+#[cfg(test)]
+pub(crate) use enhance::should_check;
 mod history;
 mod history_clear;
 mod models;
@@ -72,6 +75,7 @@ use promptlens_core::eval_structure::{
 use promptlens_core::fallback::{
     Attempt, ErrorClass, FallbackOn, StreamEvent, Telemetry, classify_error,
 };
+use promptlens_core::fidelity::{FidelityReport, check_fidelity};
 use promptlens_core::pipeline::EnhanceOutput;
 use promptlens_core::presets::{
     KeySource, PRESETS, Profile, ProviderKind, detect_present_env_vars, preset_or_custom,
@@ -346,6 +350,7 @@ pub struct AppState {
     pub stream: Option<StreamingState>,
     stream_continuation: Option<(String, String)>,
     pub result: Option<Enhanced>,
+    pub fidelity: Option<Fidelity>,
     pub undo: VecDeque<UndoEntry>,
     pub(crate) enhance_gen: u64,
     enhance_active_turn: Option<ActiveTurnHandle>,
@@ -742,6 +747,7 @@ impl AppState {
             stream: None,
             stream_continuation: None,
             result: None,
+            fidelity: None,
             undo: VecDeque::new(),
             enhance_gen: 0,
             enhance_active_turn: None,

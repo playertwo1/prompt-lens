@@ -794,4 +794,12 @@
     <string name="github_device_url_label">URL: %1$s</string>
     <string name="github_projects_entry">GitHub repositories</string>
     <string name="github_projects_entry_supporting">Connect account, pick a repository, and publish Pull Requests</string>
+    <string name="fidelity_missing">Missing (%1$d)</string>
+    <string name="fidelity_added">Added (%1$d)</string>
+    <string name="fidelity_note">Automatic check; it can be wrong.</string>
+    <string name="fidelity_prepare">Prepare correction</string>
+    <string name="fidelity_copied">Correction copied. Review it before sending.</string>
+    <string name="fidelity_correction_intro">Fix the improved prompt.</string>
+    <string name="fidelity_correction_restore">Restore what is missing from my request:</string>
+    <string name="fidelity_correction_remove">Remove or justify what was added:</string>
 </resources>

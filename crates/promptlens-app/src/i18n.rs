@@ -44,6 +44,29 @@ const TABLES: [&[Entry]; 9] = [
 ];
 
 const TABLE: &[Entry] = &[
+    ("ui.fidelity_missing", "Faltou ({n})", "Missing ({n})"),
+    ("ui.fidelity_added", "Foi acrescentado ({n})", "Added ({n})"),
+    (
+        "ui.fidelity_note",
+        "Conferência automática: pode errar. Compare antes de usar.",
+        "Automatic check: it can be wrong. Compare before using.",
+    ),
+    ("ui.fidelity_prepare", "Preparar correção", "Prepare a fix"),
+    (
+        "ui.fidelity_fix_intro",
+        "Corrija o prompt:",
+        "Fix the prompt:",
+    ),
+    (
+        "ui.fidelity_fix_missing",
+        "restaure o que faltou: {items}.",
+        "restore what is missing: {items}.",
+    ),
+    (
+        "ui.fidelity_fix_added",
+        "Remova ou justifique o que foi acrescentado: {items}.",
+        "Remove or justify what was added: {items}.",
+    ),
     (
         "ui.ctx_basic",
         "Projeto, branch e agente",

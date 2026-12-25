@@ -224,11 +224,13 @@ class JourneyFlowTest {
         press(str(R.string.shortcut_swarm))
         tap("swarm_mode_teamwork")
         tap("swarm_define")
-        waitTag("swarm_start")
-        rule.waitUntil(WAIT) { second.swarm.draft.value?.plan?.tasks?.isNotEmpty() == true }
-        tap("swarm_start")
-        waitTag("swarm_run")
+        waitTag("swarm_goal")
+        assertEquals(plan.trim(), second.swarm.draft.value?.plan?.goal)
+        // O Criador só gera o prompt; a execução parte do mesmo rascunho, pelo motor.
+        startFromDraft(second, SwarmMode.Teamwork, plan.trim())
         waitDone(second)
+        reopen(second)
+        openFromList(plan.trim())
         waitTag("swarm_insert")
         val run = second.run()
         assertEquals(project.name, run.plan.projectName)
@@ -374,9 +376,10 @@ class JourneyFlowTest {
         rule.onNode(hasContentDescription(str(R.string.conversa_swarm))).performClick()
         tap("swarm_define")
         rule.onNodeWithTag("swarm_goal").performScrollTo().performTextInput("$SECRET objetivo")
-        tap("swarm_start")
-        waitTag("swarm_run")
+        startFromDraft(first, SwarmMode.Parallel, "$SECRET objetivo")
         waitDone(first)
+        reopen(first)
+        openFromList("$SECRET objetivo")
         tap("swarm_insert")
         rule.waitUntil(WAIT) { SECRET in first.editor.state.value.draft.text }
 
@@ -564,6 +567,26 @@ class JourneyFlowTest {
             app.swarm.start()
         }
         assertTrue("$result", result is SwarmHub.Result.Started)
+    }
+
+    /** Inicia o plano em montagem (contexto, projeto e privacidade incluídos) com a equipe do modo. */
+    private fun startFromDraft(app: AppGraph, mode: SwarmMode, goal: String) {
+        val draft = checkNotNull(app.swarm.draft.value)
+        val seat = SwarmSeat(SIMULATED, "simulado-rapido", "Simulado", "Simulado rápido")
+        val base = draft.plan.copy(goal = goal, budget = SwarmBudget(1, 2, 2))
+        val plan = crewPlan(base, mode, seat, app.swarm::newId) { role, number -> "${role.wireName} $number" }
+        val result = runBlocking(Dispatchers.Main) {
+            app.swarm.setDraft(draft.copy(plan = plan))
+            app.swarm.editDraft { it.copy(consented = it.transfers()) }
+            app.swarm.start()
+        }
+        assertTrue("$result", result is SwarmHub.Result.Started)
+    }
+
+    /** Interface nova sobre o mesmo aplicativo, para sair do Criador e abrir a execução pela lista. */
+    private fun reopen(app: AppGraph) {
+        rule.runOnIdle { graph = null }
+        rule.runOnIdle { graph = app }
     }
 
     /** Arquivos do contexto isolado, inclusive as preferências, que contêm [text]. */

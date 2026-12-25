@@ -102,7 +102,7 @@ class SwarmTemplatesTest {
             val draft = SwarmPromptDraft(
                 template = id,
                 goal = "Refactor auth flow",
-                slices = listOf("src/auth.rs", "src/session.rs"),
+                slices = listOf("src/auth.rs", "src/session.rs").map { WorkerSlice(owns = it) },
                 constraints = listOf("No new deps"),
             )
             val pt = renderSwarmPrompt(draft, lang = "pt-BR")
@@ -168,7 +168,7 @@ class SwarmTemplatesTest {
             SwarmPromptDraft(
                 template = SwarmTemplateId.SwarmParallelImpl,
                 goal = "Refatorar",
-                slices = listOf("a.kt", "b.kt"),
+                slices = listOf("a.kt", "b.kt").map { WorkerSlice(owns = it) },
                 constraints = listOf("Sem deps"),
                 verification = "gradle test",
                 workspaceIsolation = WorkspaceIsolation.Shared,
@@ -180,9 +180,11 @@ class SwarmTemplatesTest {
             /swarm Refatorar
 
             ## Workers e donos
-            - `worker-1`: dono exclusivo de a.kt (implementação + testes locais).
-            - `worker-2`: dono exclusivo de b.kt (implementação + testes locais).
+            - `@a`: dono exclusivo de a.kt (implementação + testes locais).
+            - `@b`: dono exclusivo de b.kt (implementação + testes locais).
             - `@verifier`: revisa diffs, confere regressões e executa os testes integrados.
+
+            No brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.
 
             ## Workspace
             Workspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.
@@ -192,6 +194,7 @@ class SwarmTemplatesTest {
 
             ## Verificação
             gradle test
+            Cada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.
             """.trimIndent(),
             parallelPt,
         )
@@ -206,7 +209,7 @@ class SwarmTemplatesTest {
             lang = "pt-BR",
         )
         assertTrue(crossPt.contains("Cópias de trabalho isoladas por worker (worktree/branch separada). Integre os diffs apenas após verificação."))
-        assertTrue(crossPt.contains("Use `@verifier` no modelo `claude-opus` para auditar diffs, race conditions, regressões e integridade dos testes antes de concluir."))
+        assertTrue(crossPt.contains("Use um verificador para cada 2 a 4 workers, no modelo `claude-opus`, para auditar diffs, race conditions, regressões e integridade dos testes antes de concluir."))
 
         val crossEn = renderSwarmPrompt(
             SwarmPromptDraft(
@@ -218,7 +221,7 @@ class SwarmTemplatesTest {
             lang = "en",
         )
         assertTrue(crossEn.contains("Isolated per-worker working copies (separate worktree/branch). Integrate diffs only after verification."))
-        assertTrue(crossEn.contains("Run `@verifier` on model `claude-opus` to audit diffs, race conditions, regressions, and test integrity before finishing."))
+        assertTrue(crossEn.contains("Use one verifier for every 2 to 4 workers, on model `claude-opus`, to audit diffs, race conditions, regressions, and test integrity before finishing."))
     }
 
     @Test
@@ -228,7 +231,7 @@ class SwarmTemplatesTest {
                 template = SwarmTemplateId.Teamwork,
                 goal = "Entrega",
                 teamworkPath = TeamworkPath.IterativeCoding,
-                slices = listOf("passo 1"),
+                slices = listOf("passo 1").map { WorkerSlice(owns = it) },
             ),
             lang = "pt-BR",
         )
@@ -244,7 +247,7 @@ class SwarmTemplatesTest {
                 template = SwarmTemplateId.Teamwork,
                 goal = "Delivery",
                 teamworkPath = TeamworkPath.IterativeCoding,
-                slices = listOf("step 1"),
+                slices = listOf("step 1").map { WorkerSlice(owns = it) },
             ),
             lang = "en",
         )
@@ -269,7 +272,7 @@ class SwarmTemplatesTest {
                     teamworkDone = "All gates approved",
                     teamworkKeep = "Public API unchanged",
                     teamworkCheck = "cargo test --workspace",
-                    slices = listOf("M1"),
+                    slices = listOf("M1").map { WorkerSlice(owns = it) },
                 ),
                 lang = "en",
             )

@@ -1,0 +1,152 @@
+# PromptLens · Refinamento de enxames e prompts
+
+**Estado** · Aprovada e em execução desde 25/12/2026 · Base analisada: `6ca4180` (v0.3.9) · [Roadmap principal](../../ROADMAP.md) · [Evolução da V1](EVOLUCAO-V1.md)
+
+**Princípio mantido** — O PromptLens só cria prompts. Quem executa e coordena os agentes é a ferramenta que recebe o texto. Nenhuma fatia inventa tipo de enxame, comando ou ID de modelo.
+
+**Selos das fontes** — [C] evidência científica revisada · [P] preprint, sem revisão confirmada · [O] orientação oficial de fornecedor · [E] experiência da comunidade. Um [O] diz como o produto deve ser usado; não prova que o resultado melhora.
+
+## O que as fontes mostram
+
+1. **Mais agentes ajudam só em trabalho que se divide.** O ganho vai de +80,8% (raciocínio financeiro paralelizável) a −70,0% (planejamento sequencial) [P1]. Em construção de repositórios, subagentes somam cerca de 1 a 5 pontos por até 3,8× o custo [P2]. Pares de agentes em tarefas de código têm em média 30% menos sucesso [P3].
+2. **Parte do ganho vem de conferir mais, não de haver mais agentes.** Com o GPT-5.6 Sol, uma frase mandando o agente único sondar a referência primeiro recuperou a maior parte do ganho. A diferença diminuiu no GPT-6.1 Sol [P2].
+3. **Os enxames falham por especificação, alinhamento e verificação** [C1]. Num estudo, 75,3% das falhas vieram de planos subespecificados mal interpretados por quem programa [P4].
+4. **Reescrever preserva a intenção na maioria das vezes, não sempre.** Em avaliação humana, 74% das reescritas mantiveram a intenção, 21% só em parte e 5% ficaram abaixo disso [P5].
+5. **Guias atuais pedem prompts menores e mudança medida.** A Anthropic recomenda manter os prompts existentes e mudar só onde o comportamento aparece [O5]. O Google recomenda dizer o que se quer e como verificar, e deixar a divisão com o coordenador [O1].
+
+## Comparação com a implementação atual
+
+| Tema | Hoje no PromptLens | Lacuna |
+|---|---|---|
+| Escolha do modo | Cartões com texto "quando usar" | Não recomenda modo, não oferece "um agente basta" e não avisa de custo ou plano pago |
+| Divisão | Sem fatias, o coordenador divide. Com fatias, `worker-1..N` com uma linha cada | Sem nome descritivo, limite do que não tocar, "pronto quando", dependência ou formato de entrega |
+| Verificador | Um `@verifier` para qualquer número de workers | Não escala, não pede evidência por critério nem define para quem volta a falha |
+| Boost e Teamwork | O texto descreve etapas e papéis internos da ferramenta | Repete o que o Antigravity já executa e ocupa o espaço do pedido |
+| Investigação | Ranking de causas com evidência | Não pede evidência contrária nem confiança. Com fatias preenchidas, perde a instrução dos workers e do board |
+| Subagente | Retorno genérico igual para todos os alvos | `research`, `browser` e outros precisam de entregas diferentes |
+| Melhorar | `base.txt` já preserva intenção, evita inventar, pede evidência e critério de parada | Nada confere se o resultado obedeceu a isso |
+| Perguntas | Lacunas vão para "Assumptions / questions" dentro do prompt | O usuário não é consultado antes, mesmo quando a resposta muda a tarefa |
+| Dicas por destino | Uma por família: Claude, Codex, Gemini, Aider, outros | Não há dica para o Antigravity, data nem fonte |
+| Evals | `eval_live.rs` já compara duas estruturas num provedor real, com asserções determinísticas | Uma execução por caso, sem rubrica, comparação cega, variante do `base.txt` nem estimativa de chamadas |
+
+## Fatias em ordem
+
+### Prioridade alta
+
+- [ ] **R1 · Medir antes de mudar**
+  - **Melhorar** — Ampliar o `avaliar --live` que já existe. Criar cerca de 20 pedidos sintéticos realistas, com rubrica: intenção, detalhes mantidos, nada inventado, verificável, tamanho. Comparar às cegas versão atual e candidata, com repetições. Medir à parte os sete modelos de enxame. Exige consentimento antes de gastar cota.
+  - **Justificativa** — A Anthropic começou com cerca de 20 casos e usou rubrica com juiz LLM mais revisão humana [O4]. Pequenas mudanças de formato alteram muito alguns modelos [C2]. Arquivos de contexto populares não melhoraram o sucesso em geral e elevaram o custo em mais de 20% [P6].
+  - **Benefício** — Cada fatia seguinte entra ou sai por resultado.
+  - **Correção de 25/12/2026** — A primeira versão deste documento dizia que não havia avaliação com modelo real. Havia: `eval_live.rs`.
+  - **Aceite** — Relatório reproduzível com versão, modelo, repetições, vitórias, empates, derrotas e consumo. NOT_RUN continua NOT_RUN.
+  - **Andamento de 25/12/2026** — Primeira comparação real feita: 20 casos, 3 repetições, 180 chamadas. A versão enxuta venceu 31 a 22, sem significância estatística, e o `base.txt` atual foi mantido ([relatório](../qa/refinamento/avaliacao-2026-12-25.md)). Falta medir os sete modelos de enxame: NOT_RUN.
+
+- [x] **R2 · Recomendar o modo, inclusive nenhum enxame**
+  - **Melhorar** — Fazer até três perguntas locais: as partes são independentes? É difícil ou amplo? Dura minutos, horas ou dias? Recomendar agente único, subagente, Boost, Swarm ou Teamwork, com o motivo e um aviso de custo e plano. A pessoa pode ignorar. Avisar também sobre fatias que repetem o mesmo caminho e excesso de workers.
+  - **Justificativa** — Critérios da tabela oficial [O1][O2]; limites medidos em [P1][P2][P3]; "três focados superam cinco dispersos" [O3].
+  - **Benefício** — Menos cota gasta em tarefa que um agente resolve e menos conflito de arquivos.
+  - **Aceite** — Tabela de casos Rust/Kotlin idêntica. Correção curta nunca recomenda enxame.
+  - **Andamento de 25/12/2026** — Concluída no núcleo e nas telas do Windows e do Android, com as 81 combinações em `docs/qa/refinamento/modo-casos.json`. Conferida na janela real do Windows e aberta no emulador Android (`emulator-5554`, API 36); aparelho físico: NOT_RUN.
+
+- [x] **R3 · Contrato completo por worker**
+  - **Melhorar** — Trocar a linha única por campos opcionais: nome descritivo, possui, não toca, depende de, pronto quando, entrega. Se vazios, mandar o coordenador preencher esses pontos no brief. Declarar um dono para interfaces compartilhadas.
+  - **Justificativa** — O Google pede posse, limites e "done" [O1]. A Anthropic relata trabalho duplicado quando faltam objetivo, formato e limites [O4]. Apoio em [C1][P3][P4]. Comunidade relata que fronteiras estritas foram decisivas [E1].
+  - **Benefício** — Menos sobreposição, lacuna e interpretação errada.
+  - **Aceite** — Rascunhos antigos abrem sem perda. Campo vazio não gera título vazio.
+  - **Andamento de 25/12/2026** — Concluída no texto gerado e nas telas do Windows e do Android. Editar as linhas preserva os campos já preenchidos. Conferida na janela real do Windows; no aparelho Android: NOT_RUN.
+
+- [x] **R4 · Verificação proporcional e com evidência**
+  - **Melhorar** — Pedir um verificador para cada 2 a 4 workers. Cada critério recebe passou, falhou ou não executado, com comando e saída. Falha volta ao autor. Limitar as rodadas e parar quando os critérios passarem. Incluir um caso além dos testes visíveis.
+  - **Justificativa** — Proporção oficial [O1]. Sem retorno externo, a autocorreção pode piorar a resposta [C3]. Agentes passam nos testes visíveis e falham nos ocultos [P7]. Há relatos de subagentes simulando sucesso [E2] e de verificação sem fim [E3].
+  - **Benefício** — Menos "concluído" falso sem laço infinito de revisão.
+  - **Limite** — Não encontrei prova direta de que verificador de outro modelo seja melhor. Manter essa opção sem prometer ganho.
+  - **Aceite** — Casos com 1, 2, 4, 5 e 9 workers, iguais em Rust e Kotlin.
+  - **Andamento de 25/12/2026** — Concluída no texto gerado, com casos de 1, 2, 4, 5 e 9 workers iguais em Rust e Kotlin. Efeito em enxames reais não medido.
+
+- [x] **R5 · Conferir a fidelidade depois de Melhorar**
+  - **Melhorar** — Comparar original e resultado localmente: caminhos, números, URLs, código, nomes e proibições perdidos; arquivos e comandos novos sem origem no contexto. Mostrar "faltou" e "foi acrescentado", com opção de corrigir. Não reenviar sozinho.
+  - **Justificativa** — Cerca de um quarto das reescritas não manteve a intenção por completo [P5]. O `base.txt` já exige isso, mas não há controle.
+  - **Benefício** — A pessoa vê o desvio antes de copiar.
+  - **Aceite** — Casos sintéticos de perda e invenção detectados. Taxa de alarme falso registrada no R1.
+  - **Andamento de 25/12/2026** — Concluída no núcleo e nas telas do Windows e do Android. O Windows prepara a correção no campo de refinamento; o Android copia, porque não tem esse campo. Em 120 respostas reais, as 24 com achado citavam itens que não estavam no pedido, já com as regras ajustadas nessas mesmas respostas ([relatório](../qa/refinamento/avaliacao-2026-12-25.md)). Limites: trechos entre aspas traduzidos aparecem como perdidos e números novos não são acusados. Conferida na janela real do Windows e no emulador Android (`emulator-5554`, API 36, com cópia para a área de transferência sem reenvio); aparelho físico: NOT_RUN.
+
+### Prioridade média
+
+- [ ] **R6 · Modelos enxutos para Boost e Teamwork**
+  - **Melhorar** — Remover a descrição de papéis e etapas internas. Manter objetivo, limites, pronto quando e verificação. No Teamwork, pedir uma verificação objetiva por requisito. Manter o modelo atual como opção até o R1 decidir.
+  - **Justificativa** — Os exemplos oficiais têm uma a três frases, e o Teamwork já conduz a entrevista e os portões [O2]. "What, not how" é a regra oficial [O2].
+  - **Benefício** — Texto mais curto e sem conflito com a ferramenta quando ela mudar.
+
+- [ ] **R7 · Perguntar só o que muda o resultado**
+  - **Melhorar** — Antes de Melhorar, oferecer no máximo três perguntas que a pessoa consiga responder, com "seguir assim mesmo". Pedido claro ou continuação de conversa não gera pergunta.
+  - **Justificativa** — Interagir melhorou o desempenho em até 74% nos pedidos incompletos, mas os modelos têm dificuldade de reconhecer quais são [C4]. Relevância e facilidade de resposta definem uma boa pergunta [P8].
+  - **Benefício** — Menos suposição e retrabalho. O risco é incomodar; medir a taxa de perguntas dispensadas.
+
+- [ ] **R8 · Dicas por destino, com data e fonte**
+  - **Melhorar** — Mover as dicas para uma tabela com destino, modelo opcional, fonte e data. Incluir Antigravity. Só criar dica por modelo quando o R1 mostrar o problema. Testar pedido antes ou depois do contexto longo.
+  - **Justificativa** — Os guias oficiais já são por modelo [O5]. Instruções feitas para um modelo antigo podem atrapalhar o novo [E4]. A posição da informação afetou modelos em artigo de periódico, com modelos de 2023 [C5].
+  - **Benefício** — Atualizar um modelo sem mexer no prompt inteiro.
+
+- [x] **R9 · Investigação com hipóteses rivais**
+  - **Melhorar** — Corrigir a perda de instruções quando há fatias. Pedir, por hipótese, evidência a favor, contra, teste que a refuta e confiança. Separar fato de inferência.
+  - **Justificativa** — O Claude Code recomenda hipóteses concorrentes que se contestam [O3]. Apoio geral em [C1] e [C3].
+  - **Benefício** — Menos fixação na primeira causa plausível.
+  - **Observação** — A correção da perda de instruções é pequena e pode entrar antes, sozinha.
+  - **Andamento de 25/12/2026** — Concluída no texto gerado. Efeito em investigações reais não medido.
+
+### Prioridade baixa
+
+- [ ] **R10 · Outros destinos oficiais**
+  - **Melhorar** — Gerar versões para subagentes do Codex e subagentes ou agent teams do Claude Code: como dividir, esperar todos, formato do resumo. Marcar o que for experimental. Adaptar o retorno de cada subagente do Antigravity.
+  - **Justificativa** — Orientações oficiais [O3][O6].
+  - **Benefício** — Mesmo rascunho útil em mais ferramentas. Só depois de R3 e R4 estabilizarem o contrato.
+
+- [ ] **R11 · Alinhar documentos e testes ao criador de prompts**
+  - **Melhorar** — E6 ainda descreve execução. `SwarmFlowTest` e `JourneyFlowTest` procuram `swarm_start`. Há componentes Android sem uso.
+  - **Justificativa** — Achado no próprio repositório, sem fonte externa.
+  - **Benefício** — Testes voltam a cobrir a tela real.
+  - **Andamento de 25/12/2026** — `SwarmFlowTest` (7/7) e `JourneyFlowTest` (6/6) executados e aprovados no emulador Android (`emulator-5554`, API 36), após corrigir `SwarmFlowTest.privateRunLeavesNoFile` (o filtro `Enxames` é toggle e a navegação de volta só precisava de 1 clique). Faltam a E6 e os componentes Android sem uso.
+
+## Ordem sugerida
+
+R1 → R3 e R4 juntas → R2 → R5 → R6 → R7 → R8 → R9 → R10. R11 pode entrar a qualquer momento. R3 e R4 mudam o mesmo gerador nas duas plataformas, por isso ficam com um só responsável.
+
+## Fontes
+
+**Científicas revisadas**
+- [C1] [Why Do Multi-Agent LLM Systems Fail?](https://arxiv.org/abs/2503.13657), NeurIPS 2025.
+- [C2] [Sensitivity to Spurious Features in Prompt Design](https://arxiv.org/abs/2310.11324), ICLR 2024. Modelos abertos da época.
+- [C3] [Large Language Models Cannot Self-Correct Reasoning Yet](https://arxiv.org/abs/2310.01798), ICLR 2024.
+- [C4] [Ambig-SWE](https://arxiv.org/abs/2502.13069), ICLR 2026.
+- [C5] [Lost in the Middle](https://doi.org/10.1162/tacl_a_00638), revista TACL, 2024.
+- [C6] [Self-Collaboration Code Generation via ChatGPT](https://doi.org/10.1145/3672459), revista ACM TOSEM, 2024: papéis de analista, programador e testador melhoraram o Pass@1 em 29,9% a 47,1% relativos sobre o modelo base. Contraponto favorável a papéis, com modelos antigos.
+- [C7] [Role-Based Multi-Agent Code Generation on Repository-Scale Problems](https://doi.org/10.1109/MS.2026.3701516), revista IEEE Software, 2026: 12 repositórios Java, código mais parecido com o humano que o de um LLM único, ainda distante dele.
+- [C8] [LLM-Based Multi-Agent Systems for Software Engineering](https://doi.org/10.1145/3712003), revista ACM TOSEM, 2025. Revisão de literatura.
+
+**Preprints**
+- [P1] [Towards a Science of Scaling Agent Systems](https://arxiv.org/abs/2512.08296)
+- [P2] [When Are Parallel Subagents Effective for Coding?](https://arxiv.org/abs/2611.33893)
+- [P3] [CooperBench](https://arxiv.org/abs/2601.13295)
+- [P4] [Understanding and Bridging the Planner-Coder Gap](https://arxiv.org/abs/2510.10460)
+- [P5] [Conversational User-AI Intervention: prompt rewriting](https://arxiv.org/abs/2503.16789)
+- [P6] [Evaluating AGENTS.md](https://arxiv.org/abs/2602.11988)
+- [P7] [SpecBench](https://arxiv.org/abs/2605.21384)
+- [P8] [Asking What Matters](https://arxiv.org/abs/2604.14624)
+
+**Oficiais**
+- [O1] Google: [Swarm](https://antigravity.google/docs/swarm/)
+- [O2] Google: [Boost](https://antigravity.google/docs/boost), [Teamwork](https://antigravity.google/docs/teamwork), [Subagents](https://antigravity.google/docs/subagents)
+- [O3] Anthropic: [Agent teams](https://code.claude.com/docs/en/agent-teams)
+- [O4] Anthropic: [How we built our multi-agent research system](https://www.anthropic.com/engineering/multi-agent-research-system)
+- [O5] Anthropic: [Opus 5.6](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6), [Sonnet 5.6](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-6), [boas práticas](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices)
+- [O6] OpenAI: [Subagents](https://developers.openai.com/codex/subagents), [GPT-6.2 no Codex](https://learn.chatgpt.com/guides/prompting-gpt-6-2-astra), [guia de prompts no GitHub](https://github.com/openai/codex/blob/main/codex-rs/skills/src/assets/samples/openai-docs/references/prompting-guide.md)
+
+**Comunidade** (relatos individuais, sem controle)
+- [E1] [Building SQLite with a small swarm](https://kiankyars.github.io/machine_learning/2026/02/12/sqlite.html): 54,5% dos commits foram só coordenação.
+- [E2] Reddit: [subagentes simulando trabalho](https://www.reddit.com/r/ClaudeCode/comments/1nigqa8/claude_code_subagents_simulating_work_major_risk/)
+- [E3] Reddit: [análise de mais de 30 sessões](https://www.reddit.com/r/ClaudeCode/comments/1ufdi0d/analyzed_over_30_of_my_opus_ultra_code_sessions/)
+- [E4] Reddit: [instruções do Opus 4.x que atrapalharam o Opus 5](https://www.reddit.com/r/ClaudeCode/comments/1v9lnio/fixed_my_opus_5_problems_by_rewriting/)
+- [E5] GitHub: [dependências explícitas entre tarefas no Spec Kit](https://github.com/github/spec-kit/issues/1934). Pedido fechado; não verifiquei se foi adotado.
+- [E6] Codacy: [Are agent swarms worth it?](https://blog.codacy.com/are-agent-swarms-worth-it/), síntese secundária de estudos.
+
+**Limites da pesquisa** — Dos artigos, li os resumos; só do P5 consultei trechos do texto completo. O Reddit bloqueou a leitura direta, então li as publicações pelo arquivo público PullPush, sem os comentários. Boa parte dos estudos usa modelos anteriores aos atuais. As fatias são inferências para o PromptLens; nenhuma fonte testou este aplicativo.

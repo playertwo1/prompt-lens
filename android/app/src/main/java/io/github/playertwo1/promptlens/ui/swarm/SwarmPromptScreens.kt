@@ -44,6 +44,7 @@ import io.github.playertwo1.promptlens.core.SwarmPromptSpec
 import io.github.playertwo1.promptlens.core.SwarmTemplateGroup
 import io.github.playertwo1.promptlens.core.SwarmTemplateId
 import io.github.playertwo1.promptlens.core.TeamworkPath
+import io.github.playertwo1.promptlens.core.WorkerSlice
 import io.github.playertwo1.promptlens.core.WorkspaceIsolation
 import io.github.playertwo1.promptlens.core.allSwarmTemplateSpecs
 import io.github.playertwo1.promptlens.core.renderSwarmPrompt
@@ -148,6 +149,8 @@ fun SwarmTemplateSelectorContent(
                 icon = R.drawable.ic_nav_settings,
             )
         }
+
+        ModeAdvisorPanel(onUseTemplate = onSelect)
 
         LensSectionTitle(stringResource(R.string.swarm_tpl_group_swarm))
         swarmSpecs.forEachIndexed { index, spec ->
@@ -279,13 +282,19 @@ fun SwarmPromptBuilderContent(
         )
 
         PromptField(
-            value = draft.slices.joinToString("\n"),
-            onChange = { text -> onEdit { it.copy(slices = splitPromptLines(text)) } },
+            value = draft.slices.joinToString("\n") { it.owns },
+            onChange = { text -> onEdit { d -> d.copy(slices = mergeSlices(d.slices, sliceLines(d.slices, text))) } },
             label = stringResource(R.string.swarm_tpl_field_slices),
             hint = stringResource(draft.template.slicesHintRes),
             minLines = 2,
             modifier = Modifier.testTag("swarm_slices"),
         )
+        SliceWarningNotes(draft.slices)
+        if (draft.template.hasWorkerContract) {
+            WorkerContractRows(draft.slices) { index, slice ->
+                onEdit { d -> d.copy(slices = d.slices.mapIndexed { i, old -> if (i == index) slice else old }) }
+            }
+        }
 
         if (spec.supportsWorkspaceIsolation) {
             LensSectionTitle(stringResource(R.string.swarm_tpl_workspace_label))
@@ -467,7 +476,7 @@ private fun SwarmTemplatePage(
 }
 
 @Composable
-private fun PromptField(
+internal fun PromptField(
     value: String,
     onChange: (String) -> Unit,
     label: String,
