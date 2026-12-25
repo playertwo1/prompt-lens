@@ -1139,12 +1139,10 @@ class SwarmEngine(
 
         try {
             // Grava obrigatoriamente antes de acionar a rede; sem gravar, nada foi enviado nem gasto.
-            if (!save()) {
-                return finishFailed(spec.id, prep.attemptId, "storage_unavailable", refund = true)
-            }
             val material = if (includePlanContext) _state.value?.plan?.context.orEmpty() else emptyList()
-            blocked(spec, material)?.let { reason ->
-                return finishFailed(spec.id, prep.attemptId, reason, refund = true)
+            val preflightFailure = if (!save()) "storage_unavailable" else blocked(spec, material)
+            if (preflightFailure != null) {
+                return finishFailed(spec.id, prep.attemptId, preflightFailure, refund = true)
             }
             // Pausa ou cancelamento durante a conferência: nada sai.
             currentCoroutineContext().ensureActive()

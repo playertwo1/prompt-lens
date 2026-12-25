@@ -205,71 +205,112 @@ class GeminiApiAdapter(
             return@flow
         }
         val body = OnceBody(buildGenerateBody(request).toByteArray(Charsets.UTF_8))
+        val call = streamClient.newCall(buildStreamHttpRequest(modelId, key, body))
+        val activeCalls = running.computeIfAbsent(request.account.accountId) { ConcurrentHashMap.newKeySet() }
+        activeCalls.add(call)
+        val isCurrent: () -> Boolean = { running[request.account.accountId]?.contains(call) == true }
+        try {
+            executeRegisteredStream(request, call, body, isCurrent)
+        } finally {
+            activeCalls.remove(call)
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private fun buildStreamHttpRequest(modelId: String, key: String, body: OnceBody): Request {
         val url = baseUrl.toHttpUrl().newBuilder()
             .addPathSegment("v1beta")
             .addPathSegment("models")
             .addPathSegment("$modelId:streamGenerateContent")
             .addQueryParameter("alt", "sse")
             .build()
-        val httpRequest = Request.Builder()
+        return Request.Builder()
             .url(url)
             .header(API_KEY_HEADER, key)
             .header("Accept", "text/event-stream")
             .post(body)
             .build()
+    }
 
-        val call = streamClient.newCall(httpRequest)
-        val activeCalls = running.computeIfAbsent(request.account.accountId) { ConcurrentHashMap.newKeySet() }
-        activeCalls.add(call)
-        val isCurrent: () -> Boolean = { running[request.account.accountId]?.contains(call) == true }
-        try {
-            val stillPresent = try {
-                vault.key(request.account.accountId)
-            } catch (_: IOException) {
-                emit(AgentEvent.Failed(AgentFailure.StorageUnavailable))
-                return@flow
-            }
-            if (stillPresent.isNullOrBlank() || !isCurrent()) {
-                emit(AgentEvent.Failed(AgentFailure.ReauthRequired))
-                return@flow
-            }
-            emit(AgentEvent.Started)
-            cancellingWith(call) {
-                val response = try {
-                    call.execute()
-                } catch (_: IOException) {
-                    currentCoroutineContext().ensureActive()
-                    emit(AgentEvent.Failed(if (body.started) AgentFailure.OutcomeUnknown else AgentFailure.Offline))
-                    return@cancellingWith
-                }
-                response.use { res ->
-                    if (!res.isSuccessful) {
-                        val failure = classifyHttpFailure(res)
-                        if (failure == AgentFailure.ReauthRequired && isCurrent()) {
-                            markRejected(request.account)
-                        }
-                        if (res.code == 404) catalog.expire(request.account)
-                        emit(AgentEvent.Failed(failure))
-                        return@use
-                    }
-                    val source = res.body?.source()
-                    if (source == null) {
-                        emit(AgentEvent.Failed(AgentFailure.ServiceUnavailable))
-                        return@use
-                    }
-                    val failure = streamSse(source)
-                    if (failure != null) {
-                        if (failure == AgentFailure.ReauthRequired && isCurrent()) {
-                            markRejected(request.account)
-                        }
-                        emit(AgentEvent.Failed(failure))
-                    }
-                }
-            }
-        } finally {
-            activeCalls.remove(call)
+    private suspend fun FlowCollector<AgentEvent>.executeRegisteredStream(
+        request: AgentRequest,
+        call: Call,
+        body: OnceBody,
+        isCurrent: () -> Boolean,
+    ) {
+        val stillPresent = try {
+            vault.key(request.account.accountId)
+        } catch (_: IOException) {
+            emit(AgentEvent.Failed(AgentFailure.StorageUnavailable))
+            return
         }
-    }.flowOn(Dispatchers.IO)
+        if (stillPresent.isNullOrBlank() || !isCurrent()) {
+            emit(AgentEvent.Failed(AgentFailure.ReauthRequired))
+            return
+        }
+        emit(AgentEvent.Started)
+        cancellingWith(call) {
+            val response = try {
+                call.execute()
+            } catch (_: IOException) {
+                currentCoroutineContext().ensureActive()
+                emit(AgentEvent.Failed(if (body.started) AgentFailure.OutcomeUnknown else AgentFailure.Offline))
+                return@cancellingWith
+            }
+            response.use { res ->
+                handleStreamResponse(request, res, isCurrent)
+            }
+        }
+    }
+
+    private suspend fun FlowCollector<AgentEvent>.handleStreamResponse(
+        request: AgentRequest,
+        res: Response,
+        isCurrent: () -> Boolean,
+    ) {
+        if (!res.isSuccessful) {
+            val failure = classifyHttpFailure(res)
+            if (failure == AgentFailure.ReauthRequired && isCurrent()) {
+                markRejected(request.account)
+            }
+            if (res.code == 404) catalog.expire(request.account)
+            emit(AgentEvent.Failed(failure))
+            return
+        }
+        val source = res.body?.source()
+        if (source == null) {
+            emit(AgentEvent.Failed(AgentFailure.ServiceUnavailable))
+            return
+        }
+        val failure = streamSse(source)
+        if (failure != null) {
+            if (failure == AgentFailure.ReauthRequired && isCurrent()) {
+                markRejected(request.account)
+            }
+            emit(AgentEvent.Failed(failure))
+        }
+    }
+
+    private sealed interface SseFrame {
+        data object Ignore : SseFrame
+        data class Error(val failure: AgentFailure) : SseFrame
+        data class Candidate(val finishReason: String?, val deltas: List<String>) : SseFrame
+    }
+
+    private fun parseSsePayload(payload: String): SseFrame {
+        if (payload.isEmpty() || payload == "[DONE]") return SseFrame.Ignore
+        val root = runCatching { JSON.parseToJsonElement(payload) as? JsonObject }.getOrNull()
+            ?: return SseFrame.Ignore
+        val errorObj = root["error"] as? JsonObject
+        if (errorObj != null) return SseFrame.Error(classifySseError(errorObj))
+        val first = (root["candidates"] as? JsonArray)?.firstOrNull() as? JsonObject
+            ?: return SseFrame.Ignore
+        val reason = (first["finishReason"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val parts = (first["content"] as? JsonObject)?.get("parts") as? JsonArray
+        val deltas = parts.orEmpty().mapNotNull { part ->
+            ((part as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
+        }
+        return SseFrame.Candidate(reason, deltas)
+    }
 
     private suspend fun FlowCollector<AgentEvent>.streamSse(source: BufferedSource): AgentFailure? {
         val full = StringBuilder()
@@ -280,27 +321,18 @@ class GeminiApiAdapter(
             if (dataLines.isEmpty()) return null
             val payload = dataLines.joinToString("\n").trim()
             dataLines.clear()
-            if (payload.isEmpty() || payload == "[DONE]") return null
-            val root = runCatching { JSON.parseToJsonElement(payload) as? JsonObject }.getOrNull()
-                ?: return null
-            val errorObj = root["error"] as? JsonObject
-            if (errorObj != null) {
-                return classifySseError(errorObj)
-            }
-            val candidates = root["candidates"] as? JsonArray ?: return null
-            val first = candidates.firstOrNull() as? JsonObject ?: return null
-            val reason = (first["finishReason"] as? JsonPrimitive)?.contentOrNull
-            if (!reason.isNullOrBlank()) finishReason = reason
-            val content = first["content"] as? JsonObject
-            val parts = content?.get("parts") as? JsonArray
-            parts?.forEach { part ->
-                val text = ((part as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull
-                if (!text.isNullOrEmpty()) {
-                    full.append(text)
-                    emit(AgentEvent.Delta(text))
+            return when (val frame = parseSsePayload(payload)) {
+                SseFrame.Ignore -> null
+                is SseFrame.Error -> frame.failure
+                is SseFrame.Candidate -> {
+                    if (frame.finishReason != null) finishReason = frame.finishReason
+                    frame.deltas.forEach { text ->
+                        full.append(text)
+                        emit(AgentEvent.Delta(text))
+                    }
+                    null
                 }
             }
-            return null
         }
 
         while (true) {
@@ -312,28 +344,28 @@ class GeminiApiAdapter(
                 return AgentFailure.OutcomeUnknown
             } ?: break
             when {
-                line.isEmpty() -> {
-                    val error = flushEvent()
-                    if (error != null) return error
-                }
+                line.isEmpty() -> flushEvent()?.let { return it }
                 line.startsWith("data:") -> dataLines.add(line.removePrefix("data:").trimStart())
             }
         }
-        val trailingError = flushEvent()
-        if (trailingError != null) return trailingError
+        flushEvent()?.let { return it }
+        return finishStream(finishReason, full)
+    }
 
-        return when (finishReason) {
-            "STOP" -> if (full.isNotBlank()) {
-                emit(AgentEvent.Completed(full.toString()))
-                null
-            } else {
-                AgentFailure.ServiceUnavailable
-            }
-            "MAX_TOKENS" -> AgentFailure.OutputLimit
-            "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII" -> AgentFailure.Refused
-            null -> AgentFailure.OutcomeUnknown
-            else -> AgentFailure.Unexpected
+    private suspend fun FlowCollector<AgentEvent>.finishStream(
+        finishReason: String?,
+        full: StringBuilder,
+    ): AgentFailure? = when (finishReason) {
+        "STOP" -> if (full.isNotBlank()) {
+            emit(AgentEvent.Completed(full.toString()))
+            null
+        } else {
+            AgentFailure.ServiceUnavailable
         }
+        "MAX_TOKENS" -> AgentFailure.OutputLimit
+        "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII" -> AgentFailure.Refused
+        null -> AgentFailure.OutcomeUnknown
+        else -> AgentFailure.Unexpected
     }
 
     private suspend fun fetchStoredPage(ref: AccountRef, pageToken: String?): ModelPage {
@@ -484,43 +516,58 @@ class GeminiApiAdapter(
         val lower = detail.lowercase()
         val isInvalidKey = "api_key_invalid" in lower || "api key not valid" in lower
         val isTooLarge = "context length" in lower || ("token" in lower && "limit" in lower)
-        if (code != null) {
-            return when (code) {
-                401 -> AgentFailure.ReauthRequired
-                403 -> if (isInvalidKey) {
-                    AgentFailure.ReauthRequired
-                } else {
-                    AgentFailure.Forbidden("Acesso negado pela API Gemini")
-                }
-                400 -> when {
-                    isInvalidKey -> AgentFailure.ReauthRequired
-                    isTooLarge -> AgentFailure.RequestTooLarge
-                    else -> AgentFailure.Unexpected
-                }
-                404 -> AgentFailure.ModelUnavailable
-                413 -> AgentFailure.RequestTooLarge
-                429 -> AgentFailure.UsageLimit(retryAfterSec = retryAfterSec, url = AI_STUDIO_KEYS_URL)
-                in 500..599 -> AgentFailure.ServiceUnavailable
-                else -> AgentFailure.Unexpected
-            }
+        return if (code != null) {
+            classifyHttpCode(code, isInvalidKey, isTooLarge, retryAfterSec)
+        } else {
+            classifyGrpcStatus(status, isInvalidKey, isTooLarge, retryAfterSec)
         }
-        return when (status?.uppercase()) {
-            "UNAUTHENTICATED" -> AgentFailure.ReauthRequired
-            "PERMISSION_DENIED" -> if (isInvalidKey) {
-                AgentFailure.ReauthRequired
-            } else {
-                AgentFailure.Forbidden("Acesso negado pela API Gemini")
-            }
-            "INVALID_ARGUMENT" -> when {
-                isInvalidKey -> AgentFailure.ReauthRequired
-                isTooLarge -> AgentFailure.RequestTooLarge
-                else -> AgentFailure.Unexpected
-            }
-            "NOT_FOUND" -> AgentFailure.ModelUnavailable
-            "RESOURCE_EXHAUSTED" -> AgentFailure.UsageLimit(retryAfterSec = retryAfterSec, url = AI_STUDIO_KEYS_URL)
-            "UNAVAILABLE", "INTERNAL", "DEADLINE_EXCEEDED" -> AgentFailure.ServiceUnavailable
+    }
+
+    private fun classifyHttpCode(
+        code: Int,
+        isInvalidKey: Boolean,
+        isTooLarge: Boolean,
+        retryAfterSec: Long?,
+    ): AgentFailure = when (code) {
+        401 -> AgentFailure.ReauthRequired
+        403 -> if (isInvalidKey) {
+            AgentFailure.ReauthRequired
+        } else {
+            AgentFailure.Forbidden("Acesso negado pela API Gemini")
+        }
+        400 -> when {
+            isInvalidKey -> AgentFailure.ReauthRequired
+            isTooLarge -> AgentFailure.RequestTooLarge
             else -> AgentFailure.Unexpected
         }
+        404 -> AgentFailure.ModelUnavailable
+        413 -> AgentFailure.RequestTooLarge
+        429 -> AgentFailure.UsageLimit(retryAfterSec = retryAfterSec, url = AI_STUDIO_KEYS_URL)
+        in 500..599 -> AgentFailure.ServiceUnavailable
+        else -> AgentFailure.Unexpected
+    }
+
+    private fun classifyGrpcStatus(
+        status: String?,
+        isInvalidKey: Boolean,
+        isTooLarge: Boolean,
+        retryAfterSec: Long?,
+    ): AgentFailure = when (status?.uppercase()) {
+        "UNAUTHENTICATED" -> AgentFailure.ReauthRequired
+        "PERMISSION_DENIED" -> if (isInvalidKey) {
+            AgentFailure.ReauthRequired
+        } else {
+            AgentFailure.Forbidden("Acesso negado pela API Gemini")
+        }
+        "INVALID_ARGUMENT" -> when {
+            isInvalidKey -> AgentFailure.ReauthRequired
+            isTooLarge -> AgentFailure.RequestTooLarge
+            else -> AgentFailure.Unexpected
+        }
+        "NOT_FOUND" -> AgentFailure.ModelUnavailable
+        "RESOURCE_EXHAUSTED" -> AgentFailure.UsageLimit(retryAfterSec = retryAfterSec, url = AI_STUDIO_KEYS_URL)
+        "UNAVAILABLE", "INTERNAL", "DEADLINE_EXCEEDED" -> AgentFailure.ServiceUnavailable
+        else -> AgentFailure.Unexpected
     }
 
     /** Cancela a chamada HTTP quando a coroutine é cancelada, mesmo presa numa leitura. */
@@ -547,13 +594,8 @@ class GeminiApiAdapter(
         val source = body.source()
         val buffer = Buffer()
         var total = 0L
-        while (true) {
-            val toRead = if (throwOnOverflow) {
-                8_192L
-            } else {
-                minOf(8_192L, maxBytes - total)
-            }
-            if (toRead <= 0L) break
+        while (throwOnOverflow || total < maxBytes) {
+            val toRead = if (throwOnOverflow) 8_192L else minOf(8_192L, maxBytes - total)
             val read = source.read(buffer, toRead)
             if (read == -1L) break
             total += read

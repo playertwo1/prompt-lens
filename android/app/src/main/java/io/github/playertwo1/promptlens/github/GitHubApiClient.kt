@@ -1058,12 +1058,7 @@ class OkHttpGitHubApiClient(
                     if (message.contains("protected", ignoreCase = true)) {
                         throw GitHubError.ProtectedBranch(branch ?: "unknown")
                     }
-                    if (message.contains("already exists", ignoreCase = true) ||
-                        message.contains("conflict", ignoreCase = true) ||
-                        message.contains("does not match", ignoreCase = true) ||
-                        message.contains("fast forward", ignoreCase = true) ||
-                        message.contains("fast-forward", ignoreCase = true)
-                    ) {
+                    if (isDivergenceMessage(message)) {
                         throw GitHubError.Divergence("expected", message)
                     }
                     throw GitHubError.ApiFailure(res.code, message)
@@ -1109,8 +1104,17 @@ class OkHttpGitHubApiClient(
         )
     }
 
+    private fun isDivergenceMessage(message: String): Boolean = DIVERGENCE_HINTS.any { message.contains(it, ignoreCase = true) }
+
     companion object {
         const val DEFAULT_MAX_DOWNLOAD_BYTES: Long = 10L * 1024L * 1024L
         private const val DOWNLOAD_BUFFER_BYTES: Int = 8 * 1024
+        private val DIVERGENCE_HINTS = listOf(
+            "already exists",
+            "conflict",
+            "does not match",
+            "fast forward",
+            "fast-forward",
+        )
     }
 }

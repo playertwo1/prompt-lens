@@ -183,6 +183,7 @@ internal fun writeFileAtomically(target: File, bytes: ByteArray) {
     val parent = target.parentFile ?: error("arquivo alvo precisa de diretório pai")
     parent.mkdirs()
     val temp = Files.createTempFile(parent.toPath(), "${target.name}.", ".tmp").toFile()
+    var moved = false
     try {
         FileOutputStream(temp).use { out ->
             out.write(bytes)
@@ -195,9 +196,9 @@ internal fun writeFileAtomically(target: File, bytes: ByteArray) {
             StandardCopyOption.ATOMIC_MOVE,
             StandardCopyOption.REPLACE_EXISTING,
         )
-    } catch (failure: Throwable) {
-        temp.delete()
-        throw failure
+        moved = true
+    } finally {
+        if (!moved) temp.delete()
     }
 }
 
