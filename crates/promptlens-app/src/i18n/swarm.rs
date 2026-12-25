@@ -1,64 +1,462 @@
-//! Textos: área Enxame.
+//! Textos: Criador de Prompts de Enxame.
 
 pub const TABLE: &[super::Entry] = &[
     (
         "ui.swarm_subtitle",
-        "Divida o trabalho entre modelos.",
-        "Split the work between models.",
+        "Monte prompts reutilizáveis para fluxos multiagente.",
+        "Build reusable prompts for multi-agent workflows.",
     ),
-    ("ui.swarm_plan", "Planejar execução", "Plan a run"),
+    // --- grupos ---
     (
-        "ui.swarm_continue_plan",
-        "Continuar o plano",
-        "Continue the plan",
+        "ui.swarm_group_swarm",
+        "Enxames (/swarm)",
+        "Swarms (/swarm)",
     ),
-    ("ui.swarm_discard_plan", "Descartar plano", "Discard plan"),
-    ("ui.swarm_new_title", "Novo enxame", "New swarm"),
+    (
+        "ui.swarm_group_multi_agent",
+        "Outros padrões multiagente",
+        "Other multi-agent patterns",
+    ),
+    // --- metadados ---
+    ("ui.swarm_meta_when", "Quando usar", "When to use"),
+    (
+        "ui.swarm_meta_coord",
+        "Como coordenam",
+        "How they coordinate",
+    ),
+    ("ui.swarm_meta_verify", "Verificação", "Verification"),
+    // --- 7 modelos oficiais ---
+    (
+        "ui.swarm_tpl_parallel_title",
+        "Implementação paralela",
+        "Parallel implementation",
+    ),
+    (
+        "ui.swarm_tpl_parallel_desc",
+        "Um worker nomeado por arquivo ou módulo independente.",
+        "One named worker per independent file or module.",
+    ),
+    (
+        "ui.swarm_tpl_parallel_when",
+        "Quando há arquivos ou módulos independentes para implementar em paralelo.",
+        "When independent files or modules can be implemented in parallel.",
+    ),
+    (
+        "ui.swarm_tpl_parallel_coord",
+        "1 worker nomeado por arquivo/módulo, sem edições concorrentes no mesmo arquivo, com testes ao lado do código.",
+        "1 named worker per file/module with no concurrent edits on the same file, plus tests alongside the code.",
+    ),
+    (
+        "ui.swarm_tpl_parallel_verify",
+        "@verifier revisa os diffs, confere regressões e executa os testes integrados.",
+        "@verifier reviews diffs, checks for regressions, and runs the integrated tests.",
+    ),
+    (
+        "ui.swarm_tpl_cross_model_title",
+        "Verificação entre modelos",
+        "Cross-model verification",
+    ),
+    (
+        "ui.swarm_tpl_cross_model_desc",
+        "Workers implementam e um verificador em outro modelo audita.",
+        "Workers implement while a verifier on another model audits.",
+    ),
+    (
+        "ui.swarm_tpl_cross_model_when",
+        "Mudanças sensíveis que se beneficiam de uma segunda opinião independente de outro modelo.",
+        "Sensitive changes that benefit from an independent second opinion on another model.",
+    ),
+    (
+        "ui.swarm_tpl_cross_model_coord",
+        "Workers editam módulos separados; @verifier roda em um modelo diferente para reduzir viés.",
+        "Workers edit separate modules; @verifier runs on a different model to reduce blind spots.",
+    ),
+    (
+        "ui.swarm_tpl_cross_model_verify",
+        "@verifier audita diffs, race conditions, regressões e integridade dos testes.",
+        "@verifier audits diffs, race conditions, regressions, and test integrity.",
+    ),
+    (
+        "ui.swarm_tpl_investigation_title",
+        "Investigação paralela",
+        "Parallel investigation",
+    ),
+    (
+        "ui.swarm_tpl_investigation_desc",
+        "Workers somente leitura testando hipóteses em paralelo.",
+        "Read-only workers testing hypotheses in parallel.",
+    ),
+    (
+        "ui.swarm_tpl_investigation_when",
+        "Bugs difíceis ou dúvidas arquiteturais em que várias hipóteses devem ser investigadas sem editar código.",
+        "Tricky bugs or architectural questions where multiple hypotheses should be investigated without editing code.",
+    ),
+    (
+        "ui.swarm_tpl_investigation_coord",
+        "Workers somente leitura postam evidências no board compartilhado e cruzam descobertas.",
+        "Read-only workers post evidence to the shared board and cross-check findings.",
+    ),
+    (
+        "ui.swarm_tpl_investigation_verify",
+        "Ranking consolidado de causas raiz com arquivo:linha/reprodução e zero arquivos alterados.",
+        "Consolidated ranking of root causes with file:line/reproduction and zero files modified.",
+    ),
+    (
+        "ui.swarm_tpl_test_repair_title",
+        "Correção de testes",
+        "Test repair",
+    ),
+    (
+        "ui.swarm_tpl_test_repair_desc",
+        "Um worker por pacote quebrado sem enfraquecer asserções.",
+        "One worker per failing package without weakening assertions.",
+    ),
+    (
+        "ui.swarm_tpl_test_repair_when",
+        "Quando múltiplos pacotes têm testes falhando após uma mudança grande ou refatoração.",
+        "When multiple packages have failing tests after a large change or refactor.",
+    ),
+    (
+        "ui.swarm_tpl_test_repair_coord",
+        "Roda a suíte, agrupa falhas por pacote e atribui 1 worker por pacote quebrado.",
+        "Runs the suite, groups failures by package, and assigns 1 worker per failing package.",
+    ),
+    (
+        "ui.swarm_tpl_test_repair_verify",
+        "@verifier reexecuta a suíte completa e confirma que nenhuma asserção foi removida ou enfraquecida.",
+        "@verifier re-runs the full suite and confirms no assertions were removed or weakened.",
+    ),
+    ("ui.swarm_tpl_boost_title", "Boost", "Boost"),
+    (
+        "ui.swarm_tpl_boost_desc",
+        "Pipeline iterativo de raciocínio profundo para problemas estreitos.",
+        "Iterative deep-reasoning pipeline for narrow hard problems.",
+    ),
+    (
+        "ui.swarm_tpl_boost_when",
+        "Bugs complexos, race conditions, algoritmos ou refatorações muito acopladas.",
+        "Complex bugs, race conditions, algorithms, or tightly coupled refactors.",
+    ),
+    (
+        "ui.swarm_tpl_boost_coord",
+        "Tentativa inicial seguida de rodadas de desafio/melhoria tentando quebrar a anterior.",
+        "Initial attempt followed by challenge/refinement rounds trying to break the prior attempt.",
+    ),
+    (
+        "ui.swarm_tpl_boost_verify",
+        "Verificação independente pelo orquestrador antes de concluir.",
+        "Independent verification by the orchestrator before finishing.",
+    ),
+    ("ui.swarm_tpl_teamwork_title", "Teamwork", "Teamwork"),
+    (
+        "ui.swarm_tpl_teamwork_desc",
+        "Projeto multi-marco com papéis e portões adversariais.",
+        "Multi-milestone project with roles and adversarial gates.",
+    ),
+    (
+        "ui.swarm_tpl_teamwork_when",
+        "Projetos longos divididos em marcos com requisitos abertos e portões de qualidade.",
+        "Long-horizon projects split into milestones with open requirements and quality gates.",
+    ),
+    (
+        "ui.swarm_tpl_teamwork_coord",
+        "Sentinel, Project Orchestrator, Explorers e Workers sob revisão de Critic, Challenger, Auditor e Success Auditor.",
+        "Sentinel, Project Orchestrator, Explorers, and Workers gated by Critic, Challenger, Auditor, and Success Auditor.",
+    ),
+    (
+        "ui.swarm_tpl_teamwork_verify",
+        "Cada marco só avança após aprovação dos portões adversariais e checagem do escopo.",
+        "Each milestone advances only after adversarial gates pass and scope checks succeed.",
+    ),
+    ("ui.swarm_tpl_subagents_title", "Subagentes", "Subagents"),
+    (
+        "ui.swarm_tpl_subagents_desc",
+        "Delegação focada em segundo plano com contexto isolado.",
+        "Focused background delegation with isolated context.",
+    ),
+    (
+        "ui.swarm_tpl_subagents_when",
+        "Tarefas autocontidas (pesquisa, navegador ou verificação) sem poluir o contexto principal.",
+        "Self-contained tasks (research, browser, or checks) without cluttering the main context.",
+    ),
+    (
+        "ui.swarm_tpl_subagents_coord",
+        "Invoca @subagent em segundo plano com contexto isolado e retorna um relatório objetivo.",
+        "Invokes @subagent in the background with isolated context and returns a concise report.",
+    ),
+    (
+        "ui.swarm_tpl_subagents_verify",
+        "Relatório final inclui evidências diretas (caminhos, trechos e conclusões).",
+        "Final report includes direct evidence (paths, excerpts, and conclusions).",
+    ),
+    // --- formulário ---
+    ("ui.swarm_goal", "Objetivo", "Goal"),
+    (
+        "ui.swarm_goal_hint",
+        "Descreva o resultado esperado (se vazio, será usado um placeholder no prompt).",
+        "Describe the desired outcome (if empty, a placeholder is placed in the prompt).",
+    ),
+    (
+        "ui.swarm_slices_files",
+        "Arquivos / módulos (um por linha)",
+        "Files / modules (one per line)",
+    ),
+    (
+        "ui.swarm_slices_files_hint",
+        "Ex.: src/auth.rs\nsrc/session.rs",
+        "E.g. src/auth.rs\nsrc/session.rs",
+    ),
+    (
+        "ui.swarm_slices_modules",
+        "Módulos para cada worker (um por linha)",
+        "Modules for each worker (one per line)",
+    ),
+    (
+        "ui.swarm_slices_modules_hint",
+        "Ex.: crates/core/src/cache.rs\ncrates/app/src/views/cache.rs",
+        "E.g. crates/core/src/cache.rs\ncrates/app/src/views/cache.rs",
+    ),
+    (
+        "ui.swarm_slices_hypotheses",
+        "Hipóteses / áreas (uma por linha)",
+        "Hypotheses / areas (one per line)",
+    ),
+    (
+        "ui.swarm_slices_hypotheses_hint",
+        "Ex.: Deadlock no pool\nCache desatualizado após retry",
+        "E.g. Pool deadlock\nStale cache after retry",
+    ),
+    (
+        "ui.swarm_slices_packages",
+        "Pacotes com falha (um por linha)",
+        "Failing packages (one per line)",
+    ),
+    (
+        "ui.swarm_slices_packages_hint",
+        "Ex.: promptlens-core\npromptlens-app",
+        "E.g. promptlens-core\npromptlens-app",
+    ),
+    (
+        "ui.swarm_slices_focus",
+        "Áreas críticas / hipóteses (opcional, uma por linha)",
+        "Focus areas / hypotheses (optional, one per line)",
+    ),
+    (
+        "ui.swarm_slices_focus_hint",
+        "Ex.: Condição de corrida no shutdown",
+        "E.g. Shutdown race condition",
+    ),
+    (
+        "ui.swarm_slices_milestones",
+        "Marcos (opcional, um por linha)",
+        "Milestones (optional, one per line)",
+    ),
+    (
+        "ui.swarm_slices_milestones_hint",
+        "Ex.: M1: Contrato de dados\nM2: Integração UI",
+        "E.g. M1: Data contract\nM2: UI integration",
+    ),
+    (
+        "ui.swarm_slices_scope",
+        "Escopo da delegação (opcional, um item por linha)",
+        "Delegation scope (optional, one item per line)",
+    ),
+    (
+        "ui.swarm_slices_scope_hint",
+        "Ex.: Mapear onde o token é renovado",
+        "E.g. Map where tokens are refreshed",
+    ),
+    ("ui.swarm_ws_label", "Workspace", "Workspace"),
+    (
+        "ui.swarm_ws_shared",
+        "Compartilhado (padrão)",
+        "Shared (default)",
+    ),
+    (
+        "ui.swarm_ws_isolated",
+        "Cópias isoladas",
+        "Per-worker copies",
+    ),
+    (
+        "ui.swarm_verifier_model",
+        "Modelo do @verifier (opcional)",
+        "@verifier model (optional)",
+    ),
+    (
+        "ui.swarm_verifier_model_hint",
+        "Ex.: claude-opus ou gemini-pro",
+        "E.g. claude-opus or gemini-pro",
+    ),
+    (
+        "ui.swarm_tw_path_label",
+        "Caminho do Teamwork",
+        "Teamwork path",
+    ),
+    (
+        "ui.swarm_tw_distributed",
+        "Distributed coding",
+        "Distributed coding",
+    ),
+    (
+        "ui.swarm_tw_iterative",
+        "Iterative coding",
+        "Iterative coding",
+    ),
+    ("ui.swarm_tw_document", "Document review", "Document review"),
+    ("ui.swarm_tw_math", "Math proof", "Math proof"),
+    (
+        "ui.swarm_tw_done",
+        "Pronto quando (done)",
+        "Done when (done)",
+    ),
+    (
+        "ui.swarm_tw_done_hint",
+        "O que caracteriza a entrega concluída",
+        "What characterizes completion",
+    ),
+    (
+        "ui.swarm_tw_keep",
+        "Manter / não mudar (keep)",
+        "Keep / do not change (keep)",
+    ),
+    (
+        "ui.swarm_tw_keep_hint",
+        "Contratos ou partes que devem permanecer intactos",
+        "Contracts or parts that must stay untouched",
+    ),
+    (
+        "ui.swarm_tw_check",
+        "Como verificar (check)",
+        "How to check (check)",
+    ),
+    (
+        "ui.swarm_tw_check_hint",
+        "Ex.: cargo test --workspace",
+        "E.g. cargo test --workspace",
+    ),
+    (
+        "ui.swarm_subagent_target",
+        "Subagente alvo",
+        "Target subagent",
+    ),
+    (
+        "ui.swarm_subagent_target_hint",
+        "research, browser, self ou nome customizado",
+        "research, browser, self or custom name",
+    ),
+    (
+        "ui.swarm_constraints",
+        "Restrições (uma por linha)",
+        "Constraints (one per line)",
+    ),
+    (
+        "ui.swarm_constraints_hint",
+        "Ex.: Sem novas dependências\nNão alterar API pública",
+        "E.g. No new dependencies\nDo not change public API",
+    ),
+    (
+        "ui.swarm_verification",
+        "Verificação (opcional)",
+        "Verification (optional)",
+    ),
+    (
+        "ui.swarm_verification_hint",
+        "Comandos ou evidências exigidas para encerrar",
+        "Commands or evidence required to finish",
+    ),
+    // --- contexto da conversa ---
+    (
+        "ui.swarm_context_count",
+        "Referências: {n}",
+        "References: {n}",
+    ),
+    (
+        "ui.swarm_use_chat",
+        "Usar conversa aberta",
+        "Use open conversation",
+    ),
+    ("ui.swarm_chat_name", "Conversa", "Conversation"),
+    (
+        "ui.swarm_chat_empty",
+        "A conversa aberta ainda não tem mensagens nem anexos.",
+        "The open conversation has no messages or attachments yet.",
+    ),
+    (
+        "ui.swarm_chat_loaded",
+        "Conversa aberta adicionada como referência mascarada.",
+        "Open conversation added as masked reference context.",
+    ),
+    ("ui.swarm_you", "Você", "You"),
+    ("ui.swarm_agent", "Agente", "Agent"),
+    // --- prévia e ações ---
+    (
+        "ui.swarm_preview_title",
+        "Prévia do prompt",
+        "Prompt preview",
+    ),
+    (
+        "ui.swarm_preview_note",
+        "Atualizada ao vivo · não chama LLM",
+        "Live preview · no LLM call",
+    ),
+    ("ui.swarm_copy_prompt", "Copiar prompt", "Copy prompt"),
+    (
+        "ui.swarm_copied_notice",
+        "Prompt copiado para a área de transferência.",
+        "Prompt copied to clipboard.",
+    ),
+    (
+        "ui.swarm_open_improve",
+        "Abrir em Melhorar",
+        "Open in Enhance",
+    ),
+    (
+        "ui.swarm_save_quick",
+        "Salvar nos Quick Prompts",
+        "Save to Quick Prompts",
+    ),
+    (
+        "ui.swarm_too_long",
+        "O prompt é longo demais para os Quick Prompts.",
+        "The prompt is too long for Quick Prompts.",
+    ),
+    ("ui.swarm_clear_fields", "Limpar campos", "Clear fields"),
+    // --- histórico salvo (somente leitura) ---
+    (
+        "ui.swarm_saved_history",
+        "Histórico salvo ({n})",
+        "Saved history ({n})",
+    ),
+    (
+        "ui.swarm_all_saved_runs",
+        "Ver execuções salvas",
+        "View saved runs",
+    ),
+    ("ui.swarm_runs", "Execuções salvas", "Saved runs"),
+    (
+        "ui.swarm_runs_readonly_hint",
+        "Histórico local em modo somente leitura.",
+        "Local history in read-only mode.",
+    ),
+    (
+        "ui.swarm_back_builder",
+        "Criador de prompts",
+        "Prompt creator",
+    ),
     ("ui.swarm_all_runs", "Todas as execuções", "All runs"),
-    // --- modos e papéis ---
+    (
+        "ui.swarm_unreadable",
+        "Execuções guardadas que esta versão não consegue ler: {n}. Elas continuam no computador.",
+        "Saved runs this version cannot read: {n}. They are still on this computer.",
+    ),
     ("ui.swarm_mode_parallel", "Paralelo", "Parallel"),
     ("ui.swarm_mode_boost", "Boost", "Boost"),
     ("ui.swarm_mode_teamwork", "Teamwork", "Teamwork"),
     ("ui.swarm_mode_debate", "Debate", "Debate"),
     (
-        "ui.swarm_desc_parallel",
-        "Dividir entregas independentes",
-        "Split independent deliveries",
-    ),
-    (
-        "ui.swarm_desc_boost",
-        "Propor, contestar e corrigir",
-        "Propose, challenge and fix",
-    ),
-    (
-        "ui.swarm_desc_teamwork",
-        "Executar e revisar por marco",
-        "Build and review by milestone",
-    ),
-    (
-        "ui.swarm_desc_debate",
-        "Confrontar propostas e decidir",
-        "Compare proposals and decide",
-    ),
-    (
-        "ui.swarm_explain_parallel",
-        "Cada executor faz uma parte. Depois, um integrador junta tudo e um verificador confere.",
-        "Each worker does one part. Then an integrator puts it together and a verifier checks it.",
-    ),
-    (
-        "ui.swarm_explain_boost",
-        "Um agente propõe, outro procura falhas e o resultado é conferido antes de terminar.",
-        "One agent proposes, another looks for flaws and the result is checked before it ends.",
-    ),
-    (
-        "ui.swarm_explain_teamwork",
-        "O revisor confere a entrega antes de liberar o próximo marco.",
-        "The reviewer checks each delivery before the next milestone starts.",
-    ),
-    (
-        "ui.swarm_explain_debate",
-        "Os agentes propõem caminhos diferentes, criticam uns aos outros e um árbitro decide.",
-        "Agents propose different paths, critique each other and an arbiter decides.",
+        "ui.swarm_routine_pilot_title",
+        "Esclarecer → Planejar → Revisar",
+        "Clarify → Plan → Review",
     ),
     ("ui.swarm_role_worker", "Executor", "Worker"),
     ("ui.swarm_role_integrator", "Integrador", "Integrator"),
@@ -74,90 +472,7 @@ pub const TABLE: &[super::Entry] = &[
     ("ui.swarm_role_debater", "Debatedor", "Debater"),
     ("ui.swarm_role_critic", "Crítico", "Critic"),
     ("ui.swarm_role_arbiter", "Árbitro", "Arbiter"),
-    ("ui.swarm_name_worker", "Entrega {n}", "Delivery {n}"),
-    ("ui.swarm_name_executor", "Marco {n}", "Milestone {n}"),
-    ("ui.swarm_name_debater", "Proposta {n}", "Proposal {n}"),
-    ("ui.swarm_name_candidate", "Proposta", "Proposal"),
-    (
-        "ui.swarm_name_integrator",
-        "Juntar as entregas",
-        "Combine deliveries",
-    ),
-    (
-        "ui.swarm_name_verifier",
-        "Conferir o resultado",
-        "Check the result",
-    ),
-    (
-        "ui.swarm_name_challenger",
-        "Contestar a proposta",
-        "Challenge the proposal",
-    ),
-    (
-        "ui.swarm_name_reviewer",
-        "Revisar cada marco",
-        "Review each milestone",
-    ),
-    (
-        "ui.swarm_name_critic",
-        "Criticar as propostas",
-        "Critique the proposals",
-    ),
-    ("ui.swarm_name_arbiter", "Decidir", "Decide"),
-    // --- plano ---
-    (
-        "ui.swarm_step_scope",
-        "Escopo e fontes",
-        "Scope and sources",
-    ),
-    (
-        "ui.swarm_step_mode",
-        "Modo de colaboração",
-        "Collaboration mode",
-    ),
-    (
-        "ui.swarm_step_roles",
-        "Papéis e limites",
-        "Roles and limits",
-    ),
-    ("ui.swarm_goal", "Objetivo", "Goal"),
-    (
-        "ui.swarm_delegate_busy",
-        "Já há um plano em montagem. Conclua ou descarte este plano antes de delegar outro pedido.",
-        "A plan is already being drafted. Finish or discard it before delegating another request.",
-    ),
-    (
-        "ui.swarm_goal_hint",
-        "O que o enxame deve entregar",
-        "What the swarm should deliver",
-    ),
-    (
-        "ui.swarm_criteria",
-        "Critérios de aceite",
-        "Acceptance criteria",
-    ),
-    ("ui.swarm_criteria_hint", "Um por linha", "One per line"),
-    ("ui.swarm_context", "Contexto enviado", "Context sent"),
-    (
-        "ui.swarm_context_none",
-        "Só o objetivo e os critérios serão enviados.",
-        "Only the goal and criteria will be sent.",
-    ),
-    ("ui.swarm_context_count", "Contexto: {n}", "Context: {n}"),
-    ("ui.swarm_context_remove", "Remover {name}", "Remove {name}"),
-    (
-        "ui.swarm_use_chat",
-        "Usar a conversa aberta",
-        "Use the open conversation",
-    ),
-    ("ui.swarm_chat_name", "Conversa", "Conversation"),
-    (
-        "ui.swarm_chat_empty",
-        "A conversa aberta ainda não tem mensagens nem anexos.",
-        "The open conversation has no messages or attachments yet.",
-    ),
-    ("ui.swarm_you", "Você", "You"),
-    ("ui.swarm_agent", "Agente", "Agent"),
+    ("ui.swarm_team", "Equipe", "Team"),
     (
         "ui.swarm_private",
         "Execução privada: não fica guardada neste computador.",
@@ -165,206 +480,6 @@ pub const TABLE: &[super::Entry] = &[
     ),
     ("ui.swarm_private_tag", "privada", "private"),
     ("ui.swarm_no_project", "Sem projeto", "No project"),
-    ("ui.swarm_choose_mode", "Escolher o modo", "Choose the mode"),
-    (
-        "ui.swarm_mode_title",
-        "Como colaborar?",
-        "How should they work together?",
-    ),
-    ("ui.swarm_selected", "{mode} selecionado", "{mode} selected"),
-    (
-        "ui.swarm_define",
-        "Definir responsabilidades",
-        "Set responsibilities",
-    ),
-    (
-        "ui.swarm_roles_title",
-        "Responsabilidades",
-        "Responsibilities",
-    ),
-    (
-        "ui.swarm_interview",
-        "Entrevista rápida (opcional)",
-        "Quick interview (optional)",
-    ),
-    ("ui.swarm_q_done", "Quando está pronto?", "When is it done?"),
-    (
-        "ui.swarm_q_keep",
-        "O que não pode mudar?",
-        "What must not change?",
-    ),
-    (
-        "ui.swarm_q_check",
-        "Como conferir o resultado?",
-        "How can the result be checked?",
-    ),
-    ("ui.swarm_pre_done", "Está pronto quando: ", "Done when: "),
-    ("ui.swarm_pre_keep", "Não pode mudar: ", "Must not change: "),
-    ("ui.swarm_pre_check", "Como conferir: ", "How to check: "),
-    ("ui.swarm_team", "Equipe", "Team"),
-    ("ui.swarm_task_title", "Título", "Title"),
-    ("ui.swarm_task_instructions", "Instruções", "Instructions"),
-    (
-        "ui.swarm_pick",
-        "Trocar conta e modelo",
-        "Change account and model",
-    ),
-    (
-        "ui.swarm_no_seat",
-        "Escolher conta e modelo",
-        "Choose account and model",
-    ),
-    ("ui.swarm_model_filter", "Filtrar modelos", "Filter models"),
-    (
-        "ui.swarm_models_hint",
-        "Para ver mais modelos, teste a conexão em Modelos.",
-        "To see more models, test the connection in Models.",
-    ),
-    (
-        "ui.swarm_more_models",
-        "Mais {n} modelos. Digite para filtrar.",
-        "{n} more models. Type to filter.",
-    ),
-    ("ui.swarm_use_all", "Usar em todos", "Use for everyone"),
-    ("ui.swarm_add", "Acrescentar entrega", "Add delivery"),
-    ("ui.swarm_remove", "Remover entrega", "Remove delivery"),
-    ("ui.swarm_after", "Começa depois de", "Starts after"),
-    ("ui.swarm_limits", "Limites", "Limits"),
-    ("ui.swarm_max_calls", "Máximo de chamadas", "Maximum calls"),
-    (
-        "ui.swarm_max_concurrency",
-        "Chamadas ao mesmo tempo",
-        "Calls at the same time",
-    ),
-    ("ui.swarm_max_rounds", "Rodadas", "Rounds"),
-    ("ui.swarm_decrease", "Diminuir", "Decrease"),
-    ("ui.swarm_increase", "Aumentar", "Increase"),
-    (
-        "ui.swarm_receives",
-        "Quem recebe o material",
-        "Who receives the material",
-    ),
-    (
-        "ui.swarm_receives_line",
-        "{account}: {roles}",
-        "{account}: {roles}",
-    ),
-    (
-        "ui.swarm_consent",
-        "Aceito enviar o objetivo, o contexto e as respostas para: {accounts}",
-        "I agree to send the goal, context and answers to: {accounts}",
-    ),
-    (
-        "ui.swarm_usage",
-        "O uso conta na cota ou na cobrança de cada conta.",
-        "Usage counts against each account's quota or billing.",
-    ),
-    (
-        "ui.swarm_estimate_one",
-        "Até 1 chamada ao modelo.",
-        "Up to 1 model call.",
-    ),
-    (
-        "ui.swarm_estimate",
-        "Até {n} chamadas ao modelo.",
-        "Up to {n} model calls.",
-    ),
-    (
-        "ui.swarm_limit_low",
-        "O limite de chamadas pode parar o enxame antes do fim.",
-        "The call limit may stop the swarm before it finishes.",
-    ),
-    ("ui.swarm_start", "Iniciar enxame", "Start swarm"),
-    ("ui.swarm_starting", "Iniciando…", "Starting…"),
-    (
-        "ui.swarm_left_out",
-        "Ficou de fora, porque não deu para ocultar os dados sensíveis: {names}",
-        "Left out because its sensitive data could not be hidden: {names}",
-    ),
-    (
-        "ui.swarm_no_account",
-        "Conecte uma conta para iniciar o enxame.",
-        "Connect an account to start the swarm.",
-    ),
-    ("ui.swarm_open_models", "Abrir Modelos", "Open Models"),
-    (
-        "ui.swarm_err_goal",
-        "Escreva o objetivo.",
-        "Write the goal.",
-    ),
-    (
-        "ui.swarm_err_tasks",
-        "A equipe está vazia.",
-        "The team is empty.",
-    ),
-    (
-        "ui.swarm_err_limits",
-        "Os limites precisam ser de pelo menos 1.",
-        "Limits must be at least 1.",
-    ),
-    (
-        "ui.swarm_err_cycle",
-        "Há entregas esperando uma pela outra em círculo.",
-        "Some deliveries are waiting for each other in a loop.",
-    ),
-    (
-        "ui.swarm_err_reviewer",
-        "Cada marco precisa de um revisor diferente de quem executa.",
-        "Each milestone needs a reviewer other than the one who builds it.",
-    ),
-    (
-        "ui.swarm_err_plan",
-        "O plano está incompleto. Escolha o modo de novo.",
-        "The plan is incomplete. Choose the mode again.",
-    ),
-    (
-        "ui.swarm_err_seat",
-        "Escolha conta e modelo para {name}.",
-        "Choose an account and model for {name}.",
-    ),
-    (
-        "ui.swarm_refused_plan",
-        "O plano não pôde ser iniciado. Revise os campos.",
-        "The plan could not start. Check the fields.",
-    ),
-    (
-        "ui.swarm_refused_consent",
-        "Aceite o envio do contexto para continuar.",
-        "Agree to send the context to continue.",
-    ),
-    (
-        "ui.swarm_refused_account",
-        "Uma das contas não está disponível. Escolha outra ou abra Modelos.",
-        "One of the accounts is not available. Choose another or open Models.",
-    ),
-    (
-        "ui.swarm_refused_source",
-        "Não há acesso a uma das fontes do contexto. Remova a fonte ou tente de novo.",
-        "A context source cannot be accessed. Remove it or try again.",
-    ),
-    (
-        "ui.swarm_refused_mask",
-        "Não foi possível ocultar os dados sensíveis, então nada foi enviado.",
-        "Sensitive data could not be hidden, so nothing was sent.",
-    ),
-    // --- lista ---
-    ("ui.swarm_runs", "Execuções", "Runs"),
-    (
-        "ui.swarm_runs_empty",
-        "Nenhuma execução ainda. Planeje a primeira.",
-        "No runs yet. Plan the first one.",
-    ),
-    (
-        "ui.swarm_runs_loading",
-        "Lendo execuções guardadas…",
-        "Reading saved runs…",
-    ),
-    (
-        "ui.swarm_unreadable",
-        "Execuções guardadas que esta versão não consegue ler: {n}. Elas continuam no computador.",
-        "Saved runs this version cannot read: {n}. They are still on this computer.",
-    ),
-    // --- acompanhamento ---
     ("ui.swarm_follow", "Acompanhamento", "Progress"),
     ("ui.swarm_run_title", "Execução", "Run"),
     ("ui.swarm_deliveries", "Entregas", "Deliveries"),
@@ -396,8 +511,8 @@ pub const TABLE: &[super::Entry] = &[
     ("ui.swarm_after_of", "depois de {names}", "after {names}"),
     (
         "ui.swarm_running_output",
-        "Ainda escrevendo. Este é o texto recebido até agora.",
-        "Still writing. This is the text received so far.",
+        "Texto registrado enquanto a execução estava em andamento.",
+        "Text recorded while the run was in progress.",
     ),
     (
         "ui.swarm_partial_kept",
@@ -423,8 +538,8 @@ pub const TABLE: &[super::Entry] = &[
     ("ui.swarm_state_cancelled", "Cancelado", "Cancelled"),
     (
         "ui.swarm_state_needs_input",
-        "Aguardando sua resposta",
-        "Waiting for your answer",
+        "Aguardando resposta",
+        "Waiting for answer",
     ),
     (
         "ui.swarm_state_uncertain",
@@ -434,8 +549,8 @@ pub const TABLE: &[super::Entry] = &[
     ("ui.swarm_state_failed", "Não concluído", "Not completed"),
     (
         "ui.swarm_note_paused",
-        "O enxame está pausado. Nada é enviado até você retomar.",
-        "The swarm is paused. Nothing is sent until you resume.",
+        "Esta execução salva ficou pausada (visualização somente leitura).",
+        "This saved run was paused (read-only view).",
     ),
     (
         "ui.swarm_note_complete",
@@ -449,33 +564,28 @@ pub const TABLE: &[super::Entry] = &[
     ),
     (
         "ui.swarm_note_refused",
-        "O pedido foi recusado pelo serviço. Ajuste o texto antes de tentar de novo.",
-        "The service refused the request. Adjust the text before trying again.",
+        "O pedido foi recusado pelo serviço na execução registrada.",
+        "The service refused the request in the recorded run.",
     ),
     (
         "ui.swarm_note_interrupted",
         "A execução parou no meio. O que ficou pronto continua guardado.",
-        "The run stopped midway. What was finished is still there.",
+        "The run stopped midway. What was finished is still saved.",
     ),
     (
         "ui.swarm_note_cancelled",
-        "Você cancelou a execução. O que ficou pronto continua guardado.",
-        "You cancelled the run. What was finished is still there.",
-    ),
-    (
-        "ui.swarm_note_in_flight",
-        "Havia {n} chamada(s) em andamento quando a execução parou. Elas podem ter sido concluídas e cobradas; retomar envia de novo.",
-        "{n} call(s) were in progress when the run stopped. They may have finished and been charged; resuming sends them again.",
+        "A execução foi cancelada. O que ficou pronto continua guardado.",
+        "The run was cancelled. What was finished is still saved.",
     ),
     (
         "ui.swarm_note_needs_input",
-        "O enxame precisa da sua resposta para decidir.",
-        "The swarm needs your answer to decide.",
+        "A execução salva ficou aguardando uma resposta (visualização somente leitura).",
+        "The saved run was waiting for an answer (read-only view).",
     ),
     (
         "ui.swarm_note_uncertain",
-        "Não deu para saber se uma chamada terminou. Nada é reenviado sem você pedir.",
-        "It is not known whether a call finished. Nothing is sent again unless you ask.",
+        "Não deu para confirmar se uma chamada terminou (visualização somente leitura).",
+        "It could not be confirmed whether a call finished (read-only view).",
     ),
     (
         "ui.swarm_note_failed",
@@ -501,8 +611,8 @@ pub const TABLE: &[super::Entry] = &[
     ),
     (
         "ui.swarm_fail_uncertain",
-        "A chamada pode ter sido cobrada. Ela só repete se você clicar em Repetir.",
-        "The call may have been charged. It only repeats if you choose retry.",
+        "Não deu para confirmar se a chamada terminou.",
+        "It could not be confirmed whether the call finished.",
     ),
     (
         "ui.swarm_fail_dependency",
@@ -511,17 +621,17 @@ pub const TABLE: &[super::Entry] = &[
     ),
     (
         "ui.swarm_fail_reauth",
-        "Entre de novo na conta, em Modelos.",
-        "Sign in to the account again, in Models.",
+        "A conta precisava entrar novamente.",
+        "The account needed to sign in again.",
     ),
     (
         "ui.swarm_fail_forbidden",
-        "A conta não tem permissão para este pedido.",
-        "The account is not allowed to make this request.",
+        "A conta não tinha permissão para este pedido.",
+        "The account was not allowed to make this request.",
     ),
     (
         "ui.swarm_fail_usage_limit",
-        "O limite de uso da conta acabou.",
+        "O limite de uso da conta foi atingido.",
         "The account usage limit was reached.",
     ),
     (
@@ -531,23 +641,18 @@ pub const TABLE: &[super::Entry] = &[
     ),
     (
         "ui.swarm_fail_service",
-        "O serviço está fora do ar. Tente mais tarde.",
-        "The service is unavailable. Try again later.",
-    ),
-    (
-        "ui.swarm_other_project",
-        "Esta execução é do projeto {name}. Abra esse projeto para continuar.",
-        "This run belongs to the {name} project. Open that project to continue.",
+        "O serviço estava fora do ar.",
+        "The service was unavailable.",
     ),
     (
         "ui.swarm_fail_storage",
-        "Não foi possível gravar no computador. Nada foi enviado.",
-        "Could not save on this computer. Nothing was sent.",
+        "Não foi possível gravar no computador.",
+        "Could not save on this computer.",
     ),
     (
         "ui.swarm_fail_model",
-        "O modelo escolhido não está disponível.",
-        "The chosen model is not available.",
+        "O modelo escolhido não estava disponível.",
+        "The chosen model was not available.",
     ),
     (
         "ui.swarm_fail_refused",
@@ -561,18 +666,18 @@ pub const TABLE: &[super::Entry] = &[
     ),
     (
         "ui.swarm_fail_too_large",
-        "O pedido é grande demais. Planeje de novo com menos contexto.",
-        "The request is too large. Plan again with less context.",
+        "O pedido era grande demais.",
+        "The request was too large.",
     ),
     (
         "ui.swarm_fail_account",
-        "A conta deste papel não está disponível. Ligue a conta em Modelos.",
-        "The account for this role is not available. Turn it on in Models.",
+        "A conta deste papel não estava disponível.",
+        "The account for this role was not available.",
     ),
     (
         "ui.swarm_fail_source",
-        "Um material de apoio deixou de ter acesso. Planeje de novo sem ele.",
-        "Access to some support material was removed. Plan again without it.",
+        "Um material de apoio deixou de ter acesso.",
+        "Access to some support material was removed.",
     ),
     (
         "ui.swarm_fail_source_unconfirmed",
@@ -586,13 +691,23 @@ pub const TABLE: &[super::Entry] = &[
     ),
     (
         "ui.swarm_fail_limit",
-        "O limite de chamadas acabou antes desta tarefa. Repetir aumenta o limite só o necessário.",
-        "The call limit ran out before this task. Retrying raises the limit only as much as needed.",
+        "O limite de chamadas acabou antes desta tarefa.",
+        "The call limit ran out before this task.",
+    ),
+    (
+        "ui.swarm_fail_invalid_output",
+        "A resposta desta etapa não seguiu o formato esperado.",
+        "This step's answer did not match the expected format.",
+    ),
+    (
+        "ui.swarm_fail_review_rejected",
+        "A etapa anterior foi reprovada na revisão.",
+        "The previous review step rejected the delivery.",
     ),
     (
         "ui.swarm_fail_unexpected",
-        "Algo deu errado. Você pode repetir a tarefa.",
-        "Something went wrong. You can retry the task.",
+        "Algo deu errado durante a execução registrada.",
+        "Something went wrong during the recorded run.",
     ),
     ("ui.swarm_verdict_approve", "Aprovado", "Approved"),
     ("ui.swarm_verdict_reject", "Reprovado", "Rejected"),
@@ -612,35 +727,17 @@ pub const TABLE: &[super::Entry] = &[
         "Parecer descartado: avaliou outra versão",
         "Review discarded: it judged another version",
     ),
-    // --- ações ---
-    ("ui.swarm_pause", "Pausar enxame", "Pause swarm"),
-    ("ui.swarm_resume", "Retomar enxame", "Resume swarm"),
-    ("ui.swarm_cancel", "Cancelar enxame", "Cancel swarm"),
     ("ui.swarm_delete", "Excluir execução", "Delete run"),
     (
         "ui.swarm_delete_failed",
         "A execução saiu da lista, mas o arquivo ainda está no computador. Confira se a pasta de dados permite gravação.",
         "The run left the list, but its file is still on this computer. Check that the data folder can be written.",
     ),
-    ("ui.swarm_retry", "Repetir: {name}", "Retry: {name}"),
     (
-        "ui.swarm_add_round",
-        "Fazer mais uma rodada",
-        "Run one more round",
+        "ui.swarm_text_copied",
+        "Texto copiado para a área de transferência.",
+        "Text copied to clipboard.",
     ),
-    (
-        "ui.swarm_return_executor",
-        "Devolver ao executor",
-        "Send back to executor",
-    ),
-    ("ui.swarm_answer_label", "Sua resposta", "Your answer"),
-    ("ui.swarm_answer_send", "Responder", "Answer"),
-    (
-        "ui.swarm_question_default",
-        "Qual critério deve desempatar?",
-        "Which criterion should break the tie?",
-    ),
-    // --- resultado ---
     ("ui.swarm_final", "Texto final", "Final text"),
     (
         "ui.swarm_minority",
@@ -659,8 +756,8 @@ pub const TABLE: &[super::Entry] = &[
     ),
     (
         "ui.swarm_continue_editor",
-        "Continuar no editor",
-        "Continue in editor",
+        "Continuar em Melhorar",
+        "Continue in Enhance",
     ),
     (
         "ui.swarm_save_prompt",
@@ -668,7 +765,7 @@ pub const TABLE: &[super::Entry] = &[
         "Save as prompt",
     ),
     (
-        "ui.swarm_too_long",
+        "ui.swarm_too_long_library",
         "O texto é longo demais para a Biblioteca. Use Exportar Markdown.",
         "The text is too long for the Library. Use Export Markdown.",
     ),
@@ -735,7 +832,6 @@ pub const TABLE: &[super::Entry] = &[
         "Finish with no open objections.",
     ),
     ("ui.swarm_arbiter", "Parecer do árbitro", "Arbiter opinion"),
-    // --- versão de uma entrega ---
     ("ui.swarm_art_author", "Autor", "Author"),
     ("ui.swarm_art_model", "Modelo", "Model"),
     ("ui.swarm_art_account", "Conta", "Account"),
@@ -772,117 +868,6 @@ pub const TABLE: &[super::Entry] = &[
         "Esta versão não foi encontrada.",
         "This version was not found.",
     ),
-    // --- rotinas (S17) ---
-    (
-        "ui.swarm_routine_section",
-        "Rotina pronta",
-        "Built-in routine",
-    ),
-    (
-        "ui.swarm_routine_pilot_title",
-        "Esclarecer → Planejar → Revisar",
-        "Clarify → Plan → Review",
-    ),
-    (
-        "ui.swarm_routine_pilot_desc",
-        "Cada etapa recebe só os campos declarados, sem levar a conversa.",
-        "Each step receives only its declared fields, never the conversation.",
-    ),
-    (
-        "ui.swarm_routine_pilot_explain",
-        "As etapas rodam em sequência com entradas e saídas conferidas por tipo. Você pode rodar a rotina inteira ou apenas uma etapa isolada.",
-        "Steps run in order with type-checked inputs and outputs. You can run the full routine or a single isolated step.",
-    ),
-    (
-        "ui.swarm_routine_run_isolated",
-        "Rodar só esta etapa",
-        "Run only this step",
-    ),
-    (
-        "ui.swarm_routine_run_full",
-        "Voltar à rotina inteira",
-        "Back to full routine",
-    ),
-    (
-        "ui.swarm_routine_isolated_note",
-        "Etapa isolada: {step}. Apenas esta chamada será enviada.",
-        "Isolated step: {step}. Only this call will be sent.",
-    ),
-    (
-        "ui.swarm_fail_invalid_output",
-        "A resposta desta etapa não seguiu o formato esperado.",
-        "This step's answer did not match the expected format.",
-    ),
-    (
-        "ui.swarm_routine_err_cycle",
-        "A rotina chama a si mesma em círculo. Nada foi enviado.",
-        "The routine calls itself in a loop. Nothing was sent.",
-    ),
-    (
-        "ui.swarm_routine_err_type",
-        "Uma etapa recebeu um campo de tipo diferente do declarado.",
-        "A step received a field whose type does not match what it declared.",
-    ),
-    (
-        "ui.swarm_routine_err_ref",
-        "Uma etapa referencia uma entrada ou etapa que não existe.",
-        "A step references a missing input or step.",
-    ),
-    (
-        "ui.swarm_routine_err_depth",
-        "A rotina passa do limite de 3 níveis de profundidade.",
-        "The routine exceeds the maximum depth of 3 levels.",
-    ),
-    (
-        "ui.swarm_routine_err_budget",
-        "O orçamento de chamadas não cobre todas as etapas, incluindo rotinas filhas.",
-        "The call budget is too small for all steps, including child routines.",
-    ),
-    (
-        "ui.swarm_routine_err_unknown_skill",
-        "Uma etapa usa uma habilidade que não existe.",
-        "A step references a skill that does not exist.",
-    ),
-    (
-        "ui.swarm_routine_err_required_input",
-        "Uma etapa não declarou um campo de entrada obrigatório.",
-        "A step is missing a required input field.",
-    ),
-    (
-        "ui.swarm_routine_err_isolated_input",
-        "Preencha todas as entradas da etapa isolada antes de iniciar.",
-        "Fill in all inputs for the isolated step before starting.",
-    ),
-    (
-        "ui.swarm_routine_err_invalid",
-        "A rotina tem campos inválidos ou incompletos.",
-        "The routine has invalid or incomplete fields.",
-    ),
-    (
-        "ui.swarm_routine_sources_ignored",
-        "Fontes anexadas ao plano não são enviadas nas etapas da rotina.",
-        "Sources attached to the plan are not sent to routine steps.",
-    ),
-    (
-        "ui.swarm_routine_isolated_inputs_title",
-        "Entradas da etapa isolada",
-        "Isolated step inputs",
-    ),
-    (
-        "ui.swarm_routine_isolated_list_hint",
-        "Um item por linha",
-        "One item per line",
-    ),
-    (
-        "ui.swarm_fail_review_rejected",
-        "A etapa anterior foi reprovada na revisão.",
-        "The previous review step rejected the delivery.",
-    ),
-    (
-        "ui.swarm_routine_err_variant_conflict",
-        "A rotina base mudou e a variante deste projeto está em conflito. Desfaça para continuar.",
-        "The base routine changed and this project variant is in conflict. Undo it to continue.",
-    ),
     ("ui.swarm_routine_field_scope", "Escopo", "Scope"),
     ("ui.swarm_routine_field_criteria", "Critérios", "Criteria"),
     ("ui.swarm_routine_field_plan", "Plano", "Plan"),
@@ -894,111 +879,4 @@ pub const TABLE: &[super::Entry] = &[
         "Open points",
     ),
     ("ui.swarm_routine_field_none", "Nenhum item.", "None."),
-    // --- variante de rotina (S18) ---
-    (
-        "ui.swarm_variant_section",
-        "Variante do projeto",
-        "Project variant",
-    ),
-    (
-        "ui.swarm_variant_privacy_offer",
-        "Inserir revisão de privacidade antes da entrega",
-        "Insert privacy review before delivery",
-    ),
-    (
-        "ui.swarm_variant_preview_title",
-        "Prévia da variante",
-        "Variant preview",
-    ),
-    (
-        "ui.swarm_variant_order_before",
-        "Ordem antes: {order}",
-        "Order before: {order}",
-    ),
-    (
-        "ui.swarm_variant_order_after",
-        "Ordem depois: {order}",
-        "Order after: {order}",
-    ),
-    (
-        "ui.swarm_variant_cost_compare",
-        "Chamadas: {before} → {after}",
-        "Calls: {before} → {after}",
-    ),
-    (
-        "ui.swarm_variant_owners_before",
-        "Responsáveis antes: {owners}",
-        "Owners before: {owners}",
-    ),
-    (
-        "ui.swarm_variant_owners_after",
-        "Responsáveis depois: {owners}",
-        "Owners after: {owners}",
-    ),
-    (
-        "ui.swarm_variant_apply",
-        "Aplicar variante",
-        "Apply variant",
-    ),
-    (
-        "ui.swarm_variant_cancel",
-        "Cancelar prévia",
-        "Cancel preview",
-    ),
-    ("ui.swarm_variant_undo", "Desfazer variante", "Undo variant"),
-    (
-        "ui.swarm_variant_active_note",
-        "Variante ativa neste projeto ({project}). Outros projetos continuam com a rotina base.",
-        "Variant active in this project ({project}). Other projects keep the base routine.",
-    ),
-    (
-        "ui.swarm_variant_private_note",
-        "Modo privado: esta variante não será gravada neste computador.",
-        "Private mode: this variant will not be saved on this computer.",
-    ),
-    (
-        "ui.swarm_variant_conflict_note",
-        "A rotina base mudou e a etapa de referência não bate mais. Disparo bloqueado até desfazer.",
-        "The base routine changed and the anchor step no longer matches. Launching is blocked until undone.",
-    ),
-    (
-        "ui.swarm_variant_last_valid",
-        "Última versão válida (consulta): {order}",
-        "Last valid version (read-only): {order}",
-    ),
-    (
-        "ui.swarm_refused_variant_conflict",
-        "A rotina base mudou e a variante deste projeto está em conflito. Desfaça para continuar.",
-        "The base routine changed and this project variant is in conflict. Undo it to continue.",
-    ),
-    (
-        "ui.swarm_refused_variant_outdated",
-        "Este projeto tem uma variante salva que não está neste plano. Refaça o plano para continuar.",
-        "This project has a saved variant that is not in this plan. Rebuild the plan to continue.",
-    ),
-    (
-        "ui.swarm_variant_unreadable",
-        "Não foi possível ler as variantes salvas. O arquivo foi mantido intacto e novas gravações foram bloqueadas.",
-        "Could not read saved variants. The file was kept intact and saving is blocked.",
-    ),
-    (
-        "ui.swarm_variant_save_failed",
-        "Não foi possível gravar a variante no disco. Nenhuma alteração foi aplicada.",
-        "Could not save the variant to disk. No changes were applied.",
-    ),
-    (
-        "ui.swarm_variant_undo_failed",
-        "Não foi possível desfazer a variante no disco. A variante continua ativa.",
-        "Could not undo the variant on disk. The variant remains active.",
-    ),
-    (
-        "ui.swarm_variant_outdated_note",
-        "Existe uma variante salva para este projeto que ainda não entrou neste plano. Atualize o plano para iniciar.",
-        "A saved variant exists for this project and is not in this plan yet. Update the plan to start.",
-    ),
-    (
-        "ui.swarm_variant_rebuild",
-        "Atualizar plano com variante",
-        "Update plan with variant",
-    ),
 ];

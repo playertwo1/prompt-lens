@@ -11,8 +11,9 @@ pub use assemble::{
     EnhanceInput, EnhanceParams, build_enhance_input, finish_continuation_output, finish_output,
 };
 pub use command::{
-    LeadCommand, clean_continuation_suffix, clean_output, is_bare_command, restore_lead_command,
-    split_lead_command, stitch_continuation, strip_think,
+    LeadCommand, clean_continuation_suffix, clean_output, is_bare_command,
+    is_built_in_swarm_command, restore_lead_command, split_lead_command, stitch_continuation,
+    strip_think,
 };
 pub use language::{detect_language, language_name, plainly_not_english, prose_words};
 
@@ -411,6 +412,22 @@ fn command_guidance(command: &str) -> String {
     )
 }
 
+fn swarm_command_guidance(command: Option<&str>) -> Option<&'static str> {
+    let lower = command?.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "/swarm" => Some(
+            "This prompt targets `/swarm` multi-agent coordination. Preserve the swarm workflow, named worker ownership (no concurrent edits on the same file), shared board or workspace isolation, and `@verifier` step. Never execute the described task or simulate agents—return only the ready-to-use prompt.",
+        ),
+        "/boost" => Some(
+            "This prompt targets `/boost` iterative deep-reasoning pipeline. Preserve the boost workflow: initial investigation/implementation, challenge/refinement rounds trying to break the prior attempt, and independent verification by the orchestrator. Never execute the described task or simulate agents—return only the ready-to-use prompt.",
+        ),
+        "/teamwork" => Some(
+            "This prompt targets `/teamwork` multi-milestone coordination. Preserve the teamwork path, roles and adversarial gates (Sentinel, Project Orchestrator, Explorers, Workers, Critic, Challenger, Auditor, Success Auditor), and what-not-how scope. Never execute the described task or simulate agents—return only the ready-to-use prompt.",
+        ),
+        _ => None,
+    }
+}
+
 const SKILLS_CATALOG_GUIDANCE: &str = "The project context lists installed skills and slash commands available to the agent. Treat them as capabilities the agent already has: do not spell out procedures a listed skill already covers, and name a command or skill only when the request directly asks for that workflow.";
 
 fn language_rule(language: &str, request_for_lang: &str) -> String {
@@ -455,6 +472,9 @@ pub fn build_system_prompt(input: &SystemPromptInput<'_>) -> String {
         parts.push(command_guidance(cmd));
     } else if input.has_skills_catalog {
         parts.push(SKILLS_CATALOG_GUIDANCE.to_string());
+    }
+    if let Some(hint) = swarm_command_guidance(input.active_command) {
+        parts.push(hint.to_string());
     }
     if let Some(hint) = sdd_phase_hint(input.active_command, input.structure.map(|s| s.id.as_str()))
     {
@@ -596,6 +616,29 @@ mod tests {
         );
         assert_eq!(sdd_phase_hint(Some("/tdd"), None), None);
         assert_eq!(sdd_phase_hint(None, None), None);
+    }
+
+    #[test]
+    fn swarm_command_guidance_is_prompt_only() {
+        for (cmd, expected) in [
+            ("/swarm", "`/swarm`"),
+            ("/boost", "`/boost`"),
+            ("/teamwork", "`/teamwork`"),
+            ("/SWARM", "`/swarm`"),
+        ] {
+            let prompt = build_system_prompt(&SystemPromptInput {
+                active_command: Some(cmd),
+                request_for_lang: "refactor modules",
+                ..Default::default()
+            });
+            assert!(prompt.contains(expected), "{cmd}: {prompt}");
+            assert!(
+                prompt.contains("Never execute the described task or simulate agents"),
+                "{cmd}: {prompt}"
+            );
+        }
+        assert_eq!(swarm_command_guidance(Some("/tdd")), None);
+        assert_eq!(swarm_command_guidance(None), None);
     }
 
     #[test]

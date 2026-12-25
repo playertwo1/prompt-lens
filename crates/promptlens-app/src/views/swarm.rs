@@ -1,6 +1,7 @@
-//! Área **Enxame**: planejar, acompanhar e entregar uma execução.
+//! Área **Enxame**: Criador de Prompts reutilizáveis para `/swarm`, `/boost`, `/teamwork` e `@subagent`,
+//! com acesso somente leitura ao histórico de enxames já salvos em disco.
 //!
-//! O plano e as execuções vivem no serviço; aqui ficam só a tela aberta, os campos e os avisos.
+//! 100% local e sem execução: não inicia agentes, não chama LLM e não exige contas/orçamento.
 
 mod logic;
 mod plan;
@@ -11,65 +12,67 @@ use crate::app::{self, PromptLens};
 use crate::i18n::L;
 use crate::markdown::IncrementalMarkdown;
 use crate::state::{AppState, Tab};
-use crate::theme::{RADIUS_MD, RADIUS_SM, TEXT_SMALL};
-use crate::views::history::short;
-use crate::widgets::{KeyboardControl as _, Ui, spoken};
+use crate::theme::{RADIUS_MD, RADIUS_SM};
+use crate::widgets::Ui;
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, ParentElement, Role,
-    SharedString, Stateful, Styled, Subscription, Toggled, Window, div, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, ParentElement,
+    SharedString, Styled, Subscription, Window, div, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
-use logic::{Screen, Target};
+use logic::Screen;
 use promptlens_core::agent_chat::Conversation;
-use promptlens_core::swarm::{SwarmDraft, SwarmStart};
+use promptlens_core::quick::MAX_QUICK_TEXT_CHARS;
+use promptlens_core::swarm::{SwarmPromptDraft, SwarmTemplateId};
 use std::cell::RefCell;
 
-/// Campos e escolhas de tela.
+/// Campos e rascunho local do Criador de Prompts de Enxame e estado da leitura de histórico.
 pub struct View {
-    screen: Screen,
-    goal: Entity<TextareaState>,
-    criteria: Entity<TextareaState>,
-    interview: [Entity<InputState>; 3],
-    routine_inputs: [Entity<TextareaState>; 4],
-    title: Entity<InputState>,
-    instructions: Entity<TextareaState>,
-    model_filter: Entity<InputState>,
-    answer: Entity<TextareaState>,
-    /// Tarefa aberta para edição no plano.
-    task: Option<String>,
-    picking: bool,
-    variant_preview: bool,
-    variant_notice: Option<&'static str>,
-    starting: bool,
-    refusal: Option<SwarmStart>,
-    sources_open: bool,
-    notice: Option<&'static str>,
-    /// Só um texto do enxame aparece por vez.
-    markdown: RefCell<IncrementalMarkdown>,
+    pub(super) screen: Screen,
+    pub(super) draft: SwarmPromptDraft,
+    pub(super) goal: Entity<TextareaState>,
+    pub(super) slices: Entity<TextareaState>,
+    pub(super) constraints: Entity<TextareaState>,
+    pub(super) verification: Entity<TextareaState>,
+    pub(super) verifier_model: Entity<InputState>,
+    pub(super) teamwork_done: Entity<InputState>,
+    pub(super) teamwork_keep: Entity<InputState>,
+    pub(super) teamwork_check: Entity<InputState>,
+    pub(super) subagent_target: Entity<InputState>,
+    pub(super) sources_open: bool,
+    pub(super) copied_feedback: bool,
+    pub(super) notice: Option<&'static str>,
+    /// Só um texto do histórico aparece por vez.
+    pub(super) markdown: RefCell<IncrementalMarkdown>,
 }
 
 impl View {
     pub fn new(window: &mut Window, cx: &mut Context<PromptLens>, l: L) -> Self {
-        Self {
+        let draft = SwarmPromptDraft::default();
+        let view = Self {
             screen: Screen::default(),
-            goal: app::textarea(window, cx, &l.t("ui.swarm_goal_hint"), (3, 8)),
-            criteria: app::textarea(window, cx, &l.t("ui.swarm_criteria_hint"), (2, 8)),
-            interview: std::array::from_fn(|_| app::input(window, cx, "")),
-            routine_inputs: std::array::from_fn(|_| app::textarea(window, cx, "", (1, 5))),
-            title: app::input(window, cx, ""),
-            instructions: app::textarea(window, cx, "", (2, 6)),
-            model_filter: app::input(window, cx, &l.t("ui.swarm_model_filter")),
-            answer: app::textarea(window, cx, "", (2, 6)),
-            task: None,
-            picking: false,
-            variant_preview: false,
-            variant_notice: None,
-            starting: false,
-            refusal: None,
+            goal: app::textarea(window, cx, &l.t("ui.swarm_goal_hint"), (2, 6)),
+            slices: app::textarea(
+                window,
+                cx,
+                &l.t(logic::slices_hint_key(draft.template)),
+                (2, 8),
+            ),
+            constraints: app::textarea(window, cx, &l.t("ui.swarm_constraints_hint"), (2, 6)),
+            verification: app::textarea(window, cx, &l.t("ui.swarm_verification_hint"), (2, 5)),
+            verifier_model: app::input(window, cx, &l.t("ui.swarm_verifier_model_hint")),
+            teamwork_done: app::input(window, cx, &l.t("ui.swarm_tw_done_hint")),
+            teamwork_keep: app::input(window, cx, &l.t("ui.swarm_tw_keep_hint")),
+            teamwork_check: app::input(window, cx, &l.t("ui.swarm_tw_check_hint")),
+            subagent_target: app::input(window, cx, &l.t("ui.swarm_subagent_target_hint")),
+            draft,
             sources_open: false,
+            copied_feedback: false,
             notice: None,
             markdown: RefCell::default(),
-        }
+        };
+        view.subagent_target
+            .update(cx, |i, cx| i.set_value("research", window, cx));
+        view
     }
 
     pub fn subscribe(
@@ -77,37 +80,95 @@ impl View {
         window: &mut Window,
         cx: &mut Context<PromptLens>,
     ) -> Vec<Subscription> {
-        let mut subs = vec![
-            on_change(&self.goal, window, cx, plan::goal_changed),
-            on_change(&self.criteria, window, cx, plan::criteria_changed),
-            on_change(&self.title, window, cx, plan::task_changed),
-            on_change(&self.instructions, window, cx, plan::task_changed),
-            // Filtro e resposta só redesenham a lista e o botão.
-            on_change(&self.model_filter, window, cx, |_, _, _| {}),
-            on_change(&self.answer, window, cx, |_, _, _| {}),
-        ];
-        for (index, input) in self.interview.iter().enumerate() {
-            subs.push(on_change(input, window, cx, move |this, window, cx| {
-                plan::interview_changed(this, index, window, cx)
-            }));
-        }
-        for (index, input) in self.routine_inputs.iter().enumerate() {
-            subs.push(on_change(input, window, cx, move |this, window, cx| {
-                plan::routine_input_changed(this, index, window, cx)
-            }));
-        }
-        subs
+        vec![
+            on_change(&self.goal, window, cx, |this, _, cx| {
+                this.areas.swarm.draft.goal = this.areas.swarm.goal.read(cx).value().to_string();
+                this.areas.swarm.copied_feedback = false;
+                this.areas.swarm.notice = None;
+            }),
+            on_change(&self.slices, window, cx, |this, _, cx| {
+                let raw = this.areas.swarm.slices.read(cx).value().to_string();
+                this.areas.swarm.draft.slices = logic::parse_lines(&raw);
+                this.areas.swarm.copied_feedback = false;
+                this.areas.swarm.notice = None;
+            }),
+            on_change(&self.constraints, window, cx, |this, _, cx| {
+                let raw = this.areas.swarm.constraints.read(cx).value().to_string();
+                this.areas.swarm.draft.constraints = logic::parse_lines(&raw);
+                this.areas.swarm.copied_feedback = false;
+                this.areas.swarm.notice = None;
+            }),
+            on_change(&self.verification, window, cx, |this, _, cx| {
+                this.areas.swarm.draft.verification =
+                    this.areas.swarm.verification.read(cx).value().to_string();
+                this.areas.swarm.copied_feedback = false;
+                this.areas.swarm.notice = None;
+            }),
+            on_change(&self.verifier_model, window, cx, |this, _, cx| {
+                this.areas.swarm.draft.verifier_model =
+                    this.areas.swarm.verifier_model.read(cx).value().to_string();
+                this.areas.swarm.copied_feedback = false;
+                this.areas.swarm.notice = None;
+            }),
+            on_change(&self.teamwork_done, window, cx, |this, _, cx| {
+                this.areas.swarm.draft.teamwork_done =
+                    this.areas.swarm.teamwork_done.read(cx).value().to_string();
+                this.areas.swarm.copied_feedback = false;
+                this.areas.swarm.notice = None;
+            }),
+            on_change(&self.teamwork_keep, window, cx, |this, _, cx| {
+                this.areas.swarm.draft.teamwork_keep =
+                    this.areas.swarm.teamwork_keep.read(cx).value().to_string();
+                this.areas.swarm.copied_feedback = false;
+                this.areas.swarm.notice = None;
+            }),
+            on_change(&self.teamwork_check, window, cx, |this, _, cx| {
+                this.areas.swarm.draft.teamwork_check =
+                    this.areas.swarm.teamwork_check.read(cx).value().to_string();
+                this.areas.swarm.copied_feedback = false;
+                this.areas.swarm.notice = None;
+            }),
+            on_change(&self.subagent_target, window, cx, |this, _, cx| {
+                this.areas.swarm.draft.subagent_target = this
+                    .areas
+                    .swarm
+                    .subagent_target
+                    .read(cx)
+                    .value()
+                    .to_string();
+                this.areas.swarm.copied_feedback = false;
+                this.areas.swarm.notice = None;
+            }),
+        ]
     }
 
     pub fn set_placeholders(&self, l: L, window: &mut Window, cx: &mut Context<PromptLens>) {
         self.goal.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.swarm_goal_hint"), window, cx)
         });
-        self.criteria.update(cx, |i, cx| {
-            i.set_placeholder(l.t("ui.swarm_criteria_hint"), window, cx)
+        self.slices.update(cx, |i, cx| {
+            i.set_placeholder(l.t(logic::slices_hint_key(self.draft.template)), window, cx)
         });
-        self.model_filter.update(cx, |i, cx| {
-            i.set_placeholder(l.t("ui.swarm_model_filter"), window, cx)
+        self.constraints.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.swarm_constraints_hint"), window, cx)
+        });
+        self.verification.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.swarm_verification_hint"), window, cx)
+        });
+        self.verifier_model.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.swarm_verifier_model_hint"), window, cx)
+        });
+        self.teamwork_done.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.swarm_tw_done_hint"), window, cx)
+        });
+        self.teamwork_keep.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.swarm_tw_keep_hint"), window, cx)
+        });
+        self.teamwork_check.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.swarm_tw_check_hint"), window, cx)
+        });
+        self.subagent_target.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.swarm_subagent_target_hint"), window, cx)
         });
     }
 }
@@ -133,23 +194,15 @@ fn on_change<T: EventEmitter<InputEvent> + 'static>(
 /// Ação principal da tela (`Ctrl+Enter`).
 pub fn confirm(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
     match this.areas.swarm.screen.clone() {
-        Screen::Runs => plan::open(this, window, cx),
-        Screen::Scope => go(this, Screen::Mode, window, cx),
-        Screen::Mode => go(this, Screen::Roles, window, cx),
-        Screen::Roles => plan::start(this, window, cx),
-        Screen::Run(id) => run::confirm(this, &id, window, cx),
+        Screen::Builder => copy_prompt(this, window, cx),
+        Screen::Runs => {}
+        Screen::Run(id) => run::confirm_run(this, &id, window, cx),
         Screen::Output { run, target } => run::confirm_output(this, &run, &target, window, cx),
     }
 }
 
 /// `Esc`: verdadeiro se voltou um passo dentro da área.
 pub fn back(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) -> bool {
-    if this.areas.swarm.picking {
-        this.areas.swarm.picking = false;
-        focus(this, "swarm-pick", window, cx);
-        cx.notify();
-        return true;
-    }
     let Some(previous) = logic::back_of(&this.areas.swarm.screen) else {
         return false;
     };
@@ -159,18 +212,71 @@ pub fn back(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptL
 
 /// A área acabou de ser aberta.
 pub fn entered(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
-    let Some(hub) = this.agents(cx) else { return };
     let screen = this.areas.swarm.screen.clone();
-    let gone = match &screen {
-        Screen::Runs => false,
-        Screen::Scope | Screen::Mode | Screen::Roles => hub.swarm().draft().is_none(),
-        Screen::Run(id) | Screen::Output { run: id, .. } => hub.swarm().run(id).is_none(),
+    let fallback = match (&screen, this.agents(cx)) {
+        (Screen::Builder, _) => None,
+        (Screen::Runs, Some(hub)) => (hub.swarm().runs().is_empty()
+            && hub.swarm().unreadable() == 0)
+            .then_some(Screen::Builder),
+        (Screen::Run(id) | Screen::Output { run: id, .. }, Some(hub)) => {
+            if hub.swarm().run(id).is_some() {
+                None
+            } else if !hub.swarm().runs().is_empty() || hub.swarm().unreadable() > 0 {
+                Some(Screen::Runs)
+            } else {
+                Some(Screen::Builder)
+            }
+        }
+        (_, None) => Some(Screen::Builder),
     };
-    go(this, if gone { Screen::Runs } else { screen }, window, cx);
+    let next = fallback.unwrap_or(screen);
+    if next == Screen::Builder {
+        this.areas.swarm.screen = Screen::Builder;
+        this.areas
+            .swarm
+            .goal
+            .clone()
+            .update(cx, |i, cx| i.focus(window, cx));
+    } else {
+        go(this, next, window, cx);
+    }
 }
 
-/// Leva um pedido pronto da conversa para um plano novo. Nada é enviado: a pessoa ainda escolhe
-/// modo e papéis e confirma. Um plano já em montagem não é substituído.
+/// Abre uma subtela da área e limpa avisos transitórios.
+pub(super) fn go(
+    this: &mut PromptLens,
+    screen: Screen,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let view = &mut this.areas.swarm;
+    view.screen = screen;
+    view.copied_feedback = false;
+    view.notice = None;
+    if matches!(view.screen, Screen::Builder | Screen::Runs) {
+        view.sources_open = false;
+    }
+    if view.screen == Screen::Builder {
+        view.goal.clone().update(cx, |i, cx| i.focus(window, cx));
+    }
+    cx.notify();
+}
+
+pub(super) fn open_runs(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
+    go(this, Screen::Runs, window, cx);
+}
+
+pub(super) fn open_run(
+    this: &mut PromptLens,
+    id: String,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    go(this, Screen::Run(id), window, cx);
+}
+
+/// Leva um pedido da conversa aberta para o Criador de Prompts com o objetivo pré-preenchido,
+/// sem executar nada nem chamar LLM.
 pub(super) fn delegate(
     this: &mut PromptLens,
     goal: &str,
@@ -178,71 +284,133 @@ pub(super) fn delegate(
     window: &mut Window,
     cx: &mut Context<PromptLens>,
 ) {
+    let l = this.st.read(cx).l();
     this.set_tab(Tab::Swarm, window, cx);
-    plan::open_with_goal(this, goal, conversation, window, cx);
-}
-
-/// Abre uma tela da área, recarrega os campos e põe o foco no principal.
-fn go(this: &mut PromptLens, screen: Screen, window: &mut Window, cx: &mut Context<PromptLens>) {
-    let view = &mut this.areas.swarm;
-    view.screen = screen;
-    view.picking = false;
-    view.variant_preview = false;
-    view.variant_notice = None;
-    view.refusal = None;
-    view.notice = None;
-    // A resposta digitada vale só para a execução em que foi escrita.
-    if view.screen == Screen::Runs {
-        view.sources_open = false;
-        view.answer
-            .clone()
-            .update(cx, |i, cx| i.set_value("", window, cx));
-    }
-    if view.screen == Screen::Roles {
-        plan::prepare_roles(this, cx);
-    }
-    plan::load_fields(this, window, cx);
-    focus_main(this, window, cx);
+    this.areas.swarm.screen = Screen::Builder;
+    this.areas.swarm.draft.goal = goal.to_string();
+    this.areas.swarm.draft.context_notes = plan::conversation_notes(conversation, l);
+    this.areas.swarm.copied_feedback = false;
+    this.areas.swarm.notice = None;
+    this.areas
+        .swarm
+        .goal
+        .clone()
+        .update(cx, |i, cx| i.set_value(goal.to_string(), window, cx));
     cx.notify();
 }
 
-fn focus(
-    this: &PromptLens,
-    key: impl Into<String>,
+pub(super) fn select_template(
+    this: &mut PromptLens,
+    template: SwarmTemplateId,
     window: &mut Window,
     cx: &mut Context<PromptLens>,
 ) {
-    this.focus.get(key, cx).focus(window, cx);
+    let l = this.st.read(cx).l();
+    this.areas.swarm.draft.template = template;
+    this.areas.swarm.copied_feedback = false;
+    this.areas.swarm.notice = None;
+    this.areas.swarm.slices.clone().update(cx, |i, cx| {
+        i.set_placeholder(l.t(logic::slices_hint_key(template)), window, cx)
+    });
+    cx.notify();
 }
 
-fn focus_main(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
-    let view = &this.areas.swarm;
-    match view.screen.clone() {
-        Screen::Runs => focus(this, "swarm-plan", window, cx),
-        Screen::Scope => view.goal.clone().update(cx, |i, cx| i.focus(window, cx)),
-        Screen::Mode => {
-            let mode = this
-                .agents(cx)
-                .and_then(|hub| hub.swarm().draft())
-                .map(|d| d.plan.mode);
-            if let Some(mode) = mode {
-                focus(this, plan::mode_key(mode), window, cx);
-            }
-        }
-        Screen::Roles => {
-            if view.task.is_some() {
-                view.title.clone().update(cx, |i, cx| i.focus(window, cx));
-            } else {
-                focus(this, "swarm-cta", window, cx);
-            }
-        }
-        Screen::Run(id) => run::focus_main(this, &id, window, cx),
-        Screen::Output { .. } => focus(this, "swarm-back", window, cx),
+pub(super) fn copy_prompt(
+    this: &mut PromptLens,
+    _window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let lang = this.st.read(cx).l().0;
+    let prompt = logic::preview_prompt(&this.areas.swarm.draft, lang);
+    copy_text(this, prompt, "ui.swarm_copied_notice", cx);
+}
+
+pub(super) fn copy_text(
+    this: &mut PromptLens,
+    text: String,
+    notice: &'static str,
+    cx: &mut Context<PromptLens>,
+) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    this.areas.swarm.copied_feedback = true;
+    this.areas.swarm.notice = Some(notice);
+    cx.notify();
+}
+
+pub(super) fn open_in_improve(
+    this: &mut PromptLens,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let lang = this.st.read(cx).l().0;
+    let prompt = logic::preview_prompt(&this.areas.swarm.draft, lang);
+    this.set_composer(&prompt, window, cx);
+    this.set_tab(Tab::Improve, window, cx);
+}
+
+pub(super) fn save_to_quick(
+    this: &mut PromptLens,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let l = this.st.read(cx).l();
+    let prompt = logic::preview_prompt(&this.areas.swarm.draft, l.0);
+    if prompt.chars().count() > MAX_QUICK_TEXT_CHARS {
+        this.areas.swarm.notice = Some("ui.swarm_too_long");
+        cx.notify();
+        return;
+    }
+    let title = logic::quick_prompt_title(l, &this.areas.swarm.draft);
+    this.set_tab(Tab::Quick, window, cx);
+    if this.edit_quick(None, None, Some(prompt), window, cx) {
+        this.inp
+            .quick_title
+            .update(cx, |i, cx| i.set_value(title, window, cx));
     }
 }
 
-/// Apaga uma execução, com dois cliques.
-fn delete_run(
+pub(super) fn clear_fields(
+    this: &mut PromptLens,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let template = this.areas.swarm.draft.template;
+    this.areas.swarm.draft = SwarmPromptDraft::for_template(template);
+    this.areas.swarm.copied_feedback = false;
+    this.areas.swarm.notice = None;
+    let view = &this.areas.swarm;
+    view.goal
+        .clone()
+        .update(cx, |i, cx| i.set_value("", window, cx));
+    view.slices
+        .clone()
+        .update(cx, |i, cx| i.set_value("", window, cx));
+    view.constraints
+        .clone()
+        .update(cx, |i, cx| i.set_value("", window, cx));
+    view.verification
+        .clone()
+        .update(cx, |i, cx| i.set_value("", window, cx));
+    view.verifier_model
+        .clone()
+        .update(cx, |i, cx| i.set_value("", window, cx));
+    view.teamwork_done
+        .clone()
+        .update(cx, |i, cx| i.set_value("", window, cx));
+    view.teamwork_keep
+        .clone()
+        .update(cx, |i, cx| i.set_value("", window, cx));
+    view.teamwork_check
+        .clone()
+        .update(cx, |i, cx| i.set_value("", window, cx));
+    view.subagent_target
+        .clone()
+        .update(cx, |i, cx| i.set_value("research", window, cx));
+    cx.notify();
+}
+
+/// Apaga uma execução salva, com confirmação de dois cliques.
+pub(super) fn delete_run(
     this: &mut PromptLens,
     id: String,
     window: &mut Window,
@@ -251,9 +419,32 @@ fn delete_run(
     if !this.confirm_click(&delete_key(&id), cx) {
         return;
     }
+    let remaining_after = this
+        .agents(cx)
+        .map(|hub| {
+            hub.swarm()
+                .runs()
+                .into_iter()
+                .filter(|r| r.id != id)
+                .count()
+        })
+        .unwrap_or(0);
     if matches!(&this.areas.swarm.screen, Screen::Run(open) | Screen::Output { run: open, .. } if *open == id)
     {
-        go(this, Screen::Runs, window, cx);
+        let next = if remaining_after > 0 {
+            Screen::Runs
+        } else {
+            Screen::Builder
+        };
+        go(this, next, window, cx);
+    } else if this.areas.swarm.screen == Screen::Runs && remaining_after == 0 {
+        let unreadable = this
+            .agents(cx)
+            .map(|hub| hub.swarm().unreadable())
+            .unwrap_or(0);
+        if unreadable == 0 {
+            go(this, Screen::Builder, window, cx);
+        }
     }
     this.run_agent(
         window,
@@ -267,168 +458,23 @@ fn delete_run(
     );
 }
 
-fn delete_key(id: &str) -> String {
+pub(super) fn delete_key(id: &str) -> String {
     format!("swarm-delete:{id}")
 }
 
-pub fn render(
-    this: &PromptLens,
-    ui: &Ui,
-    s: &AppState,
-    width: f32,
-    cx: &Context<PromptLens>,
-) -> AnyElement {
-    let Some(hub) = s.agents() else {
-        return area::frame("swarm", ui, width, div(), area::unavailable(ui, s));
-    };
-    // Cada tela tem a sua rolagem.
-    let (id, columns) = match &this.areas.swarm.screen {
-        Screen::Runs => ("swarm-runs", None),
-        Screen::Scope => ("swarm-scope", plan::render(this, ui, s, hub, cx)),
-        Screen::Mode => ("swarm-mode", plan::render(this, ui, s, hub, cx)),
-        Screen::Roles => ("swarm-roles", plan::render(this, ui, s, hub, cx)),
-        Screen::Run(run) => ("swarm-run", run::render(this, ui, s, hub, run, None, cx)),
-        Screen::Output { run, target } => (
-            "swarm-output",
-            run::render(this, ui, s, hub, run, Some(target), cx),
-        ),
-    };
-    // Plano iniciado ou execução apagada em outra janela: volta para a lista.
-    let (side, main) = columns.unwrap_or_else(|| home(this, ui, s, hub, cx));
-    area::frame(id, ui, width, side, main)
-}
-
-fn home(
-    this: &PromptLens,
-    ui: &Ui,
-    s: &AppState,
-    hub: &promptlens_core::agent_hub::AgentHub,
-    cx: &Context<PromptLens>,
-) -> (Div, Div) {
-    let l = ui.l;
-    let swarm = hub.swarm();
-    let plan_label = if swarm.draft().is_some() {
-        l.t("ui.swarm_continue_plan")
-    } else {
-        l.t("ui.swarm_plan")
-    };
-    let side = div()
-        .child(area::side_header(
-            ui,
-            l.t("ui.nav_swarm"),
-            l.t("ui.swarm_subtitle"),
-        ))
-        .child(
-            area::side_action(
-                ui,
-                "swarm-new",
-                plan_label.clone(),
-                this.focus.get("swarm-new", cx),
-            )
-            .on_activate(cx, plan::open),
-        )
-        .child(area::project_context(ui, s));
-
-    let runs = swarm.runs();
-    let mut main = div()
-        .child(area::main_title(ui, l.t("ui.swarm_runs")))
-        .children(
-            this.areas
-                .swarm
-                .notice
-                .map(|key| area::notice(ui, l.t(key))),
-        );
-    if !swarm.loaded() {
-        main = main.child(muted(ui, l.t("ui.swarm_runs_loading")));
-    } else if runs.is_empty() {
-        main = main.child(muted(ui, l.t("ui.swarm_runs_empty")));
-    }
-    let unreadable = swarm.unreadable();
-    if unreadable > 0 {
-        main = main.child(area::notice(
-            ui,
-            l.f("ui.swarm_unreadable", &[("n", &unreadable.to_string())]),
-        ));
-    }
-    let rows = runs.into_iter().map(|run| {
-        let state = logic::run_state(&run);
-        let mut parts = vec![
-            l.t(logic::plan_label(&run.plan)).to_string(),
-            l.t(state.label()).to_string(),
-            run.plan
-                .project_name
-                .clone()
-                .unwrap_or_else(|| l.t("ui.swarm_no_project").to_string()),
-        ];
-        if swarm.is_private(&run.id) {
-            parts.push(l.t("ui.swarm_private_tag").to_string());
-        }
-        let (open, remove) = (run.id.clone(), run.id.clone());
-        let key = delete_key(&run.id);
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                area::row(
-                    ui,
-                    element_id(format!("swarm-open:{}", run.id)),
-                    state.glyph(),
-                    short(&run.plan.goal, 90),
-                    parts.join(" · "),
-                    this.focus.get(format!("swarm-open:{}", run.id), cx),
-                )
-                .flex_1()
-                .min_w_0()
-                .on_activate(cx, move |this, window, cx| {
-                    go(this, Screen::Run(open.clone()), window, cx)
-                }),
-            )
-            .child(
-                ui.btn_confirm(
-                    element_id(key.clone()),
-                    l.t("ui.swarm_delete"),
-                    this.is_armed(&key),
-                    this.focus.get(key.clone(), cx),
-                )
-                .flex_none()
-                .on_activate(cx, move |this, window, cx| {
-                    delete_run(this, remove.clone(), window, cx)
-                }),
-            )
-    });
-    let main = main
-        .child(div().flex().flex_col().gap(px(4.)).children(rows))
-        .child(
-            area::cta(
-                ui,
-                "swarm-plan",
-                plan_label,
-                true,
-                this.focus.get("swarm-plan", cx),
-            )
-            .on_activate(cx, plan::open),
-        );
-    (side, main)
-}
-
-// --- Peças da área ---
-
-fn element_id(key: String) -> ElementId {
+pub(super) fn element_id(key: String) -> ElementId {
     ElementId::Name(key.into())
 }
 
-fn muted(ui: &Ui, text: impl Into<SharedString>) -> Div {
+pub(super) fn muted(ui: &Ui, text: impl Into<SharedString>) -> Div {
     ui.body_sm(text).text_color(ui.p.muted())
 }
 
-/// Botões secundários lado a lado, quebrando linha quando a janela é estreita.
-fn actions() -> Div {
+pub(super) fn actions() -> Div {
     div().flex().flex_wrap().items_center().gap(px(8.))
 }
 
-/// Etiqueta só de leitura.
-fn tag(ui: &Ui, glyph: &'static str, label: impl Into<SharedString>) -> Div {
+pub(super) fn tag(ui: &Ui, glyph: &'static str, label: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .items_center()
@@ -444,44 +490,7 @@ fn tag(ui: &Ui, glyph: &'static str, label: impl Into<SharedString>) -> Div {
         .child(ui.label(label).min_w_0().truncate().text_color(ui.p.text()))
 }
 
-/// Opção de marcar.
-fn check_row(
-    ui: &Ui,
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    checked: bool,
-    focus: FocusHandle,
-) -> Stateful<Div> {
-    let p = ui.p;
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .px(px(8.))
-        .py(px(6.))
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(p.surface())
-        .cursor_pointer()
-        .hover(|d| d.bg(p.hover()))
-        .focusable_ring(focus, p)
-        .role(Role::CheckBox)
-        .aria_toggled(Toggled::from(checked))
-        .child(ui.checkbox_mark(checked).flex_none())
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(TEXT_SMALL))
-                .line_height(px(18.))
-                .text_color(p.text())
-                .child(spoken(label)),
-        )
-}
-
-/// Linha só de leitura, com o mesmo desenho das que abrem algo.
-fn line(
+pub(super) fn line(
     ui: &Ui,
     glyph: &'static str,
     title: impl Into<SharedString>,
@@ -516,18 +525,40 @@ fn line(
         )
 }
 
-/// O plano em montagem, se houver.
-fn draft(this: &PromptLens, cx: &gpui::App) -> Option<SwarmDraft> {
-    this.agents(cx)?.swarm().draft()
-}
-
-/// Passa de uma saída para outra sem sair da execução.
-fn open_output(
-    this: &mut PromptLens,
-    run: String,
-    target: Target,
-    window: &mut Window,
-    cx: &mut Context<PromptLens>,
-) {
-    go(this, Screen::Output { run, target }, window, cx);
+pub fn render(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    width: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let (id, columns) = match (&this.areas.swarm.screen, s.agents()) {
+        (Screen::Runs, Some(hub))
+            if !hub.swarm().runs().is_empty() || hub.swarm().unreadable() > 0 =>
+        {
+            ("swarm-runs", Some(run::render_runs(this, ui, s, hub, cx)))
+        }
+        (Screen::Run(run_id), Some(hub)) => (
+            "swarm-run",
+            run::render_run(this, ui, s, hub, run_id, None, cx),
+        ),
+        (
+            Screen::Output {
+                run: run_id,
+                target,
+            },
+            Some(hub),
+        ) => (
+            "swarm-output",
+            run::render_run(this, ui, s, hub, run_id, Some(target), cx),
+        ),
+        _ => ("swarm-builder", None),
+    };
+    let (side, main) = columns.unwrap_or_else(|| {
+        (
+            plan::render_side(this, ui, s, cx),
+            plan::render_main(this, ui, s, cx),
+        )
+    });
+    area::frame(id, ui, width, side, main)
 }

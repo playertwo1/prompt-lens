@@ -1,5 +1,6 @@
 package io.github.playertwo1.promptlens.core
 
+import java.util.Locale
 import java.util.regex.Pattern
 
 /** Estilo de prompt (`Style` do Rust), com o id estável e a regra de forma (`STYLE_RULES`). */
@@ -158,6 +159,20 @@ private const val SKILLS_CATALOG_GUIDANCE =
 private fun commandGuidance(command: String): String =
     "The prompt invokes the agent command or skill `$command`. Write only the argument text that follows it (do not repeat `$command` itself, as it is prepended automatically), starting with a concise first line that reads naturally right after `$command`. Follow any conventions shown for it in the project context."
 
+/** Diretriz extra para comandos embutidos de coordenação (`/swarm`, `/boost`, `/teamwork`). */
+internal fun swarmCommandGuidance(activeCommand: String?): String? {
+    val normalized = activeCommand?.trim()?.lowercase(Locale.ROOT) ?: return null
+    return when (normalized) {
+        "/swarm" ->
+            "This prompt targets `/swarm` multi-agent coordination. Preserve the swarm workflow, named worker ownership (no concurrent edits on the same file), shared board or workspace isolation, and `@verifier` step. Never execute the described task or simulate agents—return only the ready-to-use prompt."
+        "/boost" ->
+            "This prompt targets `/boost` iterative deep-reasoning pipeline. Preserve the boost workflow: initial investigation/implementation, challenge/refinement rounds trying to break the prior attempt, and independent verification by the orchestrator. Never execute the described task or simulate agents—return only the ready-to-use prompt."
+        "/teamwork" ->
+            "This prompt targets `/teamwork` multi-milestone coordination. Preserve the teamwork path, roles and adversarial gates (Sentinel, Project Orchestrator, Explorers, Workers, Critic, Challenger, Auditor, Success Auditor), and what-not-how scope. Never execute the described task or simulate agents—return only the ready-to-use prompt."
+        else -> null
+    }
+}
+
 private fun languageRule(language: String, requestForLang: String): String {
     val resolved = if (language == "auto") detectLanguage(requestForLang) else language
     val name = resolved?.let { languageName(it) }
@@ -202,6 +217,7 @@ fun buildSystemPrompt(input: SystemPromptInput): String {
     } else if (input.hasSkillsCatalog) {
         parts += SKILLS_CATALOG_GUIDANCE
     }
+    swarmCommandGuidance(input.activeCommand)?.let { parts += it }
     sddPhaseHint(input.activeCommand, input.structure?.id)?.let { parts += it }
     parts += languageRule(input.language, input.requestForLang)
     if (input.custom.rustTrim().isNotEmpty()) {

@@ -3,6 +3,7 @@ package io.github.playertwo1.promptlens.swarm
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentEvent
 import io.github.playertwo1.promptlens.agent.AgentRequest
+import io.github.playertwo1.promptlens.core.SwarmPromptDraft
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
@@ -112,6 +113,13 @@ class SwarmHub(
     private val _draft = MutableStateFlow<SwarmDraft?>(null)
     val draft: StateFlow<SwarmDraft?> = _draft.asStateFlow()
 
+    /**
+     * Rascunho do Criador de Prompts de Enxame: vive apenas em memória, ligado ao `plan.id`.
+     * Nunca vai para `SavedStateHandle` nem para o disco (protege anexos grandes e conversas privadas).
+     */
+    private val _promptDraft = MutableStateFlow<Pair<String, SwarmPromptDraft>?>(null)
+    val promptDraft: StateFlow<Pair<String, SwarmPromptDraft>?> = _promptDraft.asStateFlow()
+
     private val _unreadable = MutableStateFlow(0)
     /** Execuções guardadas que esta versão não conseguiu ler. Continuam no aparelho. */
     val unreadable: StateFlow<Int> = _unreadable.asStateFlow()
@@ -183,9 +191,34 @@ class SwarmHub(
 
     fun setDraft(draft: SwarmDraft?) {
         _draft.value = draft
+        val currentPlanId = draft?.plan?.id
+        if (currentPlanId == null || _promptDraft.value?.first != currentPlanId) {
+            _promptDraft.value = null
+        }
     }
 
     fun editDraft(change: (SwarmDraft) -> SwarmDraft) = _draft.update { it?.let(change) }
+
+    /** Garante e devolve o rascunho de prompt em memória para o [planId], preservando edições existentes. */
+    fun ensurePromptDraft(planId: String, initial: () -> SwarmPromptDraft): SwarmPromptDraft {
+        val current = _promptDraft.value
+        if (current != null && current.first == planId) return current.second
+        val created = initial()
+        _promptDraft.value = planId to created
+        return created
+    }
+
+    /** Atualiza o rascunho de prompt em memória para o [planId]. */
+    fun editPromptDraft(
+        planId: String,
+        initial: () -> SwarmPromptDraft,
+        change: (SwarmPromptDraft) -> SwarmPromptDraft,
+    ) {
+        _promptDraft.update { current ->
+            val base = if (current != null && current.first == planId) current.second else initial()
+            planId to change(base)
+        }
+    }
 
     /** Traz as execuções guardadas. As vencidas pelo prazo de [retentionDays] são apagadas. */
     suspend fun restore(retentionDays: Int) {
@@ -321,6 +354,16 @@ class SwarmHub(
             if (!_loaded.value) droppedEarly += sourceIds
             entries.values.forEach { it.engine.dropContext(matches) }
             editDraft { draft -> draft.copy(plan = draft.plan.copy(context = draft.plan.context.filterNot { matches(it.id) })) }
+            val currentDraft = _draft.value
+            _promptDraft.update { current ->
+                if (current == null || currentDraft == null || current.first != currentDraft.plan.id) {
+                    current
+                } else {
+                    current.first to current.second.copy(
+                        contextNotes = currentDraft.plan.context.map { it.name to it.text },
+                    )
+                }
+            }
         }
     }
 

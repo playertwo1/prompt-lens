@@ -7,7 +7,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -16,27 +15,17 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
 import io.github.playertwo1.promptlens.AppGraph
 import io.github.playertwo1.promptlens.R
-import io.github.playertwo1.promptlens.agent.AgentUseCases
-import io.github.playertwo1.promptlens.agent.ModelsResult
 import io.github.playertwo1.promptlens.core.MAX_QUICK_TEXT_CHARS
 import io.github.playertwo1.promptlens.library.LibraryRepository
 import io.github.playertwo1.promptlens.navigation.LensDestination
 import io.github.playertwo1.promptlens.navigation.LensRoutes
 import io.github.playertwo1.promptlens.swarm.ArtifactRef
-import io.github.playertwo1.promptlens.swarm.RoutineVariantApplication
-import io.github.playertwo1.promptlens.swarm.RoutineVariantError
-import io.github.playertwo1.promptlens.swarm.SwarmHub
 import io.github.playertwo1.promptlens.swarm.SwarmProject
-import io.github.playertwo1.promptlens.swarm.belongsTo
 import io.github.playertwo1.promptlens.swarm.SwarmRun
-import io.github.playertwo1.promptlens.swarm.SwarmStart
-import io.github.playertwo1.promptlens.swarm.crewPlan
-import io.github.playertwo1.promptlens.swarm.pilotRoutine
+import io.github.playertwo1.promptlens.swarm.belongsTo
 import io.github.playertwo1.promptlens.ui.agent.SendToAgentConfirm
 import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.navigation.DetailFrame
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 /** Telas do enxame dentro do grafo de Agentes. */
 internal fun NavGraphBuilder.swarmRoutes(
@@ -51,7 +40,7 @@ internal fun NavGraphBuilder.swarmRoutes(
 
     composable(LensRoutes.ENXAME_MODO) {
         val draft by hub.draft.collectAsStateWithLifecycle()
-        val variants by hub.variants.collectAsStateWithLifecycle()
+        val storedPrompt by hub.promptDraft.collectAsStateWithLifecycle()
         val projects by graph.projects.state.collectAsStateWithLifecycle()
         val activeProject = projects.activeProject?.let { SwarmProject(it.id, it.name) }
         var observedProject by remember { mutableStateOf(activeProject) }
@@ -63,15 +52,27 @@ internal fun NavGraphBuilder.swarmRoutes(
         }
         // Depois da morte do processo não há plano em montagem para mostrar.
         LaunchedEffect(Unit) { if (hub.draft.value == null) navController.popBackStack() }
+        val current = draft
         DetailFrame(title = stringResource(R.string.area_agentes), onBack = back, onOpenSettings = onOpenSettings) {
-            draft?.let {
-                SwarmModeContent(
-                    draft = it,
-                    newId = hub::newId,
-                    onEdit = hub::editDraft,
-                    onDefine = { navController.navigate(LensRoutes.ENXAME_PLANO) { launchSingleTop = true } },
+            current?.let {
+                val initialDraft = { swarmPromptDraftFrom(it, defaultTemplateFor(it.plan.mode)) }
+                val promptDraft = storedPrompt?.takeIf { pair -> pair.first == it.plan.id }?.second
+                    ?: initialDraft()
+                LaunchedEffect(it.plan.id) {
+                    hub.ensurePromptDraft(it.plan.id, initialDraft)
+                }
+                SwarmTemplateSelectorContent(
+                    selected = promptDraft.template,
+                    projectName = it.plan.projectName,
+                    contextCount = it.plan.context.size,
+                    onSelect = { tpl ->
+                        hub.editPromptDraft(it.plan.id, initialDraft) { prev -> prev.copy(template = tpl) }
+                    },
+                    onContinue = {
+                        hub.ensurePromptDraft(it.plan.id, initialDraft)
+                        navController.navigate(LensRoutes.ENXAME_PLANO) { launchSingleTop = true }
+                    },
                     onBack = back,
-                    variants = variants,
                 )
             }
         }
@@ -79,7 +80,7 @@ internal fun NavGraphBuilder.swarmRoutes(
 
     composable(LensRoutes.ENXAME_PLANO) {
         val draft by hub.draft.collectAsStateWithLifecycle()
-        val accounts = rememberSwarmAccounts(graph.agents, hub)
+        val storedPrompt by hub.promptDraft.collectAsStateWithLifecycle()
         val projects by graph.projects.state.collectAsStateWithLifecycle()
         val activeProject = projects.activeProject?.let { SwarmProject(it.id, it.name) }
         var observedProject by remember { mutableStateOf(activeProject) }
@@ -89,98 +90,37 @@ internal fun NavGraphBuilder.swarmRoutes(
                 hub.project = activeProject
             }
         }
-        val scope = rememberCoroutineScope()
-        var starting by remember { mutableStateOf(false) }
-        var refusal by remember { mutableStateOf<SwarmStart?>(null) }
-        var variantNoticeRes by remember { mutableStateOf<Int?>(null) }
+        var saveStatus by remember { mutableStateOf(SwarmPromptSaveStatus.Idle) }
         LaunchedEffect(Unit) { if (hub.draft.value == null) navController.popBackStack() }
         DetailFrame(title = stringResource(R.string.area_agentes), onBack = back, onOpenSettings = onOpenSettings) {
             val current = draft ?: return@DetailFrame
-            if (accounts == null) {
-                LensProgress(fraction = null)
-                return@DetailFrame
+            val initialDraft = { swarmPromptDraftFrom(current, defaultTemplateFor(current.plan.mode)) }
+            val promptDraft = storedPrompt?.takeIf { pair -> pair.first == current.plan.id }?.second
+                ?: initialDraft()
+            LaunchedEffect(current.plan.id) {
+                hub.ensurePromptDraft(current.plan.id, initialDraft)
             }
-            val variants by hub.variants.collectAsStateWithLifecycle()
-            val variantsUnreadable by hub.variantsUnreadable.collectAsStateWithLifecycle()
-            SwarmPlanContent(
-                draft = current,
-                accounts = accounts,
-                starting = starting,
-                refusal = refusal,
-                newId = hub::newId,
+            SwarmPromptBuilderContent(
+                draft = promptDraft,
+                leftOut = current.leftOut,
+                saveStatus = saveStatus,
                 onEdit = { change ->
-                    refusal = null
-                    variantNoticeRes = null
-                    hub.editDraft(change)
+                    saveStatus = SwarmPromptSaveStatus.Idle
+                    hub.editPromptDraft(current.plan.id, initialDraft, change)
                 },
-                onStart = {
-                    if (!starting) {
-                        starting = true
-                        // O hub e a navegação só podem ser tocados na thread principal.
-                        scope.launch(Dispatchers.Main.immediate) {
-                            when (val result = hub.start()) {
-                                is SwarmHub.Result.Started -> navController.navigate(LensRoutes.swarmRunRoute(result.id)) {
-                                    popUpTo(LensRoutes.ENXAME_MODO) { inclusive = true }
-                                }
-                                is SwarmHub.Result.Refused -> {
-                                    refusal = result.reason
-                                    starting = false
-                                }
-                            }
-                        }
-                    }
+                onCopyPrompt = { _ -> },
+                onOpenInEditor = { prompt ->
+                    graph.editor.replaceText(prompt)
+                    onOpenEditor()
                 },
-                onOpenAccounts = onOpenAccounts,
+                onSaveQuickPrompt = { title, prompt ->
+                    saveStatus = evaluateQuickSaveStatus(
+                        textLength = prompt.length,
+                        maxChars = MAX_QUICK_TEXT_CHARS,
+                        saveResult = { saveAsPrompt(graph.library, title, prompt) },
+                    )
+                },
                 onBack = back,
-                variants = variants,
-                variantsUnreadable = variantsUnreadable,
-                variantNoticeRes = variantNoticeRes,
-                onApplyVariant = { variant, budget ->
-                    variantNoticeRes = null
-                    scope.launch(Dispatchers.Main.immediate) {
-                        val baseSpec = pilotRoutine()
-                        when (val res = hub.saveRoutineVariant(
-                            base = baseSpec,
-                            variant = variant,
-                            isPrivate = current.isPrivate,
-                            subroutines = current.plan.routine?.subroutines.orEmpty(),
-                            maxCallsBudget = budget,
-                        )) {
-                            is RoutineVariantApplication.Applied -> {
-                                hub.editDraft { it.withAppliedRoutineSpec(res.spec) }
-                            }
-                            is RoutineVariantApplication.Rejected -> {
-                                variantNoticeRes = if (RoutineVariantError.VariantsUnreadable in res.errors) {
-                                    R.string.swarm_variant_unreadable
-                                } else {
-                                    R.string.swarm_variant_save_failed
-                                }
-                            }
-                        }
-                    }
-                },
-                onUndoVariant = { routineId, proj, isPrivateOnly ->
-                    variantNoticeRes = null
-                    if (isPrivateOnly) {
-                        hub.editDraft { it.withAppliedRoutineSpec(pilotRoutine()) }
-                    } else {
-                        scope.launch(Dispatchers.Main.immediate) {
-                            if (hub.deleteRoutineVariant(routineId, proj)) {
-                                hub.editDraft { it.withAppliedRoutineSpec(pilotRoutine()) }
-                            } else {
-                                variantNoticeRes = if (hub.variantsUnreadable.value) {
-                                    R.string.swarm_variant_unreadable
-                                } else {
-                                    R.string.swarm_variant_undo_failed
-                                }
-                            }
-                        }
-                    }
-                },
-                onRebuildVariant = { spec ->
-                    variantNoticeRes = null
-                    hub.editDraft { it.withAppliedRoutineSpec(spec) }
-                },
             )
         }
     }
@@ -300,31 +240,4 @@ private fun saveAsPrompt(library: LibraryRepository, goal: String, text: String)
     if (text.length > MAX_QUICK_TEXT_CHARS) return false
     val id = library.savePrompt(null, promptTitle(goal), text) ?: return false
     return library.state.value.quick.prompts.any { it.id == id }
-}
-
-/**
- * Contas prontas com os modelos que o provedor confirmou; nulo enquanto carrega. Plano ainda sem equipe
- * começa na conta escolhida para o enxame ou, sem ela, para a conversa.
- */
-@Composable
-private fun rememberSwarmAccounts(useCases: AgentUseCases, hub: SwarmHub): List<SwarmAccount>? {
-    val titles = rememberCrewTitles()
-    val restored by useCases.restored.collectAsStateWithLifecycle()
-    val ready by remember(useCases) { useCases.readyAccounts() }.collectAsStateWithLifecycle(initialValue = null)
-    var accounts by remember { mutableStateOf<List<SwarmAccount>?>(null) }
-    LaunchedEffect(restored, ready) {
-        val list = ready?.takeIf { restored } ?: return@LaunchedEffect
-        val loaded = list.map {
-            SwarmAccount(it.ref, it.displayName, (useCases.modelsOf(it.ref) as? ModelsResult.Loaded)?.models.orEmpty())
-        }
-        val choice = useCases.swarmChoice().takeIf { it.account != null } ?: useCases.conversationChoice()
-        val seat = seatOf(choice, loaded)
-        if (seat != null) {
-            hub.editDraft {
-                if (it.plan.tasks.isEmpty()) it.copy(plan = crewPlan(it.plan, it.plan.mode, seat, hub::newId, titles)) else it
-            }
-        }
-        accounts = loaded
-    }
-    return accounts
 }

@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/promptlens-core", "crates/promptlens-platform", "crates/promptlens-app"]
 
 [workspace.package]
-version = "0.3.8"
+version = "0.3.9"
 edition = "2024"
 license = "MIT"
 

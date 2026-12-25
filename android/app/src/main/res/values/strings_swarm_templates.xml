@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="swarm_tpl_screen_title">Criar prompt de enxame</string>
+    <string name="swarm_tpl_screen_subtitle">Escolha um dos 7 padrões oficiais para gerar um prompt reutilizável pronto para uso. Nada é executado automaticamente.</string>
+    <string name="swarm_tpl_group_swarm">Enxames (/swarm)</string>
+    <string name="swarm_tpl_group_multiagent">Outros padrões multiagente</string>
+
+    <string name="swarm_tpl_parallel_title">Implementação paralela em arquivos</string>
+    <string name="swarm_tpl_parallel_when">Quando usar: dividir mudanças independentes em arquivos ou módulos sem sobreposição.</string>
+    <string name="swarm_tpl_parallel_coord">Coordenação: 1 worker nomeado por módulo/arquivo, testes ao lado e @verifier revisando diffs.</string>
+    <string name="swarm_tpl_parallel_verify">Verificação: @verifier revisa diffs, integração e roda a suíte relevante.</string>
+
+    <string name="swarm_tpl_cross_model_title">Codificação e verificação entre modelos</string>
+    <string name="swarm_tpl_cross_model_when">Quando usar: mudanças sensíveis que pedem auditoria independente por outro modelo.</string>
+    <string name="swarm_tpl_cross_model_coord">Coordenação: workers implementam em módulos disjuntos; @verifier em outro modelo audita tudo.</string>
+    <string name="swarm_tpl_cross_model_verify">Verificação: @verifier busca race conditions, regressões e integridade dos testes.</string>
+
+    <string name="swarm_tpl_investigation_title">Investigação paralela do código</string>
+    <string name="swarm_tpl_investigation_when">Quando usar: depurar bug difícil ou mapear um subsistema sem editar arquivos.</string>
+    <string name="swarm_tpl_investigation_coord">Coordenação: workers somente leitura investigam hipóteses em paralelo e cruzam evidências no board.</string>
+    <string name="swarm_tpl_investigation_verify">Verificação: ranking consolidado de causas raiz com arquivo:linha e correções recomendadas.</string>
+
+    <string name="swarm_tpl_test_repair_title">Correção de testes em múltiplos pacotes</string>
+    <string name="swarm_tpl_test_repair_when">Quando usar: vários pacotes com testes falhando ao mesmo tempo.</string>
+    <string name="swarm_tpl_test_repair_coord">Coordenação: 1 worker por pacote quebrado sem remover ou enfraquecer asserções.</string>
+    <string name="swarm_tpl_test_repair_verify">Verificação: @verifier reexecuta a suíte completa até ficar verde.</string>
+
+    <string name="swarm_tpl_boost_title">Boost (raciocínio profundo)</string>
+    <string name="swarm_tpl_boost_when">Quando usar: problema difícil ou estreito (race conditions, algoritmos, refatoração acoplada).</string>
+    <string name="swarm_tpl_boost_coord">Coordenação: tentativa inicial → rodadas de desafio tentando quebrar a anterior → revisão final.</string>
+    <string name="swarm_tpl_boost_verify">Verificação: o orquestrador verifica o resultado de forma independente.</string>
+
+    <string name="swarm_tpl_teamwork_title">Teamwork (projeto multi-marco)</string>
+    <string name="swarm_tpl_teamwork_when">Quando usar: entrega de longo horizonte com vários marcos e critérios claros.</string>
+    <string name="swarm_tpl_teamwork_coord">Coordenação: Sentinel, Project Orchestrator, Explorers, Workers e portões adversariais.</string>
+    <string name="swarm_tpl_teamwork_verify">Verificação: Critic, Challenger, Auditor e Success Auditor aprovam antes de concluir.</string>
+
+    <string name="swarm_tpl_subagents_title">Subagentes em segundo plano</string>
+    <string name="swarm_tpl_subagents_when">Quando usar: delegar tarefa autocontida em contexto isolado sem poluir a conversa principal.</string>
+    <string name="swarm_tpl_subagents_coord">Coordenação: envia contexto isolado ao subagente alvo (research, browser, self ou customizado).</string>
+    <string name="swarm_tpl_subagents_verify">Verificação: relatório conciso com evidências devolvido ao agente principal.</string>
+
+    <string name="swarm_tpl_continue">Montar prompt</string>
+    <string name="swarm_tpl_builder_title">Criador de prompt</string>
+    <string name="swarm_tpl_builder_note">Gera apenas um prompt pronto para copiar, melhorar no editor ou salvar. Não exige conta nem executa agentes.</string>
+    <string name="swarm_tpl_badge_readonly">Somente leitura</string>
+    <string name="swarm_tpl_field_goal">Objetivo</string>
+    <string name="swarm_tpl_field_goal_hint">Descreva o que o prompt deve pedir</string>
+    <string name="swarm_tpl_field_slices">Fatias (uma por linha)</string>
+    <string name="swarm_tpl_field_slices_parallel_hint">Arquivos ou módulos (um por linha)</string>
+    <string name="swarm_tpl_field_slices_investigation_hint">Hipóteses ou áreas a investigar (uma por linha)</string>
+    <string name="swarm_tpl_field_slices_test_hint">Pacotes ou suítes quebradas (um por linha)</string>
+    <string name="swarm_tpl_field_slices_teamwork_hint">Marcos principais (um por linha)</string>
+    <string name="swarm_tpl_field_slices_subagents_hint">Subtarefas ou escopo isolado (uma por linha)</string>
+    <string name="swarm_tpl_field_constraints">Restrições (uma por linha)</string>
+    <string name="swarm_tpl_field_constraints_hint">O que não mudar, limites ou regras</string>
+    <string name="swarm_tpl_field_verification">Verificação / retorno esperado</string>
+    <string name="swarm_tpl_field_verification_hint">Comando de teste, formato de saída ou critérios</string>
+
+    <string name="swarm_tpl_workspace_label">Isolamento de workspace</string>
+    <string name="swarm_tpl_workspace_shared">Compartilhado (arquivos disjuntos)</string>
+    <string name="swarm_tpl_workspace_copy">Cópia por worker (worktree/branch)</string>
+
+    <string name="swarm_tpl_verifier_model_label">Modelo do @verifier (opcional)</string>
+    <string name="swarm_tpl_verifier_model_hint">Ex.: Claude Opus, GPT-5, Gemini Pro</string>
+
+    <string name="swarm_tpl_teamwork_path_label">Caminho de execução</string>
+    <string name="swarm_tpl_path_distributed">Codificação distribuída</string>
+    <string name="swarm_tpl_path_iterative">Codificação iterativa (keep it small)</string>
+    <string name="swarm_tpl_path_document">Revisão de documentos</string>
+    <string name="swarm_tpl_path_math">Prova matemática / formal</string>
+    <string name="swarm_tpl_teamwork_scope_title">Escopo (o quê, não o como)</string>
+    <string name="swarm_tpl_teamwork_done">Quando está pronto?</string>
+    <string name="swarm_tpl_teamwork_keep">O que não pode mudar?</string>
+    <string name="swarm_tpl_teamwork_check">Como conferir o sucesso?</string>
+
+    <string name="swarm_tpl_subagent_target_label">Subagente alvo</string>
+    <string name="swarm_tpl_subagent_target_hint">research, browser, self ou nome customizado</string>
+
+    <string name="swarm_tpl_preview_title">Prévia do prompt pronto</string>
+    <string name="swarm_tpl_action_copy">Copiar prompt</string>
+    <string name="swarm_tpl_action_copied">Prompt copiado</string>
+    <string name="swarm_tpl_action_editor">Abrir no Editor / Melhorar</string>
+    <string name="swarm_tpl_action_save">Salvar nos Quick Prompts</string>
+    <string name="swarm_tpl_action_saved">Salvo nos Quick Prompts</string>
+    <string name="swarm_tpl_action_save_too_long">O prompt passou do limite dos Quick Prompts.</string>
+    <string name="swarm_tpl_action_save_failed">Não foi possível salvar nos Quick Prompts.</string>
+</resources>

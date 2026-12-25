@@ -18,6 +18,13 @@ static FILE_EXT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|php|cs|vue|svelte|css|scss|html|md|mdx|json|ya?ml|toml|sql|sh|ps1|txt|env|lock)$")
         .unwrap()
 });
+const BUILT_IN_SWARM_COMMANDS: &[&str] = &["/swarm", "/boost", "/teamwork"];
+
+/// Reconhece comandos multiagente embutidos (`/swarm`, `/boost`, `/teamwork`), sem depender de caixa.
+pub fn is_built_in_swarm_command(command: &str) -> bool {
+    let lower = command.trim().to_ascii_lowercase();
+    BUILT_IN_SWARM_COMMANDS.contains(&lower.as_str())
+}
 static PREAMBLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(here(?:'s| is)[^\n]*?(?:prompt|version)[^\n]*:)\s*\n").unwrap()
 });
@@ -86,7 +93,7 @@ pub fn split_lead_command(
         command: command.to_string(),
         rest,
     };
-    if is_known(command, known_triggers) {
+    if is_built_in_swarm_command(command) || is_known(command, known_triggers) {
         return Some(lead);
     }
     if list_read || !command.starts_with('/') {
@@ -337,6 +344,23 @@ mod tests {
             split_lead_command("/app.ts throws an error", &[], false),
             None
         );
+        assert_eq!(
+            split_lead_command("/swarm split auth and tests", &[], true),
+            lead("/swarm", "split auth and tests")
+        );
+        assert_eq!(
+            split_lead_command("/boost solve deadlock", &[], false),
+            lead("/boost", "solve deadlock")
+        );
+        assert_eq!(
+            split_lead_command("/teamwork deliver milestones", &[], true),
+            lead("/teamwork", "deliver milestones")
+        );
+        assert_eq!(
+            split_lead_command("/SWARM parallel fix", &[], true),
+            lead("/SWARM", "parallel fix")
+        );
+        assert_eq!(split_lead_command("/unknown something", &[], true), None);
         assert_eq!(
             split_lead_command(
                 "@alice please check this",

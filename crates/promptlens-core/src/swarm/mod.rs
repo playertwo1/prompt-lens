@@ -17,6 +17,7 @@ mod prompts;
 pub mod routine;
 pub mod run;
 pub mod store;
+pub mod templates;
 pub mod variant;
 
 #[cfg(test)]
@@ -31,6 +32,11 @@ pub use plan::*;
 pub use routine::*;
 pub use run::*;
 pub use store::{SwarmFileStore, SwarmLoad, SwarmStore};
+pub use templates::{
+    SwarmPromptDraft, SwarmPromptSpec, SwarmTemplateGroup, SwarmTemplateId, TeamworkPath,
+    WorkspaceIsolation, all_swarm_template_specs, render_swarm_prompt, sanitize_subagent_target,
+    swarm_template_spec,
+};
 pub use variant::*;
 
 /// `Debug` só com os campos listados: conteúdo da pessoa ou do modelo nunca chega a um log.
