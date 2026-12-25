@@ -68,8 +68,9 @@ import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.navArgument
 import io.github.playertwo1.promptlens.agent.ProviderRegistry
+import io.github.playertwo1.promptlens.agent.catalog.CatalogCapableAdapter
 import io.github.playertwo1.promptlens.ui.agent.AgentesContent
-import io.github.playertwo1.promptlens.ui.agent.ClaudeCatalogContent
+import io.github.playertwo1.promptlens.ui.agent.ProviderCatalogContent
 import io.github.playertwo1.promptlens.ui.agent.ContasContent
 import io.github.playertwo1.promptlens.ui.agent.ConversaContent
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -486,19 +487,27 @@ private fun LensNavHost(
                         login = graph.login,
                         unavailable = ProviderRegistry.unavailable,
                         onOpenCatalog = { ref ->
-                            navController.navigate(LensRoutes.claudeCatalogRoute(ref.accountId)) { launchSingleTop = true }
+                            val isCatalogCapable = graph.agents.adapters.any {
+                                it.providerId == ref.providerId && it is CatalogCapableAdapter
+                            }
+                            if (isCatalogCapable) {
+                                navController.navigate(LensRoutes.catalogRoute(ref.providerId, ref.accountId)) {
+                                    launchSingleTop = true
+                                }
+                            }
                         },
                     )
                 }
             }
-            composable(LensRoutes.CONTAS_CLAUDE) { entry ->
+            composable(LensRoutes.CONTAS_CATALOG) { entry ->
                 DetailFrame(
                     title = stringResource(R.string.contas_title),
                     onBack = { navController.popBackStack() },
                     onOpenSettings = openSettings,
                 ) {
-                    ClaudeCatalogContent(
+                    ProviderCatalogContent(
                         useCases = graph.agents,
+                        providerId = entry.arguments?.getString("provider").orEmpty(),
                         accountId = entry.arguments?.getString("account").orEmpty(),
                         onOpenAccounts = { navController.popBackStack() },
                         onOpenConversation = { id ->

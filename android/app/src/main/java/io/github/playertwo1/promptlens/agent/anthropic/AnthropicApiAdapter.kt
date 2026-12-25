@@ -3,7 +3,6 @@ package io.github.playertwo1.promptlens.agent.anthropic
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AccountStatus
 import io.github.playertwo1.promptlens.agent.AgentAccount
-import io.github.playertwo1.promptlens.agent.AgentAdapter
 import io.github.playertwo1.promptlens.agent.AgentEvent
 import io.github.playertwo1.promptlens.agent.AgentFailure
 import io.github.playertwo1.promptlens.agent.AgentFunction
@@ -14,6 +13,12 @@ import io.github.playertwo1.promptlens.agent.Capability
 import io.github.playertwo1.promptlens.agent.ConnectResult
 import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.ModelsUnavailableException
+import io.github.playertwo1.promptlens.agent.catalog.CatalogCapableAdapter
+import io.github.playertwo1.promptlens.agent.catalog.CatalogFailure
+import io.github.playertwo1.promptlens.agent.catalog.CatalogModel
+import io.github.playertwo1.promptlens.agent.catalog.CatalogState
+import io.github.playertwo1.promptlens.agent.catalog.ModelCatalog
+import io.github.playertwo1.promptlens.agent.catalog.ModelPage
 import io.github.playertwo1.promptlens.agent.history.SessionCodec
 import java.io.File
 import java.io.IOException
@@ -74,7 +79,7 @@ class AnthropicApiAdapter(
     private val baseUrl: String = BASE_URL,
     clock: () -> Long = { System.currentTimeMillis() },
     catalogTtlMs: Long = ModelCatalog.DEFAULT_TTL_MS,
-) : AgentAdapter {
+) : CatalogCapableAdapter {
     override val providerId: String = PROVIDER_ID
     override val displayName: String = "Claude (API)"
 
@@ -176,10 +181,10 @@ class AnthropicApiAdapter(
     }
 
     /** Estado do catálogo da conta, para a tela mostrar carregando, vazio, sem rede ou vencido. */
-    fun catalogState(ref: AccountRef): StateFlow<CatalogState> = catalog.state(ref)
+    override fun catalogState(ref: AccountRef): StateFlow<CatalogState> = catalog.state(ref)
 
     /** Atualização pedida pelo usuário. */
-    suspend fun refreshModels(ref: AccountRef): CatalogState = refresh(ref, force = true)
+    override suspend fun refreshModels(ref: AccountRef): CatalogState = refresh(ref, force = true)
 
     private suspend fun refresh(ref: AccountRef, force: Boolean): CatalogState =
         catalog.refresh(ref, force).also {
