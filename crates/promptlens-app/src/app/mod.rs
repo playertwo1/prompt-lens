@@ -276,6 +276,8 @@ pub struct PromptLens {
     pub agent_skill: Option<String>,
     /// Conta aberta na área Modelos.
     pub models_account: Option<String>,
+    /// Limite atual de modelos visíveis no catálogo da conta aberta em Modelos.
+    pub models_account_visible_limit: usize,
     pub ab_diff_mode: AbDiffMode,
     pub history_diff: bool,
     pub filters_open: bool,
@@ -486,6 +488,44 @@ impl PromptLens {
         self.model_picker_cache.borrow_mut().take();
     }
 
+    /// Limpa o filtro de busca e volta a paginação do catálogo da conta para o limite inicial.
+    pub fn reset_models_account_catalog_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.models_account_visible_limit = crate::views::models::MODEL_PICKER_MAX_VISIBLE;
+        if !self.inp.account_model_search.read(cx).value().is_empty() {
+            self.inp
+                .account_model_search
+                .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        }
+    }
+
+    /// Seleciona ou fecha a conta aberta na área Modelos, reiniciando busca e paginação ao trocar.
+    pub fn select_models_account(
+        &mut self,
+        account: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if crate::views::models::apply_models_account_selection(
+            &mut self.models_account,
+            &mut self.models_account_visible_limit,
+            account,
+        ) {
+            self.reset_models_account_catalog_view(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Revela mais uma página de modelos no catálogo da conta aberta em Modelos.
+    pub fn show_more_models_account(&mut self, cx: &mut Context<Self>) {
+        self.models_account_visible_limit =
+            crate::views::models::next_account_catalog_limit(self.models_account_visible_limit);
+        cx.notify();
+    }
+
     /// Atualiza os placeholders dos campos localizados ao carregar ou trocar o idioma.
     pub fn sync_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let l = self.st.read(cx).l();
@@ -579,6 +619,9 @@ impl PromptLens {
         });
         self.inp.prov_model_search.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.model_search_placeholder"), window, cx)
+        });
+        self.inp.account_model_search.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.models_search_placeholder"), window, cx)
         });
         self.inp.sync_path.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.sync_path_placeholder"), window, cx)
