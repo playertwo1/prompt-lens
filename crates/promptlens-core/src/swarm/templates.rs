@@ -1089,9 +1089,9 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
     if checked_swarm {
         verify_body.push('\n');
         verify_body.push_str(if pt {
-            "Cada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código."
+            "Cada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código. Ele recebe o pedido, os critérios, as decisões tomadas e a mudança, sem a justificativa do autor. Só reprova citando o critério violado e a prova (arquivo:linha ou saída); dúvida sem prova vira pergunta no relatório, não defeito. Não reabre decisão registrada no pedido. Worker ou verificador que falhou ou não respondeu conta como não executado, nunca como aprovado."
         } else {
-            "Report each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code."
+            "Report each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code. It receives the request, the criteria, the decisions made, and the change, without the author's justification. It fails a criterion only by citing it with proof (file:line or output); a doubt without proof becomes a question in the report, not a defect. It does not reopen decisions recorded in the request. A worker or verifier that failed or did not respond counts as not run, never as passed."
         });
     }
     push_section(

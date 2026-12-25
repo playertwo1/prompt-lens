@@ -2,7 +2,7 @@
 
 **Pergunta** · Um `base.txt` menor escreve prompts tão bons quanto o atual?
 
-**Resposta** · A enxuta venceu mais comparações, mas a diferença não é conclusiva. Ela escreveu menos e acrescentou menos coisas não pedidas. Em contrapartida, perdeu nas tarefas maiores de código. O aplicativo continua com a versão atual.
+**Resposta** · A enxuta venceu mais comparações, mas a diferença não é conclusiva. Ela escreveu menos e acrescentou menos coisas não pedidas. Em contrapartida, perdeu nas tarefas maiores de código. O aplicativo continua com a versão atual. Uma terceira versão, medida depois, perdeu para a atual ([segunda rodada](#segunda-rodada-terceira-versão-v3)).
 
 ## Condições
 
@@ -39,7 +39,7 @@ Houve 6 empates e 1 resposta do juiz fora do formato. Três casos ficaram sem ma
 
 - **A enxuta foi melhor** em plano, números e URLs, comando `/tdd`, comando de terminal e bug em inglês (3 de 3 em cada).
 - **A atual foi melhor** em exportação e texto citado com injeção (3 de 3), e em pedido grande, refatoração, bug com erro e feature em inglês (2 de 3).
-- **A enxuta errou o idioma** em 2 das 3 respostas do pedido grande: deixou em inglês, num prompt em português, as duas frases que mandam terminar a tarefa inteira. O juiz não citou isso.
+- **A enxuta errou o idioma** em 4 respostas, 2 delas no pedido grande: deixou em inglês, num prompt em português, as duas frases que mandam terminar a tarefa inteira. O juiz não citou isso. A atual também errou, em 5 respostas (ver a segunda rodada).
 - **As duas falharam** no limite de 1.500 caracteres do caso "vago", em todas as repetições.
 
 ## Limites
@@ -59,7 +59,43 @@ As mesmas 120 respostas passaram pela conferência local, sem chamadas novas.
 | Antes do ajuste | 39 | As 3 perdas acusadas eram falsas. Parte dos acréscimos também era, como `README.md` num pedido que dizia "README" |
 | Depois do ajuste | 24 | Todos os achados são itens que não estavam no pedido |
 
-Os casos reais viraram testes em [fidelidade-casos.json](fidelidade-casos.json). O ajuste foi feito e medido nas mesmas respostas, então a taxa em textos novos continua desconhecida. Item sem origem não é sinônimo de erro: citar `package.json` pode ajudar.
+Os casos reais viraram testes em [fidelidade-casos.json](fidelidade-casos.json). O ajuste foi feito e medido nas mesmas respostas, então a taxa em textos novos só aparece na [segunda rodada](#fidelidade-em-textos-novos). Item sem origem não é sinônimo de erro: citar `package.json` pode ajudar.
+
+## Segunda rodada: terceira versão (v3)
+
+A v3 ([base-v3.txt](base-v3.txt), SHA-256 `58599504bb19`) junta a enxuta às regras de tarefa grande da atual. Mesmos casos, modelos, repetições e comando, com `--base-b docs/qa/refinamento/base-v3.txt`. Foram 180 chamadas, sem erro de provedor, e cerca de 271 mil tokens estimados.
+
+| Medida | Atual (A) | v3 (B) |
+|---|---|---|
+| Comparações vencidas, de 60 | 35 | 21 |
+| Casos vencidos por maioria, de 20 | 13 | 4 |
+| Verificações automáticas | 164 de 168 | 166 de 168 |
+| Tamanho médio da resposta | 1.348 caracteres | 967 caracteres |
+| Respostas com acréscimo sem origem no pedido | 17 de 60 | 3 de 60 |
+
+Houve 4 empates, e 3 casos ficaram sem maioria. **A v3 não substitui a atual.**
+
+- **A atual foi melhor** em 13 casos, com 3 de 3 em proibição e plano. Nas razões que li, o juiz citou critérios de pronto e verificação mais completos.
+- **A v3 foi melhor** em correção curta, refatoração, bug com erro e comando de terminal, sempre por 2 de 3.
+- **As falhas automáticas** foram de tamanho: caso "vago" nas duas versões e uma vez "texto-ui" na atual.
+- **A diferença está no limite** (teste do sinal por caso, p ≈ 0,049). Como é a segunda candidata testada nos mesmos casos, isso não conta como prova forte. As duas rodadas não comparam a enxuta com a v3 diretamente.
+
+### Defeito na versão atual: frases em inglês
+
+O `base.txt` pede as duas frases de "terminar tudo" no idioma do prompt, mas as mostra em inglês. O modelo às vezes copia. Contagem nas respostas a pedidos em português:
+
+| Versão | Respostas com a frase em inglês |
+|---|---|
+| Atual, primeira rodada | 5 de 54 |
+| Atual, segunda rodada | 5 de 54 |
+| Enxuta | 4 de 54 |
+| v3 | 0 de 54 |
+
+A v3 diz de forma explícita para nunca deixar frase em inglês num prompt em outro idioma. Levar só essa instrução para a versão atual é uma candidata pequena, ainda não medida.
+
+### Fidelidade em textos novos
+
+A conferência da R5 acusou 18 das 60 respostas da atual e 3 das 60 da v3. Foram 20 respostas com itens que não estavam no pedido e 1 com perda. A perda era alarme falso: o pedido dizia para não enviar nada de verdade nos testes, e a resposta manteve isso com outras palavras. É a primeira taxa medida em respostas que não serviram para ajustar as regras: 1 alarme falso de perda em 120. Os acréscimos não foram classificados como úteis ou ruins.
 
 ## Não executado
 
