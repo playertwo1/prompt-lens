@@ -9,6 +9,7 @@ mod debate;
 mod parallel;
 mod review;
 mod routine;
+mod stream_redact;
 mod teamwork;
 
 use super::agent::SwarmAgent;
@@ -20,7 +21,7 @@ use super::run::*;
 use crate::context::CancellationToken;
 use crate::fallback::BoxFuture;
 pub use crate::remote::SourceCheck;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, watch};
@@ -83,10 +84,26 @@ pub struct SwarmSnapshot {
     /// Aumenta a cada mudança.
     pub revision: u64,
     pub run: Arc<SwarmRun>,
+    /// Texto parcial ao vivo por tarefa durante o streaming, sem clonar o `SwarmRun` inteiro.
+    pub partials: Arc<HashMap<String, String>>,
+}
+
+impl SwarmSnapshot {
+    /// Texto parcial atual de uma tarefa, combinando o overlay ao vivo com o estado consolidado.
+    pub fn partial_text<'a>(&'a self, task_id: &str) -> &'a str {
+        if let Some(live) = self.partials.get(task_id) {
+            live.as_str()
+        } else {
+            self.run
+                .task(task_id)
+                .map_or("", |t| t.partial_text.as_str())
+        }
+    }
 }
 
 struct Core {
     run: Arc<SwarmRun>,
+    partials: Arc<HashMap<String, String>>,
     epoch: u64,
     cancel: CancellationToken,
     /// Tentativas que já gastaram cota mas ainda não chegaram à rede.
@@ -121,6 +138,7 @@ impl Inner {
         self.view.send_modify(|view| {
             view.revision += 1;
             view.run = Arc::clone(&core.run);
+            view.partials = Arc::clone(&core.partials);
         });
         self.services.bell.send_modify(|n| *n += 1);
     }
@@ -168,7 +186,7 @@ impl Inner {
         let inner = Arc::clone(self);
         let task = self.services.runtime.spawn_blocking(move || {
             let _guard = guard;
-            let run = Arc::clone(&inner.core().run);
+            let run = snapshot_run_with_partials(&inner.core());
             (inner.persist)(&run)
         });
         task.await.unwrap_or(false)
@@ -229,15 +247,18 @@ impl SwarmEngine {
     /// Abre uma execução guardada sem enviar nada.
     pub fn restore(services: SwarmServices, persist: Persist, run: SwarmRun) -> Self {
         let run = Arc::new(run);
+        let partials: Arc<HashMap<String, String>> = Arc::default();
         Self(Arc::new(Inner {
             services,
             persist,
             view: watch::Sender::new(SwarmSnapshot {
                 revision: 0,
                 run: Arc::clone(&run),
+                partials: Arc::clone(&partials),
             }),
             core: Mutex::new(Core {
                 run,
+                partials,
                 epoch: 0,
                 cancel: CancellationToken::new(),
                 unsent: HashSet::new(),
@@ -253,7 +274,7 @@ impl SwarmEngine {
 
     /// Estado atual da execução.
     pub fn run(&self) -> Arc<SwarmRun> {
-        Arc::clone(&self.0.core().run)
+        snapshot_run_with_partials(&self.0.core())
     }
 
     /// Canal com o retrato mais novo.
@@ -290,6 +311,10 @@ impl SwarmEngine {
         }
         let now = self.0.now();
         let mut run = (*core.run).clone();
+        if !core.partials.is_empty() {
+            apply_partials(&mut run, &core.partials);
+            core.partials = Arc::default();
+        }
         for task in &mut run.tasks {
             if task.status != SwarmTaskStatus::Running {
                 continue;
@@ -370,6 +395,9 @@ impl SwarmEngine {
                 task.status = S::Pending;
                 task.last_failure = None;
                 task.partial_text.clear();
+                if core.partials.contains_key(&task.task_id) {
+                    Arc::make_mut(&mut core.partials).remove(&task.task_id);
+                }
             } else if is_stopped(task.status) && free {
                 // Repetir também retoma o que a pausa tinha parado; senão ficaria sem saída.
                 task.status = S::Pending;
@@ -515,20 +543,63 @@ impl Session {
 
     /// Altera o estado se a época ainda vale. Sem mudança de fato, nada é publicado.
     fn change<T>(&self, edit: impl FnOnce(&mut SwarmRun, &mut HashSet<String>) -> T) -> Option<T> {
+        self.change_with_partials(|run, unsent, _| edit(run, unsent))
+    }
+
+    fn change_with_partials<T>(
+        &self,
+        edit: impl FnOnce(&mut SwarmRun, &mut HashSet<String>, &mut Arc<HashMap<String, String>>) -> T,
+    ) -> Option<T> {
         let mut core = self.inner.core();
         if core.epoch != self.epoch {
             return None;
         }
         let mut run = (*core.run).clone();
-        let result = edit(&mut run, &mut core.unsent);
-        if run != *core.run {
+        let partials_before = Arc::clone(&core.partials);
+        let core_ref = &mut *core;
+        let result = edit(&mut run, &mut core_ref.unsent, &mut core_ref.partials);
+        if run != *core.run || !Arc::ptr_eq(&partials_before, &core.partials) {
             self.inner.commit(&mut core, run);
         }
         Some(result)
     }
 
+    /// Atualiza apenas o texto parcial ao vivo sem clonar `SwarmRun` nem compará-lo por inteiro.
+    fn update_partial(&self, task_id: &str, attempt_id: &str, text: String) {
+        let mut core = self.inner.core();
+        if core.epoch != self.epoch {
+            return;
+        }
+        let active = core.run.task(task_id).is_some_and(|task| {
+            task.attempts
+                .last()
+                .is_some_and(|a| a.attempt_id == attempt_id)
+        });
+        if !active {
+            return;
+        }
+        if core.partials.get(task_id).map(String::as_str) == Some(text.as_str()) {
+            return;
+        }
+        Arc::make_mut(&mut core.partials).insert(task_id.to_string(), text);
+        self.inner.view.send_modify(|view| {
+            view.revision += 1;
+            view.partials = Arc::clone(&core.partials);
+        });
+        self.inner.services.bell.send_modify(|n| *n += 1);
+    }
+
     async fn change_and_save<T>(&self, edit: impl FnOnce(&mut SwarmRun) -> T) -> Option<T> {
         let result = self.change(|run, _| edit(run))?;
+        self.inner.save().await;
+        Some(result)
+    }
+
+    async fn change_with_partials_and_save<T>(
+        &self,
+        edit: impl FnOnce(&mut SwarmRun, &mut Arc<HashMap<String, String>>) -> T,
+    ) -> Option<T> {
+        let result = self.change_with_partials(|run, _, partials| edit(run, partials))?;
         self.inner.save().await;
         Some(result)
     }
@@ -551,6 +622,24 @@ impl Session {
             run.minority_arguments = end.minority;
         })
         .await;
+    }
+}
+
+fn apply_partials(run: &mut SwarmRun, partials: &HashMap<String, String>) {
+    for task in &mut run.tasks {
+        if let Some(live) = partials.get(&task.task_id) {
+            task.partial_text = live.clone();
+        }
+    }
+}
+
+fn snapshot_run_with_partials(core: &Core) -> Arc<SwarmRun> {
+    if core.partials.is_empty() {
+        Arc::clone(&core.run)
+    } else {
+        let mut merged = (*core.run).clone();
+        apply_partials(&mut merged, &core.partials);
+        Arc::new(merged)
     }
 }
 
