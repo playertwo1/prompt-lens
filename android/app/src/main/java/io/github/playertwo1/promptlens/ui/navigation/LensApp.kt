@@ -339,7 +339,6 @@ private fun LensNavHost(
                 navController = navController,
                 graph = graph,
                 onOpenSettings = openSettings,
-                onOpenAccounts = { openAccounts(navController) },
                 onOpenEditor = {
                     navigateToArea(navController, LensDestination.Inicio)
                     navController.popBackStack(LensDestination.Inicio.id, inclusive = false)
