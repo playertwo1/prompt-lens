@@ -205,18 +205,6 @@ pub fn group_list<'a>(
     (here, other)
 }
 
-/// Busca sem diferenciar maiúsculas, no título e no texto das mensagens.
-pub fn matches_query<'a>(
-    needle: &str,
-    title: &str,
-    mut texts: impl Iterator<Item = &'a str>,
-) -> bool {
-    let needle = needle.trim().to_lowercase();
-    needle.is_empty()
-        || title.to_lowercase().contains(&needle)
-        || texts.any(|t| t.to_lowercase().contains(&needle))
-}
-
 /// Estado do último pedido na lista.
 pub fn row_state_key(state: Option<TurnState>) -> &'static str {
     match state {
@@ -436,14 +424,6 @@ mod tests {
         let (here, other) = group_list(&list, Some("a"), false, Some(&hits));
         assert!(here.is_empty());
         assert_eq!(ids(other), ["2"]);
-    }
-
-    #[test]
-    fn search_looks_at_title_and_messages() {
-        assert!(matches_query("  ", "x", std::iter::empty()));
-        assert!(matches_query("FILT", "Filtros", std::iter::empty()));
-        assert!(matches_query("preço", "x", ["o PREÇO fica"].into_iter()));
-        assert!(!matches_query("zz", "x", ["y"].into_iter()));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Coluna de conversas (ou de decisões, durante uma entrevista).
 
-use super::model::{InterviewView, group_list, matches_query, row_state_key};
+use super::model::{InterviewView, group_list, row_state_key};
 use super::panels::Panel;
 use super::{area, eid, focus_composer, interview};
 use crate::app::PromptLens;
@@ -17,17 +17,7 @@ use std::sync::Arc;
 pub(super) fn search(this: &mut PromptLens, cx: &mut Context<PromptLens>) {
     let Some(hub) = this.agents(cx) else { return };
     let query = this.areas.chat.search.read(cx).value().to_string();
-    this.areas.chat.hits = (!query.trim().is_empty()).then(|| {
-        hub.chat()
-            .list()
-            .into_iter()
-            .filter(|row| {
-                let turns = hub.chat().get(&row.id).map(|c| c.turns).unwrap_or_default();
-                matches_query(&query, &row.title, turns.iter().map(|t| t.text.as_str()))
-            })
-            .map(|row| row.id)
-            .collect()
-    });
+    this.areas.chat.hits = (!query.trim().is_empty()).then(|| hub.chat().search_ids(&query));
     cx.notify();
 }
 
