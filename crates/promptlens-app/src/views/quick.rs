@@ -1894,6 +1894,7 @@ fn quick_history_drawer(
                 ui.btn_primary(
                     "qe-rev-restore",
                     ui.l.t("ui.quick_history_restore"),
+                    None,
                     this.focus.get("qe-rev-restore", cx),
                 )
                 .on_activate(cx, move |this, window, cx| {
