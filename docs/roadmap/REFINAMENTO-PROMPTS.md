@@ -27,16 +27,17 @@
 | Melhorar | `base.txt` já preserva intenção, evita inventar, pede evidência e critério de parada | Nada confere se o resultado obedeceu a isso |
 | Perguntas | Lacunas vão para "Assumptions / questions" dentro do prompt | O usuário não é consultado antes, mesmo quando a resposta muda a tarefa |
 | Dicas por destino | Uma por família: Claude, Codex, Gemini, Aider, outros | Não há dica para o Antigravity, data nem fonte |
-| Evals | Determinísticos, sem modelo real | Não medem se o prompt melhorado gera trabalho melhor |
+| Evals | `eval_live.rs` já compara duas estruturas num provedor real, com asserções determinísticas | Uma execução por caso, sem rubrica, comparação cega, variante do `base.txt` nem estimativa de chamadas |
 
 ## Fatias em ordem
 
 ### Prioridade alta
 
 - [ ] **R1 · Medir antes de mudar**
-  - **Melhorar** — Criar cerca de 20 pedidos reais anonimizados, com rubrica: intenção, detalhes mantidos, nada inventado, verificável, tamanho. Comparar às cegas versão atual e candidata, com repetições. Medir à parte os sete modelos de enxame. Exige consentimento antes de gastar cota.
+  - **Melhorar** — Ampliar o `avaliar --live` que já existe. Criar cerca de 20 pedidos sintéticos realistas, com rubrica: intenção, detalhes mantidos, nada inventado, verificável, tamanho. Comparar às cegas versão atual e candidata, com repetições. Medir à parte os sete modelos de enxame. Exige consentimento antes de gastar cota.
   - **Justificativa** — A Anthropic começou com cerca de 20 casos e usou rubrica com juiz LLM mais revisão humana [O4]. Pequenas mudanças de formato alteram muito alguns modelos [C2]. Arquivos de contexto populares não melhoraram o sucesso em geral e elevaram o custo em mais de 20% [P6].
   - **Benefício** — Cada fatia seguinte entra ou sai por resultado.
+  - **Correção de 25/12/2026** — A primeira versão deste documento dizia que não havia avaliação com modelo real. Havia: `eval_live.rs`.
   - **Aceite** — Relatório reproduzível com versão, modelo, repetições, vitórias, empates, derrotas e consumo. NOT_RUN continua NOT_RUN.
 
 - [ ] **R2 · Recomendar o modo, inclusive nenhum enxame**
