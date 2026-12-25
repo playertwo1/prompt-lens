@@ -393,6 +393,11 @@ pub const TABLE: &[super::Entry] = &[
         "Teamwork path",
     ),
     (
+        "ui.swarm_lean_mode",
+        "Formato enxuto (sem papéis/etapas internas)",
+        "Lean format (no internal roles/steps)",
+    ),
+    (
         "ui.swarm_tw_distributed",
         "Distributed coding",
         "Distributed coding",

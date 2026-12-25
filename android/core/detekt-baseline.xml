@@ -4,6 +4,7 @@
   <CurrentIssues>
     <ID>ComplexCondition:Assemble.kt$activeCommand != null &amp;&amp; hasLeadCommand(activeCommand, prefix) &amp;&amp; !cleaned.startsWith(prefix) &amp;&amp; !prefix.rustTrimEnd().endsWith(activeCommand)</ID>
     <ID>ComplexCondition:Assemble.kt$noFiles &amp;&amp; !isRefining &amp;&amp; !isContinuing &amp;&amp; isBareCommand(trimmed, known)</ID>
+    <ID>ComplexCondition:Clarify.kt$hasRef &amp;&amp; (doneOk || (wordCount &gt;= 28 &amp;&amp; segments &gt;= 2))</ID>
     <ID>ComplexCondition:Command.kt$pos &lt; prefix.length &amp;&amp; Character.isLowSurrogate(prefix[pos]) &amp;&amp; pos &gt; 0 &amp;&amp; Character.isHighSurrogate(prefix[pos - 1])</ID>
     <ID>ComplexCondition:Fidelity.kt$digits &lt; 2 &amp;&amp; !versionPrefix &amp;&amp; !hasUnit &amp;&amp; !keyword</ID>
     <ID>ComplexCondition:Fidelity.kt$t.length &gt; 3 &amp;&amp; isAsciiLetter(t[0].code) &amp;&amp; t[1] == ':' &amp;&amp; (t[2] == '\\' || t[2] == '/')</ID>
@@ -21,6 +22,7 @@
     <ID>CyclomaticComplexMethod:Secrets.kt$private fun subSecretIdentHits( suffix: Pattern, hits: List&lt;Pair&lt;Int, Int&gt;&gt;, text: String, f: (name: String, m: Matcher) -&gt; String?, ): Pair&lt;String, Boolean&gt;</ID>
     <ID>CyclomaticComplexMethod:SwarmTemplates.kt$fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String</ID>
     <ID>LongMethod:SwarmTemplates.kt$fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String</ID>
+    <ID>LoopWithTooManyJumpStatements:Clarify.kt$for</ID>
     <ID>LoopWithTooManyJumpStatements:Fidelity.kt$for</ID>
     <ID>LoopWithTooManyJumpStatements:Fidelity.kt$while</ID>
     <ID>LoopWithTooManyJumpStatements:Quick.kt$for</ID>

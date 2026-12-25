@@ -19,16 +19,19 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -319,6 +322,33 @@ fun SwarmPromptBuilderContent(
                 hint = stringResource(R.string.swarm_tpl_verifier_model_hint),
                 modifier = Modifier.padding(top = 8.dp).testTag("swarm_verifier_model"),
             )
+        }
+
+        if (draft.template == SwarmTemplateId.Boost || draft.template == SwarmTemplateId.Teamwork) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .toggleable(
+                        value = draft.leanMode,
+                        role = Role.Switch,
+                        onValueChange = { enabled -> onEdit { it.copy(leanMode = enabled) } },
+                    )
+                    .testTag("swarm_lean_mode"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.swarm_tpl_lean_mode),
+                    style = LensTheme.type.body,
+                    color = LensTheme.colors.text,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                )
+                Switch(
+                    checked = draft.leanMode,
+                    onCheckedChange = null,
+                )
+            }
         }
 
         if (spec.supportsTeamworkPath) {

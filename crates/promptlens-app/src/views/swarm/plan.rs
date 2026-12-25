@@ -245,6 +245,34 @@ pub fn render_main(
         ));
     }
 
+    if matches!(
+        draft.template,
+        SwarmTemplateId::Boost | SwarmTemplateId::Teamwork
+    ) {
+        let on = draft.lean_mode;
+        let label = l.t("ui.swarm_lean_mode");
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                ui.toggle(
+                    "swarm-lean-mode",
+                    label.clone(),
+                    on,
+                    this.focus.get("swarm-lean-mode", cx),
+                )
+                    .on_activate(cx, move |this, _, cx| {
+                        this.areas.swarm.draft.lean_mode = !this.areas.swarm.draft.lean_mode;
+                        this.areas.swarm.copied_feedback = false;
+                        this.areas.swarm.notice = None;
+                        cx.notify();
+                    }),
+            )
+            .child(ui.body_sm(label).text_color(p.text()));
+        form = form.child(row);
+    }
+
     if spec.supports_teamwork_path {
         let mut row = div().flex().flex_wrap().gap(px(8.));
         for path in TeamworkPath::ALL {
