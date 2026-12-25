@@ -75,26 +75,42 @@ internal class KeystoreBlobStore<T : Any>(
     private val encode: (T) -> String,
     private val decode: (String) -> T,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val cacheInMemory: Boolean = false,
 ) {
     private val mutex = Mutex()
     private val aadBytes = aad.toByteArray(Charsets.UTF_8)
+    private var cached: State<T>? = null
 
     suspend fun read(): T? = mutex.withLock {
-        withContext(dispatcher) { (readState() as? State.Ok)?.value }
+        if (cacheInMemory) cached?.let { return@withLock (it as? State.Ok)?.value }
+        withContext(dispatcher) {
+            val state = readState()
+            if (cacheInMemory) cached = state
+            (state as? State.Ok)?.value
+        }
     }
 
     suspend fun update(transform: (T?) -> T) = mutex.withLock {
         withContext(dispatcher) {
-            val current = (readState() as? State.Ok)?.value
-            writeFileAtomically(file, encrypt(transform(current)))
+            val current = (currentState() as? State.Ok)?.value
+            val updated = transform(current)
+            writeFileAtomically(file, encrypt(updated))
+            if (cacheInMemory) cached = State.Ok(updated)
         }
     }
 
     suspend fun updateIfPresent(transform: (T) -> T) = mutex.withLock {
         withContext(dispatcher) {
-            val state = readState() as? State.Ok ?: return@withContext
-            writeFileAtomically(file, encrypt(transform(state.value)))
+            val state = currentState() as? State.Ok ?: return@withContext
+            val updated = transform(state.value)
+            writeFileAtomically(file, encrypt(updated))
+            if (cacheInMemory) cached = State.Ok(updated)
         }
+    }
+
+    private fun currentState(): State<T> {
+        if (cacheInMemory) cached?.let { return it }
+        return readState().also { if (cacheInMemory) cached = it }
     }
 
     private sealed interface State<out T> {
