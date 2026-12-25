@@ -45,6 +45,8 @@ class GitHubSourcesTest {
         var failure: MockResponse? = null
         var hold: CountDownLatch? = null
         val reached = CountDownLatch(1)
+        var holdRepos: CountDownLatch? = null
+        val reposReached = CountDownLatch(1)
 
         override fun dispatch(request: RecordedRequest): MockResponse {
             val url = request.requestUrl!!
@@ -59,6 +61,12 @@ class GitHubSourcesTest {
             failure?.let { return it }
             if (path == "/user") return MockResponse().setBody("""{"id":$id,"login":"$login"}""").addHeader("X-OAuth-Scopes", "repo")
             if (path == "/user/repos") {
+                if (holdRepos != null) {
+                    reposReached.countDown()
+                    holdRepos?.await(5, TimeUnit.SECONDS)
+                    holdRepos = null
+                    return MockResponse().setResponseCode(401)
+                }
                 val page = url.queryParameter("page") ?: "1"
                 val response = MockResponse().setBody("[${if (page == "1") repo(42, fullName) else repo(43, "atlas/api")}]")
                 return if (page == "1") response.addHeader("Link", "<$url&page=2>; rel=\"next\"") else response
@@ -408,6 +416,28 @@ class GitHubSourcesTest {
         assertTrue(sources.unlink(source))
         assertTrue(sources.state.value.sources.isEmpty())
         assertTrue(hub.requests.isEmpty())
+    }
+
+    @Test
+    fun staleRejectedFailureInLinkerAfterReSignInDoesNotRevokeRestoredAccount() = runBlocking {
+        val source = link("atlas", "README.md").single()
+        assertEquals("# Atlas\n\nLeia primeiro.", sources.read(source).content)
+
+        val gate = CountDownLatch(1)
+        hub.holdRepos = gate
+        linker.open("atlas")
+        assertTrue(hub.reposReached.await(5, TimeUnit.SECONDS))
+
+        // Account is restored (re-signed in) while the previous repositories() request is still in-flight
+        sources.accountRestored(source.account)
+        gate.countDown()
+
+        val failed = settled { it.failure == GitHubFailure.Rejected }
+        assertEquals(GitHubFailure.Rejected, failed.failure)
+        assertTrue(blocked.isEmpty())
+        assertNull(sources.health.value[source.id])
+        assertTrue(File(dir, "cache").walkTopDown().any { it.isFile })
+        assertEquals(SourceState.Ok, sources.read(source).state)
     }
 
     private companion object {
