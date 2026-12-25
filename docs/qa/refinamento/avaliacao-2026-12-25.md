@@ -91,7 +91,7 @@ O `base.txt` pede as duas frases de "terminar tudo" no idioma do prompt, mas as 
 | Enxuta | 4 de 54 |
 | v3 | 0 de 54 |
 
-A v3 diz de forma explícita para nunca deixar frase em inglês num prompt em outro idioma. Levar só essa instrução para a versão atual é uma candidata pequena, ainda não medida.
+A v3 diz de forma explícita para nunca deixar frase em inglês num prompt em outro idioma. Depois desta rodada, a versão atual recebeu uma instrução equivalente, no `base.txt` e no Android. O efeito dela ainda não foi medido: NOT_RUN.
 
 ### Fidelidade em textos novos
 
