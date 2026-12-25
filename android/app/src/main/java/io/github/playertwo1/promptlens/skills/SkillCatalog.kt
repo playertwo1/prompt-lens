@@ -65,7 +65,8 @@ data class SkillCatalogState(
     val status: SkillCatalogStatus = SkillCatalogStatus.Loading,
 ) {
     val writable: Boolean
-        get() = status == SkillCatalogStatus.Ready || status == SkillCatalogStatus.Recovered ||
+        get() = status == SkillCatalogStatus.Ready ||
+            status == SkillCatalogStatus.Recovered ||
             status == SkillCatalogStatus.SaveFailed
 }
 

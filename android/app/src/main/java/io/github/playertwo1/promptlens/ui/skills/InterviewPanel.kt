@@ -545,7 +545,8 @@ private fun NextStep(
     val skill = (resolution as? SkillResolution.Matched)?.skill
     val last = session.messages.lastOrNull { it.role == AgentRole.Assistant }
     val failed = last != null && last.state.canResend()
-    val unreadable = skill?.asksQuestions == true && last?.state == MessageState.Completed &&
+    val unreadable = skill?.asksQuestions == true &&
+        last?.state == MessageState.Completed &&
         SkillProtocol.parseReply(last.text) == null
     val cycle = interview.cycle
     val atCycleLimit = cycle != null && cycle.reachedLimit && !interview.exhausted
