@@ -65,6 +65,7 @@
     <string name="swarm_tpl_verifier_model_hint">e.g. Claude Opus, GPT-5, Gemini Pro</string>
 
     <string name="swarm_tpl_teamwork_path_label">Execution path</string>
+    <string name="swarm_tpl_lean_mode">Lean format (no internal roles/steps)</string>
     <string name="swarm_tpl_path_distributed">Distributed coding</string>
     <string name="swarm_tpl_path_iterative">Iterative coding (keep it small)</string>
     <string name="swarm_tpl_path_document">Document review</string>

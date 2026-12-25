@@ -194,7 +194,7 @@ class SwarmTemplatesTest {
 
             ## Verificação
             gradle test
-            Cada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.
+            Cada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código. Ele recebe o pedido, os critérios, as decisões tomadas e a mudança, sem a justificativa do autor. Só reprova citando o critério violado e a prova (arquivo:linha ou saída); dúvida sem prova vira pergunta no relatório, não defeito. Não reabre decisão registrada no pedido. Worker ou verificador que falhou ou não respondeu conta como não executado, nunca como aprovado.
             """.trimIndent(),
             parallelPt,
         )
@@ -322,5 +322,72 @@ class SwarmTemplatesTest {
                 "## Reference context\n### Architecture\nPure layer\n\n- Untitled note",
             ),
         )
+    }
+
+    @Test
+    fun leanModeAppliesToBoostAndTeamworkOnly() {
+        val boost = SwarmPromptDraft(
+            template = SwarmTemplateId.Boost,
+            goal = "Resolver deadlock",
+            slices = listOf(WorkerSlice(owns = "pool.rs")),
+            constraints = listOf("Sem deps"),
+            leanMode = true,
+        )
+        val boostPt = renderSwarmPrompt(boost, "pt-BR")
+        val boostEn = renderSwarmPrompt(boost, "en")
+        assertTrue(boostPt.startsWith("/boost Resolver deadlock"))
+        assertTrue(boostPt.contains("## Áreas críticas / hipóteses\n- pool.rs"))
+        assertTrue(boostPt.contains("## Restrições\n- Sem deps"))
+        assertTrue(boostPt.contains("## Verificação"))
+        assertFalse(boostPt.contains("## Pipeline iterativo"))
+        assertFalse(boostEn.contains("## Iterative pipeline"))
+
+        val tw = SwarmPromptDraft(
+            template = SwarmTemplateId.Teamwork,
+            goal = "Entregar migração",
+            teamworkDone = "Testes verdes",
+            teamworkKeep = "API pública",
+            teamworkCheck = "cargo test",
+            slices = listOf(WorkerSlice(owns = "M1")),
+            leanMode = true,
+        )
+        val twPt = renderSwarmPrompt(tw, "pt-BR")
+        val twEn = renderSwarmPrompt(tw, "en")
+        assertFalse(twPt.contains("Papéis e portões adversariais"))
+        assertFalse(twEn.contains("Roles and adversarial gates"))
+        for (role in listOf(
+            "Sentinel",
+            "Project Orchestrator",
+            "Explorers",
+            "Critic",
+            "Challenger",
+            "Auditor",
+            "Success Auditor",
+        )) {
+            assertFalse("pt leaked role $role: $twPt", twPt.contains(role))
+            assertFalse("en leaked role $role: $twEn", twEn.contains(role))
+        }
+        assertTrue(twPt.contains("## Caminho do Teamwork"))
+        assertTrue(twPt.contains("## Escopo (o quê, não o como)"))
+        assertTrue(twPt.contains("## Marcos\n- M1"))
+        assertTrue(
+            twPt.contains("Inclua uma verificação objetiva (comando, teste ou critério observável) para cada requisito."),
+        )
+        assertTrue(
+            twEn.contains("Include an objective check (command, test, or observable criterion) for each requirement."),
+        )
+
+        for (id in listOf(
+            SwarmTemplateId.SwarmParallelImpl,
+            SwarmTemplateId.SwarmCrossModel,
+            SwarmTemplateId.SwarmInvestigation,
+            SwarmTemplateId.SwarmTestRepair,
+            SwarmTemplateId.Subagents,
+        )) {
+            val normal = SwarmPromptDraft(template = id, goal = "Obj")
+            val lean = normal.copy(leanMode = true)
+            assertEquals(renderSwarmPrompt(normal, "pt-BR"), renderSwarmPrompt(lean, "pt-BR"))
+            assertEquals(renderSwarmPrompt(normal, "en"), renderSwarmPrompt(lean, "en"))
+        }
     }
 }
