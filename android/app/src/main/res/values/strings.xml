@@ -792,4 +792,12 @@
         <item quantity="one">%1$d enxame guardado não pôde ser lido. Ele continua no aparelho.</item>
         <item quantity="other">%1$d enxames guardados não puderam ser lidos. Eles continuam no aparelho.</item>
     </plurals>
+    <string name="fidelity_missing">Faltou (%1$d)</string>
+    <string name="fidelity_added">Foi acrescentado (%1$d)</string>
+    <string name="fidelity_note">Conferência automática; pode errar.</string>
+    <string name="fidelity_prepare">Preparar correção</string>
+    <string name="fidelity_copied">Correção copiada. Revise antes de enviar.</string>
+    <string name="fidelity_correction_intro">Corrija o prompt melhorado.</string>
+    <string name="fidelity_correction_restore">Restaure o que faltou do meu pedido:</string>
+    <string name="fidelity_correction_remove">Remova ou justifique o que foi acrescentado:</string>
 </resources>

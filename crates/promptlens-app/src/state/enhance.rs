@@ -100,7 +100,62 @@ where
     still_active.then_some(vars)
 }
 
+/// Achados da conferência automática do último resultado (R5). Não é salvo nem registrado.
+#[derive(Debug, Clone)]
+pub struct Fidelity {
+    /// Texto conferido: se o resultado mudar, os achados deixam de valer.
+    pub text: String,
+    pub report: FidelityReport,
+    pub open: bool,
+}
+
+/// Parcial, cancelado, com erro ou sem chamada a modelo não é conferido.
+pub(crate) fn should_check(phase: &Phase, truncated: bool, bypassed: bool) -> bool {
+    *phase == Phase::Done && !truncated && !bypassed
+}
+
+/// Junta o que foi enviado além do pedido, para não acusar como inventado o que veio do contexto.
+fn fidelity_context(block: &ContextBlock, extra: &[&str]) -> String {
+    let mut out = String::new();
+    for item in &block.items {
+        out.push_str(&item.label);
+        out.push('\n');
+        out.push_str(&item.content);
+        out.push('\n');
+    }
+    for text in extra {
+        out.push_str(text);
+        out.push('\n');
+    }
+    out
+}
+
 impl AppState {
+    /// Só confere resultado completo do pedido atual; sem achado, nada é guardado.
+    pub(super) fn record_fidelity(&mut self, generation: u64, sent: &str, context: &str) {
+        let Some(result) = &self.result else { return };
+        if self.enhance_gen != generation
+            || !should_check(&self.phase, result.truncated, result.bypassed)
+        {
+            return;
+        }
+        let report = check_fidelity(sent, context, &result.text);
+        if report.missing.is_empty() && report.added.is_empty() {
+            return;
+        }
+        self.fidelity = Some(Fidelity {
+            text: result.text.clone(),
+            report,
+            open: false,
+        });
+    }
+
+    /// Achados que ainda valem para o resultado visível.
+    pub fn current_fidelity(&self) -> Option<&Fidelity> {
+        let result = self.visible_result()?;
+        self.fidelity.as_ref().filter(|f| f.text == result.text)
+    }
+
     pub fn cancel_enhance(&mut self, cx: &mut Context<Self>) {
         self.begin_cancel_enhance();
         cx.emit(StateEvent::EnhanceFinished);
@@ -375,6 +430,7 @@ impl AppState {
                 .cancel_turn_in_session(&prev.session_id, prev.turn_id);
         }
         self.enhance_gen = self.enhance_gen.wrapping_add(1);
+        self.fidelity = None;
         let generation = self.enhance_gen;
         self.enhance_active_turn = self.agent.begin_assistant_turn("");
         let cancel = CancellationToken::new();
@@ -637,6 +693,35 @@ impl AppState {
             let rules = expand_all(&rules, &vars);
             let structure = structure.map(|s| expand_structure(&s, &vars));
             let expanded_refinement = refinement.map(|instr| expand(&instr, &vars));
+            let text_files: Vec<PathBuf> = attachments
+                .iter()
+                .filter(|a| !a.is_image())
+                .map(|a| a.path.clone())
+                .collect();
+            let file_texts = cx
+                .background_executor()
+                .spawn(async move {
+                    text_files
+                        .iter()
+                        .filter_map(|path| std::fs::read_to_string(path).ok())
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let mut sent_extra: Vec<&str> = rules.iter().map(String::as_str).collect();
+            sent_extra.push(&custom_instructions);
+            sent_extra.extend(file_texts.iter().map(String::as_str));
+            sent_extra.extend(attachments.iter().map(|a| a.name.as_str()));
+            if let Some(structure) = &structure {
+                sent_extra.push(&structure.label);
+                sent_extra.extend(structure.sections.iter().map(String::as_str));
+            }
+            // O texto de correção cita o que foi acrescentado: não pode servir de origem.
+            sent_extra.extend(
+                expanded_refinement
+                    .as_deref()
+                    .filter(|text| !crate::views::improve::fidelity::is_correction(text)),
+            );
+            let origin = fidelity_context(&block, &sent_extra);
             let job = RunJob {
                 backend: backend.clone(),
                 prompt: expand(&prompt, &vars),
@@ -705,7 +790,9 @@ impl AppState {
             let outcome = handle.await;
             let _ = this.update(cx, |state, cx| match outcome {
                 Ok(outcome) => {
-                    state.finish_enhance(generation, outcome, block, original_prompt, quick, cx)
+                    let sent = outcome.sent_prompt.clone();
+                    state.finish_enhance(generation, outcome, block, original_prompt, quick, cx);
+                    state.record_fidelity(generation, &sent, &origin);
                 }
                 Err(error) => {
                     if state.apply_join_error_for_gen(generation, error.to_string()) {

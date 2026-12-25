@@ -63,6 +63,8 @@ data class PreparedPayload(
     val bytes: Int,
     /** Registro único das origens das instruções deste envio (S15), montado na mesma função. */
     val origins: List<InstructionOrigin> = emptyList(),
+    /** Regras e seções da estrutura enviadas no system: origem legítima para a conferência (R5). */
+    val systemContext: List<String> = emptyList(),
 ) {
     /** Texto mostrado na prévia: a mensagem que seria enviada. */
     val preview: String get() = bypass ?: user
@@ -223,6 +225,7 @@ class PayloadBuilder(
                 usedChars = fitted.sumOf(Item::chars),
                 bytes = bytes,
                 origins = origins,
+                systemContext = resolvedRules.activeTexts + structure?.sections.orEmpty(),
             ),
         )
     }

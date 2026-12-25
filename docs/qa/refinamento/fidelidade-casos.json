@@ -411,5 +411,126 @@
     "improved": "Crie uma página de vendas em Next.js com Vue.js como alternativa.",
     "missing": [],
     "added": []
+  },
+  {
+    "id": "real-proibicao-com-nenhum",
+    "original": "Crie o módulo de avisos. Não envie nada de verdade nos testes.",
+    "context": "",
+    "improved": "Crie o módulo de avisos.\nNos testes, use simulações, para que nenhum e-mail real seja enviado.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "real-leave-alone",
+    "original": "Return 400 on empty body. Don't touch the auth middleware.",
+    "context": "",
+    "improved": "Return 400 on empty body.\nLeave the auth middleware as it is.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "real-codigo-vira-arquivo",
+    "original": "por que o efeito roda duas vezes? só explica, não muda o código",
+    "context": "",
+    "improved": "Explique por que o efeito roda duas vezes. Só explique: não altere nenhum arquivo.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "proibicao-de-codigo-perdida",
+    "original": "por que o efeito roda duas vezes? só explica, não muda o código",
+    "context": "",
+    "improved": "Explique por que o efeito roda duas vezes e corrija.",
+    "missing": [
+      {
+        "kind": "prohibition",
+        "text": "só explica, não muda o código"
+      }
+    ],
+    "added": []
+  },
+  {
+    "id": "real-comando-montado-do-pedido",
+    "original": "o CI falha ao rodar `cargo test --locked -p nucleo` com a variável RUST_LOG=debug; descobre a causa",
+    "context": "",
+    "improved": "Descubra por que `cargo test --locked -p nucleo` falha no CI com RUST_LOG=debug. Rode `RUST_LOG=debug cargo test --locked -p nucleo`.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "comando-com-parte-nova",
+    "original": "rode `cargo test --locked`",
+    "context": "",
+    "improved": "Rode `cargo test --locked` e depois `RUST_LOG=trace cargo test --locked`.",
+    "missing": [],
+    "added": [
+      {
+        "kind": "code",
+        "text": "RUST_LOG=trace cargo test --locked"
+      }
+    ]
+  },
+  {
+    "id": "real-runner-antes-do-script",
+    "original": "add a --dry-run flag to scripts/deploy.sh",
+    "context": "",
+    "improved": "Add a --dry-run flag to scripts/deploy.sh. Check it with `bash scripts/deploy.sh --dry-run`.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "real-readme-sem-extensao",
+    "original": "atualiza o README com a instalação",
+    "context": "",
+    "improved": "Atualize o README.md com a instalação.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "arquivo-comum-sem-origem",
+    "original": "corrija o main do app",
+    "context": "",
+    "improved": "Corrija o main do app em main.tsx.",
+    "missing": [],
+    "added": [
+      {
+        "kind": "path",
+        "text": "main.tsx"
+      }
+    ]
+  },
+  {
+    "id": "real-crases-com-barra",
+    "original": "atualize as dependências",
+    "context": "",
+    "improved": "Atualize as dependências sem trocar `--locked`/`Cargo.lock`.",
+    "missing": [],
+    "added": [
+      {
+        "kind": "path",
+        "text": "Cargo.lock"
+      }
+    ]
+  },
+  {
+    "id": "real-simbolo-solto",
+    "original": "exporte com ponto e vírgula",
+    "context": "",
+    "improved": "Exporte com `;` e troque `\\n` por espaço.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "proibicao-com-ponto-no-arquivo",
+    "original": "Fix src/auth.rs without changing the tests",
+    "context": "",
+    "improved": "Fix src/auth.rs and report the result.",
+    "missing": [
+      {
+        "kind": "prohibition",
+        "text": "Fix src/auth.rs without changing the tests"
+      }
+    ],
+    "added": []
   }
 ]

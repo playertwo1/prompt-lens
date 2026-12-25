@@ -1,5 +1,6 @@
 package io.github.playertwo1.promptlens.editor
 
+import io.github.playertwo1.promptlens.core.FidelityReport
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 
@@ -53,6 +54,8 @@ data class ImproveResult(
     val source: ResultSource,
     /** Houve segredo mascarado no envio: a cópia do resultado é marcada como sensível. */
     val sensitive: Boolean = false,
+    /** Conferência automática contra o pedido e o contexto enviados. Só em memória; nunca é gravada. */
+    val fidelity: FidelityReport? = null,
 )
 
 /** Motivo de falha exibido ao usuário. [RedactionFailed] bloqueia o envio (falha fechada). */

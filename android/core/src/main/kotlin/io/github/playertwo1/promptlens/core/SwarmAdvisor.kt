@@ -171,7 +171,6 @@ fun sliceWarnings(owners: List<String>): List<SliceWarning> {
 private fun pathKey(owner: String): String? {
     val trimmed = owner.rustTrim()
     if (trimmed.any { isRustWhitespace(it.code) }) return null
-    if (trimmed.none { it == '/' || it == '\\' || it == '.' }) return null
     var path = trimmed.replace('\\', '/')
     while (path.startsWith("./")) path = path.substring(2)
     val key = path.trimEnd('/').map { if (it in 'A'..'Z') it + 32 else it }.joinToString("")

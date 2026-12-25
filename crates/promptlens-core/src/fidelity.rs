@@ -265,9 +265,10 @@ const FORBIDDEN_THINGS: &[&str] = &[
 ];
 /// Antes de "not", só estas palavras formam uma ordem ("does not" descreve).
 const NOT_ORDERS: &[&str] = &["do", "must", "should", "shall"];
-/// Verbos de manutenção que, com o mesmo termo, também restringem (ex.: "mantenha os testes").
+/// Palavras que, com o mesmo termo, também restringem (ex.: "mantenha os testes", "leave X alone").
 const KEEP_PREFIXES: &[&str] = &[
     "mantenh", "manter", "keep", "preserv", "intact", "intoc", "unchang", "inaltera", "inalter",
+    "nenhum", "leave", "deixe",
 ];
 const STOPWORDS: &[&str] = &[
     "para", "pela", "pelo", "como", "mais", "muito", "antes", "depois", "qualquer", "nenhum",
@@ -277,6 +278,10 @@ const STOPWORDS: &[&str] = &[
     "only", "just", "also", "any", "your", "what", "when", "where", "which", "while", "other",
     "than", "then",
 ];
+/// Radical do objeto proibido e outro que diz o mesmo ("não muda o código" / "não altere arquivos").
+const SAME_OBJECT: &[(&str, &str)] = &[("códi", "arqu"), ("codi", "arqu"), ("code", "file")];
+/// Programas que só executam o comando que vem depois.
+const RUNNERS: &[&str] = &["bash", "sh"];
 /// Fim de cláusula para a checagem de proibições.
 const CLAUSE_END: &[char] = &['.', ';', '!', '?', '\n'];
 
@@ -369,12 +374,32 @@ pub fn check_fidelity(original: &str, context: &str, improved: &str) -> Fidelity
         if key.is_empty() || !seen.insert((c.kind, key.clone())) {
             continue;
         }
-        if !original_norm.contains(&key) && !context_norm.contains(&key) {
+        let known = |part: &str| original_norm.contains(part) || context_norm.contains(part);
+        let has_origin = known(&key)
+            || match c.kind {
+                FindingKind::Code => built_from_known_parts(&key, known),
+                FindingKind::Path => document_stem(&c.text).is_some_and(|stem| known(&stem)),
+                _ => false,
+            };
+        if !has_origin {
             added.push(c.into_finding());
         }
     }
 
     FidelityReport { missing, added }
+}
+
+/// Comando montado só com partes já conhecidas ("RUST_LOG=debug cargo test").
+fn built_from_known_parts(key: &str, known: impl Fn(&str) -> bool) -> bool {
+    let mut parts = key.split_whitespace().map(normalize).peekable();
+    parts.next_if(|p| RUNNERS.contains(&p.as_str()));
+    parts.peek().is_some() && parts.all(|p| known(&p))
+}
+
+/// `README.md` -> `readme`: nome em maiúsculas é documento citado muitas vezes sem extensão.
+fn document_stem(path: &str) -> Option<String> {
+    let (stem, _) = extension_of(path)?;
+    (stem.len() >= 4 && stem.chars().all(|c| c.is_ascii_uppercase())).then(|| stem.to_lowercase())
 }
 
 /// Candidato a achado. `stems` só é usado por proibições.
@@ -424,7 +449,12 @@ fn improved_candidates(chars: &[char]) -> Vec<Candidate> {
     let mut out = Vec::new();
     token_candidates(chars, &mut out);
     for (pos, display) in snippets(chars) {
-        if !is_path_or_url(&display) && display.chars().any(|c| SYMBOLS.contains(&c)) {
+        // Um símbolo solto (`;`, `\n`) não é código inventado.
+        let symbol_only = display.chars().filter(|c| c.is_alphanumeric()).count() < 2;
+        if !is_path_or_url(&display)
+            && !symbol_only
+            && display.chars().any(|c| SYMBOLS.contains(&c))
+        {
             out.push(Candidate::new(pos, FindingKind::Code, display));
         }
     }
@@ -433,14 +463,13 @@ fn improved_candidates(chars: &[char]) -> Vec<Candidate> {
 
 fn token_candidates(chars: &[char], out: &mut Vec<Candidate>) {
     for (pos, token) in tokens(chars) {
-        let t = clean(&token);
-        if t.is_empty() {
-            continue;
-        }
-        if is_url(t) {
-            out.push(Candidate::new(pos, FindingKind::Url, t.to_string()));
-        } else if is_path(t) {
-            out.push(Candidate::new(pos, FindingKind::Path, t.to_string()));
+        // "`--locked`/`Cargo.lock`" são dois trechos, não um caminho.
+        for t in token.split('`').map(clean) {
+            if is_url(t) {
+                out.push(Candidate::new(pos, FindingKind::Url, t.to_string()));
+            } else if is_path(t) {
+                out.push(Candidate::new(pos, FindingKind::Path, t.to_string()));
+            }
         }
     }
 }
@@ -712,7 +741,9 @@ fn clause_spans(chars: &[char]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut start = 0;
     for (i, c) in chars.iter().enumerate() {
-        if CLAUSE_END.contains(c) {
+        // O ponto de `auth.rs` ou `2.5` não termina a frase.
+        let inside = *c == '.' && chars.get(i + 1).is_some_and(|&next| is_word(next));
+        if CLAUSE_END.contains(c) && !inside {
             out.push((start, i));
             start = i + 1;
         }
@@ -790,7 +821,7 @@ fn prohibition_candidates(chars: &[char]) -> Vec<Candidate> {
         if !has_object {
             continue;
         }
-        let stems: Vec<String> = tokens[k + 1..]
+        let mut stems: Vec<String> = tokens[k + 1..]
             .iter()
             .take(6)
             .filter(is_stem)
@@ -798,6 +829,11 @@ fn prohibition_candidates(chars: &[char]) -> Vec<Candidate> {
             .collect();
         if stems.is_empty() {
             continue;
+        }
+        for (object, same) in SAME_OBJECT {
+            if stems.iter().any(|s| s == object) {
+                stems.push((*same).to_string());
+            }
         }
         let text: String = chars[start..end]
             .iter()

@@ -250,7 +250,7 @@ pub fn slice_warnings(owners: &[String]) -> Vec<SliceWarning> {
 /// Forma comparável de um caminho: `/`, sem `./` nem barra final, minúsculas ASCII.
 fn path_key(owner: &str) -> Option<String> {
     let owner = owner.trim();
-    if owner.contains(char::is_whitespace) || !owner.contains(['/', '\\', '.']) {
+    if owner.contains(char::is_whitespace) {
         return None;
     }
     let path = owner.replace('\\', "/");

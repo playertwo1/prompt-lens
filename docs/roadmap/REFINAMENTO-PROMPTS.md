@@ -39,21 +39,21 @@
   - **Benefício** — Cada fatia seguinte entra ou sai por resultado.
   - **Correção de 25/12/2026** — A primeira versão deste documento dizia que não havia avaliação com modelo real. Havia: `eval_live.rs`.
   - **Aceite** — Relatório reproduzível com versão, modelo, repetições, vitórias, empates, derrotas e consumo. NOT_RUN continua NOT_RUN.
-  - **Andamento de 25/12/2026** — Comparação cega com juiz, repetições e 20 casos prontos em `avaliar --live`; sem `--confirmar`, só estima (cerca de 180 chamadas e 367 mil tokens). Falta medir os sete modelos de enxame. Rodada com provedor real: NOT_RUN, depende de aprovação do consumo.
+  - **Andamento de 25/12/2026** — Primeira comparação real feita: 20 casos, 3 repetições, 180 chamadas. A versão enxuta venceu 31 a 22, sem significância estatística, e o `base.txt` atual foi mantido ([relatório](../qa/refinamento/avaliacao-2026-12-25.md)). Falta medir os sete modelos de enxame: NOT_RUN.
 
-- [ ] **R2 · Recomendar o modo, inclusive nenhum enxame**
+- [x] **R2 · Recomendar o modo, inclusive nenhum enxame**
   - **Melhorar** — Fazer até três perguntas locais: as partes são independentes? É difícil ou amplo? Dura minutos, horas ou dias? Recomendar agente único, subagente, Boost, Swarm ou Teamwork, com o motivo e um aviso de custo e plano. A pessoa pode ignorar. Avisar também sobre fatias que repetem o mesmo caminho e excesso de workers.
   - **Justificativa** — Critérios da tabela oficial [O1][O2]; limites medidos em [P1][P2][P3]; "três focados superam cinco dispersos" [O3].
   - **Benefício** — Menos cota gasta em tarefa que um agente resolve e menos conflito de arquivos.
   - **Aceite** — Tabela de casos Rust/Kotlin idêntica. Correção curta nunca recomenda enxame.
-  - **Andamento de 25/12/2026** — Regras e avisos prontos no núcleo Rust e Kotlin, com as 81 combinações em `docs/qa/refinamento/modo-casos.json`. Faltam as telas.
+  - **Andamento de 25/12/2026** — Concluída no núcleo e nas telas do Windows e do Android, com as 81 combinações em `docs/qa/refinamento/modo-casos.json`. Conferida na janela real do Windows; no aparelho Android: NOT_RUN.
 
-- [ ] **R3 · Contrato completo por worker**
+- [x] **R3 · Contrato completo por worker**
   - **Melhorar** — Trocar a linha única por campos opcionais: nome descritivo, possui, não toca, depende de, pronto quando, entrega. Se vazios, mandar o coordenador preencher esses pontos no brief. Declarar um dono para interfaces compartilhadas.
   - **Justificativa** — O Google pede posse, limites e "done" [O1]. A Anthropic relata trabalho duplicado quando faltam objetivo, formato e limites [O4]. Apoio em [C1][P3][P4]. Comunidade relata que fronteiras estritas foram decisivas [E1].
   - **Benefício** — Menos sobreposição, lacuna e interpretação errada.
   - **Aceite** — Rascunhos antigos abrem sem perda. Campo vazio não gera título vazio.
-  - **Andamento de 25/12/2026** — Contrato por worker pronto no texto gerado, igual em Rust e Kotlin (`docs/qa/refinamento/enxame-casos.json`). Nas telas ainda só se edita o que cada worker possui.
+  - **Andamento de 25/12/2026** — Concluída no texto gerado e nas telas do Windows e do Android. Editar as linhas preserva os campos já preenchidos. Conferida na janela real do Windows; no aparelho Android: NOT_RUN.
 
 - [x] **R4 · Verificação proporcional e com evidência**
   - **Melhorar** — Pedir um verificador para cada 2 a 4 workers. Cada critério recebe passou, falhou ou não executado, com comando e saída. Falha volta ao autor. Limitar as rodadas e parar quando os critérios passarem. Incluir um caso além dos testes visíveis.
@@ -63,12 +63,12 @@
   - **Aceite** — Casos com 1, 2, 4, 5 e 9 workers, iguais em Rust e Kotlin.
   - **Andamento de 25/12/2026** — Concluída no texto gerado, com casos de 1, 2, 4, 5 e 9 workers iguais em Rust e Kotlin. Efeito em enxames reais não medido.
 
-- [ ] **R5 · Conferir a fidelidade depois de Melhorar**
+- [x] **R5 · Conferir a fidelidade depois de Melhorar**
   - **Melhorar** — Comparar original e resultado localmente: caminhos, números, URLs, código, nomes e proibições perdidos; arquivos e comandos novos sem origem no contexto. Mostrar "faltou" e "foi acrescentado", com opção de corrigir. Não reenviar sozinho.
   - **Justificativa** — Cerca de um quarto das reescritas não manteve a intenção por completo [P5]. O `base.txt` já exige isso, mas não há controle.
   - **Benefício** — A pessoa vê o desvio antes de copiar.
   - **Aceite** — Casos sintéticos de perda e invenção detectados. Taxa de alarme falso registrada no R1.
-  - **Andamento de 25/12/2026** — Conferência local pronta no núcleo Rust e Kotlin, com 38 casos em `docs/qa/refinamento/fidelidade-casos.json`. Faltam as telas e a taxa de alarme falso em respostas reais. Limites: trechos entre aspas traduzidos aparecem como perdidos e números novos não são acusados.
+  - **Andamento de 25/12/2026** — Concluída no núcleo e nas telas do Windows e do Android. O Windows prepara a correção no campo de refinamento; o Android copia, porque não tem esse campo. Em 120 respostas reais, as 24 com achado citavam itens que não estavam no pedido, já com as regras ajustadas nessas mesmas respostas ([relatório](../qa/refinamento/avaliacao-2026-12-25.md)). Limites: trechos entre aspas traduzidos aparecem como perdidos e números novos não são acusados. Conferida na janela real do Windows; no aparelho Android: NOT_RUN.
 
 ### Prioridade média
 
@@ -105,6 +105,7 @@
   - **Melhorar** — E6 ainda descreve execução. `SwarmFlowTest` e `JourneyFlowTest` procuram `swarm_start`. Há componentes Android sem uso.
   - **Justificativa** — Achado no próprio repositório, sem fonte externa.
   - **Benefício** — Testes voltam a cobrir a tela real.
+  - **Andamento de 25/12/2026** — `SwarmFlowTest` e `JourneyFlowTest` ajustados ao criador atual; compilam, mas não rodaram em aparelho (NOT_RUN). Faltam a E6 e os componentes Android sem uso.
 
 ## Ordem sugerida
 

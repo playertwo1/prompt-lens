@@ -1,6 +1,6 @@
 //! Construção do formulário, prévia ao vivo e captura opcional de conversa aberta (mascarada).
 
-use super::logic;
+use super::{assist, logic};
 use crate::app::PromptLens;
 use crate::i18n::L;
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_SMALL};
@@ -160,6 +160,13 @@ pub fn render_main(
         )
         .children(view.notice.map(|key| area::notice(ui, l.t(key))));
 
+    main = main.child(assist::advisor_panel(
+        this,
+        ui,
+        logic::lang_code(s.l().0),
+        cx,
+    ));
+
     // Resumo de uso / coordenação / verificação.
     main = main.child(
         area::panel(ui)
@@ -190,7 +197,8 @@ pub fn render_main(
             ui,
             l.t(logic::slices_label_key(draft.template)),
             &view.slices,
-        ));
+        ))
+        .children(assist::slices_extra(this, ui, cx));
 
     if spec.supports_workspace_isolation {
         let mut row = div().flex().flex_wrap().gap(px(8.));

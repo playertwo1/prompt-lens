@@ -3,6 +3,7 @@
 //!
 //! 100% local e sem execução: não inicia agentes, não chama LLM e não exige contas/orçamento.
 
+mod assist;
 mod logic;
 mod plan;
 mod run;
@@ -38,6 +39,10 @@ pub struct View {
     pub(super) teamwork_keep: Entity<InputState>,
     pub(super) teamwork_check: Entity<InputState>,
     pub(super) subagent_target: Entity<InputState>,
+    pub(super) quiz: assist::Quiz,
+    /// Campos opcionais da única linha de contrato aberta: nome, não tocar, depende, pronto, entrega.
+    pub(super) contract: [Entity<InputState>; 5],
+    pub(super) contract_open: Option<usize>,
     pub(super) sources_open: bool,
     pub(super) copied_feedback: bool,
     pub(super) notice: Option<&'static str>,
@@ -65,6 +70,9 @@ impl View {
             teamwork_check: app::input(window, cx, &l.t("ui.swarm_tw_check_hint")),
             subagent_target: app::input(window, cx, &l.t("ui.swarm_subagent_target_hint")),
             draft,
+            quiz: assist::Quiz::default(),
+            contract: assist::CONTRACT_HINTS.map(|key| app::input(window, cx, &l.t(key))),
+            contract_open: None,
             sources_open: false,
             copied_feedback: false,
             notice: None,
@@ -80,7 +88,7 @@ impl View {
         window: &mut Window,
         cx: &mut Context<PromptLens>,
     ) -> Vec<Subscription> {
-        vec![
+        let mut subscriptions = vec![
             on_change(&self.goal, window, cx, |this, _, cx| {
                 this.areas.swarm.draft.goal = this.areas.swarm.goal.read(cx).value().to_string();
                 this.areas.swarm.copied_feedback = false;
@@ -88,10 +96,14 @@ impl View {
             }),
             on_change(&self.slices, window, cx, |this, _, cx| {
                 let raw = this.areas.swarm.slices.read(cx).value().to_string();
-                this.areas.swarm.draft.slices = logic::parse_lines(&raw)
-                    .into_iter()
-                    .map(Into::into)
-                    .collect();
+                let view = &mut this.areas.swarm;
+                let merged = logic::merge_slices(&view.draft.slices, &logic::parse_lines(&raw));
+                if let Some(open) = view.contract_open
+                    && view.draft.slices.get(open) != merged.get(open)
+                {
+                    view.contract_open = None;
+                }
+                view.draft.slices = merged;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
             }),
@@ -142,7 +154,22 @@ impl View {
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
             }),
-        ]
+        ];
+        for (field, input) in self.contract.iter().enumerate() {
+            subscriptions.push(on_change(input, window, cx, move |this, _, cx| {
+                let view = &mut this.areas.swarm;
+                let value = view.contract[field].read(cx).value().to_string();
+                if let Some(slice) = view
+                    .contract_open
+                    .and_then(|i| view.draft.slices.get_mut(i))
+                {
+                    *assist::contract_field(slice, field) = value;
+                    view.copied_feedback = false;
+                    view.notice = None;
+                }
+            }));
+        }
+        subscriptions
     }
 
     pub fn set_placeholders(&self, l: L, window: &mut Window, cx: &mut Context<PromptLens>) {
@@ -173,6 +200,9 @@ impl View {
         self.subagent_target.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.swarm_subagent_target_hint"), window, cx)
         });
+        for (input, key) in self.contract.iter().zip(assist::CONTRACT_HINTS) {
+            input.update(cx, |i, cx| i.set_placeholder(l.t(key), window, cx));
+        }
     }
 }
 
@@ -381,6 +411,8 @@ pub(super) fn clear_fields(
     this.areas.swarm.draft = SwarmPromptDraft::for_template(template);
     this.areas.swarm.copied_feedback = false;
     this.areas.swarm.notice = None;
+    this.areas.swarm.quiz = assist::Quiz::default();
+    this.areas.swarm.contract_open = None;
     let view = &this.areas.swarm;
     view.goal
         .clone()

@@ -76,10 +76,18 @@ private val FORBIDDEN_THINGS = setOf("dependências", "dependencias", "dependenc
 /** Antes de "not", só estas palavras formam uma ordem ("does not" descreve). */
 private val NOT_ORDERS = setOf("do", "must", "should", "shall")
 
-/** Verbos de manutenção que, com o mesmo termo, também restringem (ex.: "mantenha os testes"). */
+/** Palavras que, com o mesmo termo, também restringem (ex.: "mantenha os testes", "leave X alone"). */
 private val KEEP_PREFIXES = listOf(
     "mantenh", "manter", "keep", "preserv", "intact", "intoc", "unchang", "inaltera", "inalter",
+    "nenhum", "leave", "deixe",
 )
+
+/** Radical do objeto proibido e outro que diz o mesmo ("não muda o código" / "não altere arquivos"). */
+private val SAME_OBJECT = listOf("códi" to "arqu", "codi" to "arqu", "code" to "file")
+
+/** Programas que só executam o comando que vem depois. */
+private val RUNNERS = setOf("bash", "sh")
+
 private val STOPWORDS = setOf(
     "para", "pela", "pelo", "como", "mais", "muito", "antes", "depois", "qualquer", "nenhum",
     "nenhuma", "isso", "este", "esta", "esse", "essa", "tudo", "sobre", "dentro", "fora", "pode",
@@ -144,10 +152,28 @@ fun checkFidelity(original: String, context: String, improved: String): Fidelity
             else -> key !in improvedNorm
         }
     }
-    val added = collect(improvedCandidates(improvedChars)) { _, key ->
-        key !in originalNorm && key !in contextNorm
+    val known = { part: String -> part in originalNorm || part in contextNorm }
+    val added = collect(improvedCandidates(improvedChars)) { candidate, key ->
+        !known(key) && when (candidate.kind) {
+            FindingKind.Code -> !builtFromKnownParts(key, known)
+            FindingKind.Path -> documentStem(candidate.text)?.let(known) != true
+            else -> true
+        }
     }
     return FidelityReport(missing, added)
+}
+
+/** Comando montado só com partes já conhecidas ("RUST_LOG=debug cargo test"). */
+private fun builtFromKnownParts(key: String, known: (String) -> Boolean): Boolean {
+    val all = tokens(key.codePoints().toArray()).map { normalize(it.second) }
+    val parts = if (all.firstOrNull() in RUNNERS) all.drop(1) else all
+    return parts.isNotEmpty() && parts.all(known)
+}
+
+/** `README.md` -> `readme`: nome em maiúsculas é documento citado muitas vezes sem extensão. */
+private fun documentStem(path: String): String? {
+    val stem = extensionOf(path)?.first ?: return null
+    return stem.lowercase().takeIf { stem.length >= 4 && stem.all { it in 'A'..'Z' } }
 }
 
 /** Ordena por aparição, remove duplicatas, aplica [isFinding] e corta em [MAX_PER_LIST]. */
@@ -183,7 +209,9 @@ private fun improvedCandidates(chars: IntArray): List<Candidate> {
     val out = ArrayList<Candidate>()
     tokenCandidates(chars, out)
     for ((pos, display) in snippets(chars)) {
-        if (!isPathOrUrl(display) && display.codePoints().anyMatch { it in SYMBOLS }) {
+        // Um símbolo solto (`;`, `\n`) não é código inventado.
+        val symbolOnly = display.codePoints().filter(Character::isLetterOrDigit).count() < 2
+        if (!isPathOrUrl(display) && !symbolOnly && display.codePoints().anyMatch { it in SYMBOLS }) {
             out.add(Candidate(pos, FindingKind.Code, display))
         }
     }
@@ -192,12 +220,13 @@ private fun improvedCandidates(chars: IntArray): List<Candidate> {
 
 private fun tokenCandidates(chars: IntArray, out: MutableList<Candidate>) {
     for ((pos, token) in tokens(chars)) {
-        val t = clean(token)
-        if (t.isEmpty()) continue
-        if (isUrl(t)) {
-            out.add(Candidate(pos, FindingKind.Url, t))
-        } else if (isPath(t)) {
-            out.add(Candidate(pos, FindingKind.Path, t))
+        // "`--locked`/`Cargo.lock`" são dois trechos, não um caminho.
+        for (t in token.split('`').map(::clean)) {
+            if (isUrl(t)) {
+                out.add(Candidate(pos, FindingKind.Url, t))
+            } else if (isPath(t)) {
+                out.add(Candidate(pos, FindingKind.Path, t))
+            }
         }
     }
 }
@@ -432,7 +461,9 @@ private fun clauseSpans(chars: IntArray): List<Pair<Int, Int>> {
     val out = ArrayList<Pair<Int, Int>>()
     var start = 0
     for (i in chars.indices) {
-        if (chars[i] in CLAUSE_END) {
+        // O ponto de `auth.rs` ou `2.5` não termina a frase.
+        val inside = chars[i] == '.'.code && i + 1 < chars.size && isWord(chars[i + 1])
+        if (chars[i] in CLAUSE_END && !inside) {
             out.add(start to i)
             start = i + 1
         }
@@ -484,7 +515,8 @@ private fun prohibitionCandidates(chars: IntArray): List<Candidate> {
             .filter { it !in NEGATORS && it !in STOPWORDS }
             .mapNotNull(::stem)
         if (stems.isEmpty()) continue
-        out.add(Candidate(start, FindingKind.Prohibition, text(chars, start, end).rustTrim(), stems))
+        val same = SAME_OBJECT.filter { it.first in stems }.map { it.second }
+        out.add(Candidate(start, FindingKind.Prohibition, text(chars, start, end).rustTrim(), stems + same))
     }
     return out
 }

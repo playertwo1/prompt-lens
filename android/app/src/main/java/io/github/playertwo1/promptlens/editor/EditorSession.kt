@@ -1,6 +1,8 @@
 package io.github.playertwo1.promptlens.editor
 
+import io.github.playertwo1.promptlens.core.FidelityReport
 import io.github.playertwo1.promptlens.core.appendToDraft
+import io.github.playertwo1.promptlens.core.checkFidelity
 import io.github.playertwo1.promptlens.core.finishOutput
 import io.github.playertwo1.promptlens.skills.InstructionOrigin
 import io.github.playertwo1.promptlens.skills.OriginKind
@@ -360,7 +362,9 @@ class EditorSession(
                         if (text.isNullOrBlank()) {
                             Outcome.Failure(FailureReason.Unexpected)
                         } else {
-                            Outcome.Success(text, source = origin, sensitive = payload.maskedSecrets > 0)
+                            // O que o motor não escreveu (comando sozinho) não é conferido.
+                            val fidelity = if (bypass != null) null else fidelityOf(payload, text)
+                            Outcome.Success(text, origin, sensitive = payload.maskedSecrets > 0, fidelity = fidelity)
                         }
                     }
                 }
@@ -376,6 +380,15 @@ class EditorSession(
         }
         complete(operationId, snapshot, outcome)
     }
+
+    /** Uma falha da conferência nunca derruba um resultado pronto. Nada dela vai para log. */
+    private suspend fun fidelityOf(payload: PreparedPayload, improved: String): FidelityReport? =
+        withContext(payloadDispatcher) {
+            runCatching {
+                val context = listOf(payload.activeCommand.orEmpty(), payload.user) + payload.systemContext
+                checkFidelity(payload.request, context.joinToString("\n"), improved)
+            }.getOrNull()
+        }
 
     private fun complete(operationId: String, snapshot: Draft, outcome: Outcome) {
         synchronized(lock) {
@@ -398,6 +411,7 @@ class EditorSession(
                             text = outcome.text,
                             source = outcome.source,
                             sensitive = outcome.sensitive,
+                            fidelity = outcome.fidelity,
                         ),
                     )
                     is Outcome.Failure -> ImproveState.Failed(outcome.reason)
@@ -432,7 +446,12 @@ class EditorSession(
     }
 
     private sealed interface Outcome {
-        data class Success(val text: String, val source: ResultSource, val sensitive: Boolean) : Outcome
+        data class Success(
+            val text: String,
+            val source: ResultSource,
+            val sensitive: Boolean,
+            val fidelity: FidelityReport?,
+        ) : Outcome
         data class Failure(val reason: FailureReason) : Outcome
     }
 }
