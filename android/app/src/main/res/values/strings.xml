@@ -96,6 +96,8 @@
     <string name="start_balloon_detail">Mostra a lente sobre outros apps para abrir o editor</string>
     <string name="start_select_project">Selecionar projeto</string>
     <string name="start_select_project_detail">Escolha uma pasta local para usar como contexto</string>
+    <string name="start_swarm_creator">Criador de prompt de enxame</string>
+    <string name="start_swarm_creator_detail">Monte prompts multiagente localmente, sem precisar de conta</string>
     <string name="theme_dark">Escuro</string>
     <string name="theme_dark_desc">Sempre escuro</string>
     <string name="theme_light">Claro</string>
@@ -223,6 +225,7 @@
     <string name="agents_new_conversation">Nova conversa</string>
     <string name="agents_untitled">Nova conversa</string>
     <string name="agents_connect_first">Conectar uma conta</string>
+    <string name="agents_create_swarm_prompt">Criar prompt de enxame</string>
     <string name="agents_state_running">Resposta em andamento</string>
     <string name="agents_state_failed">Última resposta falhou</string>
     <string name="agents_state_uncertain">Resposta incerta</string>
@@ -794,8 +797,6 @@
     <string name="gemini_key_rejected">O Google AI Studio não aceitou esta chave. Confira e cole de novo.</string>
     <string name="conversa_swarm">Abrir enxame com esta conversa</string>
     <string name="agents_filter_swarms">Enxames</string>
-    <string name="claude_selected_swarm">Selecionado para o enxame</string>
-    <string name="claude_available_swarm">Disponível para o enxame</string>
     <string name="swarm_context_chat">Conversa</string>
     <plurals name="agents_swarms_unreadable">
         <item quantity="one">%1$d enxame guardado não pôde ser lido. Ele continua no aparelho.</item>

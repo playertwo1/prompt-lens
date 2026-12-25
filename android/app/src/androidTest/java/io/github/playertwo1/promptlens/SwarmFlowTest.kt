@@ -151,6 +151,39 @@ class SwarmFlowTest {
     private val approve = """{"verdict":"approve","summary":"Cobre o pedido."}"""
 
     @Test
+    fun emptyHomeOpensStandaloneSwarmCreatorAndReturnsOnBack() {
+        val app = open()
+        click(str(R.string.start_swarm_creator))
+        waitTag("swarm_mode_swarm_parallel_impl")
+        assertEquals("", app.swarm.draft.value?.plan?.goal)
+        rule.onNode(hasContentDescription(str(R.string.action_back))).performClick()
+        waitText(str(R.string.start_swarm_creator))
+    }
+
+    @Test
+    fun agentsTabUnauthenticatedAndAuthenticatedOfferStandaloneSwarmCreator() {
+        val app = open()
+        area(R.string.area_agentes)
+        waitText(str(R.string.agents_connect_first))
+        click(str(R.string.agents_create_swarm_prompt))
+        waitTag("swarm_mode_swarm_parallel_impl")
+        assertEquals("", app.swarm.draft.value?.plan?.goal)
+        rule.onNode(hasContentDescription(str(R.string.action_back))).performClick()
+        waitText(str(R.string.agents_connect_first))
+
+        val connected = open(agent)
+        runBlocking { agent.connect { } }
+        area(R.string.area_agentes)
+        waitText(str(R.string.agents_new_conversation))
+        waitText(str(R.string.agents_new_private))
+        click(str(R.string.agents_create_swarm_prompt))
+        waitTag("swarm_mode_swarm_parallel_impl")
+        assertEquals("", connected.swarm.draft.value?.plan?.goal)
+        rule.onNode(hasContentDescription(str(R.string.action_back))).performClick()
+        waitText(str(R.string.agents_new_conversation))
+    }
+
+    @Test
     fun editorGoalReachesTheBuilderAndReturnsToTheEditor() {
         val app = open(agent)
         rule.onNode(hasSetTextAction()).performTextInput("Plano de busca")

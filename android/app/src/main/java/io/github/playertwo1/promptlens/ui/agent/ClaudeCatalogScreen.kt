@@ -130,12 +130,8 @@ fun ProviderCatalogContent(
     val sessions by useCases.store.sessions.collectAsStateWithLifecycle()
     var function by rememberSaveable { mutableIntStateOf(0) }
     val improve = function == 1
-    val swarm = function == 2
-    val choice by when {
-        improve -> useCases.improveChoiceFlow()
-        swarm -> useCases.swarmChoiceFlow()
-        else -> useCases.conversationChoiceFlow()
-    }.collectAsStateWithLifecycle()
+    val choice by (if (improve) useCases.improveChoiceFlow() else useCases.conversationChoiceFlow())
+        .collectAsStateWithLifecycle()
     LaunchedEffect(ref) { useCases.modelsOf(ref) }
     LaunchedEffect(state) { (state as? CatalogState.Loaded)?.let { last = it } }
     val ready = account.status == AccountStatus.Ready
@@ -144,7 +140,7 @@ fun ProviderCatalogContent(
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LensFilterChip(
             label = stringResource(R.string.contas_function_agent),
-            selected = function == 0,
+            selected = !improve,
             onClick = { function = 0 },
             icon = R.drawable.ic_nav_chat,
         )
@@ -152,12 +148,6 @@ fun ProviderCatalogContent(
             label = stringResource(R.string.contas_segment_improve),
             selected = improve,
             onClick = { function = 1 },
-        )
-        LensFilterChip(
-            label = stringResource(R.string.shortcut_swarm),
-            selected = swarm,
-            onClick = { function = 2 },
-            icon = R.drawable.ic_grid,
         )
     }
     LensListRow(
@@ -177,11 +167,9 @@ fun ProviderCatalogContent(
         val selected = choice.account == ref && choice.modelId == model.id
         val status = when {
             selected && improve -> R.string.claude_selected_improve
-            selected && swarm -> R.string.claude_selected_swarm
             selected -> R.string.claude_selected_chat
             !view.confirmed -> R.string.claude_unconfirmed
             improve -> R.string.claude_available_improve
-            swarm -> R.string.claude_available_swarm
             else -> R.string.claude_available_chat
         }
         LensListRow(
@@ -196,11 +184,7 @@ fun ProviderCatalogContent(
             trailing = if (view.confirmed) ({ RowArrow() }) else null,
             modifier = Modifier.selectable(selected, enabled = view.confirmed, role = Role.RadioButton) {
                 val next = FunctionChoice(ref, model.id)
-                when {
-                    improve -> useCases.setImproveChoice(next)
-                    swarm -> useCases.setSwarmChoice(next)
-                    else -> useCases.setConversationChoice(next)
-                }
+                if (improve) useCases.setImproveChoice(next) else useCases.setConversationChoice(next)
             },
             horizontalPadding = 0.dp,
         )

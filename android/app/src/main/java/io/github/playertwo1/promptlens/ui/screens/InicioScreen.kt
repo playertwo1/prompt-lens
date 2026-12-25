@@ -277,13 +277,23 @@ private fun ResultReadyRow(onClick: () -> Unit) {
     }
 }
 
-/** Primeiro acesso sem texto: atalhos iniciais para projeto e balão flutuante. */
+/** Primeiro acesso sem texto: atalhos iniciais para enxame, projeto e balão flutuante. */
 @Composable
 private fun FirstAccessRows(
     onOpenProjects: () -> Unit,
     onOpenBalloon: () -> Unit,
 ) {
+    val openSwarm = LocalSwarmHost.current?.openStandalone
     LensSectionTitle(text = stringResource(R.string.inicio_start_here))
+    if (openSwarm != null) {
+        ActionRow(
+            icon = R.drawable.ic_grid,
+            title = stringResource(R.string.start_swarm_creator),
+            supporting = stringResource(R.string.start_swarm_creator_detail),
+            onClick = openSwarm,
+        )
+        LensRowDivider()
+    }
     ActionRow(
         icon = R.drawable.ic_nav_folder,
         title = stringResource(R.string.start_select_project),

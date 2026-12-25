@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens
 
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -87,20 +88,15 @@ class ContasSelecaoTest {
         ).performScrollTo().assertIsDisplayed()
     }
 
-    /** O toque grava na função aberta, sem mexer na escolha das outras. */
+    /** O toque grava na função aberta, sem mexer na escolha da outra; o seletor morto de Enxame não aparece. */
     @Test
     fun choosingAnAccountSavesOnlyInTheOpenFunction() {
         val none = FunctionChoice(null, null)
         graph.agents.setImproveChoice(none)
-        graph.agents.setSwarmChoice(none)
         rule.openArea(str(R.string.area_configuracoes_short), str(R.string.area_configuracoes))
         rule.onNode(hasText(str(R.string.settings_accounts)) and hasClickAction()).performClick()
 
-        rule.onNode(hasText(str(R.string.shortcut_swarm)) and hasClickAction()).performScrollTo().performClick()
-        rule.onNode(hasText("Simulado") and hasClickAction()).performScrollTo().performClick()
-        rule.waitForIdle()
-        assertEquals("simulado", graph.agents.swarmChoice().account?.providerId)
-        assertEquals(none, graph.agents.conversationChoice())
+        rule.onAllNodes(hasText(str(R.string.shortcut_swarm))).assertCountEquals(0)
 
         rule.onNode(hasText(str(R.string.contas_segment_improve)) and hasClickAction()).performScrollTo().performClick()
         rule.onNode(hasText("Simulado") and hasClickAction()).performScrollTo().performClick()
