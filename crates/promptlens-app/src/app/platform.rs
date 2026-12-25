@@ -221,6 +221,8 @@ pub struct QuickEdit {
     pub send: bool,
     pub error: Option<&'static str>,
     pub trigger_error: Option<&'static str>,
+    pub history_open: bool,
+    pub selected_revision: Option<usize>,
     pub initial: QuickEditSnapshot,
 }
 

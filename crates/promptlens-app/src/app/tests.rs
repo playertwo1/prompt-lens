@@ -1664,6 +1664,8 @@ fn quick_and_folder_edit_dirty_checks() {
         send: quick_initial.send,
         error: None,
         trigger_error: None,
+        history_open: false,
+        selected_revision: None,
         initial: quick_initial,
     };
     assert!(!quick.is_dirty("Review", ":rev", "Review {{file}}"));
@@ -2814,6 +2816,8 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         send: quick_snapshot.send,
         error: None,
         trigger_error: None,
+        history_open: false,
+        selected_revision: None,
         initial: quick_snapshot.clone(),
     });
     assert!(!invalidate_quick_edit(&mut quick_edit, "q2"));
@@ -2832,6 +2836,8 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         send: false,
         error: None,
         trigger_error: None,
+        history_open: false,
+        selected_revision: None,
         initial: quick_snapshot,
     });
     assert!(!invalidate_quick_edit(&mut new_quick, "q1"));
@@ -2936,6 +2942,8 @@ fn invalidate_folder_edit_clears_matching_quick_edit_folder_id_without_closing_e
                 send: initial.send,
                 error: None,
                 trigger_error: None,
+                history_open: false,
+                selected_revision: None,
                 initial,
             }
         };

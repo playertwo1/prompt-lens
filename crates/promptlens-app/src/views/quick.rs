@@ -10,8 +10,9 @@ use crate::app::{
     framed_input_state,
 };
 use crate::i18n::{L, tx};
-use crate::state::{AppState, Mode, Phase, QuickExportFormat, Tab};
+use crate::state::{AppState, Mode, Phase, QuickExportFormat, Tab, ago};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
+use crate::views::improve::comparison;
 use crate::views::shared::{editor_action_buttons, quick_preview_line};
 use crate::widgets::{KeyboardControl, Ui, next_tab_index, trap_modal_tab};
 use gpui::{
@@ -607,6 +608,8 @@ pub(crate) fn build_quick_edit_state(
                     send,
                     error: None,
                     trigger_error: None,
+                    history_open: false,
+                    selected_revision: None,
                     initial,
                 },
             )
@@ -640,6 +643,8 @@ pub(crate) fn build_quick_edit_state(
                     send: false,
                     error: None,
                     trigger_error: None,
+                    history_open: false,
+                    selected_revision: None,
                     initial,
                 },
             )
@@ -1318,6 +1323,44 @@ impl PromptLens {
         cx.notify();
     }
 
+    pub fn restore_quick_revision(
+        &mut self,
+        id: String,
+        revision_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let restored = self.st.update(cx, |s, cx| {
+            s.restore_quick_prompt_revision(&id, revision_index, cx)
+        });
+        let Some(restored) = restored else {
+            return;
+        };
+        let title = restored.title.clone();
+        let text = restored.text.clone();
+        let newest_rev = restored.revisions.len().checked_sub(1);
+        if let Some(edit) = &mut self.quick_edit {
+            edit.initial.title = title.clone();
+            edit.initial.text = text.clone();
+            edit.error = None;
+            edit.selected_revision = newest_rev;
+        }
+        self.inp
+            .quick_title
+            .update(cx, |i, cx| i.set_value(title, window, cx));
+        self.inp
+            .quick_text
+            .update(cx, |i, cx| i.set_value(text, window, cx));
+        let msg = self
+            .st
+            .read(cx)
+            .l()
+            .t("ui.quick_history_restored")
+            .to_string();
+        self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+        cx.notify();
+    }
+
     pub fn edit_folder(
         &mut self,
         folder: Option<&QuickFolder>,
@@ -1796,11 +1839,150 @@ fn pick_row<T: IntoElement>(ui: &Ui, label: &'static str, chips: Vec<T>) -> AnyE
         .into_any_element()
 }
 
+fn quick_history_drawer(
+    this: &PromptLens,
+    ui: &Ui,
+    prompt: &QuickPrompt,
+    edit: &QuickEdit,
+    viewport_w: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let revisions = &prompt.revisions;
+    if revisions.is_empty() {
+        return div()
+            .p(px(10.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.surface())
+            .child(
+                ui.micro(ui.l.t("ui.quick_history_empty"))
+                    .text_color(p.muted()),
+            )
+            .into_any_element();
+    }
+
+    let selected_idx = edit
+        .selected_revision
+        .filter(|&i| i < revisions.len())
+        .unwrap_or(revisions.len() - 1);
+    let selected = &revisions[selected_idx];
+    let current_title = this.inp.quick_title.read(cx).value().trim().to_string();
+    let current_text = this.inp.quick_text.read(cx).value().to_string();
+    let diff = comparison::changes(&selected.text, &current_text);
+    let stack_sides = comparison::should_stack_sides((viewport_w - SIDEBAR_WIDTH - 96.0).max(0.0));
+    let prompt_id = prompt.id.clone();
+
+    let rev_rows: Vec<_> = revisions
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(idx, rev)| {
+            let active = idx == selected_idx;
+            let when = ago(ui.l.lang(), rev.saved_at);
+            let preview = quick_preview_line(&rev.text, 90);
+            div()
+                .id(("qe-rev", idx))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(if active { p.primary() } else { p.border() })
+                .bg(if active { p.hover() } else { p.surface() })
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.hover()).border_color(p.border_control()))
+                .focusable_ring(this.focus.get(format!("qe-rev:{idx}"), cx), p)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(ui.label(rev.title.clone()).text_color(if active {
+                            p.text()
+                        } else {
+                            p.text2()
+                        }))
+                        .child(ui.micro(when).text_color(p.muted())),
+                )
+                .child(
+                    ui.micro(preview)
+                        .text_color(p.muted())
+                        .overflow_hidden()
+                        .whitespace_nowrap(),
+                )
+                .on_activate(cx, move |this, _w, cx| {
+                    if let Some(e) = &mut this.quick_edit {
+                        e.selected_revision = Some(idx);
+                    }
+                    cx.notify();
+                })
+        })
+        .collect();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .p(px(10.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.surface())
+        .child(
+            div()
+                .id("qe-rev-list")
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .max_h(px(180.))
+                .overflow_y_scroll()
+                .children(rev_rows),
+        )
+        .when(selected.title != current_title, |d| {
+            let label = ui.l.f(
+                "ui.quick_history_title_changed",
+                &[("title", &selected.title)],
+            );
+            d.child(ui.micro(label).text_color(p.text2()))
+        })
+        .when(diff.truncated_large, |d| {
+            d.child(comparison::large_diff_banner(ui, 10., 6.))
+        })
+        .child(comparison::side_by_side_diff_cards(
+            ui,
+            &diff.edits,
+            ui.l.t("ui.quick_history_before"),
+            &selected.text,
+            ui.l.t("ui.quick_history_after"),
+            &current_text,
+            stack_sides,
+        ))
+        .child(
+            div().flex().justify_end().child(
+                ui.btn_primary(
+                    "qe-rev-restore",
+                    ui.l.t("ui.quick_history_restore"),
+                    this.focus.get("qe-rev-restore", cx),
+                )
+                .on_activate(cx, move |this, window, cx| {
+                    this.restore_quick_revision(prompt_id.clone(), selected_idx, window, cx);
+                }),
+            ),
+        )
+        .into_any_element()
+}
+
 fn quick_editor(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
     edit: &QuickEdit,
+    viewport_w: f32,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
@@ -1937,6 +2119,10 @@ fn quick_editor(
         .collect();
 
     let has_project = s.project.is_some();
+    let existing_prompt = edit
+        .id
+        .as_deref()
+        .and_then(|id| s.quick_lib.prompts.iter().find(|p| p.id == id));
     div()
         .flex()
         .flex_col()
@@ -1946,6 +2132,33 @@ fn quick_editor(
         .border_1()
         .border_color(p.primary())
         .bg(p.card())
+        .when_some(existing_prompt, |d, prompt| {
+            let count = prompt.revisions.len().to_string();
+            let label = ui.l.f("ui.quick_history", &[("n", &count)]);
+            let newest = prompt.revisions.len().checked_sub(1);
+            d.child(
+                div().flex().items_center().justify_end().child(
+                    ui.pill(
+                        "qe-history-toggle",
+                        label,
+                        edit.history_open,
+                        this.focus.get("qe-history-toggle", cx),
+                    )
+                    .on_activate(cx, move |this, _w, cx| {
+                        if let Some(e) = &mut this.quick_edit {
+                            e.history_open = !e.history_open;
+                            if e.history_open && e.selected_revision.is_none() {
+                                e.selected_revision = newest;
+                            }
+                        }
+                        cx.notify();
+                    }),
+                ),
+            )
+            .when(edit.history_open, |d| {
+                d.child(quick_history_drawer(this, ui, prompt, edit, viewport_w, cx))
+            })
+        })
         .child(ui.field_label(ui.l.t("ui.quick_title_label")))
         .child(framed_input(ui, &this.inp.quick_title))
         .child(ui.field_label(ui.l.t("ui.quick_trigger_label")))
@@ -2529,7 +2742,7 @@ pub fn render(
         .children(
             this.quick_edit
                 .as_ref()
-                .map(|e| quick_editor(this, ui, s, e, cx)),
+                .map(|e| quick_editor(this, ui, s, e, viewport_w, cx)),
         )
         .children(
             this.folder_edit
