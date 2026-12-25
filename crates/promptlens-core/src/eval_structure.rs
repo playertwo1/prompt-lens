@@ -832,11 +832,23 @@ fn check_language_instruction(system: &str, effective_lang: &str, request_for_la
     }
 }
 
-fn evaluate_single_case(
+/// Prompt montado e metadados de idioma/comando resolvidos para um [`EvalCase`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AssembledEvalPrompt {
+    pub(crate) active_command: Option<String>,
+    pub(crate) request_body: String,
+    pub(crate) effective_lang: String,
+    pub(crate) resolved_lang_code: String,
+    pub(crate) system: String,
+    pub(crate) user: String,
+}
+
+/// Monta o prompt de sistema, mensagem de usuário e metadados resolvidos para um [`EvalCase`].
+pub(crate) fn assemble_eval_prompt(
     structure: &Structure,
     case: &EvalCase,
     ctx: &EvalContext,
-) -> CaseCheckResult {
+) -> AssembledEvalPrompt {
     let known_triggers: Vec<String> = case.expected_lead_command.iter().cloned().collect();
     let trimmed = case.request.trim();
     let (active_command, request_body) = match split_lead_command(trimmed, &known_triggers, false) {
@@ -866,6 +878,36 @@ fn evaluate_single_case(
         rules: &ctx.rules,
     });
     let user = build_user_message(&[], &request_body, &[], &[]);
+
+    let resolved_lang_code = if effective_lang == "auto" {
+        detect_language(&request_body).unwrap_or("auto").to_string()
+    } else {
+        effective_lang.to_string()
+    };
+
+    AssembledEvalPrompt {
+        active_command,
+        request_body,
+        effective_lang: effective_lang.to_string(),
+        resolved_lang_code,
+        system,
+        user,
+    }
+}
+
+fn evaluate_single_case(
+    structure: &Structure,
+    case: &EvalCase,
+    ctx: &EvalContext,
+) -> CaseCheckResult {
+    let AssembledEvalPrompt {
+        active_command,
+        request_body,
+        effective_lang,
+        resolved_lang_code,
+        system,
+        user,
+    } = assemble_eval_prompt(structure, case, ctx);
 
     let missing_terms: Vec<String> = case
         .must_keep
@@ -931,7 +973,7 @@ fn evaluate_single_case(
     let keeps_rules =
         missing_rules.is_empty() && !missing_custom_instructions && !missing_agent_hint;
 
-    let keeps_language = check_language_instruction(&system, effective_lang, &request_body);
+    let keeps_language = check_language_instruction(&system, &effective_lang, &request_body);
     let keeps_sections = !structure.sections.is_empty()
         && structure
             .sections
@@ -943,11 +985,6 @@ fn evaluate_single_case(
     let prompt_chars = system_chars + user_chars;
     let within_budget = case.max_chars.is_none_or(|max| prompt_chars <= max);
 
-    let resolved_lang_code = if effective_lang == "auto" {
-        detect_language(&request_body).unwrap_or("auto").to_string()
-    } else {
-        effective_lang.to_string()
-    };
     let resolved_lang_name = language_name(&resolved_lang_code)
         .unwrap_or("Auto")
         .to_string();
