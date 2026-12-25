@@ -221,8 +221,10 @@ class SwarmFlowTest {
         rule.waitForIdle()
         assertTrue(stored().isEmpty())
         // Aparece em Agentes enquanto o processo vive.
-        repeat(2) { rule.onNode(hasContentDescription(str(R.string.action_back))).performClick() }
-        openFromList("Segredo do plano")
+        rule.onNode(hasContentDescription(str(R.string.action_back))).performClick()
+        waitText("Segredo do plano")
+        rule.onNodeWithText("Segredo do plano").performClick()
+        waitTag("swarm_run")
     }
 
     @Test

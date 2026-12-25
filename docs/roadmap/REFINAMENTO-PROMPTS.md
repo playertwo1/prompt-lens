@@ -46,7 +46,7 @@
   - **Justificativa** — Critérios da tabela oficial [O1][O2]; limites medidos em [P1][P2][P3]; "três focados superam cinco dispersos" [O3].
   - **Benefício** — Menos cota gasta em tarefa que um agente resolve e menos conflito de arquivos.
   - **Aceite** — Tabela de casos Rust/Kotlin idêntica. Correção curta nunca recomenda enxame.
-  - **Andamento de 25/12/2026** — Concluída no núcleo e nas telas do Windows e do Android, com as 81 combinações em `docs/qa/refinamento/modo-casos.json`. Conferida na janela real do Windows; no aparelho Android: NOT_RUN.
+  - **Andamento de 25/12/2026** — Concluída no núcleo e nas telas do Windows e do Android, com as 81 combinações em `docs/qa/refinamento/modo-casos.json`. Conferida na janela real do Windows e aberta no emulador Android (`emulator-5554`, API 36); aparelho físico: NOT_RUN.
 
 - [x] **R3 · Contrato completo por worker**
   - **Melhorar** — Trocar a linha única por campos opcionais: nome descritivo, possui, não toca, depende de, pronto quando, entrega. Se vazios, mandar o coordenador preencher esses pontos no brief. Declarar um dono para interfaces compartilhadas.
@@ -68,7 +68,7 @@
   - **Justificativa** — Cerca de um quarto das reescritas não manteve a intenção por completo [P5]. O `base.txt` já exige isso, mas não há controle.
   - **Benefício** — A pessoa vê o desvio antes de copiar.
   - **Aceite** — Casos sintéticos de perda e invenção detectados. Taxa de alarme falso registrada no R1.
-  - **Andamento de 25/12/2026** — Concluída no núcleo e nas telas do Windows e do Android. O Windows prepara a correção no campo de refinamento; o Android copia, porque não tem esse campo. Em 120 respostas reais, as 24 com achado citavam itens que não estavam no pedido, já com as regras ajustadas nessas mesmas respostas ([relatório](../qa/refinamento/avaliacao-2026-12-25.md)). Limites: trechos entre aspas traduzidos aparecem como perdidos e números novos não são acusados. Conferida na janela real do Windows; no aparelho Android: NOT_RUN.
+  - **Andamento de 25/12/2026** — Concluída no núcleo e nas telas do Windows e do Android. O Windows prepara a correção no campo de refinamento; o Android copia, porque não tem esse campo. Em 120 respostas reais, as 24 com achado citavam itens que não estavam no pedido, já com as regras ajustadas nessas mesmas respostas ([relatório](../qa/refinamento/avaliacao-2026-12-25.md)). Limites: trechos entre aspas traduzidos aparecem como perdidos e números novos não são acusados. Conferida na janela real do Windows e no emulador Android (`emulator-5554`, API 36, com cópia para a área de transferência sem reenvio); aparelho físico: NOT_RUN.
 
 ### Prioridade média
 
@@ -105,7 +105,7 @@
   - **Melhorar** — E6 ainda descreve execução. `SwarmFlowTest` e `JourneyFlowTest` procuram `swarm_start`. Há componentes Android sem uso.
   - **Justificativa** — Achado no próprio repositório, sem fonte externa.
   - **Benefício** — Testes voltam a cobrir a tela real.
-  - **Andamento de 25/12/2026** — `SwarmFlowTest` e `JourneyFlowTest` ajustados ao criador atual; compilam, mas não rodaram em aparelho (NOT_RUN). Faltam a E6 e os componentes Android sem uso.
+  - **Andamento de 25/12/2026** — `SwarmFlowTest` (7/7) e `JourneyFlowTest` (6/6) executados e aprovados no emulador Android (`emulator-5554`, API 36), após corrigir `SwarmFlowTest.privateRunLeavesNoFile` (o filtro `Enxames` é toggle e a navegação de volta só precisava de 1 clique). Faltam a E6 e os componentes Android sem uso.
 
 ## Ordem sugerida
 
