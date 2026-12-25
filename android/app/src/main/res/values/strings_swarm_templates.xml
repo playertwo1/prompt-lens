@@ -65,6 +65,7 @@
     <string name="swarm_tpl_verifier_model_hint">Ex.: Claude Opus, GPT-5, Gemini Pro</string>
 
     <string name="swarm_tpl_teamwork_path_label">Caminho de execução</string>
+    <string name="swarm_tpl_lean_mode">Formato enxuto (sem papéis/etapas internas)</string>
     <string name="swarm_tpl_path_distributed">Codificação distribuída</string>
     <string name="swarm_tpl_path_iterative">Codificação iterativa (keep it small)</string>
     <string name="swarm_tpl_path_document">Revisão de documentos</string>

@@ -515,6 +515,56 @@
       "pt": "@research Refatorar o login\n\n## Contexto isolado e retorno\nExecute esta tarefa autocontida em segundo plano com contexto isolado e retorne um relatório objetivo com evidências (caminhos, trechos relevantes, conclusões e próximos passos) ao agente principal.\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
       "slices": [],
       "template": "subagents"
+    },
+    {
+      "en": "/boost Refatorar o login\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
+      "goal": "Refatorar o login",
+      "leanMode": true,
+      "nome": "boost_enxuto_sem_fatias",
+      "pt": "/boost Refatorar o login\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
+      "slices": [],
+      "template": "boost"
+    },
+    {
+      "constraints": [
+        "Sem dependência nova"
+      ],
+      "en": "/boost Refatorar o login\n\n## Focus areas / hypotheses\n- src/auth.rs\n\n## Constraints\n- Sem dependência nova\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
+      "goal": "Refatorar o login",
+      "leanMode": true,
+      "nome": "boost_enxuto_com_fatias",
+      "pt": "/boost Refatorar o login\n\n## Áreas críticas / hipóteses\n- src/auth.rs\n\n## Restrições\n- Sem dependência nova\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
+      "slices": [
+        {
+          "owns": "src/auth.rs"
+        }
+      ],
+      "template": "boost"
+    },
+    {
+      "en": "/teamwork Refatorar o login\n\n## Teamwork path\nDistributed coding — multi-milestone project with coordinated parallel workers.\n\n## Scope (what, not how)\nSpecify what to deliver (not how to implement it): interview only for blocking decisions before starting milestones.\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.\nInclude an objective check (command, test, or observable criterion) for each requirement.",
+      "goal": "Refatorar o login",
+      "leanMode": true,
+      "nome": "teamwork_enxuto_sem_fatias",
+      "pt": "/teamwork Refatorar o login\n\n## Caminho do Teamwork\nDistributed coding — projeto multi-marco com workers paralelos coordenados.\n\n## Escopo (o quê, não o como)\nDefina o quê entregar (não prescreva o como): pergunte apenas decisões bloqueantes antes de iniciar os marcos.\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.\nInclua uma verificação objetiva (comando, teste ou critério observável) para cada requisito.",
+      "slices": [],
+      "template": "teamwork"
+    },
+    {
+      "constraints": [
+        "Sem dependência nova"
+      ],
+      "en": "/teamwork Refatorar o login\n\n## Teamwork path\nDistributed coding — multi-milestone project with coordinated parallel workers.\n\n## Scope (what, not how)\nSpecify what to deliver (not how to implement it): interview only for blocking decisions before starting milestones.\n\n## Milestones\n- M1: Contrato\n\n## Constraints\n- Sem dependência nova\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.\nInclude an objective check (command, test, or observable criterion) for each requirement.",
+      "goal": "Refatorar o login",
+      "leanMode": true,
+      "nome": "teamwork_enxuto_com_fatias",
+      "pt": "/teamwork Refatorar o login\n\n## Caminho do Teamwork\nDistributed coding — projeto multi-marco com workers paralelos coordenados.\n\n## Escopo (o quê, não o como)\nDefina o quê entregar (não prescreva o como): pergunte apenas decisões bloqueantes antes de iniciar os marcos.\n\n## Marcos\n- M1: Contrato\n\n## Restrições\n- Sem dependência nova\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.\nInclua uma verificação objetiva (comando, teste ou critério observável) para cada requisito.",
+      "slices": [
+        {
+          "owns": "M1: Contrato"
+        }
+      ],
+      "template": "teamwork"
     }
   ]
 }

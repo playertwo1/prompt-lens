@@ -316,6 +316,7 @@ pub struct SwarmPromptDraft {
     pub teamwork_check: String,
     pub subagent_target: String,
     pub context_notes: Vec<SwarmContextNote>,
+    pub lean_mode: bool,
 }
 
 impl Default for SwarmPromptDraft {
@@ -334,6 +335,7 @@ impl Default for SwarmPromptDraft {
             teamwork_check: String::new(),
             subagent_target: "research".to_string(),
             context_notes: Vec::new(),
+            lean_mode: false,
         }
     }
 }
@@ -842,19 +844,21 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
                     &format_bullets(&slices),
                 );
             }
-            push_section(
-                &mut out,
-                if pt {
-                    "Pipeline iterativo"
-                } else {
-                    "Iterative pipeline"
-                },
-                if pt {
-                    "1. Implementação ou investigação inicial com análise de causa raiz.\n2. Rodadas de desafio e melhoria tentando quebrar a tentativa anterior (casos de borda, race conditions, invariantes).\n3. Verificação independente pelo orquestrador antes de encerrar."
-                } else {
-                    "1. Initial implementation or investigation grounded in root-cause analysis.\n2. Challenge and refinement rounds actively trying to break the prior attempt (edge cases, race conditions, invariants).\n3. Independent verification by the orchestrator before finishing."
-                },
-            );
+            if !draft.lean_mode {
+                push_section(
+                    &mut out,
+                    if pt {
+                        "Pipeline iterativo"
+                    } else {
+                        "Iterative pipeline"
+                    },
+                    if pt {
+                        "1. Implementação ou investigação inicial com análise de causa raiz.\n2. Rodadas de desafio e melhoria tentando quebrar a tentativa anterior (casos de borda, race conditions, invariantes).\n3. Verificação independente pelo orquestrador antes de encerrar."
+                    } else {
+                        "1. Initial implementation or investigation grounded in root-cause analysis.\n2. Challenge and refinement rounds actively trying to break the prior attempt (edge cases, race conditions, invariants).\n3. Independent verification by the orchestrator before finishing."
+                    },
+                );
+            }
         }
         SwarmTemplateId::Teamwork => {
             let path_desc = match draft.teamwork_path {
@@ -896,45 +900,47 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
                 },
                 path_desc,
             );
-            let roles_body = match draft.teamwork_path {
-                TeamworkPath::IterativeCoding => {
-                    if pt {
-                        "Sem decomposição em múltiplos marcos: avance em ciclos curtos e iterativos mantendo o escopo enxuto, com revisão adversarial antes de encerrar."
-                    } else {
-                        "No upfront multi-milestone decomposition: work in short iterative cycles within a tight scope, with adversarial review before finishing."
+            if !draft.lean_mode {
+                let roles_body = match draft.teamwork_path {
+                    TeamworkPath::IterativeCoding => {
+                        if pt {
+                            "Sem decomposição em múltiplos marcos: avance em ciclos curtos e iterativos mantendo o escopo enxuto, com revisão adversarial antes de encerrar."
+                        } else {
+                            "No upfront multi-milestone decomposition: work in short iterative cycles within a tight scope, with adversarial review before finishing."
+                        }
                     }
-                }
-                TeamworkPath::DocumentReview => {
-                    if pt {
-                        "Sentinel, Explorers e revisores analisam o documento/especificação; Critic, Challenger, Auditor e Success Auditor validam rigor, lacunas e consistência antes da aprovação."
-                    } else {
-                        "Sentinel, Explorers, and reviewers analyze the document/spec; Critic, Challenger, Auditor, and Success Auditor validate rigor, gaps, and consistency before approval."
+                    TeamworkPath::DocumentReview => {
+                        if pt {
+                            "Sentinel, Explorers e revisores analisam o documento/especificação; Critic, Challenger, Auditor e Success Auditor validam rigor, lacunas e consistência antes da aprovação."
+                        } else {
+                            "Sentinel, Explorers, and reviewers analyze the document/spec; Critic, Challenger, Auditor, and Success Auditor validate rigor, gaps, and consistency before approval."
+                        }
                     }
-                }
-                TeamworkPath::MathProof => {
-                    if pt {
-                        "Sentinel e provadores desenvolvem os lemas e passos da demonstração; Critic, Challenger, Auditor e Success Auditor verificam cada passo de forma adversarial."
-                    } else {
-                        "Sentinel and provers develop the lemmas and proof steps; Critic, Challenger, Auditor, and Success Auditor verify each step adversarially."
+                    TeamworkPath::MathProof => {
+                        if pt {
+                            "Sentinel e provadores desenvolvem os lemas e passos da demonstração; Critic, Challenger, Auditor e Success Auditor verificam cada passo de forma adversarial."
+                        } else {
+                            "Sentinel and provers develop the lemmas and proof steps; Critic, Challenger, Auditor, and Success Auditor verify each step adversarially."
+                        }
                     }
-                }
-                TeamworkPath::DistributedCoding => {
-                    if pt {
-                        "Sentinel, Project Orchestrator, Explorers e Workers executam os marcos; Critic, Challenger, Auditor e Success Auditor revisam de forma adversarial antes de cada avanço."
-                    } else {
-                        "Sentinel, Project Orchestrator, Explorers, and Workers execute milestones; Critic, Challenger, Auditor, and Success Auditor run adversarial gates before each advance."
+                    TeamworkPath::DistributedCoding => {
+                        if pt {
+                            "Sentinel, Project Orchestrator, Explorers e Workers executam os marcos; Critic, Challenger, Auditor e Success Auditor revisam de forma adversarial antes de cada avanço."
+                        } else {
+                            "Sentinel, Project Orchestrator, Explorers, and Workers execute milestones; Critic, Challenger, Auditor, and Success Auditor run adversarial gates before each advance."
+                        }
                     }
-                }
-            };
-            push_section(
-                &mut out,
-                if pt {
-                    "Papéis e portões adversariais"
-                } else {
-                    "Roles and adversarial gates"
-                },
-                roles_body,
-            );
+                };
+                push_section(
+                    &mut out,
+                    if pt {
+                        "Papéis e portões adversariais"
+                    } else {
+                        "Roles and adversarial gates"
+                    },
+                    roles_body,
+                );
+            }
 
             let done = draft.teamwork_done.trim();
             let keep = draft.teamwork_keep.trim();
@@ -1120,6 +1126,14 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
             "Report each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code. It receives the request, the criteria, the decisions made, and the change, without the author's justification. It fails a criterion only by citing it with proof (file:line or output); a doubt without proof becomes a question in the report, not a defect. It does not reopen decisions recorded in the request. A worker or verifier that failed or did not respond counts as not run, never as passed."
         });
     }
+    if draft.template == SwarmTemplateId::Teamwork && draft.lean_mode {
+        verify_body.push('\n');
+        verify_body.push_str(if pt {
+            "Inclua uma verificação objetiva (comando, teste ou critério observável) para cada requisito."
+        } else {
+            "Include an objective check (command, test, or observable criterion) for each requirement."
+        });
+    }
     push_section(
         &mut out,
         if pt { "Verificação" } else { "Verification" },
@@ -1185,6 +1199,7 @@ mod tests {
             constraints: list(&case["constraints"]).iter().map(text).collect(),
             verification: text(&case["verification"]),
             verifier_model: text(&case["verifier_model"]),
+            lean_mode: case["leanMode"].as_bool().unwrap_or(false),
             ..Default::default()
         }
     }
@@ -1397,5 +1412,76 @@ mod tests {
         assert!(!after.contains("texto secreto do drive"));
         assert!(after.contains("texto de outra fonte"));
         assert!(after.contains("texto local permitido"));
+    }
+
+    #[test]
+    fn lean_mode_for_boost_and_teamwork_and_leaves_others_unchanged() {
+        let mut boost = SwarmPromptDraft::for_template(SwarmTemplateId::Boost);
+        boost.goal = "Resolver deadlock".to_string();
+        boost.slices = vec!["pool.rs".into()];
+        boost.constraints = vec!["Sem deps".to_string()];
+        boost.lean_mode = true;
+        let boost_pt = render_swarm_prompt(&boost, "pt-BR");
+        let boost_en = render_swarm_prompt(&boost, "en");
+        assert!(boost_pt.starts_with("/boost Resolver deadlock"));
+        assert!(boost_pt.contains("## Áreas críticas / hipóteses\n- pool.rs"));
+        assert!(boost_pt.contains("## Restrições\n- Sem deps"));
+        assert!(boost_pt.contains("## Verificação"));
+        assert!(!boost_pt.contains("## Pipeline iterativo"));
+        assert!(!boost_en.contains("## Iterative pipeline"));
+
+        let mut tw = SwarmPromptDraft::for_template(SwarmTemplateId::Teamwork);
+        tw.goal = "Entregar migração".to_string();
+        tw.teamwork_done = "Testes verdes".to_string();
+        tw.teamwork_keep = "API pública".to_string();
+        tw.teamwork_check = "cargo test".to_string();
+        tw.slices = vec!["M1".into()];
+        tw.lean_mode = true;
+        let tw_pt = render_swarm_prompt(&tw, "pt-BR");
+        let tw_en = render_swarm_prompt(&tw, "en");
+        assert!(!tw_pt.contains("Papéis e portões adversariais"));
+        assert!(!tw_en.contains("Roles and adversarial gates"));
+        for role in [
+            "Sentinel",
+            "Project Orchestrator",
+            "Explorers",
+            "Critic",
+            "Challenger",
+            "Auditor",
+            "Success Auditor",
+        ] {
+            assert!(!tw_pt.contains(role), "pt leaked role {role}: {tw_pt}");
+            assert!(!tw_en.contains(role), "en leaked role {role}: {tw_en}");
+        }
+        assert!(tw_pt.contains("## Caminho do Teamwork"));
+        assert!(tw_pt.contains("## Escopo (o quê, não o como)"));
+        assert!(tw_pt.contains("## Marcos\n- M1"));
+        assert!(tw_pt.contains(
+            "Inclua uma verificação objetiva (comando, teste ou critério observável) para cada requisito."
+        ));
+        assert!(tw_en.contains(
+            "Include an objective check (command, test, or observable criterion) for each requirement."
+        ));
+
+        for id in [
+            SwarmTemplateId::SwarmParallelImpl,
+            SwarmTemplateId::SwarmCrossModel,
+            SwarmTemplateId::SwarmInvestigation,
+            SwarmTemplateId::SwarmTestRepair,
+            SwarmTemplateId::Subagents,
+        ] {
+            let mut normal = SwarmPromptDraft::for_template(id);
+            normal.goal = "Obj".to_string();
+            let mut lean = normal.clone();
+            lean.lean_mode = true;
+            assert_eq!(
+                render_swarm_prompt(&normal, "pt-BR"),
+                render_swarm_prompt(&lean, "pt-BR")
+            );
+            assert_eq!(
+                render_swarm_prompt(&normal, "en"),
+                render_swarm_prompt(&lean, "en")
+            );
+        }
     }
 }
