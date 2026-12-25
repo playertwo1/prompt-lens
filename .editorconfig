@@ -22,6 +22,7 @@ ktlint_function_naming_ignore_when_annotated_with = Composable
 ktlint_standard_max-line-length = disabled
 ktlint_standard_filename = disabled
 ktlint_standard_package-name = disabled
+ktlint_standard_condition-wrapping = disabled
 
 [*.kts]
 indent_style = space
