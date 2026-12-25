@@ -29,8 +29,9 @@ import kotlinx.coroutines.sync.withPermit
  * Motor puro de execução do enxame. Controla cota, concorrência, persistência antes de envio,
  * isolamento de falhas por dependência, invalidação de artefatos e os quatro modos distintos.
  *
- * [scope] precisa ter um dispatcher de uma thread só (na aplicação, `Main.immediate`): os comandos do
- * usuário e os eventos da rede mexem no mesmo estado. [persist] troca de thread por conta própria.
+ * Todas as transições de estado são serializadas por [stateLock], permitindo que [scope] rode em
+ * um dispatcher de fundo enquanto comandos da interface (`pause`, `resume`, `dropContext`, etc.)
+ * chegam da thread principal sem corrida. [persist] troca de thread por conta própria.
  */
 class SwarmEngine(
     private val send: (AgentRequest) -> Flow<AgentEvent>,
@@ -48,7 +49,8 @@ class SwarmEngine(
     private val _state = MutableStateFlow(initialRun)
     val state: StateFlow<SwarmRun?> = _state.asStateFlow()
 
-    private val mutex = Mutex()
+    private val stateLock = Any()
+    private var epoch = 0L
     private var orchestratorJob: Job? = null
     private val activeAttempts = mutableSetOf<String>()
     /** Tentativas que já gastaram cota mas ainda não chegaram à rede. */
@@ -61,20 +63,22 @@ class SwarmEngine(
 
     /** Restaura um estado desserializado sem reenviar nada automaticamente. */
     fun restore(run: SwarmRun) {
-        orchestratorJob?.cancel()
-        orchestratorJob = null
-        activeAttempts.clear()
-        concurrencyGate = Semaphore(run.plan.budget.maxConcurrency)
-        _state.value = run
+        val toCancel = synchronized(stateLock) {
+            epoch += 1
+            val prev = orchestratorJob
+            orchestratorJob = null
+            activeAttempts.clear()
+            unsent.clear()
+            concurrencyGate = Semaphore(run.plan.budget.maxConcurrency)
+            _state.value = run
+            prev
+        }
+        toCancel?.cancel()
     }
 
     /** Valida o plano e inicia a execução do enxame. Devolve false se o plano for inválido. */
     fun start(plan: SwarmPlan): Boolean {
         if (validatePlan(plan).isNotEmpty()) return false
-        orchestratorJob?.cancel()
-        activeAttempts.clear()
-        concurrencyGate = Semaphore(plan.budget.maxConcurrency)
-
         val now = clock()
         val initialTasks = plan.tasks.associate { it.id to SwarmTaskState(taskId = it.id) }
         val run = SwarmRun(
@@ -89,65 +93,90 @@ class SwarmEngine(
             createdAt = now,
             updatedAt = now,
         )
-        _state.value = run
-        launchOrchestrator()
+        val (toCancel, nextEpoch) = synchronized(stateLock) {
+            epoch += 1
+            val prev = orchestratorJob
+            orchestratorJob = null
+            activeAttempts.clear()
+            unsent.clear()
+            concurrencyGate = Semaphore(plan.budget.maxConcurrency)
+            _state.value = run
+            prev to epoch
+        }
+        toCancel?.cancel()
+        launchOrchestrator(nextEpoch)
         return true
     }
 
     /** Pausa a execução; interrompe chamadas ativas sem perder artefatos concluídos. */
     fun pause() {
-        val current = _state.value ?: return
-        if (current.status != SwarmTaskStatus.Running) return
-        // Lido antes de cancelar: na thread principal o cancelamento já limpa a lista na hora.
-        val notSent = unsent.toSet()
-        orchestratorJob?.cancel()
-        orchestratorJob = null
-        activeAttempts.clear()
+        val toCancel = synchronized(stateLock) {
+            val current = _state.value ?: return
+            if (current.status != SwarmTaskStatus.Running) return
+            val notSent = unsent.toSet()
+            epoch += 1
+            val prev = orchestratorJob
+            orchestratorJob = null
+            activeAttempts.clear()
+            unsent.clear()
 
-        val updated = markActiveAs(current, notSent, SwarmTaskStatus.Interrupted, paused = true, outcome = SwarmOutcome.Interrupted)
-        _state.value = updated
+            val updated = markActiveAs(current, notSent, SwarmTaskStatus.Interrupted, paused = true, outcome = SwarmOutcome.Interrupted)
+            _state.value = updated
+            prev
+        }
+        toCancel?.cancel()
         scope.launch { save() }
     }
 
     /** Retoma uma execução pausada ou interrompida sem refazer tarefas concluídas válidas. */
     fun resume(): Boolean {
-        val current = _state.value ?: return false
-        // Falha e resultado incerto pedem escolha do ramo (retry); aqui só volta o que foi parado.
-        if (current.status != SwarmTaskStatus.Interrupted && current.status != SwarmTaskStatus.Cancelled) return false
-        if (!canContinue(current.plan)) return false
+        val nextEpoch = synchronized(stateLock) {
+            val current = _state.value ?: return false
+            // Falha e resultado incerto pedem escolha do ramo (retry); aqui só volta o que foi parado.
+            if (current.status != SwarmTaskStatus.Interrupted && current.status != SwarmTaskStatus.Cancelled) return false
+            if (!canContinue(current.plan)) return false
 
-        val resumedTasks = current.tasks.mapValues { (_, ts) ->
-            if (ts.status in STOPPED) {
-                ts.copy(status = SwarmTaskStatus.Pending)
-            } else {
-                ts
+            val resumedTasks = current.tasks.mapValues { (_, ts) ->
+                if (ts.status in STOPPED) {
+                    ts.copy(status = SwarmTaskStatus.Pending)
+                } else {
+                    ts
+                }
             }
+            val updated = current.copy(
+                status = SwarmTaskStatus.Running,
+                outcome = null,
+                paused = false,
+                tasks = resumedTasks,
+                updatedAt = clock(),
+            )
+            epoch += 1
+            concurrencyGate = Semaphore(current.plan.budget.maxConcurrency)
+            _state.value = updated
+            epoch
         }
-        val updated = current.copy(
-            status = SwarmTaskStatus.Running,
-            outcome = null,
-            paused = false,
-            tasks = resumedTasks,
-            updatedAt = clock(),
-        )
-        concurrencyGate = Semaphore(current.plan.budget.maxConcurrency)
-        _state.value = updated
-        launchOrchestrator()
+        launchOrchestrator(nextEpoch)
         return true
     }
 
     /** Cancela a execução imediatamente; eventos tardios de tentativas canceladas são ignorados. */
     fun cancel() {
-        val current = _state.value ?: return
-        // Execução já encerrada não tem o que cancelar; marcar aqui apagaria o resultado dela.
-        if (current.status != SwarmTaskStatus.Running && current.status != SwarmTaskStatus.Interrupted) return
-        val notSent = unsent.toSet()
-        orchestratorJob?.cancel()
-        orchestratorJob = null
-        activeAttempts.clear()
+        val toCancel = synchronized(stateLock) {
+            val current = _state.value ?: return
+            // Execução já encerrada não tem o que cancelar; marcar aqui apagaria o resultado dela.
+            if (current.status != SwarmTaskStatus.Running && current.status != SwarmTaskStatus.Interrupted) return
+            val notSent = unsent.toSet()
+            epoch += 1
+            val prev = orchestratorJob
+            orchestratorJob = null
+            activeAttempts.clear()
+            unsent.clear()
 
-        val updated = markActiveAs(current, notSent, SwarmTaskStatus.Cancelled, paused = false, outcome = SwarmOutcome.Interrupted)
-        _state.value = updated
+            val updated = markActiveAs(current, notSent, SwarmTaskStatus.Cancelled, paused = false, outcome = SwarmOutcome.Interrupted)
+            _state.value = updated
+            prev
+        }
+        toCancel?.cancel()
         scope.launch { save() }
     }
 
@@ -156,46 +185,50 @@ class SwarmEngine(
      * Devolve false se a tarefa não existir ou já estiver concluída com artefato válido.
      */
     fun retry(taskId: String): Boolean {
-        val current = _state.value ?: return false
-        if (current.status == SwarmTaskStatus.Running || !canContinue(current.plan)) return false
-        val plan = current.plan
-        if (plan.tasks.none { it.id == taskId }) return false
-        val targetState = current.tasks[taskId] ?: return false
+        val nextEpoch = synchronized(stateLock) {
+            val current = _state.value ?: return false
+            if (current.status == SwarmTaskStatus.Running || !canContinue(current.plan)) return false
+            val plan = current.plan
+            if (plan.tasks.none { it.id == taskId }) return false
+            val targetState = current.tasks[taskId] ?: return false
 
-        val hasValidArtifact = targetState.latestArtifactId?.let { current.latestValidArtifact(it) != null } ?: false
-        if (targetState.status == SwarmTaskStatus.Completed && hasValidArtifact) {
-            return false
-        }
-
-        val descendants = findDescendants(plan, taskId)
-        // Outro ramo parado continua segurando o que depende dele, até a pessoa repetir esse ramo também.
-        val held = current.tasks.values
-            .filter { it.taskId != taskId && it.taskId !in descendants && it.status in NEEDS_RETRY }
-            .flatMap { findDescendants(plan, it.taskId) }.toSet()
-
-        val updatedTasks = current.tasks.mapValues { (id, ts) ->
-            when {
-                id == taskId || (id in descendants && id !in held && ts.status in RETRY_WITH_PARENT) ->
-                    ts.copy(status = SwarmTaskStatus.Pending, lastFailure = null, partialText = "")
-                // Repetir também retoma o que a pausa tinha parado; senão ficaria sem saída.
-                ts.status in STOPPED && id !in held -> ts.copy(status = SwarmTaskStatus.Pending)
-                else -> ts
+            val hasValidArtifact = targetState.latestArtifactId?.let { current.latestValidArtifact(it) != null } ?: false
+            if (targetState.status == SwarmTaskStatus.Completed && hasValidArtifact) {
+                return false
             }
-        }
 
-        // A equipe padrão nasce com o limite justo: a repetição pedida cresce o teto só o que falta.
-        val calls = maxOf(plan.budget.maxCalls, current.callsSpent + callsToRetry(current, updatedTasks))
-        val updated = current.copy(
-            plan = plan.copy(budget = plan.budget.copy(maxCalls = calls)),
-            status = SwarmTaskStatus.Running,
-            outcome = null,
-            paused = false,
-            tasks = updatedTasks,
-            updatedAt = clock(),
-        )
-        concurrencyGate = Semaphore(plan.budget.maxConcurrency)
-        _state.value = updated
-        launchOrchestrator()
+            val descendants = findDescendants(plan, taskId)
+            // Outro ramo parado continua segurando o que depende dele, até a pessoa repetir esse ramo também.
+            val held = current.tasks.values
+                .filter { it.taskId != taskId && it.taskId !in descendants && it.status in NEEDS_RETRY }
+                .flatMap { findDescendants(plan, it.taskId) }.toSet()
+
+            val updatedTasks = current.tasks.mapValues { (id, ts) ->
+                when {
+                    id == taskId || (id in descendants && id !in held && ts.status in RETRY_WITH_PARENT) ->
+                        ts.copy(status = SwarmTaskStatus.Pending, lastFailure = null, partialText = "")
+                    // Repetir também retoma o que a pausa tinha parado; senão ficaria sem saída.
+                    ts.status in STOPPED && id !in held -> ts.copy(status = SwarmTaskStatus.Pending)
+                    else -> ts
+                }
+            }
+
+            // A equipe padrão nasce com o limite justo: a repetição pedida cresce o teto só o que falta.
+            val calls = maxOf(plan.budget.maxCalls, current.callsSpent + callsToRetry(current, updatedTasks))
+            val updated = current.copy(
+                plan = plan.copy(budget = plan.budget.copy(maxCalls = calls)),
+                status = SwarmTaskStatus.Running,
+                outcome = null,
+                paused = false,
+                tasks = updatedTasks,
+                updatedAt = clock(),
+            )
+            epoch += 1
+            concurrencyGate = Semaphore(plan.budget.maxConcurrency)
+            _state.value = updated
+            epoch
+        }
+        launchOrchestrator(nextEpoch)
         return true
     }
 
@@ -215,21 +248,27 @@ class SwarmEngine(
 
     /** Entrega a resposta do dono à pergunta do árbitro e pede só um novo parecer. */
     fun answer(text: String): Boolean {
-        val current = _state.value ?: return false
-        if (current.outcome != SwarmOutcome.NeedsInput || text.isBlank() || !canContinue(current.plan)) return false
+        val snapshot = _state.value ?: return false
+        if (snapshot.outcome != SwarmOutcome.NeedsInput || text.isBlank() || !canContinue(snapshot.plan)) return false
         val masked = maskedOrNull(text.trim()) ?: return false
-        val budget = current.plan.budget
-        _state.value = current.copy(
-            // Responder é um pedido da pessoa: o teto cresce só o parecer novo.
-            plan = current.plan.copy(budget = budget.copy(maxCalls = maxOf(budget.maxCalls, current.callsSpent + 1))),
-            status = SwarmTaskStatus.Running,
-            outcome = null,
-            pendingQuestion = null,
-            ownerAnswers = current.ownerAnswers + masked,
-            updatedAt = clock(),
-        )
-        concurrencyGate = Semaphore(current.plan.budget.maxConcurrency)
-        launchOrchestrator()
+        val nextEpoch = synchronized(stateLock) {
+            val current = _state.value ?: return false
+            if (current.outcome != SwarmOutcome.NeedsInput || !canContinue(current.plan)) return false
+            val budget = current.plan.budget
+            _state.value = current.copy(
+                // Responder é um pedido da pessoa: o teto cresce só o parecer novo.
+                plan = current.plan.copy(budget = budget.copy(maxCalls = maxOf(budget.maxCalls, current.callsSpent + 1))),
+                status = SwarmTaskStatus.Running,
+                outcome = null,
+                pendingQuestion = null,
+                ownerAnswers = current.ownerAnswers + masked,
+                updatedAt = clock(),
+            )
+            epoch += 1
+            concurrencyGate = Semaphore(current.plan.budget.maxConcurrency)
+            epoch
+        }
+        launchOrchestrator(nextEpoch)
         return true
     }
 
@@ -238,32 +277,39 @@ class SwarmEngine(
      * objeções abertas. O limite de chamadas cresce só o necessário para essa rodada.
      */
     fun addRound(): Boolean {
-        val current = _state.value ?: return false
-        if (!canAddRound(current) || !canContinue(current.plan)) return false
-        val plan = current.plan
-        val rounds = maxOf(plan.budget.maxIterations, current.iterationsUsed) + 1
-        val calls = maxOf(plan.budget.maxCalls, current.callsSpent + callsPerRound(plan))
-        _state.value = current.copy(
-            plan = plan.copy(budget = plan.budget.copy(maxIterations = rounds, maxCalls = calls)),
-            status = SwarmTaskStatus.Running,
-            outcome = null,
-            tasks = current.tasks.mapValues { (_, ts) ->
-                if (ts.status == SwarmTaskStatus.Blocked) ts.copy(status = SwarmTaskStatus.Pending) else ts
-            },
-            updatedAt = clock(),
-        )
-        concurrencyGate = Semaphore(plan.budget.maxConcurrency)
-        launchOrchestrator()
+        val nextEpoch = synchronized(stateLock) {
+            val current = _state.value ?: return false
+            if (!canAddRound(current) || !canContinue(current.plan)) return false
+            val plan = current.plan
+            val rounds = maxOf(plan.budget.maxIterations, current.iterationsUsed) + 1
+            val calls = maxOf(plan.budget.maxCalls, current.callsSpent + callsPerRound(plan))
+            _state.value = current.copy(
+                plan = plan.copy(budget = plan.budget.copy(maxIterations = rounds, maxCalls = calls)),
+                status = SwarmTaskStatus.Running,
+                outcome = null,
+                tasks = current.tasks.mapValues { (_, ts) ->
+                    if (ts.status == SwarmTaskStatus.Blocked) ts.copy(status = SwarmTaskStatus.Pending) else ts
+                },
+                updatedAt = clock(),
+            )
+            epoch += 1
+            concurrencyGate = Semaphore(plan.budget.maxConcurrency)
+            epoch
+        }
+        launchOrchestrator(nextEpoch)
         return true
     }
 
     /** Apaga do plano o texto do material retirado. As chamadas seguintes ficam bloqueadas pela conferência. */
     fun dropContext(matches: (String) -> Boolean) {
-        val current = _state.value ?: return
-        if (current.plan.context.none { it.text.isNotEmpty() && matches(it.id) }) return
-        val kept = current.plan.context.map { if (matches(it.id)) it.copy(text = "") else it }
-        _state.value = current.copy(plan = current.plan.copy(context = kept), updatedAt = clock())
-        scope.launch { save() }
+        val changed = synchronized(stateLock) {
+            val current = _state.value ?: return
+            if (current.plan.context.none { it.text.isNotEmpty() && matches(it.id) }) return
+            val kept = current.plan.context.map { if (matches(it.id)) it.copy(text = "") else it }
+            _state.value = current.copy(plan = current.plan.copy(context = kept), updatedAt = clock())
+            true
+        }
+        if (changed) scope.launch { save() }
     }
 
     /** Sem conseguir ocultar os dados sensíveis, nada sai. */
@@ -282,9 +328,12 @@ class SwarmEngine(
         }
     }
 
-    private fun launchOrchestrator() {
-        orchestratorJob = scope.launch {
-            val run = _state.value ?: return@launch
+    private fun launchOrchestrator(expectedEpoch: Long) {
+        val job = scope.launch {
+            val run = synchronized(stateLock) {
+                if (epoch != expectedEpoch) return@launch
+                _state.value
+            } ?: return@launch
             if (run.plan.routine != null) {
                 runRoutine(run.plan)
                 return@launch
@@ -294,6 +343,13 @@ class SwarmEngine(
                 SwarmMode.Boost -> runBoost(run.plan)
                 SwarmMode.Teamwork -> runTeamwork(run.plan)
                 SwarmMode.Debate -> runDebate(run.plan)
+            }
+        }
+        synchronized(stateLock) {
+            if (epoch == expectedEpoch) {
+                orchestratorJob = job
+            } else {
+                job.cancel()
             }
         }
     }
@@ -411,15 +467,15 @@ class SwarmEngine(
         plan: SwarmPlan,
         stepById: Map<String, CompiledRoutineStep>,
     ) {
-        val updated = mutex.withLock {
-            val current = _state.value ?: return@withLock null
-            if (current.status != SwarmTaskStatus.Running) return@withLock null
+        val updated = synchronized(stateLock) {
+            val current = _state.value ?: return@synchronized null
+            if (current.status != SwarmTaskStatus.Running) return@synchronized null
             val rejected = current.tasks.keys.filter { id ->
                 isTaskCompletedValid(current, id) && !isRoutineStepApproved(current, id, stepById)
             }
-            if (rejected.isEmpty()) return@withLock null
+            if (rejected.isEmpty()) return@synchronized null
             val blockedIds = rejected.flatMap { findDescendants(plan, it) }.toSet()
-            if (blockedIds.isEmpty()) return@withLock null
+            if (blockedIds.isEmpty()) return@synchronized null
             val newTasks = current.tasks.mapValues { (id, ts) ->
                 if (id in blockedIds && ts.status == SwarmTaskStatus.Pending) {
                     ts.copy(status = SwarmTaskStatus.Blocked, lastFailure = ROUTINE_REVIEW_REJECTED)
@@ -433,9 +489,9 @@ class SwarmEngine(
     }
 
     private suspend fun finalizeRoutineRun(stepById: Map<String, CompiledRoutineStep> = emptyMap()) {
-        val finalRun = mutex.withLock {
-            val current = _state.value ?: return@withLock null
-            if (current.status != SwarmTaskStatus.Running) return@withLock null
+        val finalRun = synchronized(stateLock) {
+            val current = _state.value ?: return@synchronized null
+            if (current.status != SwarmTaskStatus.Running) return@synchronized null
             val statuses = current.tasks.values.map { it.status }
             val anyIncomplete = statuses.any { it != SwarmTaskStatus.Completed }
             val anyRejected = current.tasks.keys.any { id ->
@@ -531,9 +587,9 @@ class SwarmEngine(
     }
 
     private suspend fun finalizeParallelRun() {
-        val finalRun = mutex.withLock {
-            val current = _state.value ?: return@withLock null
-            if (current.status != SwarmTaskStatus.Running) return@withLock null
+        val finalRun = synchronized(stateLock) {
+            val current = _state.value ?: return@synchronized null
+            if (current.status != SwarmTaskStatus.Running) return@synchronized null
             val statuses = current.tasks.values.map { it.status }
             val anyIncomplete = statuses.any { it != SwarmTaskStatus.Completed }
             // Só um parecer válido sobre a versão atual aprova: ilegível, antigo ou ausente deixa parcial.
@@ -693,9 +749,9 @@ class SwarmEngine(
             }
         }
 
-        val finalRun = mutex.withLock {
-            val current = _state.value ?: return@withLock null
-            if (current.status != SwarmTaskStatus.Running) return@withLock null
+        val finalRun = synchronized(stateLock) {
+            val current = _state.value ?: return@synchronized null
+            if (current.status != SwarmTaskStatus.Running) return@synchronized null
             val outcome = if (approved) SwarmOutcome.Complete else SwarmOutcome.Partial
             val status = when {
                 approved -> SwarmTaskStatus.Completed
@@ -808,9 +864,9 @@ class SwarmEngine(
             }
         }
 
-        val finalRun = mutex.withLock {
-            val current = _state.value ?: return@withLock null
-            if (current.status != SwarmTaskStatus.Running) return@withLock null
+        val finalRun = synchronized(stateLock) {
+            val current = _state.value ?: return@synchronized null
+            if (current.status != SwarmTaskStatus.Running) return@synchronized null
             val outcome = if (allApproved) SwarmOutcome.Complete else SwarmOutcome.Partial
             val status = when {
                 allApproved -> SwarmTaskStatus.Completed
@@ -833,8 +889,8 @@ class SwarmEngine(
 
     private suspend fun blockRemainingMilestones(remaining: List<SwarmTaskSpec>) {
         if (remaining.isEmpty()) return
-        val updated = mutex.withLock {
-            val current = _state.value ?: return@withLock null
+        val updated = synchronized(stateLock) {
+            val current = _state.value ?: return@synchronized null
             val remIds = remaining.map { it.id }.toSet()
             val newTasks = current.tasks.mapValues { (id, ts) ->
                 if (id in remIds && ts.status == SwarmTaskStatus.Pending) {
@@ -952,9 +1008,9 @@ class SwarmEngine(
             }
         }
 
-        val finalRun = mutex.withLock {
-            val current = _state.value ?: return@withLock null
-            if (current.status != SwarmTaskStatus.Running) return@withLock null
+        val finalRun = synchronized(stateLock) {
+            val current = _state.value ?: return@synchronized null
+            if (current.status != SwarmTaskStatus.Running) return@synchronized null
 
             val review = arbiterReview
             val minority = review?.minority.orEmpty()
@@ -1018,7 +1074,8 @@ class SwarmEngine(
         if (step.isNotEmpty()) {
             _state.value?.artifacts?.lastOrNull { it.step == step }?.let { return CallResult.Success(it) }
         }
-        return (concurrencyGate ?: Semaphore(1)).withPermit {
+        val gate = synchronized(stateLock) { concurrencyGate } ?: Semaphore(1)
+        return gate.withPermit {
             callOnce(spec, systemPrompt, userPrompt, inputRefs, step, artifactIdOverride, includePlanContext, validateOutput)
         }
     }
@@ -1034,15 +1091,15 @@ class SwarmEngine(
         validateOutput: ((String) -> Result<String>)?,
     ): CallResult {
         // A cota é gasta aqui, antes da rede: pausar, falhar ou ficar incerto nunca abre chamada extra.
-        val prep = mutex.withLock {
-            val current = _state.value ?: return@withLock null
-            if (current.status != SwarmTaskStatus.Running || current.paused) return@withLock null
+        val prep = synchronized(stateLock) {
+            val current = _state.value ?: return@synchronized null
+            if (current.status != SwarmTaskStatus.Running || current.paused) return@synchronized null
             val ts = current.tasks[spec.id] ?: SwarmTaskState(spec.id)
             // Resultado desconhecido só é repetido por toque do usuário (retry).
             if (ts.status == SwarmTaskStatus.Uncertain) return CallResult.Uncertain
             // Falha também: retomar ou responder não repete o ramo de outra tarefa.
             if (ts.status == SwarmTaskStatus.Failed) return CallResult.Failed(ts.lastFailure.orEmpty())
-            if (current.callsSpent >= current.plan.budget.maxCalls) return@withLock PrepResult.QuotaExhausted
+            if (current.callsSpent >= current.plan.budget.maxCalls) return@synchronized PrepResult.QuotaExhausted
 
             val attempt = SwarmAttempt(
                 attemptId = ids(),
@@ -1058,6 +1115,8 @@ class SwarmEngine(
                 partialText = "",
                 lastFailure = null,
             )
+            activeAttempts += attempt.attemptId
+            unsent += attempt.attemptId
             _state.value = current.copy(
                 callsSpent = current.callsSpent + 1,
                 tasks = current.tasks + (spec.id to updatedTask),
@@ -1067,8 +1126,6 @@ class SwarmEngine(
         } ?: return CallResult.Cancelled
         if (prep !is PrepResult.Ready) return CallResult.QuotaExhausted
 
-        activeAttempts += prep.attemptId
-        unsent += prep.attemptId
         try {
             // Grava obrigatoriamente antes de acionar a rede; sem gravar, nada foi enviado nem gasto.
             if (!save()) {
@@ -1094,19 +1151,35 @@ class SwarmEngine(
                 history = listOf(AgentMessage(AgentRole.User, prompt)),
                 effort = spec.effort,
             )
+            val stillActive = synchronized(stateLock) {
+                if (prep.attemptId !in activeAttempts) {
+                    false
+                } else {
+                    unsent -= prep.attemptId
+                    true
+                }
+            }
+            if (!stillActive) return CallResult.Cancelled
+
             var result: CallResult? = null
-            val buffer = StringBuilder()
+            val redactor = StreamingRedactor()
             var shown = 0
-            unsent -= prep.attemptId
+            var lastShownAt: Long? = null
             try {
                 send(request).firstOrNull { event ->
                     when (event) {
                         AgentEvent.Started -> Unit
                         is AgentEvent.Delta -> {
-                            buffer.append(event.text)
-                            if (shown == 0 || buffer.length - shown >= PARTIAL_STEP) {
-                                shown = buffer.length
-                                showPartial(spec.id, prep.attemptId, redact(buffer.toString()))
+                            redactor.push(event.text)
+                            val now = clock()
+                            val prevShownAt = lastShownAt
+                            val readyByTime = prevShownAt == null || now < prevShownAt || (now - prevShownAt) >= PARTIAL_INTERVAL_MS
+                            if (shown == 0 || (redactor.totalLen - shown >= PARTIAL_STEP && readyByTime)) {
+                                shown = redactor.totalLen
+                                lastShownAt = now
+                                redactor.redactPreview(::maskedOrNull)?.let { preview ->
+                                    showPartial(spec.id, prep.attemptId, preview)
+                                }
                             }
                         }
                         is AgentEvent.ApprovalRequired -> result = finishFailed(spec.id, prep.attemptId, "approval_required")
@@ -1125,10 +1198,17 @@ class SwarmEngine(
                                 )?.let { CallResult.Success(it) } ?: CallResult.Cancelled
                             }
                         }
-                        is AgentEvent.Failed -> result = if (event.failure == AgentFailure.OutcomeUnknown) {
-                            finishUncertain(spec.id, prep.attemptId)
-                        } else {
-                            finishFailed(spec.id, prep.attemptId, failureLabel(event.failure))
+                        is AgentEvent.Failed -> {
+                            if (redactor.totalLen > shown) {
+                                redactor.redactPreview(::maskedOrNull)?.let { preview ->
+                                    showPartial(spec.id, prep.attemptId, preview)
+                                }
+                            }
+                            result = if (event.failure == AgentFailure.OutcomeUnknown) {
+                                finishUncertain(spec.id, prep.attemptId)
+                            } else {
+                                finishFailed(spec.id, prep.attemptId, failureLabel(event.failure))
+                            }
                         }
                     }
                     result != null
@@ -1137,17 +1217,24 @@ class SwarmEngine(
                 // Cancelamento nosso segue adiante; erro do transporte depois do envio é resultado incerto.
                 currentCoroutineContext().ensureActive()
             }
+            if (result == null && redactor.totalLen > shown) {
+                redactor.redactPreview(::maskedOrNull)?.let { preview ->
+                    showPartial(spec.id, prep.attemptId, preview)
+                }
+            }
             return result ?: finishUncertain(spec.id, prep.attemptId)
         } finally {
-            activeAttempts -= prep.attemptId
-            unsent -= prep.attemptId
+            synchronized(stateLock) {
+                activeAttempts -= prep.attemptId
+                unsent -= prep.attemptId
+            }
         }
     }
 
-    private suspend fun showPartial(taskId: String, attemptId: String, text: String) = mutex.withLock {
-        val run = _state.value ?: return@withLock
-        val ts = run.tasks[taskId] ?: return@withLock
-        if (attemptId !in activeAttempts) return@withLock
+    private fun showPartial(taskId: String, attemptId: String, text: String) = synchronized(stateLock) {
+        val run = _state.value ?: return@synchronized
+        val ts = run.tasks[taskId] ?: return@synchronized
+        if (attemptId !in activeAttempts) return@synchronized
         _state.value = run.copy(tasks = run.tasks + (taskId to ts.copy(partialText = text)), updatedAt = clock())
     }
 
@@ -1166,9 +1253,9 @@ class SwarmEngine(
         step: String,
         artifactIdOverride: String?,
     ): SwarmArtifact? {
-        val result = mutex.withLock {
-            val run = _state.value ?: return@withLock null
-            if (attemptId !in activeAttempts) return@withLock null
+        val result = synchronized(stateLock) {
+            val run = _state.value ?: return@synchronized null
+            if (attemptId !in activeAttempts) return@synchronized null
             activeAttempts.remove(attemptId)
 
             val artId = artifactIdOverride ?: spec.id
@@ -1234,8 +1321,8 @@ class SwarmEngine(
         reason: String,
         refund: Boolean = false,
     ): CallResult {
-        val updated = mutex.withLock {
-            if (attemptId !in activeAttempts) return@withLock null
+        val updated = synchronized(stateLock) {
+            if (attemptId !in activeAttempts) return@synchronized null
             activeAttempts.remove(attemptId)
             markTaskFailedLocked(taskId, attemptId, reason)
                 ?.let { run -> if (refund) run.copy(callsSpent = run.callsSpent - 1).also { _state.value = it } else run }
@@ -1248,13 +1335,13 @@ class SwarmEngine(
         taskId: String,
         attemptId: String,
     ): CallResult {
-        val updated = mutex.withLock {
-            val run = _state.value ?: return@withLock null
-            if (attemptId !in activeAttempts) return@withLock null
+        val updated = synchronized(stateLock) {
+            val run = _state.value ?: return@synchronized null
+            if (attemptId !in activeAttempts) return@synchronized null
             activeAttempts.remove(attemptId)
 
             val now = clock()
-            val ts = run.tasks[taskId] ?: return@withLock null
+            val ts = run.tasks[taskId] ?: return@synchronized null
             val updatedAttempts = ts.attempts.map { att ->
                 if (att.attemptId == attemptId) {
                     att.copy(status = SwarmTaskStatus.Uncertain, finishedAt = now, failure = "outcome_unknown")
@@ -1384,8 +1471,8 @@ class SwarmEngine(
             }
         }
 
-        val updated = mutex.withLock {
-            val current = _state.value ?: return@withLock null
+        val updated = synchronized(stateLock) {
+            val current = _state.value ?: return@synchronized null
             current.copy(
                 reviews = current.reviews + review,
                 objections = current.objections + newObjections,
@@ -1400,8 +1487,8 @@ class SwarmEngine(
         artifact: SwarmArtifact,
         priorOpenObjections: List<SwarmObjection>,
     ) {
-        val updated = mutex.withLock {
-            val current = _state.value ?: return@withLock null
+        val updated = synchronized(stateLock) {
+            val current = _state.value ?: return@synchronized null
             val carried = priorOpenObjections.map { prev ->
                 SwarmObjection(
                     id = ids(),
@@ -1437,8 +1524,8 @@ class SwarmEngine(
     }
 
     private suspend fun resolveObjectionsFor(artifactId: String) {
-        val updated = mutex.withLock {
-            val current = _state.value ?: return@withLock null
+        val updated = synchronized(stateLock) {
+            val current = _state.value ?: return@synchronized null
             val resolved = current.objections.map { obj ->
                 if (obj.targetArtifactId == artifactId && !obj.invalidated) obj.copy(resolved = true) else obj
             }
@@ -1496,9 +1583,9 @@ class SwarmEngine(
         )
     }
 
-    private suspend fun updateIterations(iteration: Int) {
-        mutex.withLock {
-            val current = _state.value ?: return@withLock
+    private fun updateIterations(iteration: Int) {
+        synchronized(stateLock) {
+            val current = _state.value ?: return@synchronized
             if (iteration > current.iterationsUsed) {
                 _state.value = current.copy(iterationsUsed = iteration, updatedAt = clock())
             }
@@ -1812,6 +1899,8 @@ class SwarmEngine(
         val STOPPED = setOf(SwarmTaskStatus.Interrupted, SwarmTaskStatus.Cancelled)
         /** Trecho novo antes de mascarar e mostrar a parcial outra vez: mascarar tudo a cada pedaço pesa na tela. */
         const val PARTIAL_STEP = 80
+        /** Intervalo mínimo, em milissegundos, entre atualizações parciais após a primeira. */
+        const val PARTIAL_INTERVAL_MS = 100L
         val RETRY_WITH_PARENT = setOf(
             SwarmTaskStatus.Blocked, SwarmTaskStatus.Failed, SwarmTaskStatus.Interrupted, SwarmTaskStatus.Cancelled,
         )
