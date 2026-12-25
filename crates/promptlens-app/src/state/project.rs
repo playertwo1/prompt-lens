@@ -12,6 +12,9 @@ impl AppState {
         self.live_vars = Variables::default();
         self.prefs.last_project = project.as_ref().map(|p| p.path.clone());
         self.project = project;
+        crate::app::sync_expander(crate::app::ExpanderSync::ProjectScope {
+            project_key: self.project_key(),
+        });
         self.project_accessible = true;
         self.agent
             .sync_project(self.project.as_ref().map(|p| p.key.as_str()));
