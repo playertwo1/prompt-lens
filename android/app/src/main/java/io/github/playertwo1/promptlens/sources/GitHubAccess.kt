@@ -66,6 +66,7 @@ class KeystoreGitHubSourceAccounts internal constructor(
             }
         },
         dispatcher = dispatcher,
+        cacheInMemory = true,
     )
 
     override suspend fun all(): List<GitHubSourceAccount> = blob.read().orEmpty()
