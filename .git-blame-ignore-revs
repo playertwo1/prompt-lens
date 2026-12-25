@@ -1,2 +1,5 @@
 # One-time baseline formatting pass with rustfmt.toml (edition 2024)
 1f9b872168c9e73f6ba57542792e8c7d5ce41ea1
+
+# One-time baseline formatting pass with Spotless ktlint (Android)
+f73e6a4af01b80e2d629e2b3a230766ea95b73e4
