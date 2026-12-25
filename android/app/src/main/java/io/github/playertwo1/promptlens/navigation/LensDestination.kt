@@ -58,10 +58,11 @@ object LensRoutes {
     /** Contas e modelos (tela 26), dentro de Configurações. */
     const val CONTAS = "configuracoes/contas"
 
-    /** Catálogo Claude de uma conta (A13). */
-    const val CONTAS_CLAUDE = "configuracoes/contas/claude/{account}"
+    /** Catálogo de modelos de uma conta (A13). */
+    const val CONTAS_CATALOG = "configuracoes/contas/catalogo/{provider}/{account}"
 
-    fun claudeCatalogRoute(accountId: String): String = "configuracoes/contas/claude/${Uri.encode(accountId)}"
+    fun catalogRoute(providerId: String, accountId: String): String =
+        "configuracoes/contas/catalogo/${Uri.encode(providerId)}/${Uri.encode(accountId)}"
 
     /** Fontes de um projeto (A08) e prévia de uma fonte (A10). O id do projeto pode ser uma URI: vai codificado. */
     const val PROJETO_FONTES = "projetos/fontes/{project}"

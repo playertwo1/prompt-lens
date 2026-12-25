@@ -13,6 +13,8 @@ import io.github.playertwo1.promptlens.agent.ConnectResult
 import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.ModelsResult
 import io.github.playertwo1.promptlens.agent.VaultKeys
+import io.github.playertwo1.promptlens.agent.catalog.CatalogState
+import io.github.playertwo1.promptlens.agent.catalog.ModelCatalog
 import io.github.playertwo1.promptlens.agent.loadModels
 import java.io.File
 import java.util.Collections

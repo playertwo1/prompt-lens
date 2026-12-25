@@ -3,7 +3,6 @@ package io.github.playertwo1.promptlens.agent.gemini
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AccountStatus
 import io.github.playertwo1.promptlens.agent.AgentAccount
-import io.github.playertwo1.promptlens.agent.AgentAdapter
 import io.github.playertwo1.promptlens.agent.AgentEvent
 import io.github.playertwo1.promptlens.agent.AgentFailure
 import io.github.playertwo1.promptlens.agent.AgentModel
@@ -13,11 +12,19 @@ import io.github.playertwo1.promptlens.agent.Capability
 import io.github.playertwo1.promptlens.agent.ConnectResult
 import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.ModelsUnavailableException
-import kotlinx.serialization.json.Json
+import io.github.playertwo1.promptlens.agent.catalog.CatalogCapableAdapter
+import io.github.playertwo1.promptlens.agent.catalog.CatalogFailure
+import io.github.playertwo1.promptlens.agent.catalog.CatalogModel
+import io.github.playertwo1.promptlens.agent.catalog.CatalogState
+import io.github.playertwo1.promptlens.agent.catalog.ModelCatalog
+import io.github.playertwo1.promptlens.agent.catalog.ModelPage
+import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -61,9 +68,12 @@ import okio.BufferedSource
  */
 class GeminiApiAdapter(
     private val vault: GeminiKeyVault,
+    catalogDir: File,
     http: OkHttpClient = OkHttpClient(),
     private val baseUrl: String = BASE_URL,
-) : AgentAdapter {
+    clock: () -> Long = { System.currentTimeMillis() },
+    catalogTtlMs: Long = ModelCatalog.DEFAULT_TTL_MS,
+) : CatalogCapableAdapter {
     override val providerId: String = PROVIDER_ID
     override val displayName: String = "Gemini (API)"
 
@@ -83,15 +93,24 @@ class GeminiApiAdapter(
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    private val catalog = ModelCatalog(catalogDir, baseUrl, ::fetchStoredPage, clock, catalogTtlMs)
+
     private val rejected: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val cachedModels = ConcurrentHashMap<String, List<AgentModel>>()
     private val changes = Mutex()
     private val running = ConcurrentHashMap<String, MutableSet<Call>>()
 
     private val _accounts = MutableStateFlow<List<AgentAccount>>(emptyList())
     override val accounts: StateFlow<List<AgentAccount>> = _accounts.asStateFlow()
 
-    override suspend fun restoreAccounts() = reload()
+    override suspend fun restoreAccounts() {
+        reload()
+        val accounts = try {
+            vault.accounts()
+        } catch (_: IOException) {
+            emptyList()
+        }
+        accounts.forEach { catalog.load(it.ref) }
+    }
 
     override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult =
         ConnectResult.Failed(AgentFailure.Unexpected)
@@ -106,19 +125,19 @@ class GeminiApiAdapter(
             return@withContext ConnectResult.Failed(AgentFailure.ReauthRequired)
         }
         try {
-            val found = fetchModels(secret)
+            val found = ModelCatalog.discover { fetchPage(secret, it) }
             withContext(NonCancellable) {
                 changes.withLock {
                     val account = GeminiAccount(accountId(vault.salt(), secret), secret.takeLast(4))
                     vault.save(account, secret)
-                    cachedModels[account.id] = found
+                    catalog.put(account.ref, found.models)
                     rejected.remove(account.id)
                     running.remove(account.id)
                     reload()
                     ConnectResult.Connected(toAgentAccount(account))
                 }
             }
-        } catch (failure: ModelsUnavailableException) {
+        } catch (failure: CatalogFailure) {
             ConnectResult.Failed(failure.failure)
         } catch (_: IOException) {
             ConnectResult.Failed(AgentFailure.StorageUnavailable)
@@ -132,29 +151,35 @@ class GeminiApiAdapter(
         withContext(NonCancellable) {
             vault.delete(account.id)
             running.remove(account.id)?.forEach(Call::cancel)
-            cachedModels.remove(account.id)
+            catalog.invalidate(account.ref)
             rejected.remove(account.id)
             reload()
             DisconnectResult.LocalOnly
         }
     }
 
-    override suspend fun models(ref: AccountRef): List<AgentModel> = withContext(Dispatchers.IO) {
+    /** Só devolve lista confirmada e dentro da validade. */
+    override suspend fun models(ref: AccountRef): List<AgentModel> {
         if (ref.providerId != providerId) throw ModelsUnavailableException(AgentFailure.Unexpected)
-        val key = try {
-            vault.key(ref.accountId)
-        } catch (_: IOException) {
-            throw ModelsUnavailableException(AgentFailure.StorageUnavailable)
-        } ?: throw ModelsUnavailableException(AgentFailure.ReauthRequired)
-        try {
-            val fresh = fetchModels(key)
-            cachedModels[ref.accountId] = fresh
-            fresh
-        } catch (e: ModelsUnavailableException) {
-            if (e.failure == AgentFailure.ReauthRequired) markRejected(ref)
-            cachedModels[ref.accountId]?.takeIf { e.failure == AgentFailure.Offline } ?: throw e
+        return when (val state = refresh(ref, force = false)) {
+            is CatalogState.Loaded -> state.models.map { AgentModel(it.id, it.name) }
+            CatalogState.Empty -> emptyList()
+            is CatalogState.Offline -> throw ModelsUnavailableException(AgentFailure.Offline)
+            is CatalogState.Failed -> throw ModelsUnavailableException(state.failure)
+            CatalogState.Loading -> throw ModelsUnavailableException(AgentFailure.Unexpected)
         }
     }
+
+    /** Estado do catálogo da conta, para a tela mostrar carregando, vazio, sem rede ou vencido. */
+    override fun catalogState(ref: AccountRef): StateFlow<CatalogState> = catalog.state(ref)
+
+    /** Atualização manual pedida pelo usuário. */
+    override suspend fun refreshModels(ref: AccountRef): CatalogState = refresh(ref, force = true)
+
+    private suspend fun refresh(ref: AccountRef, force: Boolean): CatalogState =
+        catalog.refresh(ref, force).also {
+            if (it == CatalogState.Failed(AgentFailure.ReauthRequired)) markRejected(ref)
+        }
 
     override fun send(request: AgentRequest): Flow<AgentEvent> = flow {
         if (request.account.providerId != providerId) {
@@ -210,6 +235,7 @@ class GeminiApiAdapter(
                         if (!response.isSuccessful) {
                             val failure = classifyHttpFailure(response)
                             if (failure == AgentFailure.ReauthRequired) markRejected(request.account)
+                            if (response.code == 404) catalog.expire(request.account)
                             emit(AgentEvent.Failed(failure))
                             return@use
                         }
@@ -287,36 +313,45 @@ class GeminiApiAdapter(
         return receivedAny
     }
 
-    private fun fetchModels(key: String): List<AgentModel> {
-        val models = mutableListOf<AgentModel>()
-        var pageToken: String? = null
-        var pages = 0
-        do {
-            val urlBuilder = baseUrl.toHttpUrl().newBuilder()
-                .addPathSegment("v1beta")
-                .addPathSegment("models")
-                .addQueryParameter("pageSize", "100")
-            if (!pageToken.isNullOrBlank()) {
-                urlBuilder.addQueryParameter("pageToken", pageToken)
-            }
-            val request = Request.Builder()
-                .url(urlBuilder.build())
-                .header(API_KEY_HEADER, key)
-                .get()
-                .build()
+    private suspend fun fetchStoredPage(ref: AccountRef, pageToken: String?): ModelPage {
+        val key = try {
+            vault.key(ref.accountId)
+        } catch (_: IOException) {
+            throw CatalogFailure(AgentFailure.StorageUnavailable)
+        } ?: throw CatalogFailure(AgentFailure.ReauthRequired)
+        return fetchPage(key, pageToken)
+    }
+
+    private suspend fun fetchPage(key: String, pageToken: String?): ModelPage = withContext(Dispatchers.IO) {
+        val urlBuilder = baseUrl.toHttpUrl().newBuilder()
+            .addPathSegment("v1beta")
+            .addPathSegment("models")
+            .addQueryParameter("pageSize", "100")
+        if (!pageToken.isNullOrBlank()) {
+            urlBuilder.addQueryParameter("pageToken", pageToken)
+        }
+        val request = Request.Builder()
+            .url(urlBuilder.build())
+            .header(API_KEY_HEADER, key)
+            .get()
+            .build()
+        val call = shortClient.newCall(request)
+        cancellingWith(call) {
             val response = try {
-                shortClient.newCall(request).execute()
+                call.execute()
             } catch (_: IOException) {
-                throw ModelsUnavailableException(AgentFailure.Offline)
+                currentCoroutineContext().ensureActive()
+                throw CatalogFailure(AgentFailure.Offline)
             }
             response.use { res ->
                 if (!res.isSuccessful) {
-                    throw ModelsUnavailableException(classifyHttpFailure(res))
+                    throw CatalogFailure(classifyHttpFailure(res))
                 }
                 val text = res.body?.string().orEmpty()
                 val root = runCatching { JSON.parseToJsonElement(text) as? JsonObject }.getOrNull()
-                    ?: throw ModelsUnavailableException(AgentFailure.ServiceUnavailable)
+                    ?: throw CatalogFailure(AgentFailure.ServiceUnavailable)
                 val list = root["models"] as? JsonArray ?: JsonArray(emptyList())
+                val models = mutableListOf<CatalogModel>()
                 list.forEach { item ->
                     val obj = item as? JsonObject ?: return@forEach
                     val methods = (obj["supportedGenerationMethods"] as? JsonArray)
@@ -327,13 +362,34 @@ class GeminiApiAdapter(
                     val id = rawName.removePrefix("models/").trim()
                     if (id.isEmpty()) return@forEach
                     val label = (obj["displayName"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: id
-                    models.add(AgentModel(id = id, name = label))
+                    models.add(CatalogModel(id = id, name = label))
                 }
-                pageToken = (root["nextPageToken"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                val nextPageToken = (root["nextPageToken"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ModelPage(
+                    models = models,
+                    hasMore = nextPageToken != null,
+                    lastId = nextPageToken,
+                    organizationId = null,
+                )
             }
-            pages++
-        } while (pageToken != null && pages < MAX_MODEL_PAGES)
-        return models
+        }
+    }
+
+    /** Cancela a chamada HTTP quando a coroutine é cancelada, mesmo presa numa leitura. */
+    private suspend fun <T> cancellingWith(call: Call, block: suspend () -> T): T = coroutineScope {
+        val done = AtomicBoolean(false)
+        val watcher = launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (!done.get()) call.cancel()
+            }
+        }
+        try {
+            block().also { done.set(true) }
+        } finally {
+            watcher.cancel()
+        }
     }
 
     private fun buildGenerateBody(request: AgentRequest): String = buildJsonObject {
@@ -421,7 +477,6 @@ class GeminiApiAdapter(
         const val BASE_URL = "https://generativelanguage.googleapis.com"
         const val AI_STUDIO_KEYS_URL = "https://aistudio.google.com/apikey"
         private const val API_KEY_HEADER = "x-goog-api-key"
-        private const val MAX_MODEL_PAGES = 10
         private val KEY_LENGTH = 10..256
         private val SAFE_MODEL_ID = Regex("^[A-Za-z0-9._-]+$")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()

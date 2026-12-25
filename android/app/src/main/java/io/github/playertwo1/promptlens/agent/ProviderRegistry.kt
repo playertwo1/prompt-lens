@@ -58,6 +58,7 @@ object ProviderRegistry {
             ),
             GeminiApiAdapter(
                 vault = KeystoreGeminiKeyVault(noBackupFilesDir),
+                catalogDir = File(noBackupFilesDir, "gemini_catalog"),
                 http = sharedHttpClient,
             ),
         )

@@ -40,7 +40,8 @@ import io.github.playertwo1.promptlens.agent.FunctionChoice
 import io.github.playertwo1.promptlens.agent.LoginFlow
 import io.github.playertwo1.promptlens.agent.ProviderRegistry
 import io.github.playertwo1.promptlens.agent.anthropic.AnthropicApiAdapter
-import io.github.playertwo1.promptlens.agent.anthropic.CatalogState
+import io.github.playertwo1.promptlens.agent.catalog.CatalogCapableAdapter
+import io.github.playertwo1.promptlens.agent.catalog.CatalogState
 import io.github.playertwo1.promptlens.agent.gemini.GeminiApiAdapter
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensFilterChip
@@ -77,32 +78,50 @@ internal fun catalogView(state: CatalogState, last: CatalogState.Loaded?): Catal
  */
 internal fun sessionsWithoutModel(sessions: List<ChatSession>, account: AccountRef, view: CatalogView): List<ChatSession> {
     val available = view.loaded?.models.orEmpty().mapTo(HashSet()) { it.id }
+    val includeLegacyClaude = account.providerId != GeminiApiAdapter.PROVIDER_ID
     return sessions
         .filter {
-            it.account.providerId == ProviderRegistry.LEGACY_CLAUDE_ID ||
+            (includeLegacyClaude && it.account.providerId == ProviderRegistry.LEGACY_CLAUDE_ID) ||
                 (view.confirmed && it.account == account && it.modelId !in available)
         }
         .sortedByDescending { it.updatedAt }
         .distinctBy { it.account.providerId to it.modelId }
 }
 
-/** Catálogo Claude de uma conta (A13): só lista o que o provedor confirmou. */
+/** Catálogo de modelos de uma conta (A13): só lista o que o provedor confirmou. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ClaudeCatalogContent(
+fun ProviderCatalogContent(
     useCases: AgentUseCases,
+    providerId: String,
     accountId: String,
     onOpenAccounts: () -> Unit,
     onOpenConversation: (String) -> Unit,
 ) {
-    val adapter = remember(useCases) { useCases.adapters.filterIsInstance<AnthropicApiAdapter>().firstOrNull() }
-    LensScreenTitle(text = stringResource(R.string.claude_title))
+    val adapter = remember(useCases, providerId) {
+        useCases.adapters.filterIsInstance<CatalogCapableAdapter>().firstOrNull { it.providerId == providerId }
+    }
+    val title = when (providerId) {
+        AnthropicApiAdapter.PROVIDER_ID -> stringResource(R.string.claude_title)
+        GeminiApiAdapter.PROVIDER_ID -> stringResource(R.string.gemini_title)
+        else -> adapter?.displayName ?: stringResource(R.string.contas_title)
+    }
+    LensScreenTitle(text = title)
     if (adapter == null) return
     val accounts by adapter.accounts.collectAsStateWithLifecycle()
     val account = accounts.firstOrNull { it.ref.accountId == accountId }
     if (account == null) {
         LensNote(text = stringResource(R.string.contas_chosen_unavailable))
         return
+    }
+    val providerLabel = when (providerId) {
+        AnthropicApiAdapter.PROVIDER_ID -> stringResource(R.string.claude_provider)
+        GeminiApiAdapter.PROVIDER_ID -> stringResource(R.string.gemini_provider)
+        else -> adapter.displayName
+    }
+    val emptyMessage = when (providerId) {
+        GeminiApiAdapter.PROVIDER_ID -> stringResource(R.string.gemini_empty)
+        else -> stringResource(R.string.claude_empty)
     }
     val ref = account.ref
     val scope = rememberCoroutineScope()
@@ -143,7 +162,7 @@ fun ClaudeCatalogContent(
     }
     LensListRow(
         headline = account.displayName,
-        supporting = listOfNotNull(stringResource(R.string.claude_provider), account.detail).joinToString(" · "),
+        supporting = listOfNotNull(providerLabel, account.detail).distinct().joinToString(" · "),
         leading = { LensTile(R.drawable.ic_user) },
         trailing = { RowArrow() },
         onClick = onOpenAccounts,
@@ -152,7 +171,7 @@ fun ClaudeCatalogContent(
 
     val fetchedAt = view.loaded?.fetchedAt?.takeIf { it > 0L }
     GroupHeader(stringResource(R.string.claude_catalog), fetchedAt?.let { fetchTime(it) })
-    CatalogNotice(if (ready) state else CatalogState.Failed(AgentFailure.ReauthRequired))
+    CatalogNotice(if (ready) state else CatalogState.Failed(AgentFailure.ReauthRequired), emptyMessage)
     view.loaded?.models.orEmpty().forEachIndexed { index, model ->
         if (index > 0) RowDivider()
         val selected = choice.account == ref && choice.modelId == model.id
@@ -213,11 +232,11 @@ fun ClaudeCatalogContent(
 }
 
 @Composable
-private fun CatalogNotice(state: CatalogState) {
+private fun CatalogNotice(state: CatalogState, emptyMessage: String) {
     val spaced = Modifier.padding(vertical = 8.dp)
     when (state) {
         CatalogState.Loading -> LensProgress(fraction = null, modifier = spaced)
-        CatalogState.Empty -> LensNote(stringResource(R.string.claude_empty), spaced)
+        CatalogState.Empty -> LensNote(emptyMessage, spaced)
         is CatalogState.Offline -> LensNote(
             stringResource(if (state.cached == null) R.string.failure_offline else R.string.claude_offline_cached),
             spaced,

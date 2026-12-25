@@ -1,4 +1,4 @@
-package io.github.playertwo1.promptlens.agent.anthropic
+package io.github.playertwo1.promptlens.agent.catalog
 
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentFailure

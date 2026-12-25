@@ -38,9 +38,9 @@ import io.github.playertwo1.promptlens.agent.MessageState
 import io.github.playertwo1.promptlens.agent.SessionStore
 import io.github.playertwo1.promptlens.agent.anthropic.AnthropicApiAdapter
 import io.github.playertwo1.promptlens.agent.anthropic.KeystoreAnthropicKeyVault
-import io.github.playertwo1.promptlens.ui.agent.ClaudeCatalogContent
 import io.github.playertwo1.promptlens.ui.agent.ContasContent
 import io.github.playertwo1.promptlens.ui.agent.ConversaContent
+import io.github.playertwo1.promptlens.ui.agent.ProviderCatalogContent
 import io.github.playertwo1.promptlens.ui.navigation.ConversaFrame
 import io.github.playertwo1.promptlens.ui.navigation.DetailFrame
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
@@ -157,7 +157,7 @@ class ClaudeCatalogFlowTest {
                             if (ref == null) {
                                 ContasContent(useCases, login, emptyList(), onOpenCatalog = { account = it })
                             } else {
-                                ClaudeCatalogContent(useCases, ref.accountId, { account = null }, { conversation = it })
+                                ProviderCatalogContent(useCases, ref.providerId, ref.accountId, { account = null }, { conversation = it })
                             }
                         }
                     }
