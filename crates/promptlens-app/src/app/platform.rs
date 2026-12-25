@@ -305,6 +305,7 @@ pub struct Inputs {
     pub prov_key: Entity<InputState>,
     pub prov_model: Entity<InputState>,
     pub prov_model_search: Entity<InputState>,
+    pub account_model_search: Entity<InputState>,
     pub prov_url: Entity<InputState>,
     pub prov_cmd: Entity<InputState>,
     pub prov_args: Entity<InputState>,

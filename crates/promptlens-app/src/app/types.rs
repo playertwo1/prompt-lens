@@ -559,6 +559,7 @@ impl PromptLens {
             prov_key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("sk-…")),
             prov_model: input(window, cx, ""),
             prov_model_search: input(window, cx, &lang.t("ui.model_search_placeholder")),
+            account_model_search: input(window, cx, &lang.t("ui.models_search_placeholder")),
             prov_url: input(window, cx, "https://"),
             prov_cmd: input(window, cx, "claude"),
             prov_args: input(window, cx, "--model ..."),
@@ -795,6 +796,17 @@ impl PromptLens {
                 }
             },
         ));
+        subs.push(cx.subscribe_in(
+            &inp.account_model_search,
+            window,
+            |this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.models_account_visible_limit =
+                        crate::views::models::MODEL_PICKER_MAX_VISIBLE;
+                    cx.notify();
+                }
+            },
+        ));
         // Digitar em um campo apaga o erro inline dele.
         for (field, entity) in [
             ("struct_label", &inp.struct_label),
@@ -906,6 +918,7 @@ impl PromptLens {
             ab_panel_open: false,
             agent_skill: None,
             models_account: None,
+            models_account_visible_limit: crate::views::models::MODEL_PICKER_MAX_VISIBLE,
             ab_diff_mode: AbDiffMode::VsOriginal,
             history_diff: false,
             filters_open: false,
