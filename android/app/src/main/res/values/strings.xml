@@ -810,4 +810,8 @@
     <string name="fidelity_correction_intro">Corrija o prompt melhorado.</string>
     <string name="fidelity_correction_restore">Restaure o que faltou do meu pedido:</string>
     <string name="fidelity_correction_remove">Remova ou justifique o que foi acrescentado:</string>
+    <string name="clarify_title">Antes de melhorar</string>
+    <string name="clarify_answer_ph">Resposta opcional…</string>
+    <string name="clarify_submit">Melhorar com respostas</string>
+    <string name="clarify_skip">Seguir assim mesmo</string>
 </resources>

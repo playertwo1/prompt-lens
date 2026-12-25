@@ -275,6 +275,27 @@ pub struct PendingHistoryClear {
     pub prev_pinned_only: bool,
 }
 
+#[derive(Default)]
+pub struct ClarifyState {
+    pub text: String,
+    pub questions: Vec<promptlens_core::clarify::ClarifyQuestion>,
+    pub dismissed_for: Option<String>,
+    pub clarify_offered: u32,
+    pub clarify_dismissed: u32,
+}
+
+impl ClarifyState {
+    pub fn clear_if_text_changed(&mut self, current: &str) {
+        if !self.questions.is_empty() && self.text != current {
+            self.questions.clear();
+            self.text.clear();
+        }
+        if self.dismissed_for.as_deref() != Some(current) {
+            self.dismissed_for = None;
+        }
+    }
+}
+
 pub struct AppState {
     pub lang: Lang,
     pub theme: ThemePref,
@@ -351,6 +372,7 @@ pub struct AppState {
     stream_continuation: Option<(String, String)>,
     pub result: Option<Enhanced>,
     pub fidelity: Option<Fidelity>,
+    pub clarify: ClarifyState,
     pub undo: VecDeque<UndoEntry>,
     pub(crate) enhance_gen: u64,
     enhance_active_turn: Option<ActiveTurnHandle>,
@@ -748,6 +770,7 @@ impl AppState {
             stream_continuation: None,
             result: None,
             fidelity: None,
+            clarify: ClarifyState::default(),
             undo: VecDeque::new(),
             enhance_gen: 0,
             enhance_active_turn: None,
