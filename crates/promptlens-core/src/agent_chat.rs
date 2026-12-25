@@ -7,9 +7,10 @@ use crate::context::secrets::{redact_secrets, redact_secrets_detailed};
 use crate::providers::{ChatMessage, ChatRole};
 use crate::skills::origins::InstructionOrigin;
 use crate::storage::now_ms;
+use memchr::memmem::Finder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -430,9 +431,40 @@ fn append_capped(text: &mut String, chunk: &str) -> bool {
     }
 }
 
+struct CachedSearchText {
+    revision: u64,
+    title: String,
+    turns: Vec<String>,
+}
+
+impl CachedSearchText {
+    fn from_conversation(conversation: &Conversation) -> Self {
+        Self {
+            revision: conversation.revision,
+            title: conversation.title.to_lowercase(),
+            turns: conversation
+                .turns
+                .iter()
+                .map(|t| t.text.to_lowercase())
+                .collect(),
+        }
+    }
+
+    fn matches(&self, finder: &Finder<'_>) -> bool {
+        finder.find(self.title.as_bytes()).is_some()
+            || self
+                .turns
+                .iter()
+                .any(|text| finder.find(text.as_bytes()).is_some())
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     items: HashMap<String, Conversation>,
+    search_cache: HashMap<String, CachedSearchText>,
+    #[cfg(test)]
+    search_cache_builds: u64,
     current: Option<String>,
     revision: u64,
 }
@@ -472,6 +504,7 @@ impl Inner {
 
     fn remove(&mut self, id: &str) -> Option<Conversation> {
         let removed = self.items.remove(id)?;
+        self.search_cache.remove(id);
         self.revision += 1;
         if self.current.as_deref() == Some(id) {
             self.current = self.latest();
@@ -607,6 +640,51 @@ impl ChatStore {
 
     pub fn get(&self, id: &str) -> Option<Conversation> {
         self.lock().items.get(id).cloned()
+    }
+
+    /// Conversas cujo título ou alguma mensagem contém `query`, sem diferenciar maiúsculas.
+    pub fn search_ids(&self, query: &str) -> HashSet<String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return HashSet::new();
+        }
+        let needle = trimmed.to_lowercase();
+        let finder = Finder::new(needle.as_bytes());
+        let mut inner = self.lock();
+        let Inner {
+            items,
+            search_cache,
+            #[cfg(test)]
+            search_cache_builds,
+            ..
+        } = &mut *inner;
+        let mut hits = HashSet::new();
+        for (id, conversation) in items.iter() {
+            let cached = match search_cache.get_mut(id) {
+                Some(entry) if entry.revision == conversation.revision => entry,
+                Some(entry) => {
+                    *entry = CachedSearchText::from_conversation(conversation);
+                    #[cfg(test)]
+                    {
+                        *search_cache_builds += 1;
+                    }
+                    entry
+                }
+                None => {
+                    #[cfg(test)]
+                    {
+                        *search_cache_builds += 1;
+                    }
+                    search_cache
+                        .entry(id.clone())
+                        .or_insert_with(|| CachedSearchText::from_conversation(conversation))
+                }
+            };
+            if cached.matches(&finder) {
+                hits.insert(id.clone());
+            }
+        }
+        hits
     }
 
     /// Todas as conversas, da mais recente para a mais antiga.
@@ -1219,5 +1297,231 @@ mod tests {
         assert!(store.get(&kept).is_some());
         assert_eq!(store.current_id(), None);
         assert!(store.select(&kept));
+    }
+
+    #[test]
+    fn search_ids_matches_title_and_messages_without_crossing_turn_boundaries() {
+        let store = ChatStore::new();
+        let by_title = store.create(new(None, "a"));
+        store.rename(&by_title, "Filtros").unwrap();
+
+        let by_unicode = store.create(new(None, "a"));
+        store.rename(&by_unicode, "x").unwrap();
+        turn_up(&store, &by_unicode, "o PREÇO fica", "ok");
+
+        let archived = store.create(new(None, "a"));
+        store.rename(&archived, "x").unwrap();
+        turn_up(&store, &archived, "alpha", "beta");
+        store.set_archived(&archived, true).unwrap();
+
+        assert!(store.search_ids("").is_empty());
+        assert!(store.search_ids("   \t\n ").is_empty());
+        // Blank queries must not populate the lazy search cache.
+        assert!(store.lock().search_cache.is_empty());
+
+        assert_eq!(store.search_ids("FILT"), HashSet::from([by_title.clone()]));
+        assert_eq!(
+            store.search_ids("preço"),
+            HashSet::from([by_unicode.clone()])
+        );
+        assert_eq!(
+            store.search_ids("  PREÇO  "),
+            HashSet::from([by_unicode.clone()])
+        );
+        assert_eq!(store.search_ids("ALPHA"), HashSet::from([archived.clone()]));
+        assert!(store.search_ids("zz").is_empty());
+
+        // Must not match across adjacent turn boundaries or title/turn boundary.
+        assert!(store.search_ids("alphabeta").is_empty());
+        assert!(store.search_ids("xalpha").is_empty());
+    }
+
+    #[test]
+    fn search_ids_invalidates_cache_on_mutations_and_drops_removed_entries() {
+        let store = ChatStore::new();
+        let id = store.create(new(None, "a"));
+        store.rename(&id, "Inicial").unwrap();
+        assert_eq!(store.search_ids("inicial"), HashSet::from([id.clone()]));
+
+        // rename
+        store.rename(&id, "Renomeado").unwrap();
+        assert!(store.search_ids("inicial").is_empty());
+        assert_eq!(store.search_ids("RENOMEADO"), HashSet::from([id.clone()]));
+
+        // send + append + complete
+        let out = store.send(&id, "Pergunta Única", Vec::new()).unwrap();
+        assert_eq!(store.search_ids("única"), HashSet::from([id.clone()]));
+        assert!(store.append(&out.ticket, "Trecho Parcial"));
+        assert_eq!(store.search_ids("parcial"), HashSet::from([id.clone()]));
+        assert!(store.complete(&out.ticket, "Resposta Final"));
+        assert!(store.search_ids("parcial").is_empty());
+        assert_eq!(store.search_ids("final"), HashSet::from([id.clone()]));
+
+        // resend clears old assistant reply text
+        let failed = store.send(&id, "Segunda", Vec::new()).unwrap();
+        assert!(store.append(&failed.ticket, "Obsoleto"));
+        assert!(store.fail(&failed.ticket, TurnFailure::Offline));
+        assert_eq!(store.search_ids("obsoleto"), HashSet::from([id.clone()]));
+        let retry = store.resend(&id).unwrap();
+        assert!(store.search_ids("obsoleto").is_empty());
+        assert!(store.complete(&retry.ticket, "Substituido"));
+        assert_eq!(store.search_ids("substituido"), HashSet::from([id.clone()]));
+
+        // restore adds a new conversation and makes it searchable
+        let source = ChatStore::new();
+        let restored_id = source.create(new(Some("atlas"), "a"));
+        turn_up(&source, &restored_id, "Restaurada", "Conteúdo");
+        let restored_conv = source.get(&restored_id).unwrap();
+        assert_eq!(store.restore(vec![restored_conv]), 1);
+        assert_eq!(
+            store.search_ids("restaurada"),
+            HashSet::from([restored_id.clone()])
+        );
+
+        // remove drops both item and cached search entry
+        assert!(store.remove(&id).is_some());
+        assert!(store.search_ids("renomeado").is_empty());
+        assert!(!store.lock().search_cache.contains_key(&id));
+        assert!(store.lock().search_cache.contains_key(&restored_id));
+    }
+
+    #[test]
+    fn search_ids_reuses_cached_entries_across_repeated_queries() {
+        let store = ChatStore::new();
+        let first = store.create(new(None, "a"));
+        turn_up(&store, &first, "Primeira pergunta", "Primeira resposta");
+        let second = store.create(new(None, "a"));
+        turn_up(&store, &second, "Segunda pergunta", "Segunda resposta");
+
+        // Lazy: no cache entries built before any non-empty search.
+        {
+            let inner = store.lock();
+            assert!(inner.search_cache.is_empty());
+            assert_eq!(inner.search_cache_builds, 0);
+        }
+
+        // First search populates both entries once.
+        assert_eq!(store.search_ids("primeira"), HashSet::from([first.clone()]));
+        let (first_ptr, second_ptr) = {
+            let inner = store.lock();
+            assert_eq!(inner.search_cache.len(), 2);
+            assert_eq!(inner.search_cache_builds, 2);
+            (
+                inner.search_cache[&first].title.as_ptr(),
+                inner.search_cache[&second].title.as_ptr(),
+            )
+        };
+
+        // Repeated searches on unchanged conversations reuse cached entries without rebuilding.
+        assert_eq!(store.search_ids("segunda"), HashSet::from([second.clone()]));
+        assert_eq!(
+            store.search_ids("pergunta"),
+            HashSet::from([first.clone(), second.clone()])
+        );
+        assert!(store.search_ids("inexistente").is_empty());
+        {
+            let inner = store.lock();
+            assert_eq!(inner.search_cache_builds, 2);
+            assert_eq!(inner.search_cache[&first].title.as_ptr(), first_ptr);
+            assert_eq!(inner.search_cache[&second].title.as_ptr(), second_ptr);
+        }
+
+        // Mutating only `first` rebuilds only `first` on the next search.
+        store.rename(&first, "Novo título").unwrap();
+        assert_eq!(store.search_ids("título"), HashSet::from([first.clone()]));
+        {
+            let inner = store.lock();
+            assert_eq!(inner.search_cache_builds, 3);
+            assert_eq!(inner.search_cache[&second].title.as_ptr(), second_ptr);
+        }
+    }
+
+    #[test]
+    #[ignore = "manual performance benchmark: run with --release -- --ignored --nocapture"]
+    fn bench_search_ids_vs_legacy_scan() {
+        use std::time::Instant;
+
+        const CONVERSATIONS: usize = 200;
+        const TURNS_PER_CONVERSATION: usize = 20;
+        const TURN_BYTES: usize = 4_096;
+        const QUERIES: usize = 50;
+
+        let store = ChatStore::new();
+        let filler = "Lorem Ipsum Dolor Sit Amet Consectetur Adipiscing Elit. ".repeat(80);
+        let filler = &filler[..TURN_BYTES];
+
+        for c in 0..CONVERSATIONS {
+            let id = store.create(new(Some("atlas"), "a"));
+            store.rename(&id, &format!("Conversa Número {c}")).unwrap();
+            for t in 0..(TURNS_PER_CONVERSATION / 2) {
+                let user = format!("Turno {c}-{t} {filler}");
+                let reply = if c % 25 == 0 && t == 5 {
+                    format!("Preço Especial Marcador-{c} {filler}")
+                } else {
+                    format!("Resposta {c}-{t} {filler}")
+                };
+                turn_up(&store, &id, &user, &reply);
+            }
+        }
+
+        let queries: Vec<String> = (0..QUERIES)
+            .map(|i| match i % 5 {
+                0 => "preço especial".to_string(),
+                1 => "marcador-50".to_string(),
+                2 => "conversa número 199".to_string(),
+                3 => "nao-existe-em-lugar-nenhum".to_string(),
+                _ => "turno 100-3".to_string(),
+            })
+            .collect();
+
+        let legacy_search = |q: &str| -> HashSet<String> {
+            let needle = q.trim().to_lowercase();
+            store
+                .list()
+                .into_iter()
+                .filter(|row| {
+                    let turns = store.get(&row.id).map(|c| c.turns).unwrap_or_default();
+                    row.title.to_lowercase().contains(&needle)
+                        || turns
+                            .iter()
+                            .any(|t| t.text.to_lowercase().contains(&needle))
+                })
+                .map(|row| row.id)
+                .collect()
+        };
+
+        let legacy_start = Instant::now();
+        let mut legacy_results = Vec::with_capacity(QUERIES);
+        for q in &queries {
+            legacy_results.push(legacy_search(q));
+        }
+        let legacy_elapsed = legacy_start.elapsed();
+
+        let cold_start = Instant::now();
+        let cold_hit = store.search_ids(&queries[0]);
+        let cold_elapsed = cold_start.elapsed();
+        assert_eq!(cold_hit, legacy_results[0]);
+
+        let warm_start = Instant::now();
+        let mut cached_results = Vec::with_capacity(QUERIES);
+        for q in &queries {
+            cached_results.push(store.search_ids(q));
+        }
+        let warm_elapsed = warm_start.elapsed();
+
+        assert_eq!(cached_results, legacy_results);
+        let speedup = legacy_elapsed.as_secs_f64() / warm_elapsed.as_secs_f64().max(f64::EPSILON);
+        println!(
+            "legacy ({QUERIES} queries): {:?} ({:.2} ms/query)",
+            legacy_elapsed,
+            legacy_elapsed.as_secs_f64() * 1000.0 / QUERIES as f64
+        );
+        println!("search_ids cold (1st query): {:?}", cold_elapsed);
+        println!(
+            "search_ids warm ({QUERIES} queries): {:?} ({:.2} ms/query, {:.1}x speedup)",
+            warm_elapsed,
+            warm_elapsed.as_secs_f64() * 1000.0 / QUERIES as f64,
+            speedup
+        );
     }
 }
