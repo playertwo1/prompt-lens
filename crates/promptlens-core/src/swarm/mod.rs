@@ -7,6 +7,7 @@
 //! - [`agent`]: a única porta para o modelo;
 //! - [`engine`]: uma execução; [`hub`]: todas elas e o plano em montagem.
 
+pub mod advisor;
 pub mod agent;
 pub mod codec;
 pub mod engine;
@@ -34,8 +35,8 @@ pub use run::*;
 pub use store::{SwarmFileStore, SwarmLoad, SwarmStore};
 pub use templates::{
     SwarmPromptDraft, SwarmPromptSpec, SwarmTemplateGroup, SwarmTemplateId, TeamworkPath,
-    WorkspaceIsolation, all_swarm_template_specs, render_swarm_prompt, sanitize_subagent_target,
-    swarm_template_spec,
+    WorkerSlice, WorkspaceIsolation, all_swarm_template_specs, render_swarm_prompt,
+    sanitize_subagent_target, swarm_template_spec,
 };
 pub use variant::*;
 

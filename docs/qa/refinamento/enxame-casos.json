@@ -1,0 +1,520 @@
+{
+  "casos": [
+    {
+      "en": "/swarm Refatorar o login\n\n## Workers and ownership\nSpawn 1 named worker per independent file/module with no concurrent edits to the same file. Each worker adds tests alongside its code and pings the verifier when done. Use one verifier for every 2 to 4 workers.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Verification\nRun the relevant tests and checks.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "paralelo_0_workers",
+      "pt": "/swarm Refatorar o login\n\n## Workers e donos\nCrie 1 worker nomeado por arquivo/módulo independente, sem edições concorrentes no mesmo arquivo. Cada worker escreve os testes ao lado do próprio código e avisa o verificador ao concluir. Use um verificador para cada 2 a 4 workers.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Verificação\nExecute os testes e validações relevantes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [],
+      "template": "swarm_parallel_impl"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Workers and ownership\n- `@mod1`: exclusive owner of src/mod1.rs (implementation + local tests).\n- `@verifier`: reviews diffs, checks for regressions, and runs the integrated tests.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Verification\nRun the relevant tests and checks.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "paralelo_1_workers",
+      "pt": "/swarm Refatorar o login\n\n## Workers e donos\n- `@mod1`: dono exclusivo de src/mod1.rs (implementação + testes locais).\n- `@verifier`: revisa diffs, confere regressões e executa os testes integrados.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Verificação\nExecute os testes e validações relevantes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "owns": "src/mod1.rs"
+        }
+      ],
+      "template": "swarm_parallel_impl"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Workers and ownership\n- `@mod1`: exclusive owner of src/mod1.rs (implementation + local tests).\n- `@mod2`: exclusive owner of src/mod2.rs (implementation + local tests).\n- `@verifier`: reviews diffs, checks for regressions, and runs the integrated tests.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Verification\nRun the relevant tests and checks.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "paralelo_2_workers",
+      "pt": "/swarm Refatorar o login\n\n## Workers e donos\n- `@mod1`: dono exclusivo de src/mod1.rs (implementação + testes locais).\n- `@mod2`: dono exclusivo de src/mod2.rs (implementação + testes locais).\n- `@verifier`: revisa diffs, confere regressões e executa os testes integrados.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Verificação\nExecute os testes e validações relevantes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "owns": "src/mod1.rs"
+        },
+        {
+          "owns": "src/mod2.rs"
+        }
+      ],
+      "template": "swarm_parallel_impl"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Workers and ownership\n- `@mod1`: exclusive owner of src/mod1.rs (implementation + local tests).\n- `@mod2`: exclusive owner of src/mod2.rs (implementation + local tests).\n- `@mod3`: exclusive owner of src/mod3.rs (implementation + local tests).\n- `@mod4`: exclusive owner of src/mod4.rs (implementation + local tests).\n- `@verifier`: reviews diffs, checks for regressions, and runs the integrated tests.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Verification\nRun the relevant tests and checks.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "paralelo_4_workers",
+      "pt": "/swarm Refatorar o login\n\n## Workers e donos\n- `@mod1`: dono exclusivo de src/mod1.rs (implementação + testes locais).\n- `@mod2`: dono exclusivo de src/mod2.rs (implementação + testes locais).\n- `@mod3`: dono exclusivo de src/mod3.rs (implementação + testes locais).\n- `@mod4`: dono exclusivo de src/mod4.rs (implementação + testes locais).\n- `@verifier`: revisa diffs, confere regressões e executa os testes integrados.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Verificação\nExecute os testes e validações relevantes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "owns": "src/mod1.rs"
+        },
+        {
+          "owns": "src/mod2.rs"
+        },
+        {
+          "owns": "src/mod3.rs"
+        },
+        {
+          "owns": "src/mod4.rs"
+        }
+      ],
+      "template": "swarm_parallel_impl"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Workers and ownership\n- `@mod1`: exclusive owner of src/mod1.rs (implementation + local tests).\n- `@mod2`: exclusive owner of src/mod2.rs (implementation + local tests).\n- `@mod3`: exclusive owner of src/mod3.rs (implementation + local tests).\n- `@mod4`: exclusive owner of src/mod4.rs (implementation + local tests).\n- `@mod5`: exclusive owner of src/mod5.rs (implementation + local tests).\n- `@verifier-1` (checks `@mod1`, `@mod2`, `@mod3`): reviews diffs, checks for regressions, and runs the integrated tests.\n- `@verifier-2` (checks `@mod4`, `@mod5`): reviews diffs, checks for regressions, and runs the integrated tests.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Verification\nRun the relevant tests and checks.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "paralelo_5_workers",
+      "pt": "/swarm Refatorar o login\n\n## Workers e donos\n- `@mod1`: dono exclusivo de src/mod1.rs (implementação + testes locais).\n- `@mod2`: dono exclusivo de src/mod2.rs (implementação + testes locais).\n- `@mod3`: dono exclusivo de src/mod3.rs (implementação + testes locais).\n- `@mod4`: dono exclusivo de src/mod4.rs (implementação + testes locais).\n- `@mod5`: dono exclusivo de src/mod5.rs (implementação + testes locais).\n- `@verifier-1` (confere `@mod1`, `@mod2`, `@mod3`): revisa diffs, confere regressões e executa os testes integrados.\n- `@verifier-2` (confere `@mod4`, `@mod5`): revisa diffs, confere regressões e executa os testes integrados.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Verificação\nExecute os testes e validações relevantes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "owns": "src/mod1.rs"
+        },
+        {
+          "owns": "src/mod2.rs"
+        },
+        {
+          "owns": "src/mod3.rs"
+        },
+        {
+          "owns": "src/mod4.rs"
+        },
+        {
+          "owns": "src/mod5.rs"
+        }
+      ],
+      "template": "swarm_parallel_impl"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Workers and ownership\n- `@mod1`: exclusive owner of src/mod1.rs (implementation + local tests).\n- `@mod2`: exclusive owner of src/mod2.rs (implementation + local tests).\n- `@mod3`: exclusive owner of src/mod3.rs (implementation + local tests).\n- `@mod4`: exclusive owner of src/mod4.rs (implementation + local tests).\n- `@mod5`: exclusive owner of src/mod5.rs (implementation + local tests).\n- `@mod6`: exclusive owner of src/mod6.rs (implementation + local tests).\n- `@mod7`: exclusive owner of src/mod7.rs (implementation + local tests).\n- `@mod8`: exclusive owner of src/mod8.rs (implementation + local tests).\n- `@mod9`: exclusive owner of src/mod9.rs (implementation + local tests).\n- `@verifier-1` (checks `@mod1`, `@mod2`, `@mod3`): reviews diffs, checks for regressions, and runs the integrated tests.\n- `@verifier-2` (checks `@mod4`, `@mod5`, `@mod6`): reviews diffs, checks for regressions, and runs the integrated tests.\n- `@verifier-3` (checks `@mod7`, `@mod8`, `@mod9`): reviews diffs, checks for regressions, and runs the integrated tests.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Verification\nRun the relevant tests and checks.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "paralelo_9_workers",
+      "pt": "/swarm Refatorar o login\n\n## Workers e donos\n- `@mod1`: dono exclusivo de src/mod1.rs (implementação + testes locais).\n- `@mod2`: dono exclusivo de src/mod2.rs (implementação + testes locais).\n- `@mod3`: dono exclusivo de src/mod3.rs (implementação + testes locais).\n- `@mod4`: dono exclusivo de src/mod4.rs (implementação + testes locais).\n- `@mod5`: dono exclusivo de src/mod5.rs (implementação + testes locais).\n- `@mod6`: dono exclusivo de src/mod6.rs (implementação + testes locais).\n- `@mod7`: dono exclusivo de src/mod7.rs (implementação + testes locais).\n- `@mod8`: dono exclusivo de src/mod8.rs (implementação + testes locais).\n- `@mod9`: dono exclusivo de src/mod9.rs (implementação + testes locais).\n- `@verifier-1` (confere `@mod1`, `@mod2`, `@mod3`): revisa diffs, confere regressões e executa os testes integrados.\n- `@verifier-2` (confere `@mod4`, `@mod5`, `@mod6`): revisa diffs, confere regressões e executa os testes integrados.\n- `@verifier-3` (confere `@mod7`, `@mod8`, `@mod9`): revisa diffs, confere regressões e executa os testes integrados.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Verificação\nExecute os testes e validações relevantes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "owns": "src/mod1.rs"
+        },
+        {
+          "owns": "src/mod2.rs"
+        },
+        {
+          "owns": "src/mod3.rs"
+        },
+        {
+          "owns": "src/mod4.rs"
+        },
+        {
+          "owns": "src/mod5.rs"
+        },
+        {
+          "owns": "src/mod6.rs"
+        },
+        {
+          "owns": "src/mod7.rs"
+        },
+        {
+          "owns": "src/mod8.rs"
+        },
+        {
+          "owns": "src/mod9.rs"
+        }
+      ],
+      "template": "swarm_parallel_impl"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Workers and ownership\n- `@auth`: exclusive owner of src/auth.rs (implementation + local tests).\n  - Do not touch: src/db\n- `@a-tela-de`: exclusive owner of a tela de login (implementation + local tests).\n  - Depends on: @auth\n  - Done when: login abre\n- `@verifier`: reviews diffs, checks for regressions, and runs the integrated tests.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Verification\nRun the relevant tests and checks.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "paralelo_campos_parciais",
+      "pt": "/swarm Refatorar o login\n\n## Workers e donos\n- `@auth`: dono exclusivo de src/auth.rs (implementação + testes locais).\n  - Não tocar: src/db\n- `@a-tela-de`: dono exclusivo de a tela de login (implementação + testes locais).\n  - Depende de: @auth\n  - Pronto quando: login abre\n- `@verifier`: revisa diffs, confere regressões e executa os testes integrados.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Verificação\nExecute os testes e validações relevantes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "avoid": "src/db",
+          "owns": "src/auth.rs"
+        },
+        {
+          "depends_on": "@auth",
+          "done_when": "login abre",
+          "owns": "a tela de login"
+        }
+      ],
+      "template": "swarm_parallel_impl"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Workers and ownership\n- `@auth`: exclusive owner of src/auth.rs (implementation + local tests).\n  - Do not touch: src/db\n  - Done when: testes passam\n  - Returns: diff\n- `@verifier`: reviews diffs, checks for regressions, and runs the integrated tests.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Verification\nRun the relevant tests and checks.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "paralelo_completo_sem_dependencias",
+      "pt": "/swarm Refatorar o login\n\n## Workers e donos\n- `@auth`: dono exclusivo de src/auth.rs (implementação + testes locais).\n  - Não tocar: src/db\n  - Pronto quando: testes passam\n  - Entrega: diff\n- `@verifier`: revisa diffs, confere regressões e executa os testes integrados.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Verificação\nExecute os testes e validações relevantes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "avoid": "src/db",
+          "done_when": "testes passam",
+          "owns": "src/auth.rs",
+          "returns": "diff"
+        }
+      ],
+      "template": "swarm_parallel_impl"
+    },
+    {
+      "constraints": [
+        "Sem dependência nova"
+      ],
+      "en": "/swarm Refatorar o login\n\n## Workers and ownership\n- `@auth`: exclusive owner of src/auth.rs (implementation + local tests).\n  - Do not touch: src/core\n  - Depends on: @auth\n  - Done when: cargo test passa\n  - Returns: resumo e diff\n- `@sessao`: exclusive owner of src/session.rs (implementation + local tests).\n  - Do not touch: src/core\n  - Depends on: @auth\n  - Done when: cargo test passa\n  - Returns: resumo e diff\n- `@verifier`: reviews diffs, checks for regressions, and runs the integrated tests.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Constraints\n- Sem dependência nova\n\n## Verification\ncargo test\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "paralelo_completo",
+      "pt": "/swarm Refatorar o login\n\n## Workers e donos\n- `@auth`: dono exclusivo de src/auth.rs (implementação + testes locais).\n  - Não tocar: src/core\n  - Depende de: @auth\n  - Pronto quando: cargo test passa\n  - Entrega: resumo e diff\n- `@sessao`: dono exclusivo de src/session.rs (implementação + testes locais).\n  - Não tocar: src/core\n  - Depende de: @auth\n  - Pronto quando: cargo test passa\n  - Entrega: resumo e diff\n- `@verifier`: revisa diffs, confere regressões e executa os testes integrados.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Restrições\n- Sem dependência nova\n\n## Verificação\ncargo test\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "avoid": "src/core",
+          "depends_on": "@auth",
+          "done_when": "cargo test passa",
+          "name": "auth",
+          "owns": "src/auth.rs",
+          "returns": "resumo e diff"
+        },
+        {
+          "avoid": "src/core",
+          "depends_on": "@auth",
+          "done_when": "cargo test passa",
+          "name": "Sessão",
+          "owns": "src/session.rs",
+          "returns": "resumo e diff"
+        }
+      ],
+      "template": "swarm_parallel_impl",
+      "verification": "cargo test"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Workers and ownership\n- `@validacao-de-sessao`: exclusive owner of Validação de Sessão do usuário (implementation + local tests).\n- `@validacao-de-sessao-2`: exclusive owner of validacao de sessao (implementation + local tests).\n- `@validacao-de-sessao-3`: exclusive owner of x (implementation + local tests).\n- `@worker-4`: exclusive owner of src/verifier.rs (implementation + local tests).\n- `@worker-5`: exclusive owner of y (implementation + local tests).\n- `@z`: exclusive owner of z (implementation + local tests).\n- `@inicio`: exclusive owner of src\\telas\\Início.kt (implementation + local tests).\n- `@auth`: exclusive owner of src/auth/** (implementation + local tests).\n- `@env`: exclusive owner of .env (implementation + local tests).\n- `@worker-10`: exclusive owner of *** (implementation + local tests).\n- `@acao`: exclusive owner of um identificador extraordinariamente comprido demais para caber (implementation + local tests).\n- `@abcdefghij-abcdefghij-abcdefghij`: exclusive owner of a (implementation + local tests).\n- `@abcdefghij-abcdefghij-abcdefgh-2`: exclusive owner of b (implementation + local tests).\n- `@worker-16`: exclusive owner of c (implementation + local tests).\n- `@worker-15`: exclusive owner of !!! (implementation + local tests).\n- `@anao-v1-2`: exclusive owner of Anão v1.2 (implementation + local tests).\n- `@verifier-1` (checks `@validacao-de-sessao`, `@validacao-de-sessao-2`, `@validacao-de-sessao-3`, `@worker-4`): reviews diffs, checks for regressions, and runs the integrated tests.\n- `@verifier-2` (checks `@worker-5`, `@z`, `@inicio`, `@auth`): reviews diffs, checks for regressions, and runs the integrated tests.\n- `@verifier-3` (checks `@env`, `@worker-10`, `@acao`, `@abcdefghij-abcdefghij-abcdefghij`): reviews diffs, checks for regressions, and runs the integrated tests.\n- `@verifier-4` (checks `@abcdefghij-abcdefghij-abcdefgh-2`, `@worker-16`, `@worker-15`, `@anao-v1-2`): reviews diffs, checks for regressions, and runs the integrated tests.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Verification\nRun the relevant tests and checks.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "nomes_derivados",
+      "pt": "/swarm Refatorar o login\n\n## Workers e donos\n- `@validacao-de-sessao`: dono exclusivo de Validação de Sessão do usuário (implementação + testes locais).\n- `@validacao-de-sessao-2`: dono exclusivo de validacao de sessao (implementação + testes locais).\n- `@validacao-de-sessao-3`: dono exclusivo de x (implementação + testes locais).\n- `@worker-4`: dono exclusivo de src/verifier.rs (implementação + testes locais).\n- `@worker-5`: dono exclusivo de y (implementação + testes locais).\n- `@z`: dono exclusivo de z (implementação + testes locais).\n- `@inicio`: dono exclusivo de src\\telas\\Início.kt (implementação + testes locais).\n- `@auth`: dono exclusivo de src/auth/** (implementação + testes locais).\n- `@env`: dono exclusivo de .env (implementação + testes locais).\n- `@worker-10`: dono exclusivo de *** (implementação + testes locais).\n- `@acao`: dono exclusivo de um identificador extraordinariamente comprido demais para caber (implementação + testes locais).\n- `@abcdefghij-abcdefghij-abcdefghij`: dono exclusivo de a (implementação + testes locais).\n- `@abcdefghij-abcdefghij-abcdefgh-2`: dono exclusivo de b (implementação + testes locais).\n- `@worker-16`: dono exclusivo de c (implementação + testes locais).\n- `@worker-15`: dono exclusivo de !!! (implementação + testes locais).\n- `@anao-v1-2`: dono exclusivo de Anão v1.2 (implementação + testes locais).\n- `@verifier-1` (confere `@validacao-de-sessao`, `@validacao-de-sessao-2`, `@validacao-de-sessao-3`, `@worker-4`): revisa diffs, confere regressões e executa os testes integrados.\n- `@verifier-2` (confere `@worker-5`, `@z`, `@inicio`, `@auth`): revisa diffs, confere regressões e executa os testes integrados.\n- `@verifier-3` (confere `@env`, `@worker-10`, `@acao`, `@abcdefghij-abcdefghij-abcdefghij`): revisa diffs, confere regressões e executa os testes integrados.\n- `@verifier-4` (confere `@abcdefghij-abcdefghij-abcdefgh-2`, `@worker-16`, `@worker-15`, `@anao-v1-2`): revisa diffs, confere regressões e executa os testes integrados.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Verificação\nExecute os testes e validações relevantes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "owns": "  Validação de Sessão do usuário  "
+        },
+        {
+          "owns": "validacao de sessao"
+        },
+        {
+          "name": "Validacao-de-Sessao",
+          "owns": "x"
+        },
+        {
+          "owns": "src/verifier.rs"
+        },
+        {
+          "name": "Verifier-2",
+          "owns": "y"
+        },
+        {
+          "name": "###",
+          "owns": "z"
+        },
+        {
+          "owns": "   "
+        },
+        {
+          "owns": "src\\telas\\Início.kt"
+        },
+        {
+          "owns": "src/auth/**"
+        },
+        {
+          "owns": ".env"
+        },
+        {
+          "owns": "***"
+        },
+        {
+          "name": "Ação",
+          "owns": "um identificador extraordinariamente comprido demais para caber"
+        },
+        {
+          "name": "abcdefghij abcdefghij abcdefghij abcdefghij",
+          "owns": "a"
+        },
+        {
+          "name": "abcdefghij abcdefghij abcdefghij abcdefghij",
+          "owns": "b"
+        },
+        {
+          "name": "worker-16",
+          "owns": "c"
+        },
+        {
+          "owns": "!!!"
+        },
+        {
+          "owns": "Anão v1.2"
+        }
+      ],
+      "template": "swarm_parallel_impl"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Modules\nSplit the work into separate modules with one named worker per module and no concurrent edits to the same file.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Cross-model verification\nUse one verifier for every 2 to 4 workers, on a different model than the workers, to audit diffs, race conditions, regressions, and test integrity before finishing.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Verification\nRun the relevant tests and checks.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "entre_modelos_0",
+      "pt": "/swarm Refatorar o login\n\n## Módulos\nDivida o trabalho em módulos separados com um worker nomeado por módulo, sem edições concorrentes no mesmo arquivo.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Verificação entre modelos\nUse um verificador para cada 2 a 4 workers, em um modelo diferente dos workers, para auditar diffs, race conditions, regressões e integridade dos testes antes de concluir.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Verificação\nExecute os testes e validações relevantes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [],
+      "template": "swarm_cross_model"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Modules\nSplit the work into separate modules with one named worker per module and no concurrent edits to the same file.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Cross-model verification\nUse one verifier for every 2 to 4 workers, on model `modelo-b`, to audit diffs, race conditions, regressions, and test integrity before finishing.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Verification\nRun the relevant tests and checks.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "entre_modelos_0_com_modelo",
+      "pt": "/swarm Refatorar o login\n\n## Módulos\nDivida o trabalho em módulos separados com um worker nomeado por módulo, sem edições concorrentes no mesmo arquivo.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Verificação entre modelos\nUse um verificador para cada 2 a 4 workers, no modelo `modelo-b`, para auditar diffs, race conditions, regressões e integridade dos testes antes de concluir.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Verificação\nExecute os testes e validações relevantes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [],
+      "template": "swarm_cross_model",
+      "verifier_model": "modelo-b"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Modules\n- `@mod1`: owns src/mod1.rs.\n- `@mod2`: owns src/mod2.rs.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Cross-model verification\nRun `@verifier` on a different model than the workers to audit diffs, race conditions, regressions, and test integrity before finishing.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Verification\nRun the relevant tests and checks.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "entre_modelos_2",
+      "pt": "/swarm Refatorar o login\n\n## Módulos\n- `@mod1`: responsável por src/mod1.rs.\n- `@mod2`: responsável por src/mod2.rs.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Verificação entre modelos\nUse `@verifier` em um modelo diferente dos workers para auditar diffs, race conditions, regressões e integridade dos testes antes de concluir.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Verificação\nExecute os testes e validações relevantes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "owns": "src/mod1.rs"
+        },
+        {
+          "owns": "src/mod2.rs"
+        }
+      ],
+      "template": "swarm_cross_model"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Modules\n- `@mod1`: owns src/mod1.rs.\n- `@mod2`: owns src/mod2.rs.\n- `@mod3`: owns src/mod3.rs.\n- `@mod4`: owns src/mod4.rs.\n- `@mod5`: owns src/mod5.rs.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Cross-model verification\nRun `@verifier-1`, `@verifier-2` on model `modelo-b` to audit diffs, race conditions, regressions, and test integrity before finishing.\n- `@verifier-1`: checks `@mod1`, `@mod2`, `@mod3`.\n- `@verifier-2`: checks `@mod4`, `@mod5`.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Verification\nRun the relevant tests and checks.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "entre_modelos_5_com_modelo",
+      "pt": "/swarm Refatorar o login\n\n## Módulos\n- `@mod1`: responsável por src/mod1.rs.\n- `@mod2`: responsável por src/mod2.rs.\n- `@mod3`: responsável por src/mod3.rs.\n- `@mod4`: responsável por src/mod4.rs.\n- `@mod5`: responsável por src/mod5.rs.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Verificação entre modelos\nUse `@verifier-1`, `@verifier-2` no modelo `modelo-b` para auditar diffs, race conditions, regressões e integridade dos testes antes de concluir.\n- `@verifier-1`: confere `@mod1`, `@mod2`, `@mod3`.\n- `@verifier-2`: confere `@mod4`, `@mod5`.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Verificação\nExecute os testes e validações relevantes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "owns": "src/mod1.rs"
+        },
+        {
+          "owns": "src/mod2.rs"
+        },
+        {
+          "owns": "src/mod3.rs"
+        },
+        {
+          "owns": "src/mod4.rs"
+        },
+        {
+          "owns": "src/mod5.rs"
+        }
+      ],
+      "template": "swarm_cross_model",
+      "verifier_model": "modelo-b"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Modules\n- `@mod1`: owns src/mod1.rs.\n- `@mod2`: owns src/mod2.rs.\n- `@mod3`: owns src/mod3.rs.\n- `@mod4`: owns src/mod4.rs.\n- `@mod5`: owns src/mod5.rs.\n- `@mod6`: owns src/mod6.rs.\n- `@mod7`: owns src/mod7.rs.\n- `@mod8`: owns src/mod8.rs.\n- `@mod9`: owns src/mod9.rs.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Cross-model verification\nRun `@verifier-1`, `@verifier-2`, `@verifier-3` on a different model than the workers to audit diffs, race conditions, regressions, and test integrity before finishing.\n- `@verifier-1`: checks `@mod1`, `@mod2`, `@mod3`.\n- `@verifier-2`: checks `@mod4`, `@mod5`, `@mod6`.\n- `@verifier-3`: checks `@mod7`, `@mod8`, `@mod9`.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Verification\nRun the relevant tests and checks.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "entre_modelos_9",
+      "pt": "/swarm Refatorar o login\n\n## Módulos\n- `@mod1`: responsável por src/mod1.rs.\n- `@mod2`: responsável por src/mod2.rs.\n- `@mod3`: responsável por src/mod3.rs.\n- `@mod4`: responsável por src/mod4.rs.\n- `@mod5`: responsável por src/mod5.rs.\n- `@mod6`: responsável por src/mod6.rs.\n- `@mod7`: responsável por src/mod7.rs.\n- `@mod8`: responsável por src/mod8.rs.\n- `@mod9`: responsável por src/mod9.rs.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Verificação entre modelos\nUse `@verifier-1`, `@verifier-2`, `@verifier-3` em um modelo diferente dos workers para auditar diffs, race conditions, regressões e integridade dos testes antes de concluir.\n- `@verifier-1`: confere `@mod1`, `@mod2`, `@mod3`.\n- `@verifier-2`: confere `@mod4`, `@mod5`, `@mod6`.\n- `@verifier-3`: confere `@mod7`, `@mod8`, `@mod9`.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Verificação\nExecute os testes e validações relevantes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "owns": "src/mod1.rs"
+        },
+        {
+          "owns": "src/mod2.rs"
+        },
+        {
+          "owns": "src/mod3.rs"
+        },
+        {
+          "owns": "src/mod4.rs"
+        },
+        {
+          "owns": "src/mod5.rs"
+        },
+        {
+          "owns": "src/mod6.rs"
+        },
+        {
+          "owns": "src/mod7.rs"
+        },
+        {
+          "owns": "src/mod8.rs"
+        },
+        {
+          "owns": "src/mod9.rs"
+        }
+      ],
+      "template": "swarm_cross_model"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Hypotheses and areas\nSpawn read-only workers investigating separate hypotheses or areas in parallel. Each worker posts evidence (file:line, logs, reproductions) to the shared board.\nFor each hypothesis, give evidence for, evidence against, the test that would refute it, and confidence (high/medium/low); separate fact from inference.\n\n## Shared board and synthesis\nCross-check findings on the shared board, eliminate disproven hypotheses, and consolidate a ranked list of root causes with evidence and recommended fixes.\n\n## Constraints\n- Read-only: do not modify any repository files.\n\n## Verification\nConfirm each reported root cause cites direct evidence (file:line or reproduction) and that no files were modified.",
+      "goal": "Refatorar o login",
+      "nome": "investigacao_sem_fatias",
+      "pt": "/swarm Refatorar o login\n\n## Hipóteses e áreas\nCrie workers somente leitura investigando hipóteses ou áreas separadas em paralelo. Cada worker posta evidências (arquivo:linha, logs, reproduções) no board compartilhado.\nPor hipótese, entregue evidência a favor, evidência contra, o teste que a refutaria e confiança (alta/média/baixa); separe fato de inferência.\n\n## Board compartilhado e síntese\nCruze as descobertas no board compartilhado, descarte hipóteses refutadas e consolide um ranking de causas raiz com evidências e correções recomendadas.\n\n## Restrições\n- Somente leitura: não modifique nenhum arquivo do repositório.\n\n## Verificação\nConfirme que cada causa raiz apontada tem evidência direta (arquivo:linha ou reprodução) e que nenhum arquivo foi alterado.",
+      "slices": [],
+      "template": "swarm_investigation"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Hypotheses and areas\nSpawn read-only workers investigating separate hypotheses or areas in parallel. Each worker posts evidence (file:line, logs, reproductions) to the shared board.\nFor each hypothesis, give evidence for, evidence against, the test that would refute it, and confidence (high/medium/low); separate fact from inference.\n\n- cache desatualizado\n- corrida no scheduler\n\n## Shared board and synthesis\nCross-check findings on the shared board, eliminate disproven hypotheses, and consolidate a ranked list of root causes with evidence and recommended fixes.\n\n## Constraints\n- Read-only: do not modify any repository files.\n\n## Verification\nConfirm each reported root cause cites direct evidence (file:line or reproduction) and that no files were modified.",
+      "goal": "Refatorar o login",
+      "nome": "investigacao_com_fatias",
+      "pt": "/swarm Refatorar o login\n\n## Hipóteses e áreas\nCrie workers somente leitura investigando hipóteses ou áreas separadas em paralelo. Cada worker posta evidências (arquivo:linha, logs, reproduções) no board compartilhado.\nPor hipótese, entregue evidência a favor, evidência contra, o teste que a refutaria e confiança (alta/média/baixa); separe fato de inferência.\n\n- cache desatualizado\n- corrida no scheduler\n\n## Board compartilhado e síntese\nCruze as descobertas no board compartilhado, descarte hipóteses refutadas e consolide um ranking de causas raiz com evidências e correções recomendadas.\n\n## Restrições\n- Somente leitura: não modifique nenhum arquivo do repositório.\n\n## Verificação\nConfirme que cada causa raiz apontada tem evidência direta (arquivo:linha ou reprodução) e que nenhum arquivo foi alterado.",
+      "slices": [
+        {
+          "avoid": "ignorado",
+          "name": "ignorado",
+          "owns": "cache desatualizado"
+        },
+        {
+          "owns": "corrida no scheduler"
+        }
+      ],
+      "template": "swarm_investigation"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Failing packages\nRun the full test suite, group failures by package, and assign 1 named worker per failing package. Use one verifier for every 2 to 4 workers; once done, wake the verifiers to re-run the entire suite.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Constraints\n- Do not delete, skip, or weaken assertions to make tests pass.\n\n## Verification\nRe-run the full test suite and report the final outcome across all packages.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "reparo_0",
+      "pt": "/swarm Refatorar o login\n\n## Pacotes com falha\nExecute a suíte completa, agrupe as falhas por pacote e atribua 1 worker nomeado por pacote quebrado. Use um verificador para cada 2 a 4 workers; ao terminar, acorde os verificadores para reexecutar a suíte inteira.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Restrições\n- Não remova, ignore nem enfraqueça asserções para fazer testes passarem.\n\n## Verificação\nReexecute a suíte completa de testes e reporte o resultado final de todos os pacotes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [],
+      "template": "swarm_test_repair"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Failing packages\n- `@core`: repairs failures in crates/core.\n  - Do not touch: src/core\n  - Depends on: @auth\n  - Done when: cargo test passa\n  - Returns: resumo e diff\n- `@verifier`: re-runs the full suite and confirms no assertions were weakened.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Constraints\n- Do not delete, skip, or weaken assertions to make tests pass.\n\n## Verification\nRe-run the full test suite and report the final outcome across all packages.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "reparo_1_completo",
+      "pt": "/swarm Refatorar o login\n\n## Pacotes com falha\n- `@core`: corrige falhas em crates/core.\n  - Não tocar: src/core\n  - Depende de: @auth\n  - Pronto quando: cargo test passa\n  - Entrega: resumo e diff\n- `@verifier`: reexecuta a suíte completa e confirma que nenhuma asserção foi enfraquecida.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Restrições\n- Não remova, ignore nem enfraqueça asserções para fazer testes passarem.\n\n## Verificação\nReexecute a suíte completa de testes e reporte o resultado final de todos os pacotes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "avoid": "src/core",
+          "depends_on": "@auth",
+          "done_when": "cargo test passa",
+          "owns": "crates/core",
+          "returns": "resumo e diff"
+        }
+      ],
+      "template": "swarm_test_repair"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Failing packages\n- `@pacote-1`: repairs failures in pacote 1.\n- `@pacote-2`: repairs failures in pacote 2.\n- `@pacote-3`: repairs failures in pacote 3.\n- `@pacote-4`: repairs failures in pacote 4.\n- `@pacote-5`: repairs failures in pacote 5.\n- `@verifier-1` (checks `@pacote-1`, `@pacote-2`, `@pacote-3`): re-runs the full suite and confirms no assertions were weakened.\n- `@verifier-2` (checks `@pacote-4`, `@pacote-5`): re-runs the full suite and confirms no assertions were weakened.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Constraints\n- Do not delete, skip, or weaken assertions to make tests pass.\n\n## Verification\nRe-run the full test suite and report the final outcome across all packages.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "reparo_5",
+      "pt": "/swarm Refatorar o login\n\n## Pacotes com falha\n- `@pacote-1`: corrige falhas em pacote 1.\n- `@pacote-2`: corrige falhas em pacote 2.\n- `@pacote-3`: corrige falhas em pacote 3.\n- `@pacote-4`: corrige falhas em pacote 4.\n- `@pacote-5`: corrige falhas em pacote 5.\n- `@verifier-1` (confere `@pacote-1`, `@pacote-2`, `@pacote-3`): reexecuta a suíte completa e confirma que nenhuma asserção foi enfraquecida.\n- `@verifier-2` (confere `@pacote-4`, `@pacote-5`): reexecuta a suíte completa e confirma que nenhuma asserção foi enfraquecida.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Restrições\n- Não remova, ignore nem enfraqueça asserções para fazer testes passarem.\n\n## Verificação\nReexecute a suíte completa de testes e reporte o resultado final de todos os pacotes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "owns": "pacote 1"
+        },
+        {
+          "owns": "pacote 2"
+        },
+        {
+          "owns": "pacote 3"
+        },
+        {
+          "owns": "pacote 4"
+        },
+        {
+          "owns": "pacote 5"
+        }
+      ],
+      "template": "swarm_test_repair"
+    },
+    {
+      "en": "/swarm Refatorar o login\n\n## Failing packages\n- `@fix-1`: repairs failures in ///.\n- `@fix-2`: repairs failures in verifier.\n- `@verifier`: re-runs the full suite and confirms no assertions were weakened.\n\nIn each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner.\n\n## Workspace\nShared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap.\n\n## Constraints\n- Do not delete, skip, or weaken assertions to make tests pass.\n\n## Verification\nRe-run the full test suite and report the final outcome across all packages.\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code.",
+      "goal": "Refatorar o login",
+      "nome": "reparo_fallback",
+      "pt": "/swarm Refatorar o login\n\n## Pacotes com falha\n- `@fix-1`: corrige falhas em ///.\n- `@fix-2`: corrige falhas em verifier.\n- `@verifier`: reexecuta a suíte completa e confirma que nenhuma asserção foi enfraquecida.\n\nNo brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada.\n\n## Workspace\nWorkspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição.\n\n## Restrições\n- Não remova, ignore nem enfraqueça asserções para fazer testes passarem.\n\n## Verificação\nReexecute a suíte completa de testes e reporte o resultado final de todos os pacotes.\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código.",
+      "slices": [
+        {
+          "owns": "///"
+        },
+        {
+          "owns": "verifier"
+        }
+      ],
+      "template": "swarm_test_repair"
+    },
+    {
+      "en": "/boost Refatorar o login\n\n## Focus areas / hypotheses\n- passo um\n- passo dois\n\n## Iterative pipeline\n1. Initial implementation or investigation grounded in root-cause analysis.\n2. Challenge and refinement rounds actively trying to break the prior attempt (edge cases, race conditions, invariants).\n3. Independent verification by the orchestrator before finishing.\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
+      "goal": "Refatorar o login",
+      "nome": "boost_usa_so_owns",
+      "pt": "/boost Refatorar o login\n\n## Áreas críticas / hipóteses\n- passo um\n- passo dois\n\n## Pipeline iterativo\n1. Implementação ou investigação inicial com análise de causa raiz.\n2. Rodadas de desafio e melhoria tentando quebrar a tentativa anterior (casos de borda, race conditions, invariantes).\n3. Verificação independente pelo orquestrador antes de encerrar.\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
+      "slices": [
+        {
+          "avoid": "a",
+          "done_when": "d",
+          "name": "n",
+          "owns": "passo um",
+          "returns": "r"
+        },
+        {
+          "owns": "  "
+        },
+        {
+          "owns": "passo dois"
+        }
+      ],
+      "template": "boost"
+    },
+    {
+      "en": "/boost Refatorar o login\n\n## Iterative pipeline\n1. Initial implementation or investigation grounded in root-cause analysis.\n2. Challenge and refinement rounds actively trying to break the prior attempt (edge cases, race conditions, invariants).\n3. Independent verification by the orchestrator before finishing.\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
+      "goal": "Refatorar o login",
+      "nome": "boost_sem_fatias",
+      "pt": "/boost Refatorar o login\n\n## Pipeline iterativo\n1. Implementação ou investigação inicial com análise de causa raiz.\n2. Rodadas de desafio e melhoria tentando quebrar a tentativa anterior (casos de borda, race conditions, invariantes).\n3. Verificação independente pelo orquestrador antes de encerrar.\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
+      "slices": [],
+      "template": "boost"
+    },
+    {
+      "en": "/teamwork Refatorar o login\n\n## Teamwork path\nDistributed coding — multi-milestone project with coordinated parallel workers.\n\n## Roles and adversarial gates\nSentinel, Project Orchestrator, Explorers, and Workers execute milestones; Critic, Challenger, Auditor, and Success Auditor run adversarial gates before each advance.\n\n## Scope (what, not how)\nSpecify what to deliver (not how to implement it): interview only for blocking decisions before starting milestones.\n\n## Milestones\n- passo um\n- passo dois\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
+      "goal": "Refatorar o login",
+      "nome": "teamwork_usa_so_owns",
+      "pt": "/teamwork Refatorar o login\n\n## Caminho do Teamwork\nDistributed coding — projeto multi-marco com workers paralelos coordenados.\n\n## Papéis e portões adversariais\nSentinel, Project Orchestrator, Explorers e Workers executam os marcos; Critic, Challenger, Auditor e Success Auditor revisam de forma adversarial antes de cada avanço.\n\n## Escopo (o quê, não o como)\nDefina o quê entregar (não prescreva o como): pergunte apenas decisões bloqueantes antes de iniciar os marcos.\n\n## Marcos\n- passo um\n- passo dois\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
+      "slices": [
+        {
+          "avoid": "a",
+          "done_when": "d",
+          "name": "n",
+          "owns": "passo um",
+          "returns": "r"
+        },
+        {
+          "owns": "  "
+        },
+        {
+          "owns": "passo dois"
+        }
+      ],
+      "template": "teamwork"
+    },
+    {
+      "en": "/teamwork Refatorar o login\n\n## Teamwork path\nDistributed coding — multi-milestone project with coordinated parallel workers.\n\n## Roles and adversarial gates\nSentinel, Project Orchestrator, Explorers, and Workers execute milestones; Critic, Challenger, Auditor, and Success Auditor run adversarial gates before each advance.\n\n## Scope (what, not how)\nSpecify what to deliver (not how to implement it): interview only for blocking decisions before starting milestones.\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
+      "goal": "Refatorar o login",
+      "nome": "teamwork_sem_fatias",
+      "pt": "/teamwork Refatorar o login\n\n## Caminho do Teamwork\nDistributed coding — projeto multi-marco com workers paralelos coordenados.\n\n## Papéis e portões adversariais\nSentinel, Project Orchestrator, Explorers e Workers executam os marcos; Critic, Challenger, Auditor e Success Auditor revisam de forma adversarial antes de cada avanço.\n\n## Escopo (o quê, não o como)\nDefina o quê entregar (não prescreva o como): pergunte apenas decisões bloqueantes antes de iniciar os marcos.\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
+      "slices": [],
+      "template": "teamwork"
+    },
+    {
+      "en": "@research Refatorar o login\n\n## Delegation scope\n- passo um\n- passo dois\n\n## Isolated context and return format\nExecute this self-contained task in the background with isolated context and return a concise report with evidence (paths, relevant excerpts, conclusions, and next steps) to the main agent.\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
+      "goal": "Refatorar o login",
+      "nome": "subagents_usa_so_owns",
+      "pt": "@research Refatorar o login\n\n## Escopo da delegação\n- passo um\n- passo dois\n\n## Contexto isolado e retorno\nExecute esta tarefa autocontida em segundo plano com contexto isolado e retorne um relatório objetivo com evidências (caminhos, trechos relevantes, conclusões e próximos passos) ao agente principal.\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
+      "slices": [
+        {
+          "avoid": "a",
+          "done_when": "d",
+          "name": "n",
+          "owns": "passo um",
+          "returns": "r"
+        },
+        {
+          "owns": "  "
+        },
+        {
+          "owns": "passo dois"
+        }
+      ],
+      "template": "subagents"
+    },
+    {
+      "en": "@research Refatorar o login\n\n## Isolated context and return format\nExecute this self-contained task in the background with isolated context and return a concise report with evidence (paths, relevant excerpts, conclusions, and next steps) to the main agent.\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
+      "goal": "Refatorar o login",
+      "nome": "subagents_sem_fatias",
+      "pt": "@research Refatorar o login\n\n## Contexto isolado e retorno\nExecute esta tarefa autocontida em segundo plano com contexto isolado e retorne um relatório objetivo com evidências (caminhos, trechos relevantes, conclusões e próximos passos) ao agente principal.\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
+      "slices": [],
+      "template": "subagents"
+    }
+  ]
+}

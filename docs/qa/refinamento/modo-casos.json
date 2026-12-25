@@ -1,0 +1,1198 @@
+{
+  "versao": 1,
+  "descricao": "Casos da recomendação de modo (R2). Rust (swarm::advisor) e Kotlin (SwarmAdvisor) leem este arquivo e devem obter o mesmo resultado.",
+  "combinacoes": [
+    {
+      "split": "independent",
+      "nature": "routine",
+      "horizon": "minutes",
+      "goal_kind": "build",
+      "mode": "single_agent",
+      "reason": "routine_short",
+      "warnings": []
+    },
+    {
+      "split": "independent",
+      "nature": "routine",
+      "horizon": "minutes",
+      "goal_kind": "investigate",
+      "mode": "single_agent",
+      "reason": "routine_short",
+      "warnings": []
+    },
+    {
+      "split": "independent",
+      "nature": "routine",
+      "horizon": "minutes",
+      "goal_kind": "fix_tests",
+      "mode": "single_agent",
+      "reason": "routine_short",
+      "warnings": []
+    },
+    {
+      "split": "independent",
+      "nature": "routine",
+      "horizon": "hours",
+      "goal_kind": "build",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "independent",
+      "nature": "routine",
+      "horizon": "hours",
+      "goal_kind": "investigate",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "independent",
+      "nature": "routine",
+      "horizon": "hours",
+      "goal_kind": "fix_tests",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "independent",
+      "nature": "routine",
+      "horizon": "days",
+      "goal_kind": "build",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "independent",
+      "nature": "routine",
+      "horizon": "days",
+      "goal_kind": "investigate",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "independent",
+      "nature": "routine",
+      "horizon": "days",
+      "goal_kind": "fix_tests",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "independent",
+      "nature": "hard",
+      "horizon": "minutes",
+      "goal_kind": "build",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "independent",
+      "nature": "hard",
+      "horizon": "minutes",
+      "goal_kind": "investigate",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "independent",
+      "nature": "hard",
+      "horizon": "minutes",
+      "goal_kind": "fix_tests",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "independent",
+      "nature": "hard",
+      "horizon": "hours",
+      "goal_kind": "build",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "independent",
+      "nature": "hard",
+      "horizon": "hours",
+      "goal_kind": "investigate",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "independent",
+      "nature": "hard",
+      "horizon": "hours",
+      "goal_kind": "fix_tests",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "independent",
+      "nature": "hard",
+      "horizon": "days",
+      "goal_kind": "build",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "independent",
+      "nature": "hard",
+      "horizon": "days",
+      "goal_kind": "investigate",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "independent",
+      "nature": "hard",
+      "horizon": "days",
+      "goal_kind": "fix_tests",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "independent",
+      "nature": "broad",
+      "horizon": "minutes",
+      "goal_kind": "build",
+      "mode": "swarm_parallel_impl",
+      "reason": "independent_broad",
+      "warnings": [
+        "more_quota"
+      ]
+    },
+    {
+      "split": "independent",
+      "nature": "broad",
+      "horizon": "minutes",
+      "goal_kind": "investigate",
+      "mode": "swarm_investigation",
+      "reason": "independent_broad",
+      "warnings": [
+        "more_quota"
+      ]
+    },
+    {
+      "split": "independent",
+      "nature": "broad",
+      "horizon": "minutes",
+      "goal_kind": "fix_tests",
+      "mode": "swarm_test_repair",
+      "reason": "independent_broad",
+      "warnings": [
+        "more_quota"
+      ]
+    },
+    {
+      "split": "independent",
+      "nature": "broad",
+      "horizon": "hours",
+      "goal_kind": "build",
+      "mode": "swarm_parallel_impl",
+      "reason": "independent_broad",
+      "warnings": [
+        "more_quota"
+      ]
+    },
+    {
+      "split": "independent",
+      "nature": "broad",
+      "horizon": "hours",
+      "goal_kind": "investigate",
+      "mode": "swarm_investigation",
+      "reason": "independent_broad",
+      "warnings": [
+        "more_quota"
+      ]
+    },
+    {
+      "split": "independent",
+      "nature": "broad",
+      "horizon": "hours",
+      "goal_kind": "fix_tests",
+      "mode": "swarm_test_repair",
+      "reason": "independent_broad",
+      "warnings": [
+        "more_quota"
+      ]
+    },
+    {
+      "split": "independent",
+      "nature": "broad",
+      "horizon": "days",
+      "goal_kind": "build",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "independent",
+      "nature": "broad",
+      "horizon": "days",
+      "goal_kind": "investigate",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "independent",
+      "nature": "broad",
+      "horizon": "days",
+      "goal_kind": "fix_tests",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "routine",
+      "horizon": "minutes",
+      "goal_kind": "build",
+      "mode": "single_agent",
+      "reason": "routine_short",
+      "warnings": []
+    },
+    {
+      "split": "coupled",
+      "nature": "routine",
+      "horizon": "minutes",
+      "goal_kind": "investigate",
+      "mode": "single_agent",
+      "reason": "routine_short",
+      "warnings": []
+    },
+    {
+      "split": "coupled",
+      "nature": "routine",
+      "horizon": "minutes",
+      "goal_kind": "fix_tests",
+      "mode": "single_agent",
+      "reason": "routine_short",
+      "warnings": []
+    },
+    {
+      "split": "coupled",
+      "nature": "routine",
+      "horizon": "hours",
+      "goal_kind": "build",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "coupled",
+      "nature": "routine",
+      "horizon": "hours",
+      "goal_kind": "investigate",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "coupled",
+      "nature": "routine",
+      "horizon": "hours",
+      "goal_kind": "fix_tests",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "coupled",
+      "nature": "routine",
+      "horizon": "days",
+      "goal_kind": "build",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "routine",
+      "horizon": "days",
+      "goal_kind": "investigate",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "routine",
+      "horizon": "days",
+      "goal_kind": "fix_tests",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "hard",
+      "horizon": "minutes",
+      "goal_kind": "build",
+      "mode": "boost",
+      "reason": "hard_not_independent",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "hard",
+      "horizon": "minutes",
+      "goal_kind": "investigate",
+      "mode": "boost",
+      "reason": "hard_not_independent",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "hard",
+      "horizon": "minutes",
+      "goal_kind": "fix_tests",
+      "mode": "boost",
+      "reason": "hard_not_independent",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "hard",
+      "horizon": "hours",
+      "goal_kind": "build",
+      "mode": "boost",
+      "reason": "hard_not_independent",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "hard",
+      "horizon": "hours",
+      "goal_kind": "investigate",
+      "mode": "boost",
+      "reason": "hard_not_independent",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "hard",
+      "horizon": "hours",
+      "goal_kind": "fix_tests",
+      "mode": "boost",
+      "reason": "hard_not_independent",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "hard",
+      "horizon": "days",
+      "goal_kind": "build",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "hard",
+      "horizon": "days",
+      "goal_kind": "investigate",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "hard",
+      "horizon": "days",
+      "goal_kind": "fix_tests",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "broad",
+      "horizon": "minutes",
+      "goal_kind": "build",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "coupled",
+      "nature": "broad",
+      "horizon": "minutes",
+      "goal_kind": "investigate",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "coupled",
+      "nature": "broad",
+      "horizon": "minutes",
+      "goal_kind": "fix_tests",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "coupled",
+      "nature": "broad",
+      "horizon": "hours",
+      "goal_kind": "build",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "coupled",
+      "nature": "broad",
+      "horizon": "hours",
+      "goal_kind": "investigate",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "coupled",
+      "nature": "broad",
+      "horizon": "hours",
+      "goal_kind": "fix_tests",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": []
+    },
+    {
+      "split": "coupled",
+      "nature": "broad",
+      "horizon": "days",
+      "goal_kind": "build",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "broad",
+      "horizon": "days",
+      "goal_kind": "investigate",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "coupled",
+      "nature": "broad",
+      "horizon": "days",
+      "goal_kind": "fix_tests",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ]
+    },
+    {
+      "split": "side_task",
+      "nature": "routine",
+      "horizon": "minutes",
+      "goal_kind": "build",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "routine",
+      "horizon": "minutes",
+      "goal_kind": "investigate",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "routine",
+      "horizon": "minutes",
+      "goal_kind": "fix_tests",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "routine",
+      "horizon": "hours",
+      "goal_kind": "build",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "routine",
+      "horizon": "hours",
+      "goal_kind": "investigate",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "routine",
+      "horizon": "hours",
+      "goal_kind": "fix_tests",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "routine",
+      "horizon": "days",
+      "goal_kind": "build",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "routine",
+      "horizon": "days",
+      "goal_kind": "investigate",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "routine",
+      "horizon": "days",
+      "goal_kind": "fix_tests",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "hard",
+      "horizon": "minutes",
+      "goal_kind": "build",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "hard",
+      "horizon": "minutes",
+      "goal_kind": "investigate",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "hard",
+      "horizon": "minutes",
+      "goal_kind": "fix_tests",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "hard",
+      "horizon": "hours",
+      "goal_kind": "build",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "hard",
+      "horizon": "hours",
+      "goal_kind": "investigate",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "hard",
+      "horizon": "hours",
+      "goal_kind": "fix_tests",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "hard",
+      "horizon": "days",
+      "goal_kind": "build",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "hard",
+      "horizon": "days",
+      "goal_kind": "investigate",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "hard",
+      "horizon": "days",
+      "goal_kind": "fix_tests",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "broad",
+      "horizon": "minutes",
+      "goal_kind": "build",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "broad",
+      "horizon": "minutes",
+      "goal_kind": "investigate",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "broad",
+      "horizon": "minutes",
+      "goal_kind": "fix_tests",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "broad",
+      "horizon": "hours",
+      "goal_kind": "build",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "broad",
+      "horizon": "hours",
+      "goal_kind": "investigate",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "broad",
+      "horizon": "hours",
+      "goal_kind": "fix_tests",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "broad",
+      "horizon": "days",
+      "goal_kind": "build",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "broad",
+      "horizon": "days",
+      "goal_kind": "investigate",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    },
+    {
+      "split": "side_task",
+      "nature": "broad",
+      "horizon": "days",
+      "goal_kind": "fix_tests",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": []
+    }
+  ],
+  "sobreposicoes": [
+    {
+      "split": "side_task",
+      "nature": "routine",
+      "horizon": "days",
+      "goal_kind": "build",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": [],
+      "nota": "side_task vence days"
+    },
+    {
+      "split": "side_task",
+      "nature": "hard",
+      "horizon": "days",
+      "goal_kind": "fix_tests",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": [],
+      "nota": "side_task vence days e hard"
+    },
+    {
+      "split": "side_task",
+      "nature": "broad",
+      "horizon": "minutes",
+      "goal_kind": "build",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": [],
+      "nota": "side_task com trabalho amplo: sem enxame"
+    },
+    {
+      "split": "side_task",
+      "nature": "routine",
+      "horizon": "minutes",
+      "goal_kind": "fix_tests",
+      "mode": "subagent",
+      "reason": "side_task",
+      "warnings": [],
+      "nota": "correção curta como tarefa lateral: subagente"
+    },
+    {
+      "split": "independent",
+      "nature": "hard",
+      "horizon": "days",
+      "goal_kind": "build",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ],
+      "nota": "days vence hard independente"
+    },
+    {
+      "split": "independent",
+      "nature": "broad",
+      "horizon": "days",
+      "goal_kind": "investigate",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ],
+      "nota": "days vence amplo independente"
+    },
+    {
+      "split": "coupled",
+      "nature": "hard",
+      "horizon": "days",
+      "goal_kind": "build",
+      "mode": "teamwork",
+      "reason": "long_horizon",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ],
+      "nota": "days vence hard acoplado"
+    },
+    {
+      "split": "coupled",
+      "nature": "hard",
+      "horizon": "hours",
+      "goal_kind": "fix_tests",
+      "mode": "boost",
+      "reason": "hard_not_independent",
+      "warnings": [
+        "more_quota",
+        "paid_plan"
+      ],
+      "nota": "difícil acoplado vira Boost"
+    },
+    {
+      "split": "independent",
+      "nature": "hard",
+      "horizon": "minutes",
+      "goal_kind": "investigate",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": [],
+      "nota": "difícil independente sem regra própria: agente único"
+    },
+    {
+      "split": "coupled",
+      "nature": "broad",
+      "horizon": "hours",
+      "goal_kind": "build",
+      "mode": "single_agent",
+      "reason": "no_clear_gain",
+      "warnings": [],
+      "nota": "amplo acoplado não vira enxame"
+    },
+    {
+      "split": "independent",
+      "nature": "broad",
+      "horizon": "minutes",
+      "goal_kind": "fix_tests",
+      "mode": "swarm_test_repair",
+      "reason": "independent_broad",
+      "warnings": [
+        "more_quota"
+      ],
+      "nota": "amplo independente em minutos ainda vira enxame"
+    },
+    {
+      "split": "independent",
+      "nature": "routine",
+      "horizon": "minutes",
+      "goal_kind": "fix_tests",
+      "mode": "single_agent",
+      "reason": "routine_short",
+      "warnings": [],
+      "nota": "correção curta nunca recomenda enxame"
+    },
+    {
+      "split": "coupled",
+      "nature": "routine",
+      "horizon": "minutes",
+      "goal_kind": "fix_tests",
+      "mode": "single_agent",
+      "reason": "routine_short",
+      "warnings": [],
+      "nota": "correção curta acoplada: agente único"
+    }
+  ],
+  "fatias": [
+    {
+      "donos": [],
+      "avisos": []
+    },
+    {
+      "donos": [
+        "src/a",
+        "src/b"
+      ],
+      "avisos": []
+    },
+    {
+      "donos": [
+        "src/a",
+        "src/a"
+      ],
+      "avisos": [
+        {
+          "tipo": "same_path",
+          "a": 0,
+          "b": 1
+        }
+      ]
+    },
+    {
+      "donos": [
+        "src/a",
+        "src/ab"
+      ],
+      "avisos": []
+    },
+    {
+      "donos": [
+        "src/a",
+        "src/a/x"
+      ],
+      "avisos": [
+        {
+          "tipo": "nested",
+          "externo": 0,
+          "interno": 1
+        }
+      ]
+    },
+    {
+      "donos": [
+        "src/a/x",
+        "src/a"
+      ],
+      "avisos": [
+        {
+          "tipo": "nested",
+          "externo": 1,
+          "interno": 0
+        }
+      ]
+    },
+    {
+      "donos": [
+        "./src/A/",
+        "src\\a"
+      ],
+      "avisos": [
+        {
+          "tipo": "same_path",
+          "a": 0,
+          "b": 1
+        }
+      ]
+    },
+    {
+      "donos": [
+        "  src/a  ",
+        "src/a//"
+      ],
+      "avisos": [
+        {
+          "tipo": "same_path",
+          "a": 0,
+          "b": 1
+        }
+      ]
+    },
+    {
+      "donos": [
+        "Tela de login",
+        "Tela de login"
+      ],
+      "avisos": []
+    },
+    {
+      "donos": [
+        "backend",
+        "backend"
+      ],
+      "avisos": []
+    },
+    {
+      "donos": [
+        "src/a",
+        "src/a",
+        "src/a/b"
+      ],
+      "avisos": [
+        {
+          "tipo": "same_path",
+          "a": 0,
+          "b": 1
+        },
+        {
+          "tipo": "nested",
+          "externo": 0,
+          "interno": 2
+        },
+        {
+          "tipo": "nested",
+          "externo": 1,
+          "interno": 2
+        }
+      ]
+    },
+    {
+      "donos": [
+        "README.md",
+        "./README.md"
+      ],
+      "avisos": [
+        {
+          "tipo": "same_path",
+          "a": 0,
+          "b": 1
+        }
+      ]
+    },
+    {
+      "donos": [
+        "src/a",
+        "./"
+      ],
+      "avisos": []
+    },
+    {
+      "donos": [
+        ".",
+        "."
+      ],
+      "avisos": []
+    },
+    {
+      "donos": [
+        "src\\a\\b",
+        "SRC/A"
+      ],
+      "avisos": [
+        {
+          "tipo": "nested",
+          "externo": 1,
+          "interno": 0
+        }
+      ]
+    },
+    {
+      "donos": [
+        "a/1",
+        "a/2",
+        "a/3",
+        "a/4",
+        "a/5",
+        "a/6",
+        "a/7",
+        "a/8"
+      ],
+      "avisos": []
+    },
+    {
+      "donos": [
+        "a/1",
+        "a/2",
+        "a/3",
+        "a/4",
+        "a/5",
+        "a/6",
+        "a/7",
+        "a/8",
+        "a/9"
+      ],
+      "avisos": [
+        {
+          "tipo": "too_many",
+          "quantidade": 9
+        }
+      ]
+    }
+  ],
+  "textos": {
+    "motivos": {
+      "side_task": {
+        "pt": "Tarefa lateral e separada: um subagente cuida dela sem parar o agente principal.",
+        "en": "A separate side task: a subagent can handle it without stopping the main agent."
+      },
+      "long_horizon": {
+        "pt": "A tarefa dura dias: o Teamwork conduz a entrevista, os marcos e as revisões.",
+        "en": "The task spans days: Teamwork runs the interview, milestones and reviews."
+      },
+      "hard_not_independent": {
+        "pt": "É um problema difícil com partes ligadas: o Boost resolve em rodadas de desafio e correção.",
+        "en": "It is a hard problem with connected parts: Boost works through rounds of challenge and correction."
+      },
+      "independent_broad": {
+        "pt": "A tarefa é ampla e se divide em partes independentes: um enxame trabalha em paralelo.",
+        "en": "The task is broad and splits into independent parts: a swarm works in parallel."
+      },
+      "routine_short": {
+        "pt": "Rotina que cabe em minutos: um agente resolve sem custo extra.",
+        "en": "A routine task that fits in minutes: one agent solves it at no extra cost."
+      },
+      "no_clear_gain": {
+        "pt": "Mais agentes não trariam ganho claro: um agente resolve e gasta menos cota.",
+        "en": "More agents would not clearly help: one agent solves it and spends less quota."
+      }
+    },
+    "avisos": {
+      "more_quota": {
+        "pt": "Este modo gasta bem mais cota: cada agente consome a sua.",
+        "en": "This mode uses much more quota: every agent spends its own."
+      },
+      "paid_plan": {
+        "pt": "Este modo exige um plano pago.",
+        "en": "This mode requires a paid plan."
+      }
+    }
+  }
+}

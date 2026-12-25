@@ -44,6 +44,7 @@ import io.github.playertwo1.promptlens.core.SwarmPromptSpec
 import io.github.playertwo1.promptlens.core.SwarmTemplateGroup
 import io.github.playertwo1.promptlens.core.SwarmTemplateId
 import io.github.playertwo1.promptlens.core.TeamworkPath
+import io.github.playertwo1.promptlens.core.WorkerSlice
 import io.github.playertwo1.promptlens.core.WorkspaceIsolation
 import io.github.playertwo1.promptlens.core.allSwarmTemplateSpecs
 import io.github.playertwo1.promptlens.core.renderSwarmPrompt
@@ -279,8 +280,8 @@ fun SwarmPromptBuilderContent(
         )
 
         PromptField(
-            value = draft.slices.joinToString("\n"),
-            onChange = { text -> onEdit { it.copy(slices = splitPromptLines(text)) } },
+            value = draft.slices.joinToString("\n") { it.owns },
+            onChange = { text -> onEdit { d -> d.copy(slices = splitPromptLines(text).map { WorkerSlice(owns = it) }) } },
             label = stringResource(R.string.swarm_tpl_field_slices),
             hint = stringResource(draft.template.slicesHintRes),
             minLines = 2,

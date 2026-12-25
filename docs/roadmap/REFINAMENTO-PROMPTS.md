@@ -39,31 +39,36 @@
   - **Benefício** — Cada fatia seguinte entra ou sai por resultado.
   - **Correção de 25/12/2026** — A primeira versão deste documento dizia que não havia avaliação com modelo real. Havia: `eval_live.rs`.
   - **Aceite** — Relatório reproduzível com versão, modelo, repetições, vitórias, empates, derrotas e consumo. NOT_RUN continua NOT_RUN.
+  - **Andamento de 25/12/2026** — Comparação cega com juiz, repetições e 20 casos prontos em `avaliar --live`; sem `--confirmar`, só estima (cerca de 180 chamadas e 367 mil tokens). Falta medir os sete modelos de enxame. Rodada com provedor real: NOT_RUN, depende de aprovação do consumo.
 
 - [ ] **R2 · Recomendar o modo, inclusive nenhum enxame**
   - **Melhorar** — Fazer até três perguntas locais: as partes são independentes? É difícil ou amplo? Dura minutos, horas ou dias? Recomendar agente único, subagente, Boost, Swarm ou Teamwork, com o motivo e um aviso de custo e plano. A pessoa pode ignorar. Avisar também sobre fatias que repetem o mesmo caminho e excesso de workers.
   - **Justificativa** — Critérios da tabela oficial [O1][O2]; limites medidos em [P1][P2][P3]; "três focados superam cinco dispersos" [O3].
   - **Benefício** — Menos cota gasta em tarefa que um agente resolve e menos conflito de arquivos.
   - **Aceite** — Tabela de casos Rust/Kotlin idêntica. Correção curta nunca recomenda enxame.
+  - **Andamento de 25/12/2026** — Regras e avisos prontos no núcleo Rust e Kotlin, com as 81 combinações em `docs/qa/refinamento/modo-casos.json`. Faltam as telas.
 
 - [ ] **R3 · Contrato completo por worker**
   - **Melhorar** — Trocar a linha única por campos opcionais: nome descritivo, possui, não toca, depende de, pronto quando, entrega. Se vazios, mandar o coordenador preencher esses pontos no brief. Declarar um dono para interfaces compartilhadas.
   - **Justificativa** — O Google pede posse, limites e "done" [O1]. A Anthropic relata trabalho duplicado quando faltam objetivo, formato e limites [O4]. Apoio em [C1][P3][P4]. Comunidade relata que fronteiras estritas foram decisivas [E1].
   - **Benefício** — Menos sobreposição, lacuna e interpretação errada.
   - **Aceite** — Rascunhos antigos abrem sem perda. Campo vazio não gera título vazio.
+  - **Andamento de 25/12/2026** — Contrato por worker pronto no texto gerado, igual em Rust e Kotlin (`docs/qa/refinamento/enxame-casos.json`). Nas telas ainda só se edita o que cada worker possui.
 
-- [ ] **R4 · Verificação proporcional e com evidência**
+- [x] **R4 · Verificação proporcional e com evidência**
   - **Melhorar** — Pedir um verificador para cada 2 a 4 workers. Cada critério recebe passou, falhou ou não executado, com comando e saída. Falha volta ao autor. Limitar as rodadas e parar quando os critérios passarem. Incluir um caso além dos testes visíveis.
   - **Justificativa** — Proporção oficial [O1]. Sem retorno externo, a autocorreção pode piorar a resposta [C3]. Agentes passam nos testes visíveis e falham nos ocultos [P7]. Há relatos de subagentes simulando sucesso [E2] e de verificação sem fim [E3].
   - **Benefício** — Menos "concluído" falso sem laço infinito de revisão.
   - **Limite** — Não encontrei prova direta de que verificador de outro modelo seja melhor. Manter essa opção sem prometer ganho.
   - **Aceite** — Casos com 1, 2, 4, 5 e 9 workers, iguais em Rust e Kotlin.
+  - **Andamento de 25/12/2026** — Concluída no texto gerado, com casos de 1, 2, 4, 5 e 9 workers iguais em Rust e Kotlin. Efeito em enxames reais não medido.
 
 - [ ] **R5 · Conferir a fidelidade depois de Melhorar**
   - **Melhorar** — Comparar original e resultado localmente: caminhos, números, URLs, código, nomes e proibições perdidos; arquivos e comandos novos sem origem no contexto. Mostrar "faltou" e "foi acrescentado", com opção de corrigir. Não reenviar sozinho.
   - **Justificativa** — Cerca de um quarto das reescritas não manteve a intenção por completo [P5]. O `base.txt` já exige isso, mas não há controle.
   - **Benefício** — A pessoa vê o desvio antes de copiar.
   - **Aceite** — Casos sintéticos de perda e invenção detectados. Taxa de alarme falso registrada no R1.
+  - **Andamento de 25/12/2026** — Conferência local pronta no núcleo Rust e Kotlin, com 38 casos em `docs/qa/refinamento/fidelidade-casos.json`. Faltam as telas e a taxa de alarme falso em respostas reais. Limites: trechos entre aspas traduzidos aparecem como perdidos e números novos não são acusados.
 
 ### Prioridade média
 
@@ -82,11 +87,12 @@
   - **Justificativa** — Os guias oficiais já são por modelo [O5]. Instruções feitas para um modelo antigo podem atrapalhar o novo [E4]. A posição da informação afetou modelos em artigo de periódico, com modelos de 2023 [C5].
   - **Benefício** — Atualizar um modelo sem mexer no prompt inteiro.
 
-- [ ] **R9 · Investigação com hipóteses rivais**
+- [x] **R9 · Investigação com hipóteses rivais**
   - **Melhorar** — Corrigir a perda de instruções quando há fatias. Pedir, por hipótese, evidência a favor, contra, teste que a refuta e confiança. Separar fato de inferência.
   - **Justificativa** — O Claude Code recomenda hipóteses concorrentes que se contestam [O3]. Apoio geral em [C1] e [C3].
   - **Benefício** — Menos fixação na primeira causa plausível.
   - **Observação** — A correção da perda de instruções é pequena e pode entrar antes, sozinha.
+  - **Andamento de 25/12/2026** — Concluída no texto gerado. Efeito em investigações reais não medido.
 
 ### Prioridade baixa
 

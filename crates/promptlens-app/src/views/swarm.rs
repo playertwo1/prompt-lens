@@ -88,7 +88,10 @@ impl View {
             }),
             on_change(&self.slices, window, cx, |this, _, cx| {
                 let raw = this.areas.swarm.slices.read(cx).value().to_string();
-                this.areas.swarm.draft.slices = logic::parse_lines(&raw);
+                this.areas.swarm.draft.slices = logic::parse_lines(&raw)
+                    .into_iter()
+                    .map(Into::into)
+                    .collect();
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
             }),

@@ -52,11 +52,21 @@ data class SwarmPromptSpec(
     val structureSections: List<String>,
 )
 
+/** Contrato de uma fatia de trabalho. Só [owns] é obrigatório. */
+data class WorkerSlice(
+    val name: String = "",
+    val owns: String = "",
+    val avoid: String = "",
+    val dependsOn: String = "",
+    val doneWhen: String = "",
+    val returns: String = "",
+)
+
 /** Rascunho editável usado para renderizar um prompt reutilizável pronto para uso. */
 data class SwarmPromptDraft(
     val template: SwarmTemplateId = SwarmTemplateId.SwarmParallelImpl,
     val goal: String = "",
-    val slices: List<String> = emptyList(),
+    val slices: List<WorkerSlice> = emptyList(),
     val constraints: List<String> = emptyList(),
     val verification: String = "",
     val workspaceIsolation: WorkspaceIsolation = WorkspaceIsolation.Shared,
@@ -243,6 +253,157 @@ private fun isPt(lang: String): Boolean {
 private fun nonEmptyLines(items: List<String>): List<String> =
     items.map { it.trim() }.filter { it.isNotEmpty() }
 
+private const val NAME_MAX = 32
+
+/** Reduz um texto a `[a-z0-9-]`, sem acento, com no máximo [NAME_MAX] caracteres. */
+private fun slug(raw: String): String {
+    val out = StringBuilder()
+    for (c in raw.lowercase(Locale.ROOT)) {
+        // Acentos decompostos somem sem virar separador.
+        if (c in '\u0300'..'\u036f') continue
+        val ch = when (c) {
+            'á', 'à', 'â', 'ã', 'ä', 'å' -> 'a'
+            'é', 'è', 'ê', 'ë' -> 'e'
+            'í', 'ì', 'î', 'ï' -> 'i'
+            'ó', 'ò', 'ô', 'õ', 'ö' -> 'o'
+            'ú', 'ù', 'û', 'ü' -> 'u'
+            'ç' -> 'c'
+            'ñ' -> 'n'
+            'ý', 'ÿ' -> 'y'
+            else -> c
+        }
+        if (ch in 'a'..'z' || ch in '0'..'9') {
+            out.append(ch)
+        } else if (out.isNotEmpty() && out.last() != '-') {
+            out.append('-')
+        }
+    }
+    return out.toString().take(NAME_MAX).trimEnd('-')
+}
+
+/** `notes.md` -> `notes`; `.env` e `v1.2` ficam como estão. */
+private fun fileStem(segment: String): String? {
+    val dot = segment.lastIndexOf('.')
+    if (dot <= 0) return null
+    val ext = segment.substring(dot + 1)
+    val isExt = ext.length in 1..8 &&
+        ext.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' } &&
+        ext.any { it in 'a'..'z' || it in 'A'..'Z' }
+    return if (isExt) segment.substring(0, dot) else null
+}
+
+private fun nameFromOwns(owns: String): String {
+    // Mesmos separadores do `split_whitespace` do Rust.
+    val words = mutableListOf<String>()
+    var rest = owns.rustTrim()
+    while (rest.isNotEmpty()) {
+        val word = rest.takeWhile { it.toString().rustTrim().isNotEmpty() }
+        words += word
+        rest = rest.drop(word.length).rustTrim()
+    }
+    val only = words.singleOrNull()
+    if (only != null && (only.contains('/') || only.contains('\\') || fileStem(only) != null)) {
+        // Ignora curingas finais como `src/auth/**`.
+        val last = only.split('/', '\\')
+            .lastOrNull { part -> !part.all { it == '*' || it == '.' } }
+            .orEmpty()
+        return slug(fileStem(last) ?: last)
+    }
+    return slug(words.take(3).joinToString(" "))
+}
+
+/** `verifier` e `verifier-N` são reservados aos verificadores. */
+private fun isReservedName(name: String): Boolean {
+    if (name == "verifier") return true
+    if (!name.startsWith("verifier-")) return false
+    val number = name.removePrefix("verifier-")
+    return number.isNotEmpty() && number.all { it in '0'..'9' }
+}
+
+/** Um nome único por fatia, na ordem recebida. */
+private fun workerNames(slices: List<WorkerSlice>, prefix: String): List<String> {
+    val names = mutableListOf<String>()
+    slices.forEachIndexed { i, slice ->
+        var base = slug(slice.name).ifEmpty { nameFromOwns(slice.owns) }
+        if (base.isEmpty() || isReservedName(base)) base = "$prefix-${i + 1}"
+        var name = base
+        var n = 2
+        while (name in names) {
+            val suffix = "-$n"
+            name = base.take(NAME_MAX - suffix.length).trimEnd('-') + suffix
+            n++
+        }
+        names += name
+    }
+    return names
+}
+
+/** Linha do dono mais um subitem por campo preenchido. */
+private fun workerLines(
+    slices: List<WorkerSlice>,
+    names: List<String>,
+    id: SwarmTemplateId,
+    pt: Boolean,
+): List<String> = slices.zip(names) { slice, name ->
+    val owns = slice.owns
+    val line = StringBuilder(
+        when (id) {
+            SwarmTemplateId.SwarmCrossModel ->
+                if (pt) "- `@$name`: responsável por $owns." else "- `@$name`: owns $owns."
+            SwarmTemplateId.SwarmTestRepair ->
+                if (pt) "- `@$name`: corrige falhas em $owns." else "- `@$name`: repairs failures in $owns."
+            else -> if (pt) {
+                "- `@$name`: dono exclusivo de $owns (implementação + testes locais)."
+            } else {
+                "- `@$name`: exclusive owner of $owns (implementation + local tests)."
+            }
+        },
+    )
+    listOf(
+        Triple(slice.avoid, "Não tocar", "Do not touch"),
+        Triple(slice.dependsOn, "Depende de", "Depends on"),
+        Triple(slice.doneWhen, "Pronto quando", "Done when"),
+        Triple(slice.returns, "Entrega", "Returns"),
+    ).forEach { (value, labelPt, labelEn) ->
+        if (value.isNotEmpty()) {
+            line.append("\n  - ").append(if (pt) labelPt else labelEn).append(": ").append(value)
+        }
+    }
+    line.toString()
+}
+
+/** Frase para o coordenador, omitida quando todo contrato já veio completo. */
+private fun briefGapNote(slices: List<WorkerSlice>, pt: Boolean): String? {
+    val complete = slices.isNotEmpty() &&
+        slices.all { it.avoid.isNotEmpty() && it.doneWhen.isNotEmpty() && it.returns.isNotEmpty() }
+    return when {
+        complete -> null
+        pt -> "No brief de cada worker, complete o que faltar (o que possui, o que não toca, pronto quando e o que devolver) e dê um só dono a cada interface compartilhada."
+        else -> "In each worker's brief, fill in whatever is missing (what it owns, what it must not touch, done when, and what to return) and give every shared interface a single owner."
+    }
+}
+
+/** `ceil(N/4)` verificadores, cada um com seus workers, equilibrados e em ordem. */
+private fun verifierGroups(names: List<String>): List<Pair<String, String>> {
+    val count = maxOf((names.size + 3) / 4, 1)
+    var rest = names
+    return List(count) { i ->
+        val left = count - i
+        val size = (rest.size + left - 1) / left
+        val group = rest.take(size)
+        rest = rest.drop(size)
+        val handle = if (count == 1) "@verifier" else "@verifier-${i + 1}"
+        handle to group.joinToString(", ") { "`@$it`" }
+    }
+}
+
+private fun verifierLines(names: List<String>, duty: String, pt: Boolean): List<String> {
+    val groups = verifierGroups(names)
+    if (groups.size == 1) return listOf("- `${groups[0].first}`: $duty")
+    val checks = if (pt) "confere" else "checks"
+    return groups.map { (handle, workers) -> "- `$handle` ($checks $workers): $duty" }
+}
+
 private fun pushSection(out: StringBuilder, heading: String, body: String) {
     val trimmed = body.trim()
     if (trimmed.isEmpty()) return
@@ -275,33 +436,40 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
 
     val out = StringBuilder().append(lead).append(' ').append(goal)
 
-    val slices = nonEmptyLines(draft.slices)
+    val contracts = draft.slices.map {
+        WorkerSlice(
+            name = it.name.rustTrim(),
+            owns = it.owns.rustTrim(),
+            avoid = it.avoid.rustTrim(),
+            dependsOn = it.dependsOn.rustTrim(),
+            doneWhen = it.doneWhen.rustTrim(),
+            returns = it.returns.rustTrim(),
+        )
+    }.filter { it.owns.isNotEmpty() }
+    val slices = contracts.map { it.owns }
+    val prefix = if (draft.template == SwarmTemplateId.SwarmTestRepair) "fix" else "worker"
+    val names = workerNames(contracts, prefix)
     val constraints = nonEmptyLines(draft.constraints)
     val verification = draft.verification.trim()
 
     when (draft.template) {
         SwarmTemplateId.SwarmParallelImpl -> {
-            val workersBody = if (slices.isEmpty()) {
+            var workersBody = if (slices.isEmpty()) {
                 if (pt) {
-                    "Crie 1 worker nomeado por arquivo/módulo independente, sem edições concorrentes no mesmo arquivo. Cada worker escreve os testes ao lado do próprio código e avisa o @verifier ao concluir."
+                    "Crie 1 worker nomeado por arquivo/módulo independente, sem edições concorrentes no mesmo arquivo. Cada worker escreve os testes ao lado do próprio código e avisa o verificador ao concluir. Use um verificador para cada 2 a 4 workers."
                 } else {
-                    "Spawn 1 named worker per independent file/module with no concurrent edits to the same file. Each worker adds tests alongside its code and pings @verifier when done."
+                    "Spawn 1 named worker per independent file/module with no concurrent edits to the same file. Each worker adds tests alongside its code and pings the verifier when done. Use one verifier for every 2 to 4 workers."
                 }
             } else {
-                val lines = slices.mapIndexed { i, s ->
-                    if (pt) {
-                        "- `worker-${i + 1}`: dono exclusivo de $s (implementação + testes locais)."
-                    } else {
-                        "- `worker-${i + 1}`: exclusive owner of $s (implementation + local tests)."
-                    }
-                }.toMutableList()
-                lines += if (pt) {
-                    "- `@verifier`: revisa diffs, confere regressões e executa os testes integrados."
+                val duty = if (pt) {
+                    "revisa diffs, confere regressões e executa os testes integrados."
                 } else {
-                    "- `@verifier`: reviews diffs, checks for regressions, and runs the integrated tests."
+                    "reviews diffs, checks for regressions, and runs the integrated tests."
                 }
-                lines.joinToString("\n")
+                (workerLines(contracts, names, draft.template, pt) + verifierLines(names, duty, pt))
+                    .joinToString("\n")
             }
+            briefGapNote(contracts, pt)?.let { workersBody += "\n\n$it" }
             pushSection(
                 out,
                 if (pt) "Workers e donos" else "Workers and ownership",
@@ -310,38 +478,54 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
         }
 
         SwarmTemplateId.SwarmCrossModel -> {
-            val modulesBody = if (slices.isEmpty()) {
+            var modulesBody = if (slices.isEmpty()) {
                 if (pt) {
                     "Divida o trabalho em módulos separados com um worker nomeado por módulo, sem edições concorrentes no mesmo arquivo."
                 } else {
                     "Split the work into separate modules with one named worker per module and no concurrent edits to the same file."
                 }
             } else {
-                slices.mapIndexed { i, s ->
-                    if (pt) {
-                        "- `worker-${i + 1}`: responsável por $s."
-                    } else {
-                        "- `worker-${i + 1}`: owns $s."
-                    }
-                }.joinToString("\n")
+                workerLines(contracts, names, draft.template, pt).joinToString("\n")
             }
+            briefGapNote(contracts, pt)?.let { modulesBody += "\n\n$it" }
             pushSection(
                 out,
                 if (pt) "Módulos" else "Modules",
                 modulesBody,
             )
 
-            val verifierModel = draft.verifierModel.trim()
-            val verifierBody = if (verifierModel.isEmpty()) {
-                if (pt) {
-                    "Use `@verifier` em um modelo diferente dos workers para auditar diffs, race conditions, regressões e integridade dos testes antes de concluir."
+            val groups = verifierGroups(names)
+            val handles = groups.joinToString(", ") { "`${it.first}`" }
+            val model = draft.verifierModel.trim()
+            val who = if (slices.isEmpty()) {
+                if (model.isEmpty()) {
+                    if (pt) {
+                        "Use um verificador para cada 2 a 4 workers, em um modelo diferente dos workers,"
+                    } else {
+                        "Use one verifier for every 2 to 4 workers, on a different model than the workers,"
+                    }
+                } else if (pt) {
+                    "Use um verificador para cada 2 a 4 workers, no modelo `$model`,"
                 } else {
-                    "Run `@verifier` on a different model than the workers to audit diffs, race conditions, regressions, and test integrity before finishing."
+                    "Use one verifier for every 2 to 4 workers, on model `$model`,"
                 }
+            } else if (model.isEmpty()) {
+                if (pt) "Use $handles em um modelo diferente dos workers" else "Run $handles on a different model than the workers"
             } else if (pt) {
-                "Use `@verifier` no modelo `$verifierModel` para auditar diffs, race conditions, regressões e integridade dos testes antes de concluir."
+                "Use $handles no modelo `$model`"
             } else {
-                "Run `@verifier` on model `$verifierModel` to audit diffs, race conditions, regressions, and test integrity before finishing."
+                "Run $handles on model `$model`"
+            }
+            var verifierBody = if (pt) {
+                "$who para auditar diffs, race conditions, regressões e integridade dos testes antes de concluir."
+            } else {
+                "$who to audit diffs, race conditions, regressions, and test integrity before finishing."
+            }
+            if (groups.size > 1) {
+                val checks = if (pt) "confere" else "checks"
+                for ((handle, workers) in groups) {
+                    verifierBody += "\n- `$handle`: $checks $workers."
+                }
             }
             pushSection(
                 out,
@@ -351,15 +535,12 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
         }
 
         SwarmTemplateId.SwarmInvestigation -> {
-            val hypBody = if (slices.isEmpty()) {
-                if (pt) {
-                    "Crie workers somente leitura investigando hipóteses ou áreas separadas em paralelo. Cada worker posta evidências (arquivo:linha, logs, reproduções) no board compartilhado."
-                } else {
-                    "Spawn read-only workers investigating separate hypotheses or areas in parallel. Each worker posts evidence (file:line, logs, reproductions) to the shared board."
-                }
+            var hypBody = if (pt) {
+                "Crie workers somente leitura investigando hipóteses ou áreas separadas em paralelo. Cada worker posta evidências (arquivo:linha, logs, reproduções) no board compartilhado.\nPor hipótese, entregue evidência a favor, evidência contra, o teste que a refutaria e confiança (alta/média/baixa); separe fato de inferência."
             } else {
-                formatBullets(slices)
+                "Spawn read-only workers investigating separate hypotheses or areas in parallel. Each worker posts evidence (file:line, logs, reproductions) to the shared board.\nFor each hypothesis, give evidence for, evidence against, the test that would refute it, and confidence (high/medium/low); separate fact from inference."
             }
+            if (slices.isNotEmpty()) hypBody += "\n\n" + formatBullets(slices)
             pushSection(
                 out,
                 if (pt) "Hipóteses e áreas" else "Hypotheses and areas",
@@ -377,27 +558,22 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
         }
 
         SwarmTemplateId.SwarmTestRepair -> {
-            val pkgBody = if (slices.isEmpty()) {
+            var pkgBody = if (slices.isEmpty()) {
                 if (pt) {
-                    "Execute a suíte completa, agrupe as falhas por pacote e atribua 1 worker nomeado por pacote quebrado. Ao terminar, acorde `@verifier` para reexecutar a suíte inteira."
+                    "Execute a suíte completa, agrupe as falhas por pacote e atribua 1 worker nomeado por pacote quebrado. Use um verificador para cada 2 a 4 workers; ao terminar, acorde os verificadores para reexecutar a suíte inteira."
                 } else {
-                    "Run the full test suite, group failures by package, and assign 1 named worker per failing package. Once done, wake `@verifier` to re-run the entire suite."
+                    "Run the full test suite, group failures by package, and assign 1 named worker per failing package. Use one verifier for every 2 to 4 workers; once done, wake the verifiers to re-run the entire suite."
                 }
             } else {
-                val lines = slices.mapIndexed { i, s ->
-                    if (pt) {
-                        "- `fix-${i + 1}`: corrige falhas em $s."
-                    } else {
-                        "- `fix-${i + 1}`: repairs failures in $s."
-                    }
-                }.toMutableList()
-                lines += if (pt) {
-                    "- `@verifier`: reexecuta a suíte completa e confirma que nenhuma asserção foi enfraquecida."
+                val duty = if (pt) {
+                    "reexecuta a suíte completa e confirma que nenhuma asserção foi enfraquecida."
                 } else {
-                    "- `@verifier`: re-runs the full suite and confirms no assertions were weakened."
+                    "re-runs the full suite and confirms no assertions were weakened."
                 }
-                lines.joinToString("\n")
+                (workerLines(contracts, names, draft.template, pt) + verifierLines(names, duty, pt))
+                    .joinToString("\n")
             }
+            briefGapNote(contracts, pt)?.let { pkgBody += "\n\n$it" }
             pushSection(
                 out,
                 if (pt) "Pacotes com falha" else "Failing packages",
@@ -583,6 +759,9 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
         )
     }
 
+    val checkedSwarm = draft.template == SwarmTemplateId.SwarmParallelImpl ||
+        draft.template == SwarmTemplateId.SwarmCrossModel ||
+        draft.template == SwarmTemplateId.SwarmTestRepair
     val defaultVerify = when (draft.template) {
         SwarmTemplateId.SwarmInvestigation -> if (pt) {
             "Confirme que cada causa raiz apontada tem evidência direta (arquivo:linha ou reprodução) e que nenhum arquivo foi alterado."
@@ -590,9 +769,14 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
             "Confirm each reported root cause cites direct evidence (file:line or reproduction) and that no files were modified."
         }
         SwarmTemplateId.SwarmTestRepair -> if (pt) {
-            "Reexecute a suíte completa de testes via `@verifier` e reporte o resultado final de todos os pacotes."
+            "Reexecute a suíte completa de testes e reporte o resultado final de todos os pacotes."
         } else {
-            "Re-run the full test suite via `@verifier` and report the final outcome across all packages."
+            "Re-run the full test suite and report the final outcome across all packages."
+        }
+        SwarmTemplateId.SwarmParallelImpl, SwarmTemplateId.SwarmCrossModel -> if (pt) {
+            "Execute os testes e validações relevantes."
+        } else {
+            "Run the relevant tests and checks."
         }
         else -> if (pt) {
             "Execute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados."
@@ -600,10 +784,18 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
             "Run the relevant tests and checks and report the exact commands executed and their results."
         }
     }
+    var verifyBody = verification.ifEmpty { defaultVerify }
+    if (checkedSwarm) {
+        verifyBody += "\n" + if (pt) {
+            "Cada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código."
+        } else {
+            "Report each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code."
+        }
+    }
     pushSection(
         out,
         if (pt) "Verificação" else "Verification",
-        verification.ifEmpty { defaultVerify },
+        verifyBody,
     )
 
     if (draft.contextNotes.isNotEmpty()) {

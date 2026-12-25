@@ -8,12 +8,25 @@
 //! Uso ao vivo (executa casos contra um provedor real e valida asserções determinísticas):
 //! - `cargo run --locked -p promptlens-core --example avaliar -- --live --profile openai --cases cases.json`
 //! - `cargo run --locked -p promptlens-core --example avaliar -- --live --profile p1 --profiles-file profiles.json --cases cases.json --json-out report.json`
+//!
+//! `--live` sempre imprime antes o número de chamadas e o tamanho aproximado; sem `--confirmar`
+//! sai sem chamar o provedor.
+//!
+//! Comparação de duas versões do prompt-base (R1), com repetição e juiz cego opcional:
+//! - `... --example avaliar -- --live --profile p1 --base-b candidata.txt --repeat 3 --judge-profile p2 --cases docs/qa/refinamento/casos-melhorar.json --json-out report.json [--confirmar]`
+//!
+//! `--base-a`/`--base-b` omitidos usam o prompt-base embutido. Este modo usa o estilo padrão (sem
+//! estruturas), chama um modelo por vez e ignora `--concurrency`.
 
 use promptlens_core::{
     context::CancellationToken,
+    eval_judge::{
+        BaseVersion, CallEstimate, ComparisonOptions, ComparisonReport, MAX_REPEAT, approx_tokens,
+        compare_bases, estimate_comparison,
+    },
     eval_live::{
         DEFAULT_LIVE_EVAL_CONCURRENCY, LiveEvalOptions, LiveStructureEvalReport,
-        compare_structures_live,
+        build_live_enhance_input, compare_structures_live,
     },
     eval_structure::{
         EvalCase, EvalContext, StructureEvalReport, default_eval_cases, evaluate_structure,
@@ -39,6 +52,20 @@ struct CliArgs {
     timeout_secs: u64,
     json_stdout: bool,
     json_out: Option<String>,
+    confirmed: bool,
+    base_a: Option<String>,
+    base_b: Option<String>,
+    repeat: Option<usize>,
+    judge_profile: Option<String>,
+}
+
+impl CliArgs {
+    fn compares_bases(&self) -> bool {
+        self.base_a.is_some()
+            || self.base_b.is_some()
+            || self.repeat.is_some()
+            || self.judge_profile.is_some()
+    }
 }
 
 fn next_flag_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
@@ -59,11 +86,33 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
     let mut timeout_secs = 60u64;
     let mut json_stdout = false;
     let mut json_out = None;
+    let mut confirmed = false;
+    let mut base_a = None;
+    let mut base_b = None;
+    let mut repeat = None;
+    let mut judge_profile = None;
     let mut i = 0;
 
     while i < args.len() {
         match args[i].as_str() {
             "--live" => live = true,
+            "--confirmar" => confirmed = true,
+            "--base-a" => base_a = Some(next_flag_value(args, &mut i, "--base-a <arquivo>")?),
+            "--base-b" => base_b = Some(next_flag_value(args, &mut i, "--base-b <arquivo>")?),
+            "--judge-profile" => {
+                judge_profile = Some(next_flag_value(args, &mut i, "--judge-profile <id>")?);
+            }
+            "--repeat" => {
+                let raw = next_flag_value(args, &mut i, "--repeat <n>")?;
+                repeat = Some(
+                    raw.parse::<usize>()
+                        .ok()
+                        .filter(|n| (1..=MAX_REPEAT).contains(n))
+                        .ok_or_else(|| {
+                            format!("--repeat deve ficar entre 1 e {MAX_REPEAT}: {raw}")
+                        })?,
+                );
+            }
             "--json" => json_stdout = true,
             "--cases" => {
                 cases_file = Some(next_flag_value(args, &mut i, "--cases <arquivo.json>")?);
@@ -156,7 +205,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         return Err("Modo --live exige --profile <id>".to_string());
     }
 
-    Ok(CliArgs {
+    let parsed = CliArgs {
         structure_files,
         cases_file,
         live,
@@ -166,7 +215,21 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         timeout_secs,
         json_stdout,
         json_out,
-    })
+        confirmed,
+        base_a,
+        base_b,
+        repeat,
+        judge_profile,
+    };
+    if parsed.compares_bases() {
+        if !parsed.live {
+            return Err("--base-a, --base-b, --repeat e --judge-profile exigem --live".into());
+        }
+        if !parsed.structure_files.is_empty() {
+            return Err("A comparação de bases não aceita arquivos de estrutura".into());
+        }
+    }
+    Ok(parsed)
 }
 
 #[derive(Debug, Serialize)]
@@ -383,6 +446,208 @@ async fn run_live_evaluation(
     Ok(())
 }
 
+fn print_estimate(e: &CallEstimate) {
+    println!(
+        "ESTIMATIVA | {} chamadas (geração {}, juiz {}) | ~{} chars de entrada, ~{} de saída | ~{} tokens",
+        e.total_calls(),
+        e.generation_calls,
+        e.judge_calls,
+        e.input_chars,
+        e.output_chars,
+        e.approx_tokens,
+    );
+}
+
+/// Imprime a estimativa e diz se pode chamar o provedor.
+fn confirm(estimate: &CallEstimate, confirmed: bool) -> bool {
+    print_estimate(estimate);
+    if !confirmed {
+        println!("Nenhum provedor foi chamado. Repita com --confirmar para executar.");
+    }
+    confirmed
+}
+
+/// Estimativa da comparação de estruturas. Casos que são só um comando não chamam modelo.
+fn estimate_structures(
+    variants: &[Structure],
+    cases: &[EvalCase],
+    ctx: &EvalContext,
+) -> CallEstimate {
+    let mut e = CallEstimate::default();
+    for structure in variants {
+        for case in cases
+            .iter()
+            .filter(|c| c.enabled && !c.request.trim().is_empty())
+        {
+            let input = build_live_enhance_input(structure, case, ctx).0;
+            if input.bypass.is_none() {
+                e.generation_calls += 1;
+                e.input_chars += input.system.chars().count() + input.user.chars().count();
+                e.output_chars += promptlens_core::eval_judge::ASSUMED_OUTPUT_CHARS;
+            }
+        }
+    }
+    e.approx_tokens = approx_tokens(e.input_chars + e.output_chars);
+    e
+}
+
+fn load_base(path: Option<&str>) -> Result<BaseVersion, Box<dyn std::error::Error>> {
+    let Some(path) = path else {
+        return Ok(BaseVersion::default());
+    };
+    let text = std::fs::read_to_string(path)?;
+    if text.trim().is_empty() {
+        return Err("Arquivo de prompt-base vazio".into());
+    }
+    Ok(BaseVersion { text })
+}
+
+fn print_comparison(report: &ComparisonReport) {
+    for case in &report.cases {
+        for run in &case.runs {
+            let judged = match &run.judgement {
+                Some(j) => format!("{:?} (1={:?}) {}", j.verdict, j.shown_first, j.reason),
+                None => "sem juiz".into(),
+            };
+            println!(
+                "{} #{} | A {}/{} | B {}/{} | {judged}",
+                case.case_label,
+                run.repetition,
+                run.a.assertions_passed,
+                run.a.assertions_total,
+                run.b.assertions_passed,
+                run.b.assertions_total,
+            );
+            for (name, version) in [("A", &run.a), ("B", &run.b)] {
+                if let Some(err) = &version.error {
+                    println!("  -> erro {name}: {err}");
+                }
+            }
+        }
+    }
+    for (name, t) in [("A", &report.a), ("B", &report.b)] {
+        println!(
+            "SUMMARY | {name} {} | vitórias {} empates {} derrotas {} inválidos {} | execuções {}/{} | asserções {}/{}",
+            &t.base_sha256[..12],
+            t.wins,
+            t.ties,
+            t.losses,
+            t.invalid,
+            t.passed_runs,
+            t.total_runs,
+            t.assertions_passed,
+            t.assertions_total,
+        );
+    }
+    let c = &report.consumption;
+    println!(
+        "CONSUMO | {} chamadas | ~{} tokens{}",
+        c.generation_calls + c.judge_calls,
+        c.approx_tokens,
+        if report.cancelled { " | CANCELADO" } else { "" },
+    );
+}
+
+fn run_base_comparison(
+    args: &CliArgs,
+    cases: &[EvalCase],
+    ctx: &EvalContext,
+    chain: &[ChainProfile],
+    judge: Option<&[ChainProfile]>,
+    completer: &dyn Completer,
+    cancel: &CancellationToken,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let a = load_base(args.base_a.as_deref())?;
+    let b = load_base(args.base_b.as_deref())?;
+    let repeat = args.repeat.unwrap_or(1);
+    let estimate = estimate_comparison(cases, ctx, &a, &b, repeat, judge.is_some());
+    if !confirm(&estimate, args.confirmed) {
+        return Ok(());
+    }
+    let opts = ComparisonOptions {
+        repeat,
+        chain_options: chain_options(args.timeout_secs),
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let report = rt.block_on(compare_bases(
+        cases, ctx, &a, &b, chain, judge, completer, &opts, cancel,
+    ));
+    if let Some(out) = &args.json_out {
+        std::fs::write(out, serde_json::to_string_pretty(&report)?)?;
+    }
+    if args.json_stdout {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_comparison(&report);
+    }
+    if !report.passed() {
+        return Err("Falha nas asserções de avaliação ao vivo".into());
+    }
+    Ok(())
+}
+
+fn chain_options(timeout_secs: u64) -> ChainOptions {
+    ChainOptions {
+        timeout: Duration::from_secs(timeout_secs.max(5)),
+        ..ChainOptions::default()
+    }
+}
+
+/// Executa o modo ao vivo. Nada é chamado sem `--confirmar`.
+fn run_live(
+    args: &CliArgs,
+    variants: &[Structure],
+    cases: &[EvalCase],
+    ctx: &EvalContext,
+    completer: Arc<dyn Completer>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let profiles_file = args.profiles_file.as_deref();
+    let chain = resolve_live_chain(
+        args.profile_id.as_deref().unwrap_or_default(),
+        profiles_file,
+    )?;
+    if args.compares_bases() {
+        let judge = match args.judge_profile.as_deref() {
+            Some(id) => Some(resolve_live_chain(id, profiles_file)?),
+            None => None,
+        };
+        return run_base_comparison(
+            args,
+            cases,
+            ctx,
+            &chain,
+            judge.as_deref(),
+            completer.as_ref(),
+            &CancellationToken::new(),
+        );
+    }
+    if !confirm(&estimate_structures(variants, cases, ctx), args.confirmed) {
+        return Ok(());
+    }
+    let opts = LiveEvalOptions {
+        max_concurrency: args.concurrency,
+        chain_options: chain_options(args.timeout_secs),
+        ..LiveEvalOptions::default()
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(run_live_evaluation(
+        variants,
+        cases,
+        ctx,
+        &chain,
+        completer,
+        &opts,
+        LiveOutputConfig {
+            json_stdout: args.json_stdout,
+            json_out: args.json_out.as_deref(),
+        },
+    ))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let parsed = parse_args(&args).map_err(std::io::Error::other)?;
@@ -409,32 +674,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ctx = EvalContext::default();
 
     if parsed.live {
-        let profile_id = parsed.profile_id.as_deref().unwrap_or_default();
-        let chain = resolve_live_chain(profile_id, parsed.profiles_file.as_deref())?;
         let completer = Arc::new(DefaultCompleter::new()?);
-        let opts = LiveEvalOptions {
-            max_concurrency: parsed.concurrency,
-            chain_options: ChainOptions {
-                timeout: Duration::from_secs(parsed.timeout_secs.max(5)),
-                ..ChainOptions::default()
-            },
-            ..LiveEvalOptions::default()
-        };
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        return rt.block_on(run_live_evaluation(
-            &variants,
-            &cases,
-            &ctx,
-            &chain,
-            completer,
-            &opts,
-            LiveOutputConfig {
-                json_stdout: parsed.json_stdout,
-                json_out: parsed.json_out.as_deref(),
-            },
-        ));
+        return run_live(&parsed, &variants, &cases, &ctx, completer);
     }
 
     let results: Vec<_> = variants
@@ -625,4 +866,99 @@ fn live_cli_runner_writes_json_report_and_returns_err_on_assertion_failure() {
     let fail_json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&fail_out).unwrap()).unwrap();
     assert_eq!(fail_json["passed"], false);
+}
+
+#[test]
+fn parses_comparison_flags_and_limits_repeat() {
+    let args = |list: &[&str]| parse_args(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    let parsed = args(&[
+        "--live",
+        "--profile",
+        "openai",
+        "--base-b",
+        "b.txt",
+        "--repeat",
+        "10",
+        "--judge-profile",
+        "p2",
+    ])
+    .unwrap();
+    assert!(parsed.compares_bases() && !parsed.confirmed);
+    assert_eq!(parsed.repeat, Some(10));
+    assert_eq!(parsed.judge_profile.as_deref(), Some("p2"));
+    for bad in ["0", "11"] {
+        assert!(args(&["--live", "--profile", "x", "--repeat", bad]).is_err());
+    }
+    assert!(args(&["--repeat", "2"]).is_err());
+}
+
+#[test]
+fn live_without_confirmation_calls_no_provider() {
+    use promptlens_core::error::LlmError;
+    use promptlens_core::fallback::{BoxFuture, CompletionOutput, CompletionRequest, StreamSender};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Counter(AtomicUsize);
+    impl Completer for Counter {
+        fn complete<'a>(
+            &'a self,
+            _profile: &'a Profile,
+            _key: Option<&'a str>,
+            _req: &'a CompletionRequest,
+            _limit: Duration,
+            _cancel: &'a CancellationToken,
+            _stream: Option<&'a StreamSender>,
+        ) -> BoxFuture<'a, Result<CompletionOutput, LlmError>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(CompletionOutput::complete("ok")) })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = dir.path().join("profiles.json");
+    std::fs::write(
+        &profiles,
+        r#"[{"id":"p","preset":"ollama","provider":"openai","model":"m"}]"#,
+    )
+    .unwrap();
+    let cases = default_eval_cases();
+    let variants = vec![
+        Structure {
+            id: "a".into(),
+            label: "A".into(),
+            sections: vec!["Goal".into()],
+        },
+        Structure {
+            id: "b".into(),
+            label: "B".into(),
+            sections: vec!["Tests".into()],
+        },
+    ];
+    let counter = Arc::new(Counter::default());
+    let run = |extra: &[&str]| {
+        let mut list = vec![
+            "--live".to_string(),
+            "--profile".into(),
+            "p".into(),
+            "--profiles-file".into(),
+            profiles.to_str().unwrap().into(),
+        ];
+        list.extend(extra.iter().map(|s| s.to_string()));
+        run_live(
+            &parse_args(&list).unwrap(),
+            &variants,
+            &cases,
+            &EvalContext::default(),
+            counter.clone(),
+        )
+    };
+
+    run(&[]).unwrap();
+    run(&["--repeat", "3", "--judge-profile", "p"]).unwrap();
+    assert_eq!(counter.0.load(Ordering::SeqCst), 0);
+
+    let expected = estimate_structures(&variants, &cases, &EvalContext::default());
+    run(&["--confirmar"]).unwrap();
+    assert_eq!(counter.0.load(Ordering::SeqCst), expected.total_calls());
 }

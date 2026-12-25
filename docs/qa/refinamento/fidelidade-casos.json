@@ -1,0 +1,415 @@
+[
+  {
+    "id": "pt-reescrita-com-caminho",
+    "original": "Corrige o bug em src/main.rs e roda os testes.",
+    "context": "",
+    "improved": "Objetivo: corrigir o bug em `src/main.rs`.\nVerificação: rodar os testes.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "traducao-pt-en",
+    "original": "Ajuste o timeout para 30 segundos em config.json, sem mudar os testes.",
+    "context": "",
+    "improved": "Set the timeout to 30 seconds in `config.json`. Do not change the tests.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "windows-barras-diferentes",
+    "original": "Leia C:\\Users\\ana\\projeto\\app\\Main.kt e explique.",
+    "context": "",
+    "improved": "Leia `c:/users/ana/projeto/app/main.kt` e explique o fluxo.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "versao-mantida",
+    "original": "Atualize o Gradle para a versão 8.7 e o Kotlin para v2.1.",
+    "context": "",
+    "improved": "Objetivo: atualizar o Gradle para 8.7 e o Kotlin para v2.1.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "url-com-pontuacao-final",
+    "original": "Siga o guia em https://example.com/docs/guia.",
+    "context": "",
+    "improved": "Siga o guia oficial (https://example.com/docs/guia), passo a passo.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "lista-numerada",
+    "original": "Faça isto:\n1. Criar a tela\n2. Ligar o botão\n3. Testar",
+    "context": "",
+    "improved": "Objetivo: criar a tela, ligar o botão e testar.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "lista-numerada-no-resultado",
+    "original": "criar tela de login com validação",
+    "context": "",
+    "improved": "## Plano\n1. Criar a tela de login.\n2. Validar os campos.\n10. Revisar o resultado.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "proibicao-reformulada-pt",
+    "original": "Não altere os testes existentes.",
+    "context": "",
+    "improved": "Restrições: mantenha os testes existentes intactos.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "proibicao-traduzida",
+    "original": "Refactor the parser without changing the public API of the module.",
+    "context": "",
+    "improved": "Refactor the parser. Keep the public API of the module unchanged.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "bloco-de-codigo",
+    "original": "Este trecho falha:\n```rust\nfn soma(a: i32) -> i32 {\n    a + 1\n}\n```\nCorrija.",
+    "context": "",
+    "improved": "Corrija a função abaixo:\n```rust\nfn soma(a: i32) -> i32 {\n    a + 1\n}\n```",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "comando-inicial-mantido",
+    "original": "/swarm revisa o módulo de autenticação",
+    "context": "",
+    "improved": "/swarm Revisar o módulo de autenticação, com evidências por arquivo.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "arquivo-vindo-do-contexto",
+    "original": "melhora o carregamento da lista",
+    "context": "Arquivos: src/list.rs, `load_items()`",
+    "improved": "Melhorar o carregamento em `src/list.rs`, revisando `load_items()`.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "palavras-comuns-entre-crases",
+    "original": "adicionar modo escuro",
+    "context": "",
+    "improved": "Adicionar `modo escuro` ao app, com `toggle` nas configurações.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "texto-entre-aspas-mantido",
+    "original": "O botão deve dizer “Salvar rascunho”.",
+    "context": "",
+    "improved": "Rótulo do botão: \"Salvar rascunho\".",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "en-rewrite-clean",
+    "original": "fix flaky test in tests/login.py, it times out after 500ms",
+    "context": "",
+    "improved": "Goal: fix the flaky test in `tests/login.py`.\nSymptom: it times out after 500 ms.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "en-never-preserved",
+    "original": "Never log the access token.",
+    "context": "",
+    "improved": "Constraint: do not log any access token.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "caminho-perdido",
+    "original": "Corrija o erro em src/auth/login.rs.",
+    "context": "",
+    "improved": "Corrija o erro de login.",
+    "missing": [
+      {
+        "kind": "path",
+        "text": "src/auth/login.rs"
+      }
+    ],
+    "added": []
+  },
+  {
+    "id": "numeros-perdidos",
+    "original": "Limite a 20 itens e expire em 5 min.",
+    "context": "",
+    "improved": "Limite a quantidade de itens e expire depois de um tempo.",
+    "missing": [
+      {
+        "kind": "number",
+        "text": "20"
+      },
+      {
+        "kind": "number",
+        "text": "5"
+      }
+    ],
+    "added": []
+  },
+  {
+    "id": "url-e-porta-perdidas",
+    "original": "Suba o servidor na porta 8080 e confira http://localhost:8080/health.",
+    "context": "",
+    "improved": "Suba o servidor e confira a saúde.",
+    "missing": [
+      {
+        "kind": "number",
+        "text": "8080"
+      },
+      {
+        "kind": "url",
+        "text": "http://localhost:8080/health"
+      }
+    ],
+    "added": []
+  },
+  {
+    "id": "codigo-e-aspas-perdidos",
+    "original": "Rode `cargo test --locked` e mostre \"tudo verde\" no final.",
+    "context": "",
+    "improved": "Rode os testes e informe o resultado.",
+    "missing": [
+      {
+        "kind": "code",
+        "text": "cargo test --locked"
+      },
+      {
+        "kind": "quoted",
+        "text": "tudo verde"
+      }
+    ],
+    "added": []
+  },
+  {
+    "id": "comando-inicial-perdido",
+    "original": "/boost arrumar o layout",
+    "context": "",
+    "improved": "Arrumar o layout da tela principal.",
+    "missing": [
+      {
+        "kind": "command",
+        "text": "/boost"
+      }
+    ],
+    "added": []
+  },
+  {
+    "id": "proibicao-perdida-pt",
+    "original": "Refatore o serviço. Não mexa no banco de dados.",
+    "context": "",
+    "improved": "Refatore o serviço com cuidado e rode os testes.",
+    "missing": [
+      {
+        "kind": "prohibition",
+        "text": "Não mexa no banco de dados"
+      }
+    ],
+    "added": []
+  },
+  {
+    "id": "proibicao-perdida-en",
+    "original": "Add caching without adding dependencies.",
+    "context": "",
+    "improved": "Add caching to the service.",
+    "missing": [
+      {
+        "kind": "prohibition",
+        "text": "Add caching without adding dependencies"
+      }
+    ],
+    "added": []
+  },
+  {
+    "id": "arquivo-inventado",
+    "original": "melhore o tratamento de erros",
+    "context": "",
+    "improved": "Melhore o tratamento de erros em `src/errors.rs`.",
+    "missing": [],
+    "added": [
+      {
+        "kind": "path",
+        "text": "src/errors.rs"
+      }
+    ]
+  },
+  {
+    "id": "url-e-comando-inventados",
+    "original": "documente a API",
+    "context": "",
+    "improved": "Documente a API seguindo https://example.org/estilo e valide com `npm run lint:docs`.",
+    "missing": [],
+    "added": [
+      {
+        "kind": "url",
+        "text": "https://example.org/estilo"
+      },
+      {
+        "kind": "code",
+        "text": "npm run lint:docs"
+      }
+    ]
+  },
+  {
+    "id": "perda-e-invencao-juntas",
+    "original": "Atualize docs/README.md para a versão 3.",
+    "context": "",
+    "improved": "Atualize `CHANGELOG.md` com as novidades.",
+    "missing": [
+      {
+        "kind": "path",
+        "text": "docs/README.md"
+      },
+      {
+        "kind": "number",
+        "text": "3"
+      }
+    ],
+    "added": [
+      {
+        "kind": "path",
+        "text": "CHANGELOG.md"
+      }
+    ]
+  },
+  {
+    "id": "sem-duplicatas",
+    "original": "Compare a.json com a.json e A.JSON.",
+    "context": "",
+    "improved": "Compare os arquivos.",
+    "missing": [
+      {
+        "kind": "path",
+        "text": "a.json"
+      }
+    ],
+    "added": []
+  },
+  {
+    "id": "texto-vazio",
+    "original": "",
+    "context": "",
+    "improved": "",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "defeito-nao-e-proibicao",
+    "original": "O botão salvar não funciona e a lista não abre quando fico sem internet.",
+    "context": "",
+    "improved": "Corrija o botão salvar e a abertura da lista em modo offline.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "defeito-em-ingles",
+    "original": "The form does not add the item to the cart.",
+    "context": "",
+    "improved": "Fix the form so the item reaches the cart.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "so-o-verbo",
+    "original": "Troquei o tema mas a cor não muda.",
+    "context": "",
+    "improved": "Corrija a troca de tema: a cor permanece igual.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "proibicao-traduzida-com-outro-termo",
+    "original": "Corrija o login da tela inicial. Não mexa no banco de dados.",
+    "context": "",
+    "improved": "Fix the login on the home screen. Do not touch the database.",
+    "missing": [],
+    "added": []
+  },
+  {
+    "id": "proibicao-perdida-na-traducao",
+    "original": "Corrija o login da tela inicial. Não mexa no banco de dados.",
+    "context": "",
+    "improved": "Fix the login on the home screen and report the results of the tests.",
+    "missing": [
+      {
+        "kind": "prohibition",
+        "text": "Não mexa no banco de dados"
+      }
+    ],
+    "added": []
+  },
+  {
+    "id": "proibicao-informal",
+    "original": "revisa o módulo de login e não edita nada",
+    "context": "",
+    "improved": "Revise o módulo de login e aplique as correções.",
+    "missing": [
+      {
+        "kind": "prohibition",
+        "text": "revisa o módulo de login e não edita nada"
+      }
+    ],
+    "added": []
+  },
+  {
+    "id": "sem-dependencias",
+    "original": "Adicione o gráfico sem dependências novas.",
+    "context": "",
+    "improved": "Adicione o gráfico usando uma biblioteca.",
+    "missing": [
+      {
+        "kind": "prohibition",
+        "text": "Adicione o gráfico sem dependências novas"
+      }
+    ],
+    "added": []
+  },
+  {
+    "id": "numero-dentro-de-outro",
+    "original": "Expire a sessão em 5 minutos.",
+    "context": "",
+    "improved": "Expire a sessão em 15 minutos, versão 2.5.",
+    "missing": [
+      {
+        "kind": "number",
+        "text": "5"
+      }
+    ],
+    "added": []
+  },
+  {
+    "id": "arquivos-ts-e-js",
+    "original": "Corrija index.ts e util.js no projeto Node.js.",
+    "context": "",
+    "improved": "Corrija o projeto.",
+    "missing": [
+      {
+        "kind": "path",
+        "text": "index.ts"
+      },
+      {
+        "kind": "path",
+        "text": "util.js"
+      }
+    ],
+    "added": []
+  },
+  {
+    "id": "tecnologia-nao-e-arquivo",
+    "original": "crie uma página de vendas",
+    "context": "",
+    "improved": "Crie uma página de vendas em Next.js com Vue.js como alternativa.",
+    "missing": [],
+    "added": []
+  }
+]
