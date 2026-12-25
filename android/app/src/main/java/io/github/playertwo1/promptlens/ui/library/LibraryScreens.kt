@@ -5,11 +5,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Switch
@@ -26,16 +29,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.core.DiffLineKind
 import io.github.playertwo1.promptlens.core.MAX_QUICK_TEXT_CHARS
 import io.github.playertwo1.promptlens.core.MAX_QUICK_TITLE_CHARS
 import io.github.playertwo1.promptlens.core.MAX_RULE_CHARS
 import io.github.playertwo1.promptlens.core.QuickPrompt
+import io.github.playertwo1.promptlens.core.QuickPromptRevision
 import io.github.playertwo1.promptlens.core.Rule
+import io.github.playertwo1.promptlens.core.diffLines
 import io.github.playertwo1.promptlens.core.runQuick
 import io.github.playertwo1.promptlens.editor.phoneVariables
 import io.github.playertwo1.promptlens.library.LibraryRepository
@@ -55,7 +62,11 @@ import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.components.previewLine
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 
 /** Quantidade de atalhos de teclado do Prompts rápidos (slots 1..8). */
 private const val SLOT_COUNT = 8
@@ -225,6 +236,7 @@ fun PromptEditorContent(
         var slot by rememberSaveable { mutableIntStateOf(ready.initialSlot) }
         var confirmDelete by rememberSaveable { mutableStateOf(false) }
         var saveFailed by rememberSaveable { mutableStateOf(false) }
+        var previewRevisionIndex by rememberSaveable { mutableIntStateOf(-1) }
         val validation = validatePromptDraft(titleState.text, textState.text)
         val limitError = when {
             validation.titleTooLong && validation.textTooLong ->
@@ -299,6 +311,30 @@ fun PromptEditorContent(
                 onClick = { confirmDelete = true },
                 modifier = Modifier.padding(top = 10.dp),
             )
+            PromptRevisionHistorySection(
+                revisions = existing.revisions,
+                onSelectRevision = { previewRevisionIndex = it },
+            )
+        }
+        val selectedRevision = existing?.revisions?.getOrNull(previewRevisionIndex)
+        if (existing != null && selectedRevision != null) {
+            PromptRevisionPreviewDialog(
+                revision = selectedRevision,
+                currentTitle = titleState.text.toString().trim(),
+                currentText = textState.text.toString(),
+                onRestore = {
+                    val restored = repo.restorePromptRevision(existing.id, previewRevisionIndex)
+                    previewRevisionIndex = -1
+                    if (restored != null) {
+                        titleState.setTextAndPlaceCursorAtEnd(restored.title)
+                        textState.setTextAndPlaceCursorAtEnd(restored.text)
+                        saveFailed = false
+                    } else {
+                        saveFailed = true
+                    }
+                },
+                onDismiss = { previewRevisionIndex = -1 },
+            )
         }
         if (confirmDelete && existing != null) {
             AlertDialog(
@@ -318,6 +354,105 @@ fun PromptEditorContent(
             )
         }
     }
+}
+
+private val REVISION_TIME_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT)
+
+@Composable
+private fun formatRevisionTimestamp(savedAt: Long): String {
+    if (savedAt <= 0L) return stringResource(R.string.prompt_history_no_date)
+    return Instant.ofEpochMilli(savedAt)
+        .atZone(ZoneId.systemDefault())
+        .format(REVISION_TIME_FORMATTER)
+}
+
+@Composable
+private fun PromptRevisionHistorySection(
+    revisions: List<QuickPromptRevision>,
+    onSelectRevision: (Int) -> Unit,
+) {
+    LensSectionTitle(
+        text = stringResource(R.string.prompt_history_title, revisions.size),
+        modifier = Modifier.padding(top = 18.dp),
+    )
+    if (revisions.isEmpty()) {
+        LensCaption(text = stringResource(R.string.prompt_history_empty))
+        return
+    }
+    for (index in revisions.indices.reversed()) {
+        val revision = revisions[index]
+        val timestamp = formatRevisionTimestamp(revision.savedAt)
+        LensListRow(
+            headline = "$timestamp · ${revision.title}",
+            supporting = previewLine(revision.text),
+            onClick = { onSelectRevision(index) },
+            horizontalPadding = 0.dp,
+        )
+    }
+}
+
+@Composable
+private fun PromptRevisionPreviewDialog(
+    revision: QuickPromptRevision,
+    currentTitle: String,
+    currentText: String,
+    onRestore: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = LensTheme.colors
+    val timestamp = formatRevisionTimestamp(revision.savedAt)
+    val lines = diffLines(before = revision.text, after = currentText)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.prompt_history_dialog_title, timestamp)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                if (revision.title != currentTitle) {
+                    Text(
+                        text = stringResource(R.string.prompt_history_title_changed, revision.title),
+                        color = colors.textSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
+                for (line in lines) {
+                    val (prefix, textColor, bgColor) = when (line.kind) {
+                        DiffLineKind.REMOVED -> Triple("- ", colors.error, colors.error.copy(alpha = 0.12f))
+                        DiffLineKind.ADDED -> Triple("+ ", colors.success, colors.success.copy(alpha = 0.12f))
+                        DiffLineKind.UNCHANGED -> Triple("  ", colors.text, colors.surface.copy(alpha = 0f))
+                    }
+                    Text(
+                        text = "$prefix${line.text}",
+                        color = textColor,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(bgColor, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onRestore) {
+                Text(stringResource(R.string.prompt_history_restore))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
 }
 
 /** Regras globais: ligar, desligar, editar e excluir. Regras desligadas não entram no envio. */

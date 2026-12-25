@@ -4,6 +4,7 @@ import io.github.playertwo1.promptlens.core.DeliveryMode
 import io.github.playertwo1.promptlens.core.QuickFolder
 import io.github.playertwo1.promptlens.core.QuickLibrary
 import io.github.playertwo1.promptlens.core.QuickPrompt
+import io.github.playertwo1.promptlens.core.QuickPromptRevision
 import io.github.playertwo1.promptlens.core.QuickScope
 import io.github.playertwo1.promptlens.core.Rule
 import io.github.playertwo1.promptlens.core.sanitizeLibrary
@@ -133,6 +134,15 @@ internal object LibraryCodec {
         put("confirm2Clicks", p.confirm2Clicks)
         put("deliveryMode", p.deliveryMode.name)
         put("updatedAt", p.updatedAt)
+        if (p.revisions.isNotEmpty()) {
+            put("revisions", buildJsonArray { p.revisions.forEach { add(revisionJson(it)) } })
+        }
+    }
+
+    private fun revisionJson(r: QuickPromptRevision): JsonObject = buildJsonObject {
+        put("savedAt", r.savedAt)
+        put("title", r.title)
+        put("text", r.text)
     }
 
     private fun ruleJson(r: Rule): JsonObject = buildJsonObject {
@@ -166,19 +176,33 @@ internal object LibraryCodec {
         updatedAt = o.long("updatedAt"),
     )
 
-    private fun promptFrom(o: JsonObject) = QuickPrompt(
-        id = o.str("id"),
+    private fun promptFrom(o: JsonObject): QuickPrompt {
+        val revisions = when (val raw = o["revisions"]) {
+            null, is JsonNull -> emptyList()
+            is JsonArray -> raw.map { revisionFrom(it.asObject()) }
+            else -> throw IllegalArgumentException("campo revisions não é lista")
+        }
+        return QuickPrompt(
+            id = o.str("id"),
+            title = o.str("title"),
+            text = o.str("text"),
+            folderId = o.strOrNull("folderId"),
+            icon = o.str("icon"),
+            color = o.str("color"),
+            scope = scopeFrom(o.obj("scope")),
+            pinSlot = o["pinSlot"]?.takeIf { it !is JsonNull }?.let { (it as JsonPrimitive).content.toInt() },
+            trigger = o.strOrNull("trigger"),
+            confirm2Clicks = o.bool("confirm2Clicks"),
+            deliveryMode = DeliveryMode.valueOf(o.str("deliveryMode")),
+            updatedAt = o.long("updatedAt"),
+            revisions = revisions,
+        )
+    }
+
+    private fun revisionFrom(o: JsonObject) = QuickPromptRevision(
+        savedAt = o.long("savedAt"),
         title = o.str("title"),
         text = o.str("text"),
-        folderId = o.strOrNull("folderId"),
-        icon = o.str("icon"),
-        color = o.str("color"),
-        scope = scopeFrom(o.obj("scope")),
-        pinSlot = o["pinSlot"]?.takeIf { it !is JsonNull }?.let { (it as JsonPrimitive).content.toInt() },
-        trigger = o.strOrNull("trigger"),
-        confirm2Clicks = o.bool("confirm2Clicks"),
-        deliveryMode = DeliveryMode.valueOf(o.str("deliveryMode")),
-        updatedAt = o.long("updatedAt"),
     )
 
     private fun ruleFrom(o: JsonObject) = Rule(

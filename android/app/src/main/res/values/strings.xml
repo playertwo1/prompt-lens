@@ -191,6 +191,12 @@
     <string name="prompt_delete_title">Excluir prompt?</string>
     <string name="prompt_delete_body">O prompt sai da biblioteca. Esta ação não pode ser desfeita.</string>
     <string name="prompt_delete_confirm">Excluir</string>
+    <string name="prompt_history_title">Histórico (%1$d)</string>
+    <string name="prompt_history_empty">Nenhuma revisão anterior salva ainda.</string>
+    <string name="prompt_history_dialog_title">Revisão de %1$s</string>
+    <string name="prompt_history_title_changed">Título na revisão: %1$s</string>
+    <string name="prompt_history_restore">Restaurar</string>
+    <string name="prompt_history_no_date">Data desconhecida</string>
     <string name="rules_caption">Regras ativas entram em todo pedido de melhoria.</string>
     <string name="rules_new">Nova regra</string>
     <string name="rules_on">Ativa</string>
