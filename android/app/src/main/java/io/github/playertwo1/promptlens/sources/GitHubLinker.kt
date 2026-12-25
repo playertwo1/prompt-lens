@@ -1,5 +1,6 @@
 package io.github.playertwo1.promptlens.sources
 
+import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.github.GitHubDeviceCodePrompt
 import io.github.playertwo1.promptlens.github.GitHubError
 import java.io.IOException
@@ -267,7 +268,9 @@ class GitHubLinker(
     private suspend fun loadRepositories(start: GitHubLinkState) {
         _state.value = start.copy(loading = true)
         repoPage = 1
-        val page = client(start).repositories(1).orFail()
+        val ref = start.account?.ref
+        val epoch = ref?.let(sources::epochOf)
+        val page = client(start).repositories(1).orFail(ref, epoch)
         _state.update { it.copy(repos = page.items, moreRepos = page.hasMore) }
     }
 
@@ -299,11 +302,17 @@ class GitHubLinker(
         _state.value = start.copy(loading = loading, prompt = null)
         job = scope.launch(io) {
             previous?.join()
+            val startAccount = start.account?.ref
+            val startEpoch = startAccount?.let(sources::epochOf)
             val failure = try {
                 block()
                 null
             } catch (stop: Stop) {
-                if (stop.failure == GitHubFailure.Rejected) _state.value.account?.let { sources.endAccount(it.ref) }
+                if (stop.failure == GitHubFailure.Rejected) {
+                    val ref = stop.account ?: _state.value.account?.ref
+                    val expectedEpoch = stop.epoch ?: if (ref == startAccount) startEpoch else null
+                    if (ref != null) sources.endAccount(ref, expectedEpoch)
+                }
                 stop.failure
             } catch (error: GitHubError) {
                 error.failure()
@@ -322,12 +331,16 @@ class GitHubLinker(
         }
     }
 
-    private fun <T> RemoteResult<T>.orFail(): T = when (this) {
+    private fun <T> RemoteResult<T>.orFail(account: AccountRef? = null, epoch: Long? = null): T = when (this) {
         is RemoteResult.Ok -> value
-        is RemoteResult.Failure -> throw Stop(state.failure())
+        is RemoteResult.Failure -> throw Stop(state.failure(), account, epoch)
     }
 
-    private class Stop(val failure: GitHubFailure) : Exception(failure.name)
+    private class Stop(
+        val failure: GitHubFailure,
+        val account: AccountRef? = null,
+        val epoch: Long? = null,
+    ) : Exception(failure.name)
 }
 
 private fun SourceState.failure(): GitHubFailure = when (this) {
