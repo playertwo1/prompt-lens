@@ -183,6 +183,7 @@ fn stale_enhance_events_are_ignored_across_generations() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -219,6 +220,7 @@ fn stale_enhance_events_are_ignored_across_generations() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     let out = state.apply_enhance_outcome(
         3,
@@ -889,6 +891,7 @@ fn truncated_outcome_preserves_visible_result_with_flag() {
         redactions: Vec::new(),
         redacted_files: Vec::new(),
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
         telemetry: None,
     };
     let out = state.apply_enhance_outcome(
@@ -955,6 +958,7 @@ fn redacted_files_follow_result_undo_and_stale_generation_lifecycle() {
         redacted_files: vec![stale_guard],
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -993,6 +997,7 @@ fn redacted_files_follow_result_undo_and_stale_generation_lifecycle() {
         redacted_files: vec![live_guard],
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -1621,6 +1626,7 @@ fn mini_review_pending_sets_on_done_or_failed_and_clears_on_dismiss() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -1657,6 +1663,7 @@ fn mini_review_pending_sets_on_done_or_failed_and_clears_on_dismiss() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -3041,6 +3048,7 @@ fn refine_pushes_undo_preserves_original_and_restores_on_error_or_cancel() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
 
     let mut state = AppState::new();
@@ -3107,6 +3115,7 @@ fn refine_pushes_undo_preserves_original_and_restores_on_error_or_cancel() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     state.phase = Phase::Calling;
     assert!(
@@ -3238,6 +3247,7 @@ fn apply_enhance_outcome_preserves_error_class_and_failed_profile() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
 
     assert!(
@@ -3285,6 +3295,7 @@ fn apply_enhance_outcome_preserves_error_class_and_failed_profile() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -3367,6 +3378,7 @@ fn build_enhanced_records_sequential_fallback_hops() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
 
     let enhanced = state.build_enhanced(
@@ -3952,6 +3964,7 @@ fn late_enhance_outcome_after_project_switch_routes_reply_to_originating_session
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     let out = state.apply_enhance_outcome(
         generation,
@@ -4140,6 +4153,7 @@ fn enhance_lifecycle_opens_streams_and_completes_active_agent_turn() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -4204,6 +4218,7 @@ fn stream_reset_clears_aborted_chunks_before_failure_and_cancellation() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -4295,6 +4310,7 @@ fn begin_cancel_enhance_cancels_active_turn_and_ignores_late_events() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -4341,6 +4357,7 @@ fn enhance_error_and_join_error_fail_active_turn() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -4702,6 +4719,7 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
             redactions: vec![],
             redacted_files: vec![],
             dropped_attachments: vec![],
+            fidelity_context: None,
             telemetry: None,
         };
         let outcome_b = RunOutcome {
@@ -4720,6 +4738,7 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
             redactions: vec![],
             redacted_files: vec![],
             dropped_attachments: vec![],
+            fidelity_context: None,
             telemetry: None,
         };
 
@@ -6611,6 +6630,7 @@ fn ab_compare_evaluates_deterministic_output_assertions_on_slot_completion() {
             redactions: vec![],
             redacted_files: vec![],
             dropped_attachments: vec![],
+            fidelity_context: None,
             telemetry: None,
         };
         let fail_out = RunOutcome {
@@ -6629,6 +6649,7 @@ fn ab_compare_evaluates_deterministic_output_assertions_on_slot_completion() {
             redactions: vec![],
             redacted_files: vec![],
             dropped_attachments: vec![],
+            fidelity_context: None,
             telemetry: None,
         };
 
@@ -6763,4 +6784,238 @@ fn live_eval_mode_cancel_and_ab_assertion_case_selection() {
             });
         });
     });
+}
+
+#[test]
+fn background_fidelity_check_applies_report_and_respects_generation_and_text_guards() {
+    run_headless_gpui_test(move |mut cx| async move {
+        let entity = cx.update(|cx| cx.new(|_| AppState::new()));
+
+        // 1. Completed non-truncated, non-bypassed result runs fidelity off UI thread and stores findings.
+        let (gen1, pending) = cx.update(|cx| {
+            entity.update(cx, |s, _| {
+                let (generation, _) = s.begin_enhance_state("Fix login flow".into());
+                assert!(s.advance_gathered_for_gen(generation, &ContextBlock::default()));
+                let outcome = RunOutcome {
+                    result: Ok(EnhanceOutput {
+                        text: "Update src/invented_auth.rs to fix login flow".into(),
+                        truncated: false,
+                        profile_id: Some("p1".into()),
+                        model: Some("m1".into()),
+                        ms: 25,
+                        bypassed: false,
+                        attempts: Vec::new(),
+                    }),
+                    labels: HashMap::new(),
+                    prompt_secrets: 0,
+                    sent_prompt: "Fix login flow".into(),
+                    redactions: Vec::new(),
+                    redacted_files: Vec::new(),
+                    telemetry: None,
+                    dropped_attachments: Vec::new(),
+                    fidelity_context: Some("src/real_file.rs\n".into()),
+                };
+                assert!(
+                    s.apply_enhance_outcome(
+                        generation,
+                        &outcome,
+                        &ContextBlock::default(),
+                        "Fix login flow".into(),
+                        QuickSel::Auto,
+                        Lang::En,
+                    )
+                    .is_some()
+                );
+                let pending = s.pending_fidelity_check(
+                    generation,
+                    outcome.sent_prompt,
+                    outcome.fidelity_context,
+                );
+                (generation, pending)
+            })
+        });
+
+        let (sent, context, result_text) = pending.expect("expected pending fidelity check");
+        let weak = entity.downgrade();
+        super::enhance::run_background_fidelity_check(
+            weak,
+            &mut cx,
+            gen1,
+            sent.clone(),
+            context.clone(),
+            result_text.clone(),
+        )
+        .await;
+
+        cx.update(|cx| {
+            let s = entity.read(cx);
+            let fidelity = s.current_fidelity().expect("expected fidelity report");
+            assert!(
+                fidelity
+                    .report
+                    .added
+                    .iter()
+                    .any(|f| f.text.contains("src/invented_auth.rs"))
+            );
+        });
+
+        // 2. Stale generation (cancelled or superseded run) must not overwrite state.fidelity.
+        cx.update(|cx| {
+            entity.update(cx, |s, _| {
+                s.fidelity = None;
+                s.begin_cancel_enhance();
+            });
+        });
+        let weak = entity.downgrade();
+        super::enhance::run_background_fidelity_check(
+            weak,
+            &mut cx,
+            gen1,
+            sent.clone(),
+            context.clone(),
+            result_text.clone(),
+        )
+        .await;
+        cx.update(|cx| {
+            let s = entity.read(cx);
+            assert!(s.fidelity.is_none());
+        });
+
+        // 3. Result text edited while background check was in flight must discard stale report.
+        let gen2 = cx.update(|cx| {
+            entity.update(cx, |s, _| {
+                let (generation, _) = s.begin_enhance_state("Fix login flow".into());
+                assert!(s.advance_gathered_for_gen(generation, &ContextBlock::default()));
+                let outcome = RunOutcome {
+                    result: Ok(EnhanceOutput {
+                        text: "Update src/invented_auth.rs".into(),
+                        truncated: false,
+                        profile_id: Some("p1".into()),
+                        model: Some("m1".into()),
+                        ms: 25,
+                        bypassed: false,
+                        attempts: Vec::new(),
+                    }),
+                    labels: HashMap::new(),
+                    prompt_secrets: 0,
+                    sent_prompt: "Fix login flow".into(),
+                    redactions: Vec::new(),
+                    redacted_files: Vec::new(),
+                    telemetry: None,
+                    dropped_attachments: Vec::new(),
+                    fidelity_context: Some(String::new()),
+                };
+                assert!(
+                    s.apply_enhance_outcome(
+                        generation,
+                        &outcome,
+                        &ContextBlock::default(),
+                        "Fix login flow".into(),
+                        QuickSel::Auto,
+                        Lang::En,
+                    )
+                    .is_some()
+                );
+                // User edits the result text before the background check finishes.
+                s.result.as_mut().unwrap().text = "Edited by user".into();
+                generation
+            })
+        });
+        let weak = entity.downgrade();
+        super::enhance::run_background_fidelity_check(
+            weak,
+            &mut cx,
+            gen2,
+            "Fix login flow".into(),
+            String::new(),
+            "Update src/invented_auth.rs".into(),
+        )
+        .await;
+        cx.update(|cx| {
+            let s = entity.read(cx);
+            assert!(s.fidelity.is_none());
+        });
+    });
+}
+
+#[test]
+fn pending_fidelity_check_skips_truncated_bypassed_and_stale_states() {
+    let mut s = AppState::new();
+    let (gen_trunc, _) = s.begin_enhance_state("prompt".into());
+    assert!(s.advance_gathered_for_gen(gen_trunc, &ContextBlock::default()));
+    let truncated_outcome = RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: "partial src/invented.rs".into(),
+            truncated: true,
+            profile_id: Some("p1".into()),
+            model: Some("m1".into()),
+            ms: 10,
+            bypassed: false,
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: "prompt".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+        fidelity_context: Some(String::new()),
+    };
+    assert!(
+        s.apply_enhance_outcome(
+            gen_trunc,
+            &truncated_outcome,
+            &ContextBlock::default(),
+            "prompt".into(),
+            QuickSel::Auto,
+            Lang::En,
+        )
+        .is_some()
+    );
+    assert!(
+        s.pending_fidelity_check(gen_trunc, "prompt".into(), Some(String::new()))
+            .is_none()
+    );
+
+    let (gen_bypass, _) = s.begin_enhance_state("prompt".into());
+    assert!(s.advance_gathered_for_gen(gen_bypass, &ContextBlock::default()));
+    let bypassed_outcome = RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: "bypassed src/invented.rs".into(),
+            truncated: false,
+            profile_id: None,
+            model: None,
+            ms: 1,
+            bypassed: true,
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: "prompt".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+        fidelity_context: Some(String::new()),
+    };
+    assert!(
+        s.apply_enhance_outcome(
+            gen_bypass,
+            &bypassed_outcome,
+            &ContextBlock::default(),
+            "prompt".into(),
+            QuickSel::Auto,
+            Lang::En,
+        )
+        .is_some()
+    );
+    assert!(
+        s.pending_fidelity_check(gen_bypass, "prompt".into(), Some(String::new()))
+            .is_none()
+    );
+    assert!(
+        s.pending_fidelity_check(gen_bypass + 1, "prompt".into(), Some(String::new()))
+            .is_none()
+    );
 }
