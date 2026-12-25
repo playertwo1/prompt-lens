@@ -328,3 +328,41 @@ async fn secrets_are_masked_before_the_network_and_the_disk() {
             .contains("AbCdEfGh")
     );
 }
+
+#[tokio::test]
+async fn dropped_sources_since_tracks_monotonic_cursors_and_reauthorization() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), "h");
+
+    assert_eq!(rig.hub.drop_seq(), 0);
+    assert_eq!(rig.hub.dropped_sources_since(0), (0, HashSet::new()));
+
+    // Chamada vazia não avança o cursor.
+    rig.hub.drop_sources(&HashSet::new());
+    assert_eq!(rig.hub.drop_seq(), 0);
+
+    // Primeira revogação de fonte-a.
+    rig.hub.drop_sources(&sources(&["fonte-a"]));
+    assert_eq!(rig.hub.drop_seq(), 1);
+    assert_eq!(rig.hub.dropped_sources_since(0), (1, sources(&["fonte-a"])));
+    assert_eq!(rig.hub.dropped_sources_since(1), (1, HashSet::new()));
+
+    // Após reautorização e reimportação (cursor = 1), revogar fonte-b não derruba fonte-a.
+    let reimport_cursor = rig.hub.drop_seq();
+    rig.hub.drop_sources(&sources(&["fonte-b"]));
+    assert_eq!(rig.hub.drop_seq(), 2);
+    assert_eq!(
+        rig.hub.dropped_sources_since(reimport_cursor),
+        (2, sources(&["fonte-b"]))
+    );
+    assert_eq!(
+        rig.hub.dropped_sources_since(0),
+        (2, sources(&["fonte-a", "fonte-b"]))
+    );
+
+    // Se fonte-a for revogada novamente, aparece após o cursor 2.
+    rig.hub.drop_sources(&sources(&["fonte-a"]));
+    assert_eq!(rig.hub.drop_seq(), 3);
+    assert_eq!(rig.hub.dropped_sources_since(2), (3, sources(&["fonte-a"])));
+    assert_eq!(rig.hub.dropped_sources_since(3), (3, HashSet::new()));
+}

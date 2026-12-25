@@ -22,6 +22,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use logic::Screen;
 use promptlens_core::agent_chat::Conversation;
+use promptlens_core::agent_hub::AgentHub;
 use promptlens_core::quick::MAX_QUICK_TEXT_CHARS;
 use promptlens_core::swarm::{SwarmPromptDraft, SwarmTemplateId};
 use std::cell::RefCell;
@@ -30,6 +31,8 @@ use std::cell::RefCell;
 pub struct View {
     pub(super) screen: Screen,
     pub(super) draft: SwarmPromptDraft,
+    /// Última sequência de revogação de fontes já aplicada a `draft.context_notes`.
+    pub(super) drop_cursor: u64,
     pub(super) goal: Entity<TextareaState>,
     pub(super) slices: Entity<TextareaState>,
     pub(super) constraints: Entity<TextareaState>,
@@ -70,6 +73,7 @@ impl View {
             teamwork_check: app::input(window, cx, &l.t("ui.swarm_tw_check_hint")),
             subagent_target: app::input(window, cx, &l.t("ui.swarm_subagent_target_hint")),
             draft,
+            drop_cursor: 0,
             quiz: assist::Quiz::default(),
             contract: assist::CONTRACT_HINTS.map(|key| app::input(window, cx, &l.t(key))),
             contract_open: None,
@@ -202,6 +206,15 @@ impl View {
         });
         for (input, key) in self.contract.iter().zip(assist::CONTRACT_HINTS) {
             input.update(cx, |i, cx| i.set_placeholder(l.t(key), window, cx));
+        }
+    }
+
+    /// Aplica revogações de fontes pendentes às notas do rascunho atual.
+    pub(crate) fn sync_dropped_sources(&mut self, hub: &AgentHub) {
+        let (next_cursor, dropped) = hub.swarm().dropped_sources_since(self.drop_cursor);
+        self.drop_cursor = next_cursor;
+        if self.draft.drop_sources(&dropped) {
+            self.copied_feedback = false;
         }
     }
 }
