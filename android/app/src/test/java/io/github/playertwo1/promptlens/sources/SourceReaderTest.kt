@@ -219,4 +219,63 @@ class SourceReaderTest {
         server.enqueue(MockResponse().setBody("texto"))
         assertEquals("texto", reader.read(driveSource()).content)
     }
+
+    @Test
+    fun checkReadWithMetadataAndRemoteFailureDoNotRevokeOrPurgeAfterEpochAdvances() = runBlocking {
+        val cache = SourceCache(File(tempDir, "cache"), testCipher)
+        val source = driveSource(revision = "rev-1")
+        cache.put(source, CachedSourceEntry("rev-1", "Cópia válida", cachedAt = 1_000L))
+        val epoch = AtomicLong(1L)
+
+        // 1. check() with stale 401 after epoch advances must not revoke or purge cache
+        val staleCheckClient = DriveClient(
+            token = { force ->
+                if (force) {
+                    null
+                } else {
+                    epoch.incrementAndGet()
+                    "tok-old"
+                }
+            },
+            baseUrl = baseUrl(),
+        )
+        val reader = SourceReader({ staleCheckClient }, cache, currentEpoch = { epoch.get() })
+        server.enqueue(MockResponse().setResponseCode(401))
+        assertEquals(SourceState.Failed(reason = SourceReader.EPOCH_CHANGED), reader.check(source))
+        assertFalse(cache.isRevoked(source))
+        assertEquals("Cópia válida", cache.get(source)?.content)
+
+        // 2. readWithMetadata() seeing trashed=true after epoch advances during call must not purge cache
+        val calls = AtomicLong(0L)
+        val trashedReader = SourceReader(
+            remote = { DriveClient(token = { "tok-1" }, baseUrl = baseUrl()) },
+            cache = cache,
+            currentEpoch = {
+                // First call captures startEpoch=1; second call (after metadata) returns 1 so we enter readWithMetadata();
+                // third call inside block() returns 2 to simulate concurrent epoch advance.
+                if (calls.incrementAndGet() >= 3L) 2L else 1L
+            },
+        )
+        server.enqueue(MockResponse().setBody(metadataJson("rev-1", trashed = true)))
+        val trashedResult = trashedReader.read(source)
+        assertEquals(SourceState.Removed, trashedResult.state)
+        assertFalse(cache.isRevoked(source))
+        assertEquals("Cópia válida", cache.get(source)?.content)
+
+        // 3. handleRemoteFailure() seeing 401 after epoch advances right before block() must not markRevoked
+        val failureCalls = AtomicLong(0L)
+        val failureReader = SourceReader(
+            remote = { DriveClient(token = { force -> if (force) null else "tok-1" }, baseUrl = baseUrl()) },
+            cache = cache,
+            currentEpoch = {
+                // 1st: startEpoch=1; 2nd: post-item check=1 -> enters handleRemoteFailure(); 3rd: inside block() -> 2
+                if (failureCalls.incrementAndGet() >= 3L) 2L else 1L
+            },
+        )
+        server.enqueue(MockResponse().setResponseCode(401))
+        val failedResult = failureReader.read(source)
+        assertEquals(SourceState.ReauthRequired, failedResult.state)
+        assertFalse(cache.isRevoked(source))
+        assertEquals("Cópia válida", cache.get(source)?.content)
+    }
 }

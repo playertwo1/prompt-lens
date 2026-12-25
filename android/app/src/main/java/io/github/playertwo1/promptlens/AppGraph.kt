@@ -136,7 +136,7 @@ class AppGraph(
             },
         )
     }
-    private val sourceGate = SourceGate { ids -> if (ids.any { SourceAttachmentId.parse(it) != null }) sources.check(ids) else SourceCheck.Ok }
+    private val sourceGate = SourceGate { ids -> if (ids.any(SourceAttachmentId::isSourceAttachment)) sources.check(ids) else SourceCheck.Ok }
     val sessions: SessionStore = SessionStore(
         scope = appScope,
         adapters = adapters,

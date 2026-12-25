@@ -28,6 +28,12 @@ class SourceExcerptsTest {
     fun attachmentIdRoundTripsAndIgnoresCommonIds() {
         val id = SourceAttachmentId("f1", staleAccepted = true, nonce = "x")
         assertEquals(id, SourceAttachmentId.parse(id.encode()))
+        assertTrue(SourceAttachmentId.isSourceAttachment(id.encode()))
         assertNull(SourceAttachmentId.parse("7f0c-uuid"))
+        assertTrue(!SourceAttachmentId.isSourceAttachment("7f0c-uuid"))
+        for (malformed in listOf("fonte:", "fonte:atual:f1", "fonte:outro:f1:x", "fonte:atual::x", "fonte:atual:f1:")) {
+            assertTrue(SourceAttachmentId.isSourceAttachment(malformed))
+            assertNull(SourceAttachmentId.parse(malformed))
+        }
     }
 }
