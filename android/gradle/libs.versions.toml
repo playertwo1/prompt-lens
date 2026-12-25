@@ -15,8 +15,6 @@ androidxTestUiautomator = "2.3.0"
 # Autorização incremental do Google com o seletor oficial do Drive (escopo drive.file).
 playServicesAuth = "22.0.0"
 okhttp = "4.12.0"
-# 0.4.0/0.3.0/0.2.0 exigem Kotlin 2.4.x (metadata 2.4.0). 0.1.2 é a versão mais recente compatível com Kotlin 2.2.10.
-oauthKmp = "0.1.2"
 
 [libraries]
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
@@ -39,7 +37,6 @@ kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-cor
 play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
-oauth-core = { group = "com.collectiveidea.oauth", name = "oauth-core", version.ref = "oauthKmp" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "kotlinxCoroutines" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "androidxTestRunner" }
