@@ -158,6 +158,12 @@ pub struct Prefs {
     /// Executáveis extras (nome-base, ex.: `myterm.exe`) que usam `Ctrl+Shift+V` no modo `auto`.
     #[serde(default)]
     pub paste_ctrl_shift_apps: Vec<String>,
+    /// Expansão automática de gatilhos de Quick Prompts em outros apps do Windows (opt-in).
+    #[serde(default)]
+    pub system_trigger_expansion: bool,
+    /// Executáveis extras (nome-base, ex.: `myvault.exe`) onde a expansão automática é bloqueada.
+    #[serde(default)]
+    pub trigger_blocked_apps: Vec<String>,
     pub hotkey: String,
     pub capture_selection: bool,
     #[serde(default = "default_true")]
@@ -211,6 +217,8 @@ impl Default for Prefs {
             theme: "dark".into(),
             paste_shortcut: "auto".into(),
             paste_ctrl_shift_apps: Vec::new(),
+            system_trigger_expansion: false,
+            trigger_blocked_apps: Vec::new(),
             hotkey: "Ctrl+Shift+Space".into(),
             capture_selection: false,
             preserve_clipboard: true,
@@ -285,8 +293,12 @@ mod tests {
         let mut prefs = Prefs::default();
         assert!(prefs.mask_secrets && prefs.save_history && prefs.paste_shortcut == "auto");
         assert!(prefs.paste_ctrl_shift_apps.is_empty());
+        assert!(!prefs.system_trigger_expansion);
+        assert!(prefs.trigger_blocked_apps.is_empty());
         prefs.paste_shortcut = "ctrl-shift-v".into();
         prefs.paste_ctrl_shift_apps = vec!["myterm.exe".into()];
+        prefs.system_trigger_expansion = true;
+        prefs.trigger_blocked_apps = vec!["myvault.exe".into()];
         prefs.cli_template = "aider --message {{prompt}}".into();
         assert!(
             prefs.cli_template.contains("{{prompt}}") && Prefs::default().cli_template.is_empty()
@@ -298,6 +310,8 @@ mod tests {
         assert_eq!(partial.theme, "light");
         assert_eq!(partial.paste_shortcut, "auto");
         assert!(partial.paste_ctrl_shift_apps.is_empty());
+        assert!(!partial.system_trigger_expansion);
+        assert!(partial.trigger_blocked_apps.is_empty());
         assert!(partial.mask_secrets);
         assert!(partial.preserve_clipboard);
         assert!(partial.online_models);

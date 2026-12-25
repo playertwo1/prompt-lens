@@ -1258,6 +1258,24 @@ struct EspansoTranslatedBody {
     fields: Vec<(String, EspansoFormField)>,
 }
 
+/// Retorna `true` se o template contiver pelo menos um campo interativo de formulário
+/// (`{{input:...}}`, `{{input?:...}}`, `{{textarea:...}}`, `{{textarea?:...}}` ou `{{select:...}}`).
+pub fn has_form_fields(template: &str) -> bool {
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        rest = &rest[start + 2..];
+        let Some(end) = rest.find("}}") else { break };
+        let token = rest[..end].trim();
+        if parse_promptlens_input_token(token).is_some()
+            || parse_promptlens_select_token(token).is_some()
+        {
+            return true;
+        }
+        rest = &rest[end + 2..];
+    }
+    false
+}
+
 fn parse_promptlens_input_token(token: &str) -> Option<(&str, Option<&str>, bool)> {
     let (multiline, body) = if let Some(rest) = token.strip_prefix("input:") {
         (false, rest)

@@ -13,8 +13,8 @@ use gpui_component::input::Textarea;
 use promptlens_core::i18n::Lang;
 use promptlens_core::storage::{CustomStyle, CustomStyleColor, new_id};
 use promptlens_platform::traits::{
-    BUILTIN_CTRL_SHIFT_V_APPS, CaptureError, HotkeySpec, PRESET_HOTKEYS, PastePolicy,
-    format_paste_override_apps, parse_paste_override_apps,
+    BUILTIN_CTRL_SHIFT_V_APPS, BUILTIN_TRIGGER_BLOCKED_APPS, CaptureError, HotkeySpec,
+    PRESET_HOTKEYS, PastePolicy, format_paste_override_apps, parse_paste_override_apps,
 };
 
 fn custom_style_color_key(color: CustomStyleColor) -> &'static str {
@@ -363,6 +363,26 @@ impl PromptLens {
             s.prefs.paste_ctrl_shift_apps = apps;
             s.save_prefs(cx);
             let msg = s.l().t("ui.paste_custom_apps_saved").to_string();
+            s.notify_user(msg, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn apply_trigger_blocked_apps_input(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = self.inp.trigger_blocked_apps.read(cx).value().to_string();
+        let apps = parse_paste_override_apps(&raw);
+        let normalized = format_paste_override_apps(&apps);
+        self.inp
+            .trigger_blocked_apps
+            .update(cx, |i, cx| i.set_value(normalized, window, cx));
+        self.st.update(cx, |s, cx| {
+            s.prefs.trigger_blocked_apps = apps;
+            s.save_prefs(cx);
+            let msg = s.l().t("ui.trigger_blocked_apps_saved").to_string();
             s.notify_user(msg, cx);
         });
         cx.notify();
@@ -827,6 +847,108 @@ fn paste_shortcut_row(
         .into_any_element()
 }
 
+fn system_trigger_expansion_row(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let enabled = s.prefs.system_trigger_expansion;
+    let saved_blocked = format_paste_override_apps(&s.prefs.trigger_blocked_apps);
+    let blocked_dirty = is_text_setting_dirty(
+        &this.inp.trigger_blocked_apps.read(cx).value(),
+        &saved_blocked,
+    );
+    let apply_focus = this.focus.get("apply-trigger-blocked-apps", cx);
+    let apply_btn = if blocked_dirty {
+        ui.btn_primary(
+            "apply-trigger-blocked-apps",
+            ui.l.t("ui.apply"),
+            None,
+            apply_focus,
+        )
+    } else {
+        ui.btn_secondary(
+            "apply-trigger-blocked-apps",
+            ui.l.t("ui.apply"),
+            apply_focus,
+        )
+    }
+    .on_activate(cx, |this, window, cx| {
+        this.apply_trigger_blocked_apps_input(window, cx);
+    });
+    let builtin_blocked = BUILTIN_TRIGGER_BLOCKED_APPS.join(", ");
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .px(px(14.))
+        .py(px(10.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(ui.label(ui.l.t("ui.system_trigger_expansion")))
+                .child(
+                    ui.toggle(
+                        "t-system-trigger-expansion",
+                        ui.l.t("ui.system_trigger_expansion"),
+                        enabled,
+                        this.focus.get("t-system-trigger-expansion", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| {
+                        this.st.update(cx, |s, cx| {
+                            s.prefs.system_trigger_expansion = !s.prefs.system_trigger_expansion;
+                            s.save_prefs(cx);
+                        })
+                    }),
+                ),
+        )
+        .child(
+            ui.micro(ui.l.t("ui.system_trigger_expansion_hint"))
+                .text_color(p.muted()),
+        )
+        .when(enabled, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .pt(px(4.))
+                    .child(ui.field_label(ui.l.t("ui.trigger_blocked_apps")))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().flex_1().child(framed_input_state(
+                                ui,
+                                ui.l.t("ui.trigger_blocked_apps"),
+                                &this.inp.trigger_blocked_apps,
+                                false,
+                            )))
+                            .child(apply_btn),
+                    )
+                    .child(
+                        ui.micro(ui.l.t("ui.trigger_blocked_apps_hint"))
+                            .text_color(p.muted()),
+                    )
+                    .child(
+                        ui.micro(ui.l.f(
+                            "ui.trigger_builtin_blocked_apps",
+                            &[("apps", &builtin_blocked)],
+                        ))
+                        .text_color(p.muted()),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
 pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> AnyElement {
     let p = ui.p;
     let theme = s.theme;
@@ -837,6 +959,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
     let windows: Vec<AnyElement> = vec![
         hotkey_row(this, ui, cx),
         paste_shortcut_row(this, ui, s, cx),
+        system_trigger_expansion_row(this, ui, s, cx),
         toggle_row(
             this,
             ui,
