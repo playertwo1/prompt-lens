@@ -178,6 +178,21 @@ const TABLE: &[Entry] = &[
         "Toggle Floating / Window",
     ),
     ("ui.tray_mini", "Modo Mini", "Mini mode"),
+    (
+        "ui.tray_pause_expander",
+        "Pausar expansão automática",
+        "Pause auto-expand",
+    ),
+    (
+        "ui.tray_resume_expander",
+        "Retomar expansão automática",
+        "Resume auto-expand",
+    ),
+    (
+        "ui.tray_expander_off",
+        "Expansão automática: Desativada",
+        "Auto-expand: Off",
+    ),
     ("ui.tray_exit", "Sair", "Exit"),
     // --- entrega ---
     ("ui.paste_back", "Colar de volta", "Paste back"),
@@ -1787,6 +1802,41 @@ const TABLE: &[Entry] = &[
         "ui.preserve_clipboard",
         "Restaurar área de transferência após colar",
         "Restore clipboard after paste-back",
+    ),
+    (
+        "ui.system_trigger_expansion",
+        "Expandir gatilhos automaticamente em outros apps (Windows)",
+        "Auto-expand triggers in external apps (Windows)",
+    ),
+    (
+        "ui.system_trigger_expansion_hint",
+        "Opcional (desativado por padrão). Detecta gatilhos de Quick Prompts em outros apps sem gravar teclas em disco e pode ser pausado pela bandeja.",
+        "Opt-in (off by default). Expands Quick Prompt triggers in external apps without logging keystrokes, and can be paused from the tray.",
+    ),
+    (
+        "ui.trigger_blocked_apps",
+        "Apps bloqueados para expansão automática",
+        "Blocked apps for auto-expansion",
+    ),
+    (
+        "ui.trigger_blocked_apps_placeholder",
+        "ex.: myvault.exe, banking.exe",
+        "e.g. myvault.exe, banking.exe",
+    ),
+    (
+        "ui.trigger_blocked_apps_hint",
+        "Separe executáveis por vírgula. Janelas elevadas (Administrador) e o próprio PromptLens são sempre ignorados.",
+        "Separate executable names with commas. Elevated (Administrator) windows and PromptLens itself are always skipped.",
+    ),
+    (
+        "ui.trigger_builtin_blocked_apps",
+        "Apps sensíveis bloqueados automaticamente: {apps}",
+        "Sensitive apps blocked automatically: {apps}",
+    ),
+    (
+        "ui.trigger_blocked_apps_saved",
+        "Lista de apps bloqueados salva.",
+        "Blocked apps list saved.",
     ),
     (
         "ui.external_terminal",
