@@ -2990,7 +2990,7 @@ mod tests {
     fn backspace_inputs_emits_vk_back_down_up_pairs_without_enter() {
         let inputs = backspace_inputs(3);
         assert_eq!(inputs.len(), 6);
-        for pair in inputs.chunks_exact(2) {
+        for pair in inputs.as_chunks::<2>().0 {
             let down = unsafe { pair[0].Anonymous.ki };
             let up = unsafe { pair[1].Anonymous.ki };
             assert_eq!(down.wVk, VK_BACK);
