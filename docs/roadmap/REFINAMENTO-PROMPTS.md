@@ -101,11 +101,11 @@
   - **Justificativa** — Orientações oficiais [O3][O6].
   - **Benefício** — Mesmo rascunho útil em mais ferramentas. Só depois de R3 e R4 estabilizarem o contrato.
 
-- [ ] **R11 · Alinhar documentos e testes ao criador de prompts**
+- [x] **R11 · Alinhar documentos e testes ao criador de prompts**
   - **Melhorar** — E6 ainda descreve execução. `SwarmFlowTest` e `JourneyFlowTest` procuram `swarm_start`. Há componentes Android sem uso.
   - **Justificativa** — Achado no próprio repositório, sem fonte externa.
   - **Benefício** — Testes voltam a cobrir a tela real.
-  - **Andamento de 25/12/2026** — `SwarmFlowTest` (7/7) e `JourneyFlowTest` (6/6) executados e aprovados no emulador Android (`emulator-5554`, API 36), após corrigir `SwarmFlowTest.privateRunLeavesNoFile` (o filtro `Enxames` é toggle e a navegação de volta só precisava de 1 clique). Faltam a E6 e os componentes Android sem uso.
+  - **Andamento de 25/12/2026** — Concluída: `SwarmFlowTest` (7/7) e `JourneyFlowTest` (6/6) aprovados no emulador (`emulator-5554`, API 36); `E6-ENXAME.md`, `EVOLUCAO-V1.md` e `docs/qa/evolucao-v1/E6.md` alinhados ao criador de prompts; removidos `SwarmPlanScreens.kt` (1.086 linhas sem uso), o parâmetro morto `onOpenAccounts` de `SwarmRoutes.kt`, os testes legados em `SwarmPlanLogicTest.kt` e 109 strings órfãs em `strings_swarm_plan.xml` / `strings_swarm_routine.xml` (PT e EN), preservando as telas de histórico (`SwarmRunContent` / `SwarmArtifactContent`) para dados salvos.
 
 ### Fatias acrescentadas em 25/12/2026
 
