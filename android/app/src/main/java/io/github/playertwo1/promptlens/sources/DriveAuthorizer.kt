@@ -14,9 +14,9 @@ import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Task
-import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 /** Tela oficial do Google a abrir. Nulo só em teste, onde não há Activity. */
 class ConsentPrompt(val sender: IntentSender?)
@@ -137,7 +137,6 @@ class GoogleDriveAuthorizer(context: Context) : DriveAuthorizer {
         private const val PICKED_IDS = "picked_file_ids"
         private val SCOPES = listOf(Scope("https://www.googleapis.com/auth/drive.file"))
 
-        internal fun pickedIds(raw: String?): List<String> =
-            raw.orEmpty().split(',').map { it.trim() }.filter(DriveClient::isValidFileId).distinct()
+        internal fun pickedIds(raw: String?): List<String> = raw.orEmpty().split(',').map { it.trim() }.filter(DriveClient::isValidFileId).distinct()
     }
 }

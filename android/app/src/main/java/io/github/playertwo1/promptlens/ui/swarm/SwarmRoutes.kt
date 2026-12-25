@@ -172,8 +172,7 @@ internal fun NavGraphBuilder.swarmRoutes(
     }
 }
 
-private fun NavHostController.openArtifact(runId: String, ref: ArtifactRef) =
-    navigate(LensRoutes.swarmArtifactRoute(runId, ref.artifactId, ref.version)) { launchSingleTop = true }
+private fun NavHostController.openArtifact(runId: String, ref: ArtifactRef) = navigate(LensRoutes.swarmArtifactRoute(runId, ref.artifactId, ref.version)) { launchSingleTop = true }
 
 /** O que as telas de execução e de entrega têm em comum: achar a execução, inserir e continuar. */
 @Composable

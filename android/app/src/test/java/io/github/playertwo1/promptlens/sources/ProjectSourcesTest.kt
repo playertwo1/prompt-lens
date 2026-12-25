@@ -3,18 +3,6 @@ package io.github.playertwo1.promptlens.sources
 import android.content.Intent
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.VaultKeys
-import java.io.File
-import java.io.IOException
-import java.net.InetAddress
-import java.nio.file.Files
-import java.security.ProviderException
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,6 +25,18 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.nio.file.Files
+import java.security.ProviderException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 
 /** Jornada das fontes do Drive contra um servidor HTTP local: a rede e o cliente são os de produção. */
 class ProjectSourcesTest {
@@ -49,6 +49,7 @@ class ProjectSourcesTest {
         var user = "conta-1"
         var cut = false
         val downloads = CopyOnWriteArrayList<String>()
+
         @Volatile var onMetadata: (() -> Unit)? = null
 
         override fun dispatch(request: RecordedRequest): MockResponse {
@@ -83,7 +84,9 @@ class ProjectSourcesTest {
         override suspend fun pick(email: String?, fileIds: List<String>): DriveAuth = onPick.also { picks += email to fileIds }
         override fun finish(data: Intent?): DriveAuth = onFinish
         override suspend fun silent(email: String): DriveAuth = onSilent
-        override suspend fun clear(token: String) { cleared += token }
+        override suspend fun clear(token: String) {
+            cleared += token
+        }
         override suspend fun revoke(email: String): Boolean {
             revoked = email
             return true
@@ -97,7 +100,9 @@ class ProjectSourcesTest {
             list.removeAll { it.id == account.id }
             list += account
         }
-        override suspend fun remove(id: String) { list.removeAll { it.id == id } }
+        override suspend fun remove(id: String) {
+            list.removeAll { it.id == id }
+        }
     }
 
     private val cipher = object : SourceCipher {
@@ -147,8 +152,7 @@ class ProjectSourcesTest {
         )
     }
 
-    private suspend inline fun <reified T : DriveFlow> ProjectSources.await(): T =
-        withTimeout(10_000) { flow.first { it is T } as T }
+    private suspend inline fun <reified T : DriveFlow> ProjectSources.await(): T = withTimeout(10_000) { flow.first { it is T } as T }
 
     private fun ProjectSources.ticket(): String? = (flow.value as? DriveFlow.Working)?.ticket
 

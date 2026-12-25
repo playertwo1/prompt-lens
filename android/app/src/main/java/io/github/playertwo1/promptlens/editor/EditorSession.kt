@@ -9,9 +9,6 @@ import io.github.playertwo1.promptlens.skills.OriginKind
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
-import java.time.LocalDateTime
-import java.util.UUID
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +20,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.LocalDateTime
+import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 
 /** Texto recebido por ACTION_SEND acima deste tamanho é recusado (em bytes UTF-8). */
 const val MAX_SHARED_TEXT_BYTES: Int = 1 * 1024 * 1024
@@ -95,8 +95,7 @@ class EditorSession(
     }
 
     /** Estrutura embutida do core, ou null para nenhuma. */
-    fun setStructure(structureId: String?) =
-        changeDraft { d -> if (d.structureId == structureId) null else d.copy(structureId = structureId) }
+    fun setStructure(structureId: String?) = changeDraft { d -> if (d.structureId == structureId) null else d.copy(structureId = structureId) }
 
     /** Soma o anexo ao rascunho se couber no teto total. Não cria revisão para duplicatas. */
     fun addAttachment(attachment: Attachment): AttachOutcome {
@@ -111,8 +110,11 @@ class EditorSession(
     }
 
     fun removeAttachment(id: String) = changeDraft { d ->
-        if (d.attachments.none { it.id == id }) null
-        else d.copy(attachments = d.attachments.filterNot { it.id == id })
+        if (d.attachments.none { it.id == id }) {
+            null
+        } else {
+            d.copy(attachments = d.attachments.filterNot { it.id == id })
+        }
     }
 
     /** Retira do rascunho os trechos das fontes informadas e interrompe uma melhoria que os esteja usando. */
@@ -382,13 +384,12 @@ class EditorSession(
     }
 
     /** Uma falha da conferência nunca derruba um resultado pronto. Nada dela vai para log. */
-    private suspend fun fidelityOf(payload: PreparedPayload, improved: String): FidelityReport? =
-        withContext(payloadDispatcher) {
-            runCatching {
-                val context = listOf(payload.activeCommand.orEmpty(), payload.user) + payload.systemContext
-                checkFidelity(payload.request, context.joinToString("\n"), improved)
-            }.getOrNull()
-        }
+    private suspend fun fidelityOf(payload: PreparedPayload, improved: String): FidelityReport? = withContext(payloadDispatcher) {
+        runCatching {
+            val context = listOf(payload.activeCommand.orEmpty(), payload.user) + payload.systemContext
+            checkFidelity(payload.request, context.joinToString("\n"), improved)
+        }.getOrNull()
+    }
 
     private fun complete(operationId: String, snapshot: Draft, outcome: Outcome) {
         synchronized(lock) {

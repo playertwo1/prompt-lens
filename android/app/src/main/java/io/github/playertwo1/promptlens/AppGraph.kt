@@ -8,13 +8,13 @@ import io.github.playertwo1.promptlens.agent.AgentImprover
 import io.github.playertwo1.promptlens.agent.AgentPreferences
 import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.agent.AttachmentImportCoordinator
-import io.github.playertwo1.promptlens.agent.autonomy.AutonomyDefaults
-import io.github.playertwo1.promptlens.agent.autonomy.EffectExecutor
-import io.github.playertwo1.promptlens.agent.autonomy.SharedPreferencesStore
 import io.github.playertwo1.promptlens.agent.LoginCoordinator
 import io.github.playertwo1.promptlens.agent.LoginFlow
 import io.github.playertwo1.promptlens.agent.ProviderRegistry
 import io.github.playertwo1.promptlens.agent.SessionStore
+import io.github.playertwo1.promptlens.agent.autonomy.AutonomyDefaults
+import io.github.playertwo1.promptlens.agent.autonomy.EffectExecutor
+import io.github.playertwo1.promptlens.agent.autonomy.SharedPreferencesStore
 import io.github.playertwo1.promptlens.agent.history.SessionHistory
 import io.github.playertwo1.promptlens.agent.history.SqliteSessionRepository
 import io.github.playertwo1.promptlens.agent.simulatedEffectExecutor
@@ -56,13 +56,13 @@ import io.github.playertwo1.promptlens.sources.SourceGate
 import io.github.playertwo1.promptlens.sources.SourceStore
 import io.github.playertwo1.promptlens.swarm.SwarmHub
 import io.github.playertwo1.promptlens.swarm.SwarmRunStore
-import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import java.io.File
 
 /**
  * Grafo de dependências manual. Editor, biblioteca e sessões vivem enquanto o processo viver, então
@@ -94,8 +94,10 @@ class AppGraph(
         scope = appScope,
     )
     val agentPreferences: AgentPreferences = AgentPreferences(context)
+
     /** Modo de autonomia padrão por conta e projeto. Só vale para sessões novas. */
     val autonomyDefaults: AutonomyDefaults = AutonomyDefaults(SharedPreferencesStore(context))
+
     /** Quem produz efeitos: simulado em debug, "sem ferramentas" no release. Não há ferramentas reais nesta versão. */
     val effectExecutor: EffectExecutor = simulatedEffectExecutor()
     val skillCatalog: SkillCatalog = SkillCatalog(
@@ -118,6 +120,7 @@ class AppGraph(
         }
     }
     val githubLinker: GitHubLinker by lazy { GitHubLinker(appScope, githubAccess, sources) }
+
     /** Fontes remotas dos projetos. Criadas no primeiro uso; o portão de envio passa por elas. */
     val sources: ProjectSources by lazy {
         val dir = File(context.noBackupFilesDir, "sources")
@@ -152,6 +155,7 @@ class AppGraph(
         sourceGate = sourceGate,
     )
     val skills: SkillSessions = SkillSessions(sessions, skillCatalog, skillSections)
+
     /** Execuções do enxame. Enviam pelo mesmo caminho da conversa: adaptador, portão de fontes e redação. */
     val swarm: SwarmHub = SwarmHub(
         scope = appScope,
@@ -165,6 +169,7 @@ class AppGraph(
         sourceGate = sourceGate,
         redact = { redactSecretsDetailed(it).text },
     )
+
     /** De onde veio o plano em montagem: voltar à mesma origem reaproveita o que já foi digitado. */
     var swarmDraftSeed: String? = null
     val agents: AgentUseCases = AgentUseCases(

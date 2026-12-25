@@ -7,17 +7,6 @@ import io.github.playertwo1.promptlens.github.GitHubProjectCache
 import io.github.playertwo1.promptlens.github.GitHubRepository
 import io.github.playertwo1.promptlens.github.InMemoryGitHubTokenStorage
 import io.github.playertwo1.promptlens.github.OkHttpGitHubApiClient
-import java.io.File
-import java.io.IOException
-import java.nio.file.Files
-import java.security.ProviderException
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -38,6 +27,17 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.security.ProviderException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 
 /** Jornada do GitHub como fonte contra um servidor HTTP local. Rede, cliente, cofre lógico e vínculos são os de produção. */
 class GitHubSourcesTest {
@@ -96,8 +96,7 @@ class GitHubSourcesTest {
             } ?: MockResponse().setResponseCode(404)
         }
 
-        private fun repo(id: Long, name: String) =
-            """{"id":$id,"full_name":"$name","name":"x","owner":{"login":"atlas"},"default_branch":"main","private":true,"language":"Kotlin","permissions":{"pull":true}}"""
+        private fun repo(id: Long, name: String) = """{"id":$id,"full_name":"$name","name":"x","owner":{"login":"atlas"},"default_branch":"main","private":true,"language":"Kotlin","permissions":{"pull":true}}"""
     }
 
     private class MemoryAccounts : GitHubSourceAccounts {
@@ -107,7 +106,9 @@ class GitHubSourcesTest {
             list.removeAll { it.id == account.id }
             list += account
         }
-        override suspend fun remove(id: String) { list.removeAll { it.id == id } }
+        override suspend fun remove(id: String) {
+            list.removeAll { it.id == id }
+        }
     }
 
     private object NoGoogle : DriveAuthorizer {
@@ -142,7 +143,10 @@ class GitHubSourcesTest {
     @Before
     fun setUp() {
         dir = Files.createTempDirectory("github-sources-").toFile()
-        server = MockWebServer().apply { dispatcher = hub; start() }
+        server = MockWebServer().apply {
+            dispatcher = hub
+            start()
+        }
         hub.trees[C1] = tree("README.md" to B1, "src" to T1, ".env" to B2)
         hub.trees[T1] = tree("Main.kt" to B2, "logo.dat" to B3)
         hub.blobs[B1] = "# Atlas\n\nLeia primeiro."
@@ -182,8 +186,7 @@ class GitHubSourcesTest {
         linker = GitHubLinker(scope, access, sources)
     }
 
-    private suspend fun settled(check: (GitHubLinkState) -> Boolean = { true }): GitHubLinkState =
-        withTimeout(10_000) { linker.state.first { !it.loading && check(it) } }
+    private suspend fun settled(check: (GitHubLinkState) -> Boolean = { true }): GitHubLinkState = withTimeout(10_000) { linker.state.first { !it.loading && check(it) } }
 
     private suspend fun link(projectId: String, vararg paths: String): List<SourceRef> {
         linker.open(projectId)

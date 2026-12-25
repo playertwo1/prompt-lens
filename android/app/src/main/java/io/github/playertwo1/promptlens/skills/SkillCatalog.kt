@@ -6,8 +6,6 @@ import io.github.playertwo1.promptlens.agent.history.str
 import io.github.playertwo1.promptlens.agent.history.strOrNull
 import io.github.playertwo1.promptlens.agent.history.versioned
 import io.github.playertwo1.promptlens.library.LibraryFile
-import java.io.IOException
-import java.text.Normalizer
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +21,8 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.IOException
+import java.text.Normalizer
 
 /** O que a pessoa vê antes de importar. Nada é gravado até [SkillCatalog.install]. */
 data class SkillPreview(
@@ -108,8 +108,7 @@ class SkillCatalog(
         }
     }
 
-    fun find(id: String): Skill? =
-        BuiltInSkills.all.firstOrNull { it.id == id } ?: _state.value.imported.firstOrNull { it.id == id }
+    fun find(id: String): Skill? = BuiltInSkills.all.firstOrNull { it.id == id } ?: _state.value.imported.firstOrNull { it.id == id }
 
     fun findPrevious(id: String): Skill? = _state.value.previous.firstOrNull { it.id == id }
 
@@ -126,8 +125,7 @@ class SkillCatalog(
     }
 
     /** Skill pronta para uso, ou nulo se saiu do catálogo, é incompatível ou mudou de versão. */
-    fun usable(ref: SkillRef, pinned: Boolean = false): Skill? =
-        (resolve(ref, pinned) as? SkillResolution.Matched)?.skill
+    fun usable(ref: SkillRef, pinned: Boolean = false): Skill? = (resolve(ref, pinned) as? SkillResolution.Matched)?.skill
 
     fun preview(text: String, source: String?): SkillImportResult {
         val skill = SkillFileParser.parse(mask(text), source?.let(mask)) ?: return SkillImportResult.Empty

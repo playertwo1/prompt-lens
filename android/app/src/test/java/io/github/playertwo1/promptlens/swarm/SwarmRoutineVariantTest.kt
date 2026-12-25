@@ -3,18 +3,9 @@ package io.github.playertwo1.promptlens.swarm
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentEvent
 import io.github.playertwo1.promptlens.agent.history.Decoded
-import io.github.playertwo1.promptlens.agent.history.SessionCodec
 import io.github.playertwo1.promptlens.agent.writeFileAtomically
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
-import java.io.File
-import java.io.IOException
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +30,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /** S18 (CPS18): variantes locais de rotina por projeto, prévia, conflito, bloqueio e desfazer. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -290,13 +289,18 @@ class SwarmRoutineVariantTest {
         val blockedPlan = routinePlan(basePlan(), applied.spec, seat).let { p ->
             p.copy(routine = p.routine!!.copy(variantConflict = true))
         }
-        assertTrue(validatePlan(blockedPlan).any {
-            it is PlanValidationError.RoutineInvalid && it.error == RoutineValidationError.VariantConflict
-        })
+        assertTrue(
+            validatePlan(blockedPlan).any {
+                it is PlanValidationError.RoutineInvalid && it.error == RoutineValidationError.VariantConflict
+            },
+        )
         val calls = AtomicInteger(0)
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
         val engine = SwarmEngine(
-            send = { calls.incrementAndGet(); flowOf(AgentEvent.Completed("{}")) },
+            send = {
+                calls.incrementAndGet()
+                flowOf(AgentEvent.Completed("{}"))
+            },
             scope = scope,
             ids = { "c-${calls.get()}" },
             clock = { 300L },

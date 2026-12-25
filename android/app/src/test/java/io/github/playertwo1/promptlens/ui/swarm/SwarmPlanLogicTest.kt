@@ -15,7 +15,6 @@ import io.github.playertwo1.promptlens.swarm.SwarmHub
 import io.github.playertwo1.promptlens.swarm.SwarmMode
 import io.github.playertwo1.promptlens.swarm.SwarmPlan
 import io.github.playertwo1.promptlens.swarm.SwarmRunStore
-import java.nio.file.Files
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,12 +23,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
 
 class SwarmPlanLogicTest {
     private fun draft() = SwarmDraft(
         SwarmPlan(
-            id = "plano", version = 1, mode = SwarmMode.Parallel, goal = "objetivo", criteria = listOf("um"),
-            budget = SwarmBudget(1, 2, 1), tasks = emptyList(), context = listOf(SwarmContext("c", "nota", "texto")),
+            id = "plano",
+            version = 1,
+            mode = SwarmMode.Parallel,
+            goal = "objetivo",
+            criteria = listOf("um"),
+            budget = SwarmBudget(1, 2, 1),
+            tasks = emptyList(),
+            context = listOf(SwarmContext("c", "nota", "texto")),
         ),
     )
 

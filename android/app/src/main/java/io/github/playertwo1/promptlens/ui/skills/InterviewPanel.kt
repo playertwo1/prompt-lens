@@ -302,8 +302,7 @@ private fun InterviewProgress(title: String, interview: Interview, onOpenDecisio
 }
 
 @Composable
-private fun interviewTitle(interview: Interview, host: SkillHost): String =
-    host.skills.catalog.find(interview.skill.id)?.let { skillName(it) } ?: stringResource(R.string.library_skills_title)
+private fun interviewTitle(interview: Interview, host: SkillHost): String = host.skills.catalog.find(interview.skill.id)?.let { skillName(it) } ?: stringResource(R.string.library_skills_title)
 
 @Composable
 private fun QuestionText(text: String) {
@@ -881,8 +880,12 @@ private fun BugReport(
     report: (SendOutcome) -> Unit,
 ) {
     val labels = listOf(
-        R.string.bug_version, R.string.bug_environment, R.string.bug_steps,
-        R.string.bug_expected, R.string.bug_observed, R.string.bug_frequency,
+        R.string.bug_version,
+        R.string.bug_environment,
+        R.string.bug_steps,
+        R.string.bug_expected,
+        R.string.bug_observed,
+        R.string.bug_frequency,
     )
     val saved = listOf(bug.version, bug.environment, bug.steps, bug.expected, bug.observed, bug.frequency)
     var editing by remember(session.id, saved) { mutableStateOf(false) }
@@ -915,7 +918,13 @@ private fun BugReport(
             val (version, environment, steps, expected, observed) = drafts.map { it.value }
             report(
                 host.skills.updateBugReport(
-                    session.id, version, environment, steps, expected, observed, drafts.last().value,
+                    session.id,
+                    version,
+                    environment,
+                    steps,
+                    expected,
+                    observed,
+                    drafts.last().value,
                 ),
             )
             editing = false

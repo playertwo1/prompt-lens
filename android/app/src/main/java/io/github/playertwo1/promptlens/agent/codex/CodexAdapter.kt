@@ -76,13 +76,11 @@ class CodexAdapter(
         return result
     }
 
-    private suspend fun loopbackConnect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult {
-        return when (val result = login.signIn(openBrowser = openBrowser, reauthAccountId = reauth?.accountId)) {
-            is SignInResult.Success -> ConnectResult.Connected(toAgentAccount(result.account, AccountStatus.Ready))
-            SignInResult.Cancelled -> ConnectResult.Cancelled
-            SignInResult.TimedOut -> ConnectResult.Failed(AgentFailure.LoginTimedOut)
-            is SignInResult.Failed -> ConnectResult.Failed(result.reason.toAgentFailure())
-        }
+    private suspend fun loopbackConnect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult = when (val result = login.signIn(openBrowser = openBrowser, reauthAccountId = reauth?.accountId)) {
+        is SignInResult.Success -> ConnectResult.Connected(toAgentAccount(result.account, AccountStatus.Ready))
+        SignInResult.Cancelled -> ConnectResult.Cancelled
+        SignInResult.TimedOut -> ConnectResult.Failed(AgentFailure.LoginTimedOut)
+        is SignInResult.Failed -> ConnectResult.Failed(result.reason.toAgentFailure())
     }
 
     override suspend fun disconnect(ref: AccountRef): DisconnectResult {

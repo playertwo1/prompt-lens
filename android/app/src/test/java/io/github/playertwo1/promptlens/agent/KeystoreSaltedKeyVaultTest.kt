@@ -4,10 +4,6 @@ import io.github.playertwo1.promptlens.agent.anthropic.AnthropicAccount
 import io.github.playertwo1.promptlens.agent.anthropic.KeystoreAnthropicKeyVault
 import io.github.playertwo1.promptlens.agent.gemini.GeminiAccount
 import io.github.playertwo1.promptlens.agent.gemini.KeystoreGeminiKeyVault
-import java.io.File
-import java.util.Base64
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.put
@@ -19,14 +15,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.Base64
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 
 private class InMemoryVaultKeys : VaultKeys {
     private var key: SecretKey? = null
 
     override fun find(): SecretKey? = key
 
-    override fun findOrCreate(): SecretKey =
-        key ?: KeyGenerator.getInstance("AES").apply { init(256) }.generateKey().also { key = it }
+    override fun findOrCreate(): SecretKey = key ?: KeyGenerator.getInstance("AES").apply { init(256) }.generateKey().also { key = it }
 }
 
 private data class SampleAccount(

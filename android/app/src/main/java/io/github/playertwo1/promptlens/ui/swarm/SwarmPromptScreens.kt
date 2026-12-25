@@ -44,7 +44,6 @@ import io.github.playertwo1.promptlens.core.SwarmPromptSpec
 import io.github.playertwo1.promptlens.core.SwarmTemplateGroup
 import io.github.playertwo1.promptlens.core.SwarmTemplateId
 import io.github.playertwo1.promptlens.core.TeamworkPath
-import io.github.playertwo1.promptlens.core.WorkerSlice
 import io.github.playertwo1.promptlens.core.WorkspaceIsolation
 import io.github.playertwo1.promptlens.core.allSwarmTemplateSpecs
 import io.github.playertwo1.promptlens.core.renderSwarmPrompt
@@ -94,11 +93,9 @@ internal fun defaultTemplateFor(mode: SwarmMode): SwarmTemplateId = when (mode) 
     SwarmMode.Debate -> SwarmTemplateId.SwarmInvestigation
 }
 
-internal fun promptLangTag(locale: Locale = Locale.getDefault()): String =
-    if (locale.language.lowercase(Locale.ROOT).startsWith("en")) "en" else "pt-BR"
+internal fun promptLangTag(locale: Locale = Locale.getDefault()): String = if (locale.language.lowercase(Locale.ROOT).startsWith("en")) "en" else "pt-BR"
 
-internal fun splitPromptLines(text: String): List<String> =
-    if (text.isEmpty()) emptyList() else text.split('\n')
+internal fun splitPromptLines(text: String): List<String> = if (text.isEmpty()) emptyList() else text.split('\n')
 
 internal fun evaluateQuickSaveStatus(
     textLength: Int,

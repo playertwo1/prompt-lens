@@ -1,10 +1,5 @@
 package io.github.playertwo1.promptlens.agent.autonomy
 
-import java.util.concurrent.Callable
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,6 +14,11 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.cancellation.CancellationException
 
 /** Toda a verificação usa o executor SIMULADO: nenhuma ferramenta real existe nesta versão. */
 class EffectBarrierTest {
@@ -39,8 +39,7 @@ class EffectBarrierTest {
     private fun EffectBarrier.fingerprintOf(id: String): String = state.value.effects.first { it.id == id }.fingerprint
 
     /** Submete sem esperar: o efeito só roda quando o agendador do teste avança. */
-    private fun EffectBarrier.submitNow(kind: ActionKind, target: String = "alvo-${kind.name}", requested: Boolean = true): String =
-        assertNotNull(submit(request(kind, target = target, requested = requested)))
+    private fun EffectBarrier.submitNow(kind: ActionKind, target: String = "alvo-${kind.name}", requested: Boolean = true): String = assertNotNull(submit(request(kind, target = target, requested = requested)))
 
     /** Espera a fila assentar (sem Na fila, Em execução ou Cancelando) numa barreira que roda em threads reais. */
     private fun EffectBarrier.awaitQuiet() = runBlocking {
@@ -416,8 +415,14 @@ class EffectBarrierTest {
         try {
             val executor = SimulatedEffectExecutor()
             val barrier = EffectBarrier(
-                "s1", ACCOUNT_A, executor, scope, Dispatchers.Default, AutonomyMode.Advanced,
-                ScopeGrant(ACCOUNT_A, setOf(PROJECT)), newId = { "e-1" },
+                "s1",
+                ACCOUNT_A,
+                executor,
+                scope,
+                Dispatchers.Default,
+                AutonomyMode.Advanced,
+                ScopeGrant(ACCOUNT_A, setOf(PROJECT)),
+                newId = { "e-1" },
             )
             executor.holdNext()
             val caller = Thread.currentThread().name
@@ -441,8 +446,14 @@ class EffectBarrierTest {
             val executor = SimulatedEffectExecutor()
             val ids = AtomicInteger()
             val barrier = EffectBarrier(
-                "s1", ACCOUNT_A, executor, scope, Dispatchers.Default, AutonomyMode.Advanced,
-                ScopeGrant(ACCOUNT_A, setOf(PROJECT)), newId = { "e-${ids.incrementAndGet()}" },
+                "s1",
+                ACCOUNT_A,
+                executor,
+                scope,
+                Dispatchers.Default,
+                AutonomyMode.Advanced,
+                ScopeGrant(ACCOUNT_A, setOf(PROJECT)),
+                newId = { "e-${ids.incrementAndGet()}" },
             )
             val submitters = (0 until 8).map { worker ->
                 background { repeat(25) { n -> barrier.submit(request(ActionKind.EditReversible, target = "w$worker-$n")) } }
@@ -500,8 +511,14 @@ class EffectBarrierTest {
         val scope = CoroutineScope(job + StandardTestDispatcher(testScheduler))
         val executor = SimulatedEffectExecutor()
         val barrier = EffectBarrier(
-            "s1", ACCOUNT_A, executor, scope, StandardTestDispatcher(testScheduler), AutonomyMode.Advanced,
-            ScopeGrant(ACCOUNT_A, setOf(PROJECT)), newId = { "e-${System.nanoTime()}" },
+            "s1",
+            ACCOUNT_A,
+            executor,
+            scope,
+            StandardTestDispatcher(testScheduler),
+            AutonomyMode.Advanced,
+            ScopeGrant(ACCOUNT_A, setOf(PROJECT)),
+            newId = { "e-${System.nanoTime()}" },
         )
         executor.holdNext()
         val id = barrier.submitNow(ActionKind.EditReversible)

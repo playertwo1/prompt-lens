@@ -14,9 +14,13 @@ import org.junit.Test
 class SwarmRefineLogicTest {
     @Test
     fun goalIsAskedOnlyWhenItChangesTheResult() {
-        for (split in ModeSplit.entries) for (nature in ModeNature.entries) for (horizon in ModeHorizon.entries) {
-            val modes = ModeGoal.entries.map { modeAdviceFor(split, nature, horizon, it)!!.mode }.toSet()
-            assertEquals("$split $nature $horizon", modes.size > 1, modeNeedsGoal(split, nature, horizon))
+        for (split in ModeSplit.entries) {
+            for (nature in ModeNature.entries) {
+                for (horizon in ModeHorizon.entries) {
+                    val modes = ModeGoal.entries.map { modeAdviceFor(split, nature, horizon, it)!!.mode }.toSet()
+                    assertEquals("$split $nature $horizon", modes.size > 1, modeNeedsGoal(split, nature, horizon))
+                }
+            }
         }
     }
 

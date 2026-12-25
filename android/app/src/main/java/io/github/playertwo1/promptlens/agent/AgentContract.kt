@@ -58,6 +58,7 @@ data class AgentRequest(
 sealed interface AgentEvent {
     data object Started : AgentEvent
     data class Delta(val text: String) : AgentEvent
+
     /** Ação que exige aprovação. Nesta versão a conversa não executa ferramentas: vira falha. */
     data class ApprovalRequired(val summary: String) : AgentEvent
     data class Completed(val text: String) : AgentEvent
@@ -69,6 +70,7 @@ sealed interface AgentFailure {
     data class Forbidden(val message: String) : AgentFailure
     data class UsageLimit(val retryAfterSec: Long?, val url: String?) : AgentFailure
     data object Offline : AgentFailure
+
     /** Envio feito, resposta não confirmada: o estado é Incerta e só um toque explícito reenvia. */
     data object OutcomeUnknown : AgentFailure
     data object ServiceUnavailable : AgentFailure
@@ -104,6 +106,7 @@ sealed interface ConnectResult {
 
 sealed interface DisconnectResult {
     data object Disconnected : DisconnectResult
+
     /** Tokens apagados neste aparelho; a revogação no provedor não foi confirmada. */
     data object LocalOnly : DisconnectResult
     data object NotConnected : DisconnectResult
@@ -207,8 +210,7 @@ sealed interface ModelsResult {
     data class Failed(val failure: AgentFailure) : ModelsResult
 
     /** Só com a lista do provedor em mãos: sem rede, com falha ou vazia, nada é dado como retirado. */
-    fun confirmsRetired(modelId: String): Boolean =
-        this is Loaded && models.isNotEmpty() && models.none { it.id == modelId }
+    fun confirmsRetired(modelId: String): Boolean = this is Loaded && models.isNotEmpty() && models.none { it.id == modelId }
 }
 
 /** Carrega os modelos sem deixar a exceção escapar. Cancelamento é repassado. */

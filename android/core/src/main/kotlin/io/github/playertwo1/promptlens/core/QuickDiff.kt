@@ -13,8 +13,7 @@ data class DiffLine(
 
 private const val MAX_LCS_CELLS = 200_000
 
-private fun splitLines(text: String): List<String> =
-    if (text.isEmpty()) emptyList() else text.replace("\r\n", "\n").split('\n')
+private fun splitLines(text: String): List<String> = if (text.isEmpty()) emptyList() else text.replace("\r\n", "\n").split('\n')
 
 /**
  * Calcula diferenças linha a linha entre [before] e [after] usando LCS puro em Kotlin, com teto

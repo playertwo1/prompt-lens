@@ -7,8 +7,8 @@ import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
 import io.github.playertwo1.promptlens.agent.codex.KeystoreCodexVault
 import io.github.playertwo1.promptlens.agent.gemini.GeminiApiAdapter
 import io.github.playertwo1.promptlens.agent.gemini.KeystoreGeminiKeyVault
-import java.io.File
 import okhttp3.OkHttpClient
+import java.io.File
 
 /**
  * Ponto único de registro de provedores. Para ligar um adaptador real (A6, A7), acrescente-o em
@@ -26,8 +26,7 @@ object ProviderRegistry {
 
     private val sharedHttpClient: OkHttpClient by lazy { OkHttpClient() }
 
-    fun adapters(context: Context): List<AgentAdapter> =
-        simulatedAdapters() + realAdapters(context.applicationContext.noBackupFilesDir)
+    fun adapters(context: Context): List<AgentAdapter> = simulatedAdapters() + realAdapters(context.applicationContext.noBackupFilesDir)
 
     /** Provedores listados em Contas sem adaptador nesta versão. O motivo vem de docs/qa/android/compatibilidade.md. */
     val unavailable: List<UnavailableProvider> = listOf(

@@ -102,8 +102,7 @@ internal fun stripLeadCommand(command: String, text: String): String? {
     return if (tail.isEmpty() || isRustWhitespace(tail.codePointAt(0))) tail else null
 }
 
-internal fun hasLeadCommand(command: String, text: String): Boolean =
-    stripLeadCommand(command, text) != null
+internal fun hasLeadCommand(command: String, text: String): Boolean = stripLeadCommand(command, text) != null
 
 /** `restoreLeadCommand`: devolve o comando na frente, sem duplicar se o modelo o repetiu. */
 internal fun restoreLeadCommand(command: String, enhanced: String): String {

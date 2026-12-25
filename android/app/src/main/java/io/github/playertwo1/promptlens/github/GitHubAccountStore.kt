@@ -1,11 +1,11 @@
 package io.github.playertwo1.promptlens.github
 
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicLong
 
 data class GitHubAccountState(
     val account: GitHubAccount? = null,

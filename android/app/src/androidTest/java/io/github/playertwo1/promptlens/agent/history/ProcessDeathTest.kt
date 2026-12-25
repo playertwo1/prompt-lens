@@ -45,8 +45,7 @@ class ProcessDeathTest {
         assumeTrue(stage == "antes")
         ready()
         store.sessions.value.forEach { store.deleteSession(it.id) }
-        fun open(project: String, isPrivate: Boolean = false) =
-            store.createSession(ref, "simulado-padrao", "Simulado padrão", project, project, isPrivate)!!
+        fun open(project: String, isPrivate: Boolean = false) = store.createSession(ref, "simulado-padrao", "Simulado padrão", project, project, isPrivate)!!
         fun complete(id: String, text: String) {
             simulatedAgent().enqueue(FakeAgent.Script.success("resposta de $text", chunks = 1, delayMs = 5))
             assertTrue(store.send(id, text) is SendOutcome.Started)

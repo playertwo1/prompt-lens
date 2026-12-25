@@ -14,10 +14,6 @@ import io.github.playertwo1.promptlens.agent.catalog.CatalogCapableAdapter
 import io.github.playertwo1.promptlens.agent.catalog.CatalogState
 import io.github.playertwo1.promptlens.agent.catalog.ModelCatalog
 import io.github.playertwo1.promptlens.agent.loadModels
-import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -41,6 +37,10 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class GeminiApiAdapterTest {
     @get:Rule
@@ -60,15 +60,14 @@ class GeminiApiAdapterTest {
         adapter = createAdapter()
     }
 
-    private fun createAdapter(ttlMs: Long = ModelCatalog.DEFAULT_TTL_MS): GeminiApiAdapter =
-        GeminiApiAdapter(
-            vault = vault,
-            catalogDir = catalogDir,
-            http = OkHttpClient(),
-            baseUrl = server.url("/").toString().trimEnd('/'),
-            clock = { now },
-            catalogTtlMs = ttlMs,
-        )
+    private fun createAdapter(ttlMs: Long = ModelCatalog.DEFAULT_TTL_MS): GeminiApiAdapter = GeminiApiAdapter(
+        vault = vault,
+        catalogDir = catalogDir,
+        http = OkHttpClient(),
+        baseUrl = server.url("/").toString().trimEnd('/'),
+        clock = { now },
+        catalogTtlMs = ttlMs,
+    )
 
     @After
     fun tearDown() {
@@ -546,16 +545,14 @@ class GeminiApiAdapterTest {
         val sendArrived = CountDownLatch(1)
         val releaseAuthError = CountDownLatch(1)
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                return if (request.method == "GET") {
-                    MockResponse().setResponseCode(200).setBody("""{"models":[]}""")
-                } else {
-                    sendArrived.countDown()
-                    releaseAuthError.await(10, TimeUnit.SECONDS)
-                    MockResponse()
-                        .setResponseCode(401)
-                        .setBody("""{"error":{"code":401,"message":"API key not valid"}}""")
-                }
+            override fun dispatch(request: RecordedRequest): MockResponse = if (request.method == "GET") {
+                MockResponse().setResponseCode(200).setBody("""{"models":[]}""")
+            } else {
+                sendArrived.countDown()
+                releaseAuthError.await(10, TimeUnit.SECONDS)
+                MockResponse()
+                    .setResponseCode(401)
+                    .setBody("""{"error":{"code":401,"message":"API key not valid"}}""")
             }
         }
         val account = (adapter.connectKey(key) as ConnectResult.Connected).account.ref

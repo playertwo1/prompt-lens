@@ -2,13 +2,13 @@ package io.github.playertwo1.promptlens.github
 
 import io.github.playertwo1.promptlens.project.ProjectChangeset
 import io.github.playertwo1.promptlens.project.sha256Hex
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.util.UUID
 
 /**
  * Proposta local de commit para o GitHub (A8b.3), reutilizando [ProjectChangeset] de A8a.

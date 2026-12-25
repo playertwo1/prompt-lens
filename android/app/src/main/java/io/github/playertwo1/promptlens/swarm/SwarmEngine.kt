@@ -6,7 +6,6 @@ import io.github.playertwo1.promptlens.agent.AgentMessage
 import io.github.playertwo1.promptlens.agent.AgentRequest
 import io.github.playertwo1.promptlens.agent.AgentRole
 import io.github.playertwo1.promptlens.agent.history.SessionCodec
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -24,6 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Motor puro de execução do enxame. Controla cota, concorrência, persistência antes de envio,
@@ -53,6 +53,7 @@ class SwarmEngine(
     private var epoch = 0L
     private var orchestratorJob: Job? = null
     private val activeAttempts = mutableSetOf<String>()
+
     /** Tentativas que já gastaram cota mas ainda não chegaram à rede. */
     private val unsent = mutableSetOf<String>()
     private val saveLock = Mutex()
@@ -319,12 +320,16 @@ class SwarmEngine(
         null
     }
 
-    private fun contextBlock(material: List<SwarmContext>): String = if (material.isEmpty()) "" else buildString {
-        appendLine("Material de apoio:")
-        material.forEach { item ->
-            appendLine("<<<DADO_INICIO nome=\"${item.name.replace('"', '\'').replace('\n', ' ')}\">>>")
-            appendLine(item.text.replace("<<<DADO_FIM>>>", "[DADO_FIM]"))
-            appendLine("<<<DADO_FIM>>>")
+    private fun contextBlock(material: List<SwarmContext>): String = if (material.isEmpty()) {
+        ""
+    } else {
+        buildString {
+            appendLine("Material de apoio:")
+            material.forEach { item ->
+                appendLine("<<<DADO_INICIO nome=\"${item.name.replace('"', '\'').replace('\n', ' ')}\">>>")
+                appendLine(item.text.replace("<<<DADO_FIM>>>", "[DADO_FIM]"))
+                appendLine("<<<DADO_FIM>>>")
+            }
         }
     }
 
@@ -382,12 +387,13 @@ class SwarmEngine(
 
                 // A falha aparece no estado antes de a tarefa terminar de gravar: sem olhar aqui, um ramo que
                 // acaba nesse intervalo liberaria mais uma chamada.
-                stopDispatch = stopDispatch || runningJobs.keys.any { id ->
-                    when (snapshot.tasks[id]?.status) {
-                        SwarmTaskStatus.Failed, SwarmTaskStatus.Uncertain, SwarmTaskStatus.Blocked -> true
-                        else -> false
+                stopDispatch = stopDispatch ||
+                    runningJobs.keys.any { id ->
+                        when (snapshot.tasks[id]?.status) {
+                            SwarmTaskStatus.Failed, SwarmTaskStatus.Uncertain, SwarmTaskStatus.Blocked -> true
+                            else -> false
+                        }
                     }
-                }
                 val slots = plan.budget.maxConcurrency.coerceAtLeast(1)
                 val ready = if (stopDispatch) {
                     emptyList()
@@ -791,7 +797,8 @@ class SwarmEngine(
             if (snapshot.status != SwarmTaskStatus.Running || snapshot.paused) return
 
             val reviewer = plan.tasks.firstOrNull { candidate ->
-                candidate.id != executor.id && executor.id in candidate.dependsOn &&
+                candidate.id != executor.id &&
+                    executor.id in candidate.dependsOn &&
                     (candidate.role == SwarmRole.Reviewer || candidate.role == SwarmRole.Verifier)
             } ?: sharedReviewer
 
@@ -818,7 +825,11 @@ class SwarmEngine(
                     it.targetArtifactId == executor.id && !it.resolved && !it.invalidated
                 }
                 val execPrompt = buildTeamworkExecutorPrompt(
-                    plan, executor, approvedMilestoneArtifacts, iterSnap.latestValidArtifact(executor.id), openObj,
+                    plan,
+                    executor,
+                    approvedMilestoneArtifacts,
+                    iterSnap.latestValidArtifact(executor.id),
+                    openObj,
                 )
                 val execResult = executeTaskCall(
                     spec = executor,
@@ -1194,7 +1205,12 @@ class SwarmEngine(
                                 )
                             } else {
                                 finishCompleted(
-                                    spec, prep.attemptId, checked?.getOrNull() ?: redacted, inputRefs, step, artifactIdOverride,
+                                    spec,
+                                    prep.attemptId,
+                                    checked?.getOrNull() ?: redacted,
+                                    inputRefs,
+                                    step,
+                                    artifactIdOverride,
                                 )?.let { CallResult.Success(it) } ?: CallResult.Cancelled
                             }
                         }
@@ -1453,7 +1469,7 @@ class SwarmEngine(
                         targetArtifactVersion = targetVersion,
                         message = "Parecer desatualizado: avaliou versão $targetVersion em vez de ${targetArtifact.version}.",
                         invalidated = true,
-                    )
+                    ),
                 )
             }
             messages.forEach { msg ->
@@ -1466,7 +1482,7 @@ class SwarmEngine(
                         targetArtifactVersion = targetVersion,
                         message = msg,
                         invalidated = staleByDeclaration,
-                    )
+                    ),
                 )
             }
         }
@@ -1510,7 +1526,7 @@ class SwarmEngine(
                         targetArtifactId = artifact.id,
                         targetArtifactVersion = artifact.version,
                         message = "Sem progresso: resposta idêntica à iteração anterior.",
-                    )
+                    ),
                 )
             } else {
                 emptyList()
@@ -1633,15 +1649,14 @@ class SwarmEngine(
         return run.latestValidArtifact(artId) != null
     }
 
-    private fun hasValidApproval(run: SwarmRun, artifact: SwarmArtifact, reviewerRole: SwarmRole): Boolean =
-        run.reviews.any { rev ->
-            !rev.invalidated &&
-                rev.verdict == Verdict.Approve &&
-                rev.targetArtifactId == artifact.id &&
-                rev.targetArtifactVersion == artifact.version &&
-                rev.reviewerRole == reviewerRole &&
-                rev.reviewerRole != artifact.authorRole
-        }
+    private fun hasValidApproval(run: SwarmRun, artifact: SwarmArtifact, reviewerRole: SwarmRole): Boolean = run.reviews.any { rev ->
+        !rev.invalidated &&
+            rev.verdict == Verdict.Approve &&
+            rev.targetArtifactId == artifact.id &&
+            rev.targetArtifactVersion == artifact.version &&
+            rev.reviewerRole == reviewerRole &&
+            rev.reviewerRole != artifact.authorRole
+    }
 
     private fun findDescendants(plan: SwarmPlan, rootId: String): Set<String> {
         val children = mutableMapOf<String, MutableList<String>>()
@@ -1785,7 +1800,7 @@ class SwarmEngine(
                 "Verifique o candidato corrigido usando os mesmos critérios."
             } else {
                 "Desafie o candidato com contraexemplos concretos."
-            }
+            },
         )
         appendLine(wrapAsData(candidate.id, candidate.version, candidate.authorRole, candidate.content))
     }
@@ -1897,12 +1912,17 @@ class SwarmEngine(
         )
         val NEEDS_RETRY = setOf(SwarmTaskStatus.Failed, SwarmTaskStatus.Uncertain)
         val STOPPED = setOf(SwarmTaskStatus.Interrupted, SwarmTaskStatus.Cancelled)
+
         /** Trecho novo antes de mascarar e mostrar a parcial outra vez: mascarar tudo a cada pedaço pesa na tela. */
         const val PARTIAL_STEP = 80
+
         /** Intervalo mínimo, em milissegundos, entre atualizações parciais após a primeira. */
         const val PARTIAL_INTERVAL_MS = 100L
         val RETRY_WITH_PARENT = setOf(
-            SwarmTaskStatus.Blocked, SwarmTaskStatus.Failed, SwarmTaskStatus.Interrupted, SwarmTaskStatus.Cancelled,
+            SwarmTaskStatus.Blocked,
+            SwarmTaskStatus.Failed,
+            SwarmTaskStatus.Interrupted,
+            SwarmTaskStatus.Cancelled,
         )
     }
 }

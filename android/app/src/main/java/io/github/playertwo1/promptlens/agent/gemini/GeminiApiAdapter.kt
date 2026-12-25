@@ -18,13 +18,6 @@ import io.github.playertwo1.promptlens.agent.catalog.CatalogModel
 import io.github.playertwo1.promptlens.agent.catalog.CatalogState
 import io.github.playertwo1.promptlens.agent.catalog.ModelCatalog
 import io.github.playertwo1.promptlens.agent.catalog.ModelPage
-import java.io.File
-import java.io.IOException
-import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -44,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -63,6 +57,12 @@ import okhttp3.ResponseBody
 import okio.Buffer
 import okio.BufferedSink
 import okio.BufferedSource
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * API oficial do Gemini (Google AI Studio) com chave do próprio usuário via cabeçalho `x-goog-api-key`.
@@ -116,8 +116,7 @@ class GeminiApiAdapter(
         accounts.forEach { catalog.load(it.ref) }
     }
 
-    override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult =
-        ConnectResult.Failed(AgentFailure.Unexpected)
+    override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult = ConnectResult.Failed(AgentFailure.Unexpected)
 
     /**
      * Valida a chave com `GET /v1beta/models` (cabeçalho `x-goog-api-key`) e só então guarda.
@@ -180,10 +179,9 @@ class GeminiApiAdapter(
     /** Atualização manual pedida pelo usuário. */
     override suspend fun refreshModels(ref: AccountRef): CatalogState = refresh(ref, force = true)
 
-    private suspend fun refresh(ref: AccountRef, force: Boolean): CatalogState =
-        catalog.refresh(ref, force).also {
-            if (it == CatalogState.Failed(AgentFailure.ReauthRequired)) markRejected(ref)
-        }
+    private suspend fun refresh(ref: AccountRef, force: Boolean): CatalogState = catalog.refresh(ref, force).also {
+        if (it == CatalogState.Failed(AgentFailure.ReauthRequired)) markRejected(ref)
+    }
 
     override fun send(request: AgentRequest): Flow<AgentEvent> = flow {
         if (request.account.providerId != providerId) {
@@ -428,22 +426,36 @@ class GeminiApiAdapter(
     private fun buildGenerateBody(request: AgentRequest): String = buildJsonObject {
         val sys = request.system?.trim().orEmpty()
         if (sys.isNotEmpty()) {
-            put("systemInstruction", buildJsonObject {
-                put("parts", buildJsonArray {
-                    add(buildJsonObject { put("text", sys) })
-                })
-            })
+            put(
+                "systemInstruction",
+                buildJsonObject {
+                    put(
+                        "parts",
+                        buildJsonArray {
+                            add(buildJsonObject { put("text", sys) })
+                        },
+                    )
+                },
+            )
         }
-        put("contents", buildJsonArray {
-            request.history.forEach { msg ->
-                add(buildJsonObject {
-                    put("role", if (msg.role == AgentRole.Assistant) "model" else "user")
-                    put("parts", buildJsonArray {
-                        add(buildJsonObject { put("text", msg.text) })
-                    })
-                })
-            }
-        })
+        put(
+            "contents",
+            buildJsonArray {
+                request.history.forEach { msg ->
+                    add(
+                        buildJsonObject {
+                            put("role", if (msg.role == AgentRole.Assistant) "model" else "user")
+                            put(
+                                "parts",
+                                buildJsonArray {
+                                    add(buildJsonObject { put("text", msg.text) })
+                                },
+                            )
+                        },
+                    )
+                }
+            },
+        )
     }.toString()
 
     private fun classifyHttpFailure(response: Response): AgentFailure {
@@ -459,7 +471,7 @@ class GeminiApiAdapter(
         val code = (errorObj["code"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
         val status = (errorObj["status"] as? JsonPrimitive)?.contentOrNull
         val message = (errorObj["message"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-        val detail = "$status $message ${errorObj}"
+        val detail = "$status $message $errorObj"
         return classifyApiFailure(code = code, status = status, detail = detail, retryAfterSec = null)
     }
 

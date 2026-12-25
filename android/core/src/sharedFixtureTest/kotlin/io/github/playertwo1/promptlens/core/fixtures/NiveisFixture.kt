@@ -11,8 +11,7 @@ internal object NiveisFixture {
     private const val NAO_PORTADO_GATHER =
         "ContextEngine::gather (lê arquivos e git do projeto no FS): fora do porte Kotlin (A2-nucleo §1)"
 
-    private fun nivelPorNome(nome: String): ContextLevel =
-        ContextLevel.entries.first { it.wireName == nome }
+    private fun nivelPorNome(nome: String): ContextLevel = ContextLevel.entries.first { it.wireName == nome }
 
     /** Entradas de `fit_budget`, iguais às do exportador (`orcamento_caso`). */
     private fun entradasFitBudget(caso: String): Pair<Int, List<Item>> = when (caso) {
