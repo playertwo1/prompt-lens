@@ -14,9 +14,6 @@ import io.github.playertwo1.promptlens.agent.Capability
 import io.github.playertwo1.promptlens.agent.ConnectResult
 import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.ModelsUnavailableException
-import io.github.playertwo1.promptlens.agent.oauth.OAuthAuthStrategy
-import io.github.playertwo1.promptlens.agent.oauth.OAuthFallbackCoordinator
-import io.github.playertwo1.promptlens.agent.oauth.OAuthStrategyLogger
 import io.github.playertwo1.promptlens.codex.CodexAccount
 import io.github.playertwo1.promptlens.codex.CodexClient
 import io.github.playertwo1.promptlens.codex.CodexClock
@@ -49,8 +46,6 @@ class CodexAdapter(
     private val endpoints: CodexEndpoints = CodexEndpoints(),
     http: OkHttpClient = OkHttpClient(),
     clock: CodexClock = CodexClock.SYSTEM,
-    internal val oauthCoordinator: OAuthFallbackCoordinator? = null,
-    private val authLogger: OAuthStrategyLogger = OAuthStrategyLogger.ANDROID_DEFAULT,
 ) : AgentAdapter {
     override val providerId: String = PROVIDER_ID
     override val displayName: String = "Codex"
@@ -74,25 +69,7 @@ class CodexAdapter(
 
     override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult {
         if (reauth != null && reauth.providerId != providerId) return ConnectResult.Failed(AgentFailure.Unexpected)
-        val coordinator = oauthCoordinator
-        val result = if (coordinator != null) {
-            coordinator.authenticate(reauth = reauth) {
-                loopbackConnect(reauth, openBrowser)
-            }
-        } else {
-            loopbackConnect(reauth, openBrowser).also { result ->
-                when (result) {
-                    is ConnectResult.Connected -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_SUCCESS", null)
-                    ConnectResult.Cancelled -> authLogger.log(providerId, OAuthAuthStrategy.LOOPBACK_FALLBACK, "AUTH_CANCELLED", null)
-                    is ConnectResult.Failed -> authLogger.log(
-                        providerId,
-                        OAuthAuthStrategy.LOOPBACK_FALLBACK,
-                        "AUTH_FAILED",
-                        result.failure::class.simpleName,
-                    )
-                }
-            }
-        }
+        val result = loopbackConnect(reauth, openBrowser)
         if (result is ConnectResult.Connected) {
             reload()
         }
