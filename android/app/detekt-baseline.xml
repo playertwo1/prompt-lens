@@ -87,7 +87,7 @@
     <ID>LongMethod:SwarmEngine.kt$SwarmEngine$private suspend fun runTeamwork(plan: SwarmPlan)</ID>
     <ID>LongMethod:SwarmModels.kt$SwarmCodec$fun decodeRun(root: JsonObject): Decoded&lt;SwarmRun&gt;</ID>
     <ID>LongMethod:SwarmModels.kt$SwarmCodec$fun encodeRun(run: SwarmRun): String</ID>
-    <ID>LongMethod:SwarmRoutes.kt$internal fun NavGraphBuilder.swarmRoutes( navController: NavHostController, graph: AppGraph, onOpenSettings: () -&gt; Unit, onOpenAccounts: () -&gt; Unit, onOpenEditor: () -&gt; Unit, )</ID>
+    <ID>LongMethod:SwarmRoutes.kt$internal fun NavGraphBuilder.swarmRoutes( navController: NavHostController, graph: AppGraph, onOpenSettings: () -&gt; Unit, onOpenEditor: () -&gt; Unit, )</ID>
     <ID>LongMethod:SwarmRoutineTest.kt$SwarmRoutineTest$@Test fun etapaIsoladaRodaUmaUnicaChamadaEPlanoAntigoSemRotinaContinuaAbrindo()</ID>
     <ID>LongMethod:SwarmRoutines.kt$private fun expandRoutine( routine: RoutineSpec, prefix: String, depth: Int, depthLimit: Int, callStack: List&lt;String&gt;, parentDeps: List&lt;String&gt;, inputBindings: Map&lt;String, RoutineInputSource&gt;, allRoutines: Map&lt;String, RoutineSpec&gt;, outSteps: MutableList&lt;CompiledRoutineStep&gt;, errors: MutableList&lt;RoutineValidationError&gt;, ): ExpandedStepResult</ID>
     <ID>LongParameterList:GitHubApiClient.kt$GitHubApiClient$( token: String, owner: String, repo: String, branch: String, path: String, content: String, message: String, existingFileSha: String?, )</ID>
@@ -112,7 +112,6 @@
     <ID>MatchingDeclarationName:Previews.kt$LensPreviews</ID>
     <ID>MatchingDeclarationName:ResultContent.kt$ResultSection</ID>
     <ID>MatchingDeclarationName:Shape.kt$LensShapes</ID>
-    <ID>MatchingDeclarationName:SwarmPlanScreens.kt$SwarmAccount</ID>
     <ID>MatchingDeclarationName:SwarmPromptScreens.kt$SwarmPromptSaveStatus</ID>
     <ID>NestedBlockDepth:EditorSession.kt$EditorSession$private suspend fun execute( operationId: String, snapshot: Draft, previewed: List&lt;InstructionOrigin&gt;?, )</ID>
     <ID>NestedBlockDepth:SafProjectTreeBackend.kt$SafProjectTreeBackend$private fun resolveDocumentId(relativePath: String): String?</ID>
@@ -259,7 +258,6 @@
     <ID>TooManyFunctions:SwarmRunParts.kt$io.github.playertwo1.promptlens.ui.swarm.SwarmRunParts.kt</ID>
     <ID>UnusedParameter:EditorPresentation.kt$isDraftBlank: Boolean</ID>
     <ID>UnusedParameter:SwarmEngine.kt$SwarmEngine$plan: SwarmPlan</ID>
-    <ID>UnusedParameter:SwarmRoutes.kt$onOpenAccounts: () -&gt; Unit</ID>
     <ID>UnusedPrivateMember:LensButtons.kt$@LensPreviews @Composable private fun LensButtonsPreview()</ID>
     <ID>UnusedPrivateMember:LensCard.kt$@LensPreviews @Composable private fun LensCardPreview()</ID>
     <ID>UnusedPrivateMember:LensChip.kt$@LensPreviews @Composable private fun LensChipPreview()</ID>
