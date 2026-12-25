@@ -362,11 +362,15 @@ impl AgentHubState {
     }
 
     /// Hidrata servidores globais e overrides de desativação de workspace a partir do `McpConfigStore`.
-    pub fn hydrate_mcp_config(&mut self, store: McpConfigStore) {
+    /// Retorna os IDs únicos de servidores globais removidos e servidores de workspace desativados
+    /// cujas sessões de backend precisam ser desconectadas.
+    pub fn hydrate_mcp_config(&mut self, store: McpConfigStore) -> Vec<String> {
+        let mut disconnect_ids = BTreeSet::new();
         let removed = self.mcp_catalog.remove_global_servers();
         for id in removed {
             self.mcp_gate.revoke_server(&id);
             self.clear_mcp_runtime_state(&id);
+            disconnect_ids.insert(id);
         }
         self.disabled_workspace_servers = store.disabled_workspace_servers;
         self.mcp_warnings.retain(|w| w.scope.is_project());
@@ -399,8 +403,10 @@ impl AgentHubState {
             let _ =
                 self.mcp_catalog
                     .update_discovered_tools(&id, Vec::new(), McpServerState::Disabled);
+            disconnect_ids.insert(id);
         }
         self.rebuild_mcp_server_views();
+        disconnect_ids.into_iter().collect()
     }
 
     /// Exporta os servidores globais atuais e overrides de workspace para persistência em disco.
@@ -1996,5 +2002,67 @@ mod tests {
             Some(McpServerState::Disabled)
         );
         assert!(state.mcp_catalog().discovered_tools("ws-srv").is_empty());
+    }
+
+    #[test]
+    fn hydrate_mcp_config_returns_deduplicated_replaced_global_and_disabled_workspace_ids() {
+        let mut state = AgentHubState::new();
+        // Cold hydration with empty catalog returns no IDs to disconnect.
+        let initial_global = McpServerConfig::new(
+            "global:docs",
+            "Docs",
+            McpTransport::HttpsRemote,
+            "https://docs.example.com/mcp",
+        );
+        let initial_stdio = McpServerConfig::new(
+            "global:local",
+            "Local",
+            McpTransport::LocalRestricted,
+            "npx -y @example/mcp",
+        );
+        let cold_disconnected = state.hydrate_mcp_config(McpConfigStore {
+            global_servers: vec![initial_global.clone(), initial_stdio],
+            disabled_workspace_servers: BTreeMap::new(),
+        });
+        assert!(cold_disconnected.is_empty());
+
+        let mut ws_disabled = McpServerConfig::new(
+            "ws:disabled",
+            "Workspace Disabled",
+            McpTransport::HttpsRemote,
+            "https://ws.example.com/disabled",
+        );
+        ws_disabled.scope = McpServerScope::Project("proj-1".into());
+        let mut ws_enabled = McpServerConfig::new(
+            "ws:enabled",
+            "Workspace Enabled",
+            McpTransport::HttpsRemote,
+            "https://ws.example.com/enabled",
+        );
+        ws_enabled.scope = McpServerScope::Project("proj-1".into());
+        state.mcp_catalog.register(ws_disabled).unwrap();
+        state.mcp_catalog.register(ws_enabled).unwrap();
+
+        let mut disabled = BTreeMap::new();
+        disabled.insert(
+            "proj-1".to_owned(),
+            BTreeSet::from(["ws:disabled".to_owned()]),
+        );
+        let disconnected = state.hydrate_mcp_config(McpConfigStore {
+            global_servers: vec![initial_global],
+            disabled_workspace_servers: disabled,
+        });
+        assert_eq!(
+            disconnected,
+            vec![
+                "global:docs".to_owned(),
+                "global:local".to_owned(),
+                "ws:disabled".to_owned(),
+            ]
+        );
+        // Verify uniqueness (no duplicates) and that enabled workspace servers are excluded.
+        let unique: BTreeSet<&String> = disconnected.iter().collect();
+        assert_eq!(unique.len(), disconnected.len());
+        assert!(!disconnected.iter().any(|id| id == "ws:enabled"));
     }
 }

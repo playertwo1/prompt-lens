@@ -1452,6 +1452,153 @@ fn revalidation_applies_external_updates_and_respects_user_generations() {
 }
 
 #[test]
+fn revalidation_disconnects_removed_global_and_disabled_workspace_mcp_servers() {
+    use promptlens_core::tools_mcp::{
+        McpConfigStore, McpServerConfig, McpServerScope, McpServerState, McpTransport,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut state = AppState::new();
+    let global_removed = McpServerConfig::new(
+        "global:old",
+        "Old Global",
+        McpTransport::LocalRestricted,
+        "npx -y @example/old",
+    );
+    let global_kept = McpServerConfig::new(
+        "global:kept",
+        "Kept Global",
+        McpTransport::HttpsRemote,
+        "https://kept.example.com/mcp",
+    );
+    state.agent.hydrate_mcp_config(McpConfigStore {
+        global_servers: vec![global_removed, global_kept.clone()],
+        disabled_workspace_servers: BTreeMap::new(),
+    });
+    let mut ws_disabled = McpServerConfig::new(
+        "ws:disable-me",
+        "Workspace Disable",
+        McpTransport::LocalRestricted,
+        "npx -y @example/ws",
+    );
+    ws_disabled.scope = McpServerScope::Project("proj-a".into());
+    let mut ws_enabled = McpServerConfig::new(
+        "ws:stay-on",
+        "Workspace Stay",
+        McpTransport::HttpsRemote,
+        "https://ws.example.com/stay",
+    );
+    ws_enabled.scope = McpServerScope::Project("proj-a".into());
+    state
+        .agent
+        .apply_workspace_mcp(promptlens_core::context::WorkspaceMcpDiscovery {
+            servers: vec![ws_disabled, ws_enabled],
+            warnings: Vec::new(),
+        });
+    assert!(state.mcp_connect_gens.is_empty());
+
+    // 1) Unchanged mcp_config skips hydration and does not bump mcp_connect_gens.
+    let gens = state.revalidation_gens();
+    let unchanged_store = state.agent.export_mcp_config_store();
+    let (effects, _, _) = state.apply_revalidation_delta(
+        gens,
+        RevalidationDelta {
+            mcp_config: Some(unchanged_store),
+            ..Default::default()
+        },
+    );
+    assert!(!effects.changed);
+    assert!(state.mcp_connect_gens.is_empty());
+
+    // 2) Stale mcp_config_gen skips hydration and does not bump mcp_connect_gens.
+    let stale_gens = state.revalidation_gens();
+    state.mcp_config_gen = state.mcp_config_gen.wrapping_add(1);
+    let (effects, _, _) = state.apply_revalidation_delta(
+        stale_gens,
+        RevalidationDelta {
+            mcp_config: Some(McpConfigStore::default()),
+            ..Default::default()
+        },
+    );
+    assert!(!effects.changed);
+    assert!(state.mcp_connect_gens.is_empty());
+
+    // 3) Matching mcp_config_gen with changed config bumps mcp_connect_gens for removed/replaced
+    //    global servers and newly disabled workspace servers, leaving enabled workspace untouched.
+    let current_gens = state.revalidation_gens();
+    let mut disabled_map = BTreeMap::new();
+    disabled_map.insert(
+        "proj-a".to_owned(),
+        BTreeSet::from(["ws:disable-me".to_owned()]),
+    );
+    let (effects, _, _) = state.apply_revalidation_delta(
+        current_gens,
+        RevalidationDelta {
+            mcp_config: Some(McpConfigStore {
+                global_servers: vec![global_kept],
+                disabled_workspace_servers: disabled_map,
+            }),
+            ..Default::default()
+        },
+    );
+    assert!(effects.changed);
+    assert_eq!(state.mcp_connect_gens.get("global:old"), Some(&1));
+    assert_eq!(state.mcp_connect_gens.get("global:kept"), Some(&1));
+    assert_eq!(state.mcp_connect_gens.get("ws:disable-me"), Some(&1));
+    assert_eq!(state.mcp_connect_gens.get("ws:stay-on"), None);
+    assert_eq!(
+        state.agent.mcp_catalog().state("ws:disable-me"),
+        Some(McpServerState::Disabled)
+    );
+}
+
+#[test]
+fn apply_snapshot_fields_skips_disconnect_on_cold_start_and_disconnects_on_rehydration() {
+    use promptlens_core::tools_mcp::{McpConfigStore, McpServerConfig, McpTransport};
+    use std::collections::BTreeMap;
+
+    let empty_snapshot = |mcp_config: McpConfigStore| Snapshot {
+        settings: Settings::default(),
+        prefs: Prefs::default(),
+        projects: Vec::new(),
+        project_filters: BTreeMap::new(),
+        profiles: Vec::new(),
+        rules: Vec::new(),
+        structures: Vec::new(),
+        eval_cases: Vec::new(),
+        quick: QuickLibrary::default(),
+        clis: Vec::new(),
+        telemetry: Telemetry::default(),
+        mcp_config,
+        key_sources: HashMap::new(),
+        detected_env_vars: Vec::new(),
+        history_count: 0,
+        warnings: Vec::new(),
+    };
+
+    let mut state = AppState::new();
+    let server = McpServerConfig::new(
+        "global:snap",
+        "Snap Server",
+        McpTransport::HttpsRemote,
+        "https://snap.example.com/mcp",
+    );
+    let cold_snap = empty_snapshot(McpConfigStore {
+        global_servers: vec![server],
+        disabled_workspace_servers: BTreeMap::new(),
+    });
+    let _ = state.apply_snapshot_fields(cold_snap);
+    assert!(
+        state.mcp_connect_gens.is_empty(),
+        "cold start with empty catalog should not bump mcp_connect_gens"
+    );
+
+    // Re-hydrating a snapshot clears previous global servers and disconnects them.
+    let _ = state.apply_snapshot_fields(empty_snapshot(McpConfigStore::default()));
+    assert_eq!(state.mcp_connect_gens.get("global:snap"), Some(&1));
+}
+
+#[test]
 fn mini_review_pending_sets_on_done_or_failed_and_clears_on_dismiss() {
     use promptlens_core::error::{ErrorCode, LlmError};
     use promptlens_core::pipeline::EnhanceError;
