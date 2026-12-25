@@ -4,6 +4,7 @@ import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -45,6 +46,7 @@ class SwarmContractFixtureTest {
                 constraints = case.list("constraints").map { it.jsonPrimitive.content },
                 verification = case.text("verification"),
                 verifierModel = case.text("verifier_model"),
+                leanMode = case["leanMode"]?.jsonPrimitive?.booleanOrNull ?: false,
             )
             assertEquals("${case.text("nome")} (pt)", case.text("pt"), renderSwarmPrompt(draft, "pt-BR"))
             assertEquals("${case.text("nome")} (en)", case.text("en"), renderSwarmPrompt(draft, "en"))

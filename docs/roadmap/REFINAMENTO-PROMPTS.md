@@ -72,10 +72,11 @@
 
 ### Prioridade média
 
-- [ ] **R6 · Modelos enxutos para Boost e Teamwork**
+- [x] **R6 · Modelos enxutos para Boost e Teamwork**
   - **Melhorar** — Remover a descrição de papéis e etapas internas. Manter objetivo, limites, pronto quando e verificação. No Teamwork, pedir uma verificação objetiva por requisito. Manter o modelo atual como opção até o R1 decidir.
   - **Justificativa** — Os exemplos oficiais têm uma a três frases, e o Teamwork já conduz a entrevista e os portões [O2]. "What, not how" é a regra oficial [O2].
   - **Benefício** — Texto mais curto e sem conflito com a ferramenta quando ela mudar.
+  - **Andamento de 25/12/2026** — Concluída no núcleo e nas telas do Windows e do Android (`lean_mode` / `leanMode`, default `false` mantendo o formato atual como opção; `Boost` enxuto omite etapas internas e `Teamwork` enxuto omite papéis/portões internos e pede verificação objetiva por requisito), com 4 casos novos em `docs/qa/refinamento/enxame-casos.json` idênticos em Rust e Kotlin e revisão independente aprovada. Comparação paga no R1: NOT_RUN.
 
 - [ ] **R7 · Perguntar só o que muda o resultado**
   - **Melhorar** — Antes de Melhorar, oferecer no máximo três perguntas que a pessoa consiga responder, com "seguir assim mesmo". Pedido claro ou continuação de conversa não gera pergunta.
