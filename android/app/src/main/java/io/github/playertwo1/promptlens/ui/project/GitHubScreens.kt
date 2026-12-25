@@ -4,20 +4,16 @@ import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,7 +23,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -35,16 +30,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
-import io.github.playertwo1.promptlens.agent.LoginFlow
 import io.github.playertwo1.promptlens.core.redactSecretsDetailed
 import io.github.playertwo1.promptlens.github.GitHubDeviceCodePrompt
 import io.github.playertwo1.promptlens.skills.DiffKind
@@ -60,6 +48,7 @@ import io.github.playertwo1.promptlens.sources.ProjectSources
 import io.github.playertwo1.promptlens.sources.SourceRef
 import io.github.playertwo1.promptlens.sources.SourceUpdate
 import io.github.playertwo1.promptlens.ui.agent.CheckIcon
+import io.github.playertwo1.promptlens.ui.components.GitHubDeviceCodeCard
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
@@ -68,9 +57,10 @@ import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensProgress
-import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.components.LineField
+import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.skills.DiffLines
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.Dispatchers
@@ -176,42 +166,45 @@ private fun SignIn(gitHub: GitHubLinker, state: GitHubLinkState) {
     }
     LensCaption(stringResource(R.string.gh_token_group), Modifier.padding(top = 24.dp, bottom = 10.dp))
     LensCard {
+        val canSubmit = token.isNotBlank() && !state.loading
+        val submitToken = {
+            if (canSubmit) {
+                val submitted = token
+                token = ""
+                gitHub.useToken(submitted)
+            }
+        }
         Text(stringResource(R.string.gh_token_body), style = LensTheme.type.body, color = LensTheme.colors.text)
         Spacer(Modifier.height(12.dp))
-        LineField(token, { token = it }, stringResource(R.string.gh_token_label), secret = true)
+        LineField(
+            value = token,
+            onChange = { token = it },
+            label = stringResource(R.string.gh_token_label),
+            secret = true,
+            enabled = !state.loading,
+            onDone = submitToken,
+        )
         Spacer(Modifier.height(12.dp))
         LensSecondaryButton(
             text = stringResource(R.string.gh_token_use),
-            onClick = {
-                gitHub.useToken(token)
-                token = ""
-            },
-            enabled = token.isNotBlank() && !state.loading,
+            onClick = submitToken,
+            enabled = canSubmit,
         )
     }
 }
 
 @Composable
-private fun DeviceCode(prompt: GitHubDeviceCodePrompt, onCancel: () -> Unit) {
-    val context = LocalContext.current
-    LensCaption(stringResource(R.string.gh_code_title), Modifier.padding(bottom = 10.dp))
-    LensCard {
-        Text(
-            text = prompt.userCode,
-            style = LensTheme.type.title.copy(fontFamily = FontFamily.Monospace),
-            color = LensTheme.colors.accent,
-        )
-        Spacer(Modifier.height(6.dp))
-        LensCaption(prompt.verificationUri)
-    }
-    LensPrimaryButton(
-        text = stringResource(R.string.gh_code_open),
-        onClick = { LoginFlow.openBrowser(context, prompt.verificationUri) },
-        modifier = Modifier.padding(top = 16.dp, bottom = 16.dp),
+internal fun DeviceCode(
+    prompt: GitHubDeviceCodePrompt,
+    onCancel: () -> Unit,
+    onOpenBrowser: ((String) -> Boolean)? = null,
+) {
+    GitHubDeviceCodeCard(
+        prompt = prompt,
+        onCancel = onCancel,
+        onOpenBrowser = onOpenBrowser,
+        showProgress = true,
     )
-    LensCaption(stringResource(R.string.gh_code_wait), Modifier.padding(bottom = 8.dp))
-    LensProgress(fraction = null)
-    TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
 }
 
 @Composable
@@ -275,16 +268,21 @@ private fun Repositories(gitHub: GitHubLinker, state: GitHubLinkState) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AccountChips(
+internal fun AccountChips(
     state: GitHubLinkState,
     accounts: List<GitHubSourceAccount>,
     onUse: (GitHubSourceAccount) -> Unit,
     onOther: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        LensChip(label = state.account?.login.orEmpty(), icon = R.drawable.ic_user, modifier = Modifier.weight(1f, fill = false))
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        LensChip(label = state.account?.login.orEmpty(), icon = R.drawable.ic_user)
         Box {
             LensFilterChip(label = stringResource(R.string.gh_change_account), selected = false, onClick = { open = true })
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -300,14 +298,28 @@ private fun AccountChips(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun FilesHeaderChips(
+    state: GitHubLinkState,
+    onSelectBranch: (String) -> Unit,
+    onMoreBranches: () -> Unit,
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BranchChip(state, onSelect = onSelectBranch, onMore = onMoreBranches)
+        LensChip(label = shortRevision(state.commit.orEmpty()), icon = R.drawable.ic_code)
+    }
+}
+
 @Composable
 private fun Files(gitHub: GitHubLinker, state: GitHubLinkState, projectName: String) {
     val context = LocalContext.current
     LensScreenTitle(text = state.repo?.fullName.orEmpty())
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        BranchChip(state, onSelect = gitHub::selectBranch, onMore = gitHub::loadMoreBranches, modifier = Modifier.weight(1f, fill = false))
-        LensChip(label = shortRevision(state.commit.orEmpty()), icon = R.drawable.ic_code)
-    }
+    FilesHeaderChips(state, onSelectBranch = gitHub::selectBranch, onMoreBranches = gitHub::loadMoreBranches)
     val count = state.selected.size
     GroupHeader(
         text = state.location.lastOrNull()?.path?.takeIf { it.isNotEmpty() } ?: stringResource(R.string.gh_files),
@@ -373,7 +385,12 @@ private fun Files(gitHub: GitHubLinker, state: GitHubLinkState, projectName: Str
 }
 
 @Composable
-private fun BranchChip(state: GitHubLinkState, onSelect: (String) -> Unit, onMore: () -> Unit, modifier: Modifier) {
+private fun BranchChip(
+    state: GitHubLinkState,
+    onSelect: (String) -> Unit,
+    onMore: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     var open by remember { mutableStateOf(false) }
     val current = state.branch.orEmpty()
     val description = stringResource(R.string.gh_branch_cd, current)
@@ -405,35 +422,6 @@ private fun BranchChip(state: GitHubLinkState, onSelect: (String) -> Unit, onMor
 @Composable
 private fun More(state: GitHubLinkState, onMore: () -> Unit) {
     TextButton(onClick = onMore, enabled = !state.loading) { Text(stringResource(R.string.gh_more)) }
-}
-
-@Composable
-internal fun LineField(value: String, onChange: (String) -> Unit, label: String, secret: Boolean = false) {
-    val colors = LensTheme.colors
-    OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        modifier = Modifier.fillMaxWidth(),
-        placeholder = { Text(label, style = LensTheme.type.body, color = colors.textSecondary) },
-        textStyle = LensTheme.type.body,
-        singleLine = true,
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(
-            capitalization = KeyboardCapitalization.None,
-            autoCorrectEnabled = false,
-            keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
-            imeAction = ImeAction.Done,
-        ),
-        keyboardActions = KeyboardActions.Default,
-        shape = LensTheme.shapes.control,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = colors.text,
-            unfocusedTextColor = colors.text,
-            focusedBorderColor = colors.accent,
-            unfocusedBorderColor = colors.divider,
-            cursorColor = colors.accent,
-        ),
-    )
 }
 
 /** Comparação já mascarada entre a revisão vinculada e a mais nova. */
