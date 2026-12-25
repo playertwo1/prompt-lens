@@ -39,7 +39,11 @@ open class SwarmRunStore(private val dir: File) {
         val target = file(id)
         target.delete()
         // Sobra de gravação interrompida também guarda o conteúdo.
-        File(dir, "${target.name}.tmp").delete()
+        val legacyTmp = "${target.name}.tmp"
+        val uniquePrefix = "${target.name}."
+        dir.listFiles { file ->
+            file.name == legacyTmp || (file.name.startsWith(uniquePrefix) && file.name.endsWith(".tmp"))
+        }.orEmpty().forEach { it.delete() }
     }
 
     private fun file(id: String): File {

@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Plano em montagem. Vive só na memória até a pessoa iniciar. */
@@ -135,6 +137,27 @@ class SwarmHub(
     /** Verdadeiro quando o arquivo de variantes está corrompido ou é de versão mais nova. */
     val variantsUnreadable: StateFlow<Boolean> = _variantsUnreadable.asStateFlow()
 
+    /** Serializa leituras iniciais e gravações do arquivo de variantes entre corrotinas. */
+    private val variantLock = Mutex()
+
+    @Volatile
+    private var variantsLoaded = false
+
+    private suspend fun ensureVariantsLoadedLocked() {
+        if (variantsLoaded) return
+        when (val loaded = withContext(io) { store.loadVariantsResult() }) {
+            is VariantLoadResult.Loaded -> {
+                _variants.value = loaded.variants
+                _variantsUnreadable.value = false
+            }
+            VariantLoadResult.Unreadable -> {
+                _variants.value = emptyList()
+                _variantsUnreadable.value = true
+            }
+        }
+        variantsLoaded = true
+    }
+
     fun routineVariant(routineId: String, projectId: String?): RoutineVariant? {
         if (projectId.isNullOrBlank()) return null
         return _variants.value.firstOrNull { it.routine == routineId && it.project == projectId }
@@ -150,40 +173,55 @@ class SwarmHub(
         subroutines: Map<String, RoutineSpec> = emptyMap(),
         maxCallsBudget: Int? = null,
     ): RoutineVariantApplication {
-        if (!isPrivate && _variantsUnreadable.value) {
-            return RoutineVariantApplication.Rejected(listOf(RoutineVariantError.VariantsUnreadable))
+        if (isPrivate) {
+            return applyRoutineVariant(base, variant, subroutines, maxCallsBudget)
         }
-        val applied = applyRoutineVariant(base, variant, subroutines, maxCallsBudget)
-        if (applied !is RoutineVariantApplication.Applied) return applied
-        if (isPrivate) return applied
-        val stored = variant.copy(
-            version = base.version,
-            digest = routineDigest(base),
-            lastValid = applied.spec,
-        )
-        val next = _variants.value.filterNot { it.routine == stored.routine && it.project == stored.project } + stored
-        val ok = withContext(io) { store.saveVariants(next) }
-        if (ok) {
-            _variants.value = next
-            return applied
+        return variantLock.withLock {
+            ensureVariantsLoadedLocked()
+            if (_variantsUnreadable.value) {
+                return@withLock RoutineVariantApplication.Rejected(listOf(RoutineVariantError.VariantsUnreadable))
+            }
+            val applied = applyRoutineVariant(base, variant, subroutines, maxCallsBudget)
+            if (applied !is RoutineVariantApplication.Applied) return@withLock applied
+            val stored = variant.copy(
+                version = base.version,
+                digest = routineDigest(base),
+                lastValid = applied.spec,
+            )
+            val next = _variants.value.filterNot { it.routine == stored.routine && it.project == stored.project } + stored
+            val ok = withContext(io) { store.saveVariants(next) }
+            if (ok) {
+                _variants.value = next
+                return@withLock applied
+            }
+            val unreadable = withContext(io) { store.loadVariantsResult() } is VariantLoadResult.Unreadable
+            if (unreadable) {
+                _variantsUnreadable.value = true
+                return@withLock RoutineVariantApplication.Rejected(listOf(RoutineVariantError.VariantsUnreadable))
+            }
+            RoutineVariantApplication.Rejected(listOf(RoutineVariantError.StorageFailed))
         }
-        val unreadable = withContext(io) { store.loadVariantsResult() } is VariantLoadResult.Unreadable
-        if (unreadable) {
-            _variantsUnreadable.value = true
-            return RoutineVariantApplication.Rejected(listOf(RoutineVariantError.VariantsUnreadable))
-        }
-        return RoutineVariantApplication.Rejected(listOf(RoutineVariantError.StorageFailed))
     }
 
     /** Desfaz a variante do projeto. Execuções em curso mantêm seu próprio plano gravado. */
-    suspend fun deleteRoutineVariant(routineId: String, projectId: String): Boolean {
-        if (_variantsUnreadable.value) return false
-        val next = _variants.value.filterNot { it.routine == routineId && it.project == projectId }
-        if (next.size == _variants.value.size) return true
-        val ok = withContext(io) { store.saveVariants(next) }
-        if (ok) _variants.value = next
-        return ok
-    }
+    suspend fun deleteRoutineVariant(routineId: String, projectId: String): Boolean =
+        variantLock.withLock {
+            ensureVariantsLoadedLocked()
+            if (_variantsUnreadable.value) return@withLock false
+            val current = _variants.value
+            val next = current.filterNot { it.routine == routineId && it.project == projectId }
+            if (next.size == current.size) return@withLock true
+            val ok = withContext(io) { store.saveVariants(next) }
+            if (ok) {
+                _variants.value = next
+                return@withLock true
+            }
+            val unreadable = withContext(io) { store.loadVariantsResult() } is VariantLoadResult.Unreadable
+            if (unreadable) {
+                _variantsUnreadable.value = true
+            }
+            false
+        }
 
     fun isPrivate(id: String): Boolean = id in privateIds
 
@@ -223,29 +261,32 @@ class SwarmHub(
     /** Traz as execuções guardadas. As vencidas pelo prazo de [retentionDays] são apagadas. */
     suspend fun restore(retentionDays: Int) {
         val (stored, unreadable) = withContext(io) { store.load() }
-        val variantsLoad = withContext(io) { store.loadVariantsResult() }
-        withContext(scope.coroutineContext.minusKey(Job)) {
-            stored.filter { it.id !in entries && it.id !in deleted }.forEach { run ->
-                val engine = open(run.id)
-                engine.restore(run)
-                engine.dropContext { from(it, droppedEarly) }
-                // A retenção logo abaixo precisa enxergar a execução antes de o observador rodar.
-                _runs.update { it + (run.id to checkNotNull(engine.state.value)) }
-            }
-            droppedEarly.clear()
-            _unreadable.value = unreadable
-            when (variantsLoad) {
-                is VariantLoadResult.Loaded -> {
-                    _variants.value = variantsLoad.variants
-                    _variantsUnreadable.value = false
+        variantLock.withLock {
+            val variantsLoad = withContext(io) { store.loadVariantsResult() }
+            withContext(scope.coroutineContext.minusKey(Job)) {
+                stored.filter { it.id !in entries && it.id !in deleted }.forEach { run ->
+                    val engine = open(run.id)
+                    engine.restore(run)
+                    engine.dropContext { from(it, droppedEarly) }
+                    // A retenção logo abaixo precisa enxergar a execução antes de o observador rodar.
+                    _runs.update { it + (run.id to checkNotNull(engine.state.value)) }
                 }
-                VariantLoadResult.Unreadable -> {
-                    _variants.value = emptyList()
-                    _variantsUnreadable.value = true
+                droppedEarly.clear()
+                _unreadable.value = unreadable
+                when (variantsLoad) {
+                    is VariantLoadResult.Loaded -> {
+                        _variants.value = variantsLoad.variants
+                        _variantsUnreadable.value = false
+                    }
+                    VariantLoadResult.Unreadable -> {
+                        _variants.value = emptyList()
+                        _variantsUnreadable.value = true
+                    }
                 }
+                variantsLoaded = true
+                applyRetention(retentionDays)
+                _loaded.value = true
             }
-            applyRetention(retentionDays)
-            _loaded.value = true
         }
     }
 
@@ -271,13 +312,14 @@ class SwarmHub(
             return Result.Refused(SwarmStart.MaskFailed)
         }
 
-        var reappliedVariant: RoutineVariant? = null
+        var reappliedVariant: Pair<RoutineVariant, RoutineVariant>? = null
         val routine = plan.routine
         if (routine != null && routine.isolatedStepId == null) {
+            val variantsSnapshot = _variants.value
             val base = baseRoutineLookup(routine.spec.id) ?: routine.spec
             when (val resolved = resolveProjectRoutine(
                 base = base,
-                variants = _variants.value,
+                variants = variantsSnapshot,
                 projectId = routineVariantProjectId(plan),
                 subroutines = routine.subroutines,
             )) {
@@ -288,7 +330,12 @@ class SwarmHub(
                         return Result.Refused(SwarmStart.VariantOutdated)
                     }
                     if (resolved.reapplied && !draft.isPrivate && !_variantsUnreadable.value) {
-                        reappliedVariant = resolved.variant
+                        val previous = variantsSnapshot.firstOrNull {
+                            it.routine == resolved.variant.routine && it.project == resolved.variant.project
+                        }
+                        if (previous != null) {
+                            reappliedVariant = previous to resolved.variant
+                        }
                     }
                 }
                 is ResolvedProjectRoutine.Base -> {
@@ -311,10 +358,17 @@ class SwarmHub(
         if (draft.isPrivate) privateIds += id
         register(id, engine)
 
-        reappliedVariant?.let { updated ->
-            val next = _variants.value.filterNot { it.routine == updated.routine && it.project == updated.project } + updated
-            val ok = withContext(io) { store.saveVariants(next) }
-            if (ok) _variants.value = next
+        reappliedVariant?.let { (previous, updated) ->
+            variantLock.withLock {
+                val current = _variants.value
+                val stillUnchanged = !_variantsUnreadable.value &&
+                    current.firstOrNull { it.routine == updated.routine && it.project == updated.project } == previous
+                if (stillUnchanged) {
+                    val next = current.filterNot { it.routine == updated.routine && it.project == updated.project } + updated
+                    val ok = withContext(io) { store.saveVariants(next) }
+                    if (ok) _variants.value = next
+                }
+            }
         }
 
         return Result.Started(id)

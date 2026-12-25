@@ -93,6 +93,8 @@ struct State {
     variants: Vec<RoutineVariant>,
     /// Arquivo de variantes ilegível ou de versão mais nova: fica intacto e bloqueia gravações.
     variants_unreadable: bool,
+    /// Variantes já foram lidas do disco pelo menos uma vez (via restore ou sob variant_lock).
+    variants_loaded: bool,
     /// Fontes perdidas antes de as execuções guardadas serem lidas; o texto delas sai na leitura.
     dropped_early: HashSet<String>,
     unreadable: usize,
@@ -103,6 +105,8 @@ struct Inner {
     services: SwarmServices,
     store: Arc<dyn SwarmStore>,
     state: Mutex<State>,
+    /// Serializa leituras iniciais e gravações do arquivo de variantes entre tarefas assíncronas.
+    variant_lock: tokio::sync::Mutex<()>,
     base_routine: Mutex<BaseRoutineLookup>,
     /// Lido também na gravação, para uma execução apagada não voltar ao disco.
     deleted: Arc<Mutex<HashSet<String>>>,
@@ -125,6 +129,7 @@ impl SwarmHub {
             services,
             store,
             state: Mutex::default(),
+            variant_lock: tokio::sync::Mutex::new(()),
             base_routine: Mutex::new(default_base),
             deleted: Arc::default(),
         }))
@@ -272,6 +277,29 @@ impl SwarmHub {
             .cloned()
     }
 
+    /// Garante que as variantes do disco já foram carregadas (chamar apenas sob `variant_lock`).
+    async fn ensure_variants_loaded_locked(&self) {
+        if self.state().variants_loaded {
+            return;
+        }
+        let variants_load = self.on_disk(|store| store.load_variants()).await;
+        {
+            let mut state = self.state();
+            match variants_load {
+                Ok(variants) => {
+                    state.variants = variants;
+                    state.variants_unreadable = false;
+                }
+                Err(_) => {
+                    state.variants.clear();
+                    state.variants_unreadable = true;
+                }
+            }
+            state.variants_loaded = true;
+        }
+        self.ring();
+    }
+
     /// Valida e salva uma variante de rotina (tudo ou nada). No modo privado nada vai ao disco.
     pub async fn save_routine_variant(
         &self,
@@ -281,7 +309,12 @@ impl SwarmHub {
         subroutines: &BTreeMap<String, RoutineSpec>,
         max_calls_budget: Option<i32>,
     ) -> RoutineVariantApplication {
-        if !is_private && self.state().variants_unreadable {
+        if is_private {
+            return apply_routine_variant(base, &variant, subroutines, max_calls_budget);
+        }
+        let _variant_guard = self.0.variant_lock.lock().await;
+        self.ensure_variants_loaded_locked().await;
+        if self.state().variants_unreadable {
             return RoutineVariantApplication::Rejected(vec![
                 RoutineVariantError::VariantsUnreadable,
             ]);
@@ -290,9 +323,6 @@ impl SwarmHub {
         let RoutineVariantApplication::Applied { ref spec, .. } = applied else {
             return applied;
         };
-        if is_private {
-            return applied;
-        }
         let mut stored = variant;
         stored.version = base.version;
         stored.digest = routine_digest(base);
@@ -338,6 +368,8 @@ impl SwarmHub {
         routine_id: &str,
         project_id: &str,
     ) -> Result<(), StorageError> {
+        let _variant_guard = self.0.variant_lock.lock().await;
+        self.ensure_variants_loaded_locked().await;
         if self.state().variants_unreadable {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -359,20 +391,33 @@ impl SwarmHub {
             return Ok(());
         }
         let to_save = next.clone();
-        self.on_disk(move |store| store.save_variants(&to_save))
-            .await?;
-        self.state().variants = next;
-        self.ring();
-        Ok(())
+        match self
+            .on_disk(move |store| store.save_variants(&to_save))
+            .await
+        {
+            Ok(()) => {
+                self.state().variants = next;
+                self.ring();
+                Ok(())
+            }
+            Err(err) => {
+                if self.on_disk(|store| store.load_variants()).await.is_err() {
+                    self.state().variants_unreadable = true;
+                    self.ring();
+                }
+                Err(err)
+            }
+        }
     }
 
     /// Lê as execuções guardadas, sem enviar nada, e apaga as vencidas. Prazo zero guarda para sempre.
     pub async fn restore(&self, retention_days: u32) -> Result<(), StorageError> {
         let load = self.on_disk(|store| store.load()).await?;
-        let variants_load = self.on_disk(|store| store.load_variants()).await;
         let limit = self.oldest_kept(retention_days);
         let mut expired = Vec::new();
         {
+            let _variant_guard = self.0.variant_lock.lock().await;
+            let variants_load = self.on_disk(|store| store.load_variants()).await;
             let mut state = self.state();
             let state = &mut *state;
             for run in load.runs {
@@ -402,6 +447,7 @@ impl SwarmHub {
                     state.variants_unreadable = true;
                 }
             }
+            state.variants_loaded = true;
             state.loaded = true;
         }
         self.ring();
@@ -465,7 +511,7 @@ impl SwarmHub {
             .flatten()
             .ok_or(SwarmStart::MaskFailed)?;
 
-        let mut reapplied_variant: Option<RoutineVariant> = None;
+        let mut reapplied_variant: Option<(RoutineVariant, RoutineVariant)> = None;
         if let Some(routine) = plan.routine.as_ref()
             && routine.isolated_step_id.is_none()
         {
@@ -497,8 +543,15 @@ impl SwarmHub {
                     if !plan_matches_resolved_variant(&plan, &spec, &routine.subroutines) {
                         return Err(SwarmStart::VariantOutdated);
                     }
-                    if reapplied && !draft.is_private && !variants_unreadable {
-                        reapplied_variant = Some(variant);
+                    if reapplied
+                        && !draft.is_private
+                        && !variants_unreadable
+                        && let Some(previous) = variants
+                            .iter()
+                            .find(|v| v.routine == variant.routine && v.project == variant.project)
+                            .cloned()
+                    {
+                        reapplied_variant = Some((previous, variant));
                     }
                 }
                 ResolvedProjectRoutine::Base { .. } => {
@@ -541,25 +594,38 @@ impl SwarmHub {
             id
         };
 
-        if let Some(updated) = reapplied_variant {
-            let next: Vec<RoutineVariant> = {
+        if let Some((previous, updated)) = reapplied_variant {
+            let _variant_guard = self.0.variant_lock.lock().await;
+            let next: Option<Vec<RoutineVariant>> = {
                 let state = self.state();
-                let mut list: Vec<RoutineVariant> = state
-                    .variants
-                    .iter()
-                    .filter(|v| !(v.routine == updated.routine && v.project == updated.project))
-                    .cloned()
-                    .collect();
-                list.push(updated);
-                list
+                let still_unchanged = !state.variants_unreadable
+                    && state
+                        .variants
+                        .iter()
+                        .find(|v| v.routine == updated.routine && v.project == updated.project)
+                        == Some(&previous);
+                if still_unchanged {
+                    let mut list: Vec<RoutineVariant> = state
+                        .variants
+                        .iter()
+                        .filter(|v| !(v.routine == updated.routine && v.project == updated.project))
+                        .cloned()
+                        .collect();
+                    list.push(updated);
+                    Some(list)
+                } else {
+                    None
+                }
             };
-            let to_save = next.clone();
-            if self
-                .on_disk(move |store| store.save_variants(&to_save))
-                .await
-                .is_ok()
-            {
-                self.state().variants = next;
+            if let Some(next) = next {
+                let to_save = next.clone();
+                if self
+                    .on_disk(move |store| store.save_variants(&to_save))
+                    .await
+                    .is_ok()
+                {
+                    self.state().variants = next;
+                }
             }
         }
 
