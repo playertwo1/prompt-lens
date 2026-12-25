@@ -4,19 +4,32 @@ import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentEvent
 import io.github.playertwo1.promptlens.agent.history.Decoded
 import io.github.playertwo1.promptlens.agent.history.SessionCodec
+import io.github.playertwo1.promptlens.agent.writeFileAtomically
+import io.github.playertwo1.promptlens.sources.SourceCheck
+import io.github.playertwo1.promptlens.sources.SourceGate
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -741,6 +754,390 @@ class SwarmRoutineVariantTest {
         assertEquals(2, hub.routineVariant(baseV1.id, "proj-a")?.version)
         assertEquals(digestV2, hub.routineVariant(baseV1.id, "proj-a")?.digest)
         scope.cancel()
+    }
+
+    @Test
+    fun salvamentosParalelosDeProjetosDistintosPreservamTodasAsVariantes() = runBlocking {
+        val base = pilotRoutine()
+        val dir = folder.newFolder()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger(0)
+        val store = object : SwarmRunStore(dir) {
+            override fun saveVariants(variants: List<RoutineVariant>): Boolean {
+                if (calls.getAndIncrement() == 0) {
+                    entered.countDown()
+                    assertTrue(release.await(5, TimeUnit.SECONDS))
+                }
+                return super.saveVariants(variants)
+            }
+        }
+        val scope = CoroutineScope(Dispatchers.Default + Job())
+        val hub = SwarmHub(
+            scope = scope,
+            store = store,
+            send = { flowOf(AgentEvent.Completed("{}")) },
+            isUsable = { true },
+            redact = { it },
+            io = Dispatchers.IO,
+        )
+
+        val saveA = async(Dispatchers.Default) {
+            hub.saveRoutineVariant(base, privacyReviewVariant(base, "proj-a"), isPrivate = false, maxCallsBudget = 4)
+        }
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+        val saveB = async(Dispatchers.Default) {
+            hub.saveRoutineVariant(base, privacyReviewVariant(base, "proj-b"), isPrivate = false, maxCallsBudget = 4)
+        }
+        repeat(8) { yield() }
+        assertEquals(1, calls.get())
+
+        release.countDown()
+        assertTrue(saveA.await() is RoutineVariantApplication.Applied)
+        assertTrue(saveB.await() is RoutineVariantApplication.Applied)
+
+        assertNotNull(hub.routineVariant(base.id, "proj-a"))
+        assertNotNull(hub.routineVariant(base.id, "proj-b"))
+        val onDisk = store.loadVariants()
+        assertEquals(2, onDisk.size)
+        assertTrue(onDisk.any { it.project == "proj-a" })
+        assertTrue(onDisk.any { it.project == "proj-b" })
+        scope.cancel()
+    }
+
+    @Test
+    fun salvarEDesfazerEmParaleloNaoPerdemEdicoes() = runBlocking {
+        val base = pilotRoutine()
+        val dir = folder.newFolder()
+        val pauseNext = AtomicBoolean(false)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger(0)
+        val store = object : SwarmRunStore(dir) {
+            override fun saveVariants(variants: List<RoutineVariant>): Boolean {
+                calls.incrementAndGet()
+                if (pauseNext.compareAndSet(true, false)) {
+                    entered.countDown()
+                    assertTrue(release.await(5, TimeUnit.SECONDS))
+                }
+                return super.saveVariants(variants)
+            }
+        }
+        val scope = CoroutineScope(Dispatchers.Default + Job())
+        val hub = SwarmHub(
+            scope = scope,
+            store = store,
+            send = { flowOf(AgentEvent.Completed("{}")) },
+            isUsable = { true },
+            redact = { it },
+            io = Dispatchers.IO,
+        )
+
+        assertTrue(
+            hub.saveRoutineVariant(base, privacyReviewVariant(base, "proj-a"), isPrivate = false, maxCallsBudget = 4)
+                is RoutineVariantApplication.Applied,
+        )
+
+        pauseNext.set(true)
+        val delA = async(Dispatchers.Default) { hub.deleteRoutineVariant(base.id, "proj-a") }
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+        val saveB = async(Dispatchers.Default) {
+            hub.saveRoutineVariant(base, privacyReviewVariant(base, "proj-b"), isPrivate = false, maxCallsBudget = 4)
+        }
+        repeat(8) { yield() }
+        assertEquals(2, calls.get())
+
+        release.countDown()
+        assertTrue(delA.await())
+        assertTrue(saveB.await() is RoutineVariantApplication.Applied)
+
+        assertNull(hub.routineVariant(base.id, "proj-a"))
+        assertNotNull(hub.routineVariant(base.id, "proj-b"))
+        val onDisk = store.loadVariants()
+        assertEquals(1, onDisk.size)
+        assertEquals("proj-b", onDisk.single().project)
+        scope.cancel()
+    }
+
+    @Test
+    fun salvarAntesOuDuranteRestorePreservaDiscoENovaVariante() = runBlocking {
+        val base = pilotRoutine()
+        val diskVariant = privacyReviewVariant(base, "proj-disk").copy(
+            version = base.version,
+            digest = routineDigest(base),
+        )
+
+        // Caso A: salvar antes de restore() carrega o disco primeiro e sobrevive ao restore().
+        val dirA = folder.newFolder()
+        val storeA = SwarmRunStore(dirA)
+        assertTrue(storeA.saveVariants(listOf(diskVariant)))
+        val scopeA = CoroutineScope(Dispatchers.Default + Job())
+        val hubA = SwarmHub(
+            scope = scopeA,
+            store = storeA,
+            send = { flowOf(AgentEvent.Completed("{}")) },
+            isUsable = { true },
+            redact = { it },
+            io = Dispatchers.IO,
+        )
+
+        assertTrue(
+            hubA.saveRoutineVariant(base, privacyReviewVariant(base, "proj-before"), isPrivate = false, maxCallsBudget = 4)
+                is RoutineVariantApplication.Applied,
+        )
+        assertNotNull(hubA.routineVariant(base.id, "proj-disk"))
+        assertNotNull(hubA.routineVariant(base.id, "proj-before"))
+        hubA.restore(0)
+        assertNotNull(hubA.routineVariant(base.id, "proj-disk"))
+        assertNotNull(hubA.routineVariant(base.id, "proj-before"))
+        assertEquals(2, storeA.loadVariants().size)
+        scopeA.cancel()
+
+        // Caso B: salvar enquanto restore() carrega variantes do disco não é sobrescrito pelo restore().
+        val dirB = folder.newFolder()
+        assertTrue(SwarmRunStore(dirB).saveVariants(listOf(diskVariant)))
+        val pauseLoad = AtomicBoolean(true)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val storeB = object : SwarmRunStore(dirB) {
+            override fun loadVariantsResult(): VariantLoadResult {
+                if (pauseLoad.compareAndSet(true, false)) {
+                    entered.countDown()
+                    assertTrue(release.await(5, TimeUnit.SECONDS))
+                }
+                return super.loadVariantsResult()
+            }
+        }
+        val scopeB = CoroutineScope(Dispatchers.Default + Job())
+        val hubB = SwarmHub(
+            scope = scopeB,
+            store = storeB,
+            send = { flowOf(AgentEvent.Completed("{}")) },
+            isUsable = { true },
+            redact = { it },
+            io = Dispatchers.IO,
+        )
+
+        val restoreJob = async(Dispatchers.Default) { hubB.restore(0) }
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+        val saveDuring = async(Dispatchers.Default) {
+            hubB.saveRoutineVariant(base, privacyReviewVariant(base, "proj-during"), isPrivate = false, maxCallsBudget = 4)
+        }
+        repeat(8) { yield() }
+        release.countDown()
+
+        restoreJob.await()
+        assertTrue(saveDuring.await() is RoutineVariantApplication.Applied)
+        assertNotNull(hubB.routineVariant(base.id, "proj-disk"))
+        assertNotNull(hubB.routineVariant(base.id, "proj-during"))
+        val onDiskB = storeB.loadVariants()
+        assertEquals(2, onDiskB.size)
+        assertTrue(onDiskB.any { it.project == "proj-disk" })
+        assertTrue(onDiskB.any { it.project == "proj-during" })
+        scopeB.cancel()
+    }
+
+    @Test
+    fun desfazerDuranteStartNaoRessuscitaVarianteReaplicada() = runTest {
+        val baseV1 = pilotRoutine()
+        val baseV2 = baseV1.copy(version = 2)
+        val dir = folder.newFolder()
+        val store = SwarmRunStore(dir)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(dispatcher + Job())
+        val enteredGate = CompletableDeferred<Unit>()
+        val releaseGate = CompletableDeferred<Unit>()
+        val hub = SwarmHub(
+            scope = scope,
+            store = store,
+            send = { req ->
+                val body = req.history.joinToString("\n") { it.text }
+                val reply = when {
+                    body.contains("/esclarecer") -> """{"escopo":"E","criterios":["C1"]}"""
+                    body.contains("/planejar") -> """{"plano":"P","etapas":["E1"]}"""
+                    else -> """{"parecer":"approve","pendencias":[]}"""
+                }
+                flowOf(AgentEvent.Completed(reply))
+            },
+            isUsable = { true },
+            sourceGate = SourceGate {
+                enteredGate.complete(Unit)
+                releaseGate.await()
+                SourceCheck.Ok
+            },
+            redact = { it },
+            io = dispatcher,
+        )
+
+        assertTrue(
+            hub.saveRoutineVariant(baseV1, privacyReviewVariant(baseV1, "proj-a"), isPrivate = false, maxCallsBudget = 4)
+                is RoutineVariantApplication.Applied,
+        )
+        hub.setBaseRoutine { id -> if (id == PILOT_ROUTINE_ID) baseV2 else null }
+
+        val planV2 = resolvedRoutinePlan(
+            basePlan("proj-a", "Projeto A").copy(
+                context = listOf(SwarmContext(id = "fonte-1", name = "Nota", text = "Contexto")),
+            ),
+            baseV2,
+            hub.variants.value,
+            seat,
+        )
+        hub.setDraft(SwarmDraft(planV2, isPrivate = false))
+
+        val startJob = async(dispatcher) { hub.start() }
+        enteredGate.await()
+
+        assertTrue(hub.deleteRoutineVariant(baseV1.id, "proj-a"))
+        assertNull(hub.routineVariant(baseV1.id, "proj-a"))
+
+        releaseGate.complete(Unit)
+        assertTrue(startJob.await() is SwarmHub.Result.Started)
+        advanceUntilIdle()
+
+        assertNull(hub.routineVariant(baseV1.id, "proj-a"))
+        assertTrue(store.loadVariants().isEmpty())
+        scope.cancel()
+    }
+
+    @Test
+    fun desfazerComArquivoIlegivelMarcaVariantsUnreadableEMantemDiscoIntacto() = runTest {
+        val base = pilotRoutine()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+
+        // Caso A: arquivo corrompido antes de restore().
+        val dirA = folder.newFolder()
+        val fileA = File(dirA, "variants/routine-variants.json").apply {
+            parentFile?.mkdirs()
+            writeText("{json-corrompido")
+        }
+        val scopeA = CoroutineScope(dispatcher + Job())
+        val hubA = SwarmHub(
+            scope = scopeA,
+            store = SwarmRunStore(dirA),
+            send = { flowOf(AgentEvent.Completed("{}")) },
+            isUsable = { true },
+            redact = { it },
+            io = dispatcher,
+        )
+        assertFalse(hubA.deleteRoutineVariant(base.id, "proj-a"))
+        assertTrue(hubA.variantsUnreadable.value)
+        assertEquals("{json-corrompido", fileA.readText())
+        scopeA.cancel()
+
+        // Caso B: variante salva e arquivo substituído por versão futura antes do delete().
+        val dirB = folder.newFolder()
+        val fileB = File(dirB, "variants/routine-variants.json")
+        val scopeB = CoroutineScope(dispatcher + Job())
+        val hubB = SwarmHub(
+            scope = scopeB,
+            store = SwarmRunStore(dirB),
+            send = { flowOf(AgentEvent.Completed("{}")) },
+            isUsable = { true },
+            redact = { it },
+            io = dispatcher,
+        )
+        assertTrue(
+            hubB.saveRoutineVariant(base, privacyReviewVariant(base, "proj-a"), isPrivate = false, maxCallsBudget = 4)
+                is RoutineVariantApplication.Applied,
+        )
+        assertFalse(hubB.variantsUnreadable.value)
+
+        val rawFuture = """{"schema":99,"variants":[{"future":true}]}"""
+        fileB.writeText(rawFuture)
+
+        assertFalse(hubB.deleteRoutineVariant(base.id, "proj-a"))
+        assertTrue(hubB.variantsUnreadable.value)
+        assertEquals(rawFuture, fileB.readText())
+        scopeB.cancel()
+    }
+
+    @Test
+    fun writeFileAtomicallyParaleloNaoCorrompeJsonENaoDeixaResiduoTmp() {
+        val base = pilotRoutine()
+        val dir = folder.newFolder()
+        val target = File(dir, "variants/routine-variants.json")
+        val store = RoutineVariantStore(target)
+        val threads = 6
+        val iterations = 15
+        val startGate = CountDownLatch(1)
+        val doneGate = CountDownLatch(threads)
+        val failure = AtomicReference<Throwable?>(null)
+        val pool = Executors.newFixedThreadPool(threads)
+        try {
+            repeat(threads) { idx ->
+                pool.submit {
+                    try {
+                        assertTrue(startGate.await(5, TimeUnit.SECONDS))
+                        repeat(iterations) { step ->
+                            val variant = privacyReviewVariant(base, "proj-$idx-$step").copy(
+                                version = base.version,
+                                digest = routineDigest(base),
+                            )
+                            val payload = RoutineVariantCodec.encodeFile(listOf(variant)).toByteArray(Charsets.UTF_8)
+                            writeFileAtomically(target, payload)
+                        }
+                    } catch (err: Throwable) {
+                        failure.compareAndSet(null, err)
+                    } finally {
+                        doneGate.countDown()
+                    }
+                }
+            }
+            startGate.countDown()
+            assertTrue(doneGate.await(15, TimeUnit.SECONDS))
+        } finally {
+            pool.shutdownNow()
+        }
+
+        assertNull("Gravações paralelas não devem falhar", failure.get())
+        val loaded = store.loadResult()
+        assertTrue("JSON final deve permanecer legível", loaded is VariantLoadResult.Loaded)
+        assertEquals(1, (loaded as VariantLoadResult.Loaded).variants.size)
+        val leftovers = target.parentFile?.listFiles { f -> f.name.endsWith(".tmp") }.orEmpty()
+        assertTrue("Não pode sobrar arquivo .tmp: ${leftovers.map { it.name }}", leftovers.isEmpty())
+
+        // Falha no move precisa apagar o temporário criado.
+        val dirTarget = folder.newFolder("destino-como-pasta")
+        File(dirTarget, "filho.txt").writeText("impede-substituicao")
+        var threw = false
+        try {
+            writeFileAtomically(dirTarget, "{}".toByteArray(Charsets.UTF_8))
+        } catch (_: IOException) {
+            threw = true
+        }
+        assertTrue("writeFileAtomically deve lançar IOException ao falhar", threw)
+        val failedLeftovers = dirTarget.parentFile?.listFiles { f ->
+            f.name.startsWith("${dirTarget.name}.") && f.name.endsWith(".tmp")
+        }.orEmpty()
+        assertTrue("Falha não pode deixar .tmp órfão", failedLeftovers.isEmpty())
+
+        // SwarmRunStore.delete limpa arquivos ${target.name}.*.tmp e o legado ${target.name}.tmp.
+        val runDir = folder.newFolder("runs")
+        val runStore = SwarmRunStore(runDir)
+        val runId = "exec-limpeza-tmp"
+        val run = SwarmRun(
+            id = runId,
+            plan = basePlan("proj-a", "Projeto A"),
+            status = SwarmTaskStatus.Completed,
+            tasks = emptyMap(),
+            callsSpent = 0,
+            iterationsUsed = 1,
+            createdAt = 1L,
+            updatedAt = 2L,
+        )
+        assertTrue(runStore.save(run))
+        val runFile = runDir.listFiles { f -> f.name.endsWith(".json") }!!.single()
+        val uniqueTmp = File(runDir, "${runFile.name}.123456.tmp").apply { writeText("parcial") }
+        val legacyTmp = File(runDir, "${runFile.name}.tmp").apply { writeText("legado") }
+
+        runStore.delete(runId)
+        assertFalse(runFile.exists())
+        assertFalse(uniqueTmp.exists())
+        assertFalse(legacyTmp.exists())
     }
 
     companion object {

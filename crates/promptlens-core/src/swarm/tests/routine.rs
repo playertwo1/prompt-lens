@@ -1512,3 +1512,504 @@ async fn s18_fix8_reapplied_variant_persists_new_version_and_digest_on_use_outsi
         digest_v2
     );
 }
+
+#[tokio::test]
+async fn variant_concurrency_parallel_saves_retain_all_projects() {
+    struct GatedSaveStore {
+        inner: SwarmFileStore,
+        calls: AtomicUsize,
+        entered: tokio::sync::Notify,
+        release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+    impl SwarmStore for GatedSaveStore {
+        fn load(&self) -> Result<SwarmLoad, crate::storage::StorageError> {
+            self.inner.load()
+        }
+        fn save(&self, run: &SwarmRun) -> Result<(), crate::storage::StorageError> {
+            self.inner.save(run)
+        }
+        fn delete(&self, id: &str) -> Result<(), crate::storage::StorageError> {
+            self.inner.delete(id)
+        }
+        fn load_variants(&self) -> Result<Vec<RoutineVariant>, crate::storage::StorageError> {
+            self.inner.load_variants()
+        }
+        fn save_variants(
+            &self,
+            variants: &[RoutineVariant],
+        ) -> Result<(), crate::storage::StorageError> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                self.entered.notify_one();
+                if let Some(rx) = self.release.lock().unwrap().take() {
+                    let _ = rx.recv();
+                }
+            }
+            self.inner.save_variants(variants)
+        }
+    }
+
+    let base = pilot_routine();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let store = Arc::new(GatedSaveStore {
+        inner: SwarmFileStore::new(dir.path()),
+        calls: AtomicUsize::new(0),
+        entered: tokio::sync::Notify::new(),
+        release: Mutex::new(Some(rx)),
+    });
+    let agent = FakeAgent::new(|_, _| text("{}"));
+    let hub = SwarmHub::new(services(&agent, &Arc::default()), store.clone());
+
+    let hub_a = hub.clone();
+    let base_a = base.clone();
+    let task_a = tokio::spawn(async move {
+        hub_a
+            .save_routine_variant(
+                &base_a,
+                privacy_review_variant(&base_a, "proj-a", None),
+                false,
+                &BTreeMap::new(),
+                Some(4),
+            )
+            .await
+    });
+
+    soon(store.entered.notified()).await;
+
+    let hub_b = hub.clone();
+    let base_b = base.clone();
+    let task_b = tokio::spawn(async move {
+        hub_b
+            .save_routine_variant(
+                &base_b,
+                privacy_review_variant(&base_b, "proj-b", None),
+                false,
+                &BTreeMap::new(),
+                Some(4),
+            )
+            .await
+    });
+
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        store.calls.load(Ordering::SeqCst),
+        1,
+        "segunda gravação precisa aguardar o mutex de variantes"
+    );
+
+    tx.send(()).unwrap();
+    assert!(matches!(
+        soon(task_a).await.unwrap(),
+        RoutineVariantApplication::Applied { .. }
+    ));
+    assert!(matches!(
+        soon(task_b).await.unwrap(),
+        RoutineVariantApplication::Applied { .. }
+    ));
+
+    assert!(hub.routine_variant(&base.id, Some("proj-a")).is_some());
+    assert!(hub.routine_variant(&base.id, Some("proj-b")).is_some());
+    let on_disk = store.load_variants().unwrap();
+    assert_eq!(on_disk.len(), 2);
+    assert!(on_disk.iter().any(|v| v.project == "proj-a"));
+    assert!(on_disk.iter().any(|v| v.project == "proj-b"));
+}
+
+#[tokio::test]
+async fn variant_concurrency_save_versus_delete_preserves_other_project() {
+    struct GatedDeleteSaveStore {
+        inner: SwarmFileStore,
+        pause_next: AtomicBool,
+        save_calls: AtomicUsize,
+        entered: tokio::sync::Notify,
+        release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+    impl SwarmStore for GatedDeleteSaveStore {
+        fn load(&self) -> Result<SwarmLoad, crate::storage::StorageError> {
+            self.inner.load()
+        }
+        fn save(&self, run: &SwarmRun) -> Result<(), crate::storage::StorageError> {
+            self.inner.save(run)
+        }
+        fn delete(&self, id: &str) -> Result<(), crate::storage::StorageError> {
+            self.inner.delete(id)
+        }
+        fn load_variants(&self) -> Result<Vec<RoutineVariant>, crate::storage::StorageError> {
+            self.inner.load_variants()
+        }
+        fn save_variants(
+            &self,
+            variants: &[RoutineVariant],
+        ) -> Result<(), crate::storage::StorageError> {
+            self.save_calls.fetch_add(1, Ordering::SeqCst);
+            if self.pause_next.swap(false, Ordering::SeqCst) {
+                self.entered.notify_one();
+                if let Some(rx) = self.release.lock().unwrap().take() {
+                    let _ = rx.recv();
+                }
+            }
+            self.inner.save_variants(variants)
+        }
+    }
+
+    let base = pilot_routine();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let store = Arc::new(GatedDeleteSaveStore {
+        inner: SwarmFileStore::new(dir.path()),
+        pause_next: AtomicBool::new(false),
+        save_calls: AtomicUsize::new(0),
+        entered: tokio::sync::Notify::new(),
+        release: Mutex::new(Some(rx)),
+    });
+    let agent = FakeAgent::new(|_, _| text("{}"));
+    let hub = SwarmHub::new(services(&agent, &Arc::default()), store.clone());
+
+    assert!(matches!(
+        hub.save_routine_variant(
+            &base,
+            privacy_review_variant(&base, "proj-a", None),
+            false,
+            &BTreeMap::new(),
+            Some(4),
+        )
+        .await,
+        RoutineVariantApplication::Applied { .. }
+    ));
+
+    store.pause_next.store(true, Ordering::SeqCst);
+    let hub_del = hub.clone();
+    let routine_id = base.id.clone();
+    let del_task =
+        tokio::spawn(async move { hub_del.delete_routine_variant(&routine_id, "proj-a").await });
+
+    soon(store.entered.notified()).await;
+
+    let hub_save = hub.clone();
+    let base_b = base.clone();
+    let save_task = tokio::spawn(async move {
+        hub_save
+            .save_routine_variant(
+                &base_b,
+                privacy_review_variant(&base_b, "proj-b", None),
+                false,
+                &BTreeMap::new(),
+                Some(4),
+            )
+            .await
+    });
+
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(store.save_calls.load(Ordering::SeqCst), 2);
+
+    tx.send(()).unwrap();
+    soon(del_task).await.unwrap().unwrap();
+    assert!(matches!(
+        soon(save_task).await.unwrap(),
+        RoutineVariantApplication::Applied { .. }
+    ));
+
+    assert!(hub.routine_variant(&base.id, Some("proj-a")).is_none());
+    assert!(hub.routine_variant(&base.id, Some("proj-b")).is_some());
+    let on_disk = store.load_variants().unwrap();
+    assert_eq!(on_disk.len(), 1);
+    assert_eq!(on_disk[0].project, "proj-b");
+}
+
+#[tokio::test]
+async fn variant_concurrency_save_before_and_during_restore_preserves_all_variants() {
+    struct GatedRestoreStore {
+        inner: SwarmFileStore,
+        pause_load: AtomicBool,
+        entered: tokio::sync::Notify,
+        release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+    impl SwarmStore for GatedRestoreStore {
+        fn load(&self) -> Result<SwarmLoad, crate::storage::StorageError> {
+            self.inner.load()
+        }
+        fn save(&self, run: &SwarmRun) -> Result<(), crate::storage::StorageError> {
+            self.inner.save(run)
+        }
+        fn delete(&self, id: &str) -> Result<(), crate::storage::StorageError> {
+            self.inner.delete(id)
+        }
+        fn load_variants(&self) -> Result<Vec<RoutineVariant>, crate::storage::StorageError> {
+            if self.pause_load.swap(false, Ordering::SeqCst) {
+                self.entered.notify_one();
+                if let Some(rx) = self.release.lock().unwrap().take() {
+                    let _ = rx.recv();
+                }
+            }
+            self.inner.load_variants()
+        }
+        fn save_variants(
+            &self,
+            variants: &[RoutineVariant],
+        ) -> Result<(), crate::storage::StorageError> {
+            self.inner.save_variants(variants)
+        }
+    }
+
+    let base = pilot_routine();
+    let agent = FakeAgent::new(|_, _| text("{}"));
+
+    // Caso A: salvar antes de restore() preserva o que já estava em disco e sobrevive ao restore().
+    let dir_a = tempfile::tempdir().unwrap();
+    let seed_store = SwarmFileStore::new(dir_a.path());
+    let mut disk_variant = privacy_review_variant(&base, "proj-disk", None);
+    disk_variant.version = base.version;
+    disk_variant.digest = routine_digest(&base);
+    seed_store.save_variants(&[disk_variant]).unwrap();
+
+    let hub_a = SwarmHub::new(
+        services(&agent, &Arc::default()),
+        Arc::new(SwarmFileStore::new(dir_a.path())),
+    );
+    assert!(matches!(
+        hub_a
+            .save_routine_variant(
+                &base,
+                privacy_review_variant(&base, "proj-before", None),
+                false,
+                &BTreeMap::new(),
+                Some(4),
+            )
+            .await,
+        RoutineVariantApplication::Applied { .. }
+    ));
+    assert!(hub_a.routine_variant(&base.id, Some("proj-disk")).is_some());
+    assert!(
+        hub_a
+            .routine_variant(&base.id, Some("proj-before"))
+            .is_some()
+    );
+    hub_a.restore(0).await.unwrap();
+    assert!(hub_a.routine_variant(&base.id, Some("proj-disk")).is_some());
+    assert!(
+        hub_a
+            .routine_variant(&base.id, Some("proj-before"))
+            .is_some()
+    );
+    assert_eq!(seed_store.load_variants().unwrap().len(), 2);
+
+    // Caso B: salvar enquanto restore() carrega variantes do disco não é sobrescrito pelo restore().
+    let dir_b = tempfile::tempdir().unwrap();
+    let seed_b = SwarmFileStore::new(dir_b.path());
+    let mut disk_b = privacy_review_variant(&base, "proj-disk", None);
+    disk_b.version = base.version;
+    disk_b.digest = routine_digest(&base);
+    seed_b.save_variants(&[disk_b]).unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let gated_store = Arc::new(GatedRestoreStore {
+        inner: SwarmFileStore::new(dir_b.path()),
+        pause_load: AtomicBool::new(true),
+        entered: tokio::sync::Notify::new(),
+        release: Mutex::new(Some(rx)),
+    });
+    let hub_b = SwarmHub::new(services(&agent, &Arc::default()), gated_store.clone());
+
+    let hub_restore = hub_b.clone();
+    let restore_task = tokio::spawn(async move { hub_restore.restore(0).await });
+    soon(gated_store.entered.notified()).await;
+
+    let hub_save = hub_b.clone();
+    let base_during = base.clone();
+    let save_task = tokio::spawn(async move {
+        hub_save
+            .save_routine_variant(
+                &base_during,
+                privacy_review_variant(&base_during, "proj-during", None),
+                false,
+                &BTreeMap::new(),
+                Some(4),
+            )
+            .await
+    });
+
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    tx.send(()).unwrap();
+    soon(restore_task).await.unwrap().unwrap();
+    assert!(matches!(
+        soon(save_task).await.unwrap(),
+        RoutineVariantApplication::Applied { .. }
+    ));
+
+    assert!(hub_b.routine_variant(&base.id, Some("proj-disk")).is_some());
+    assert!(
+        hub_b
+            .routine_variant(&base.id, Some("proj-during"))
+            .is_some()
+    );
+    let on_disk_b = gated_store.load_variants().unwrap();
+    assert_eq!(on_disk_b.len(), 2);
+    assert!(on_disk_b.iter().any(|v| v.project == "proj-disk"));
+    assert!(on_disk_b.iter().any(|v| v.project == "proj-during"));
+}
+
+#[tokio::test]
+async fn variant_concurrency_delete_during_start_prevents_reapplied_resurrection() {
+    struct GatedAccess {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+    impl SwarmAccess for GatedAccess {
+        fn is_usable(&self, _account: &AccountRef) -> bool {
+            true
+        }
+        fn check_sources<'a>(
+            &'a self,
+            _ids: &'a [String],
+        ) -> crate::fallback::BoxFuture<'a, SourceCheck> {
+            Box::pin(async move {
+                self.entered.notify_one();
+                self.release.notified().await;
+                SourceCheck::Ok
+            })
+        }
+    }
+
+    let base_v1 = pilot_routine();
+    let mut base_v2 = base_v1.clone();
+    base_v2.version = 2;
+
+    let dir = tempfile::tempdir().unwrap();
+    let agent = FakeAgent::new(|id, _| match id {
+        "esclarecer-planejar-revisar/esclarecer" => text(r#"{"escopo":"E","criterios":["C1"]}"#),
+        "esclarecer-planejar-revisar/planejar" => text(r#"{"plano":"P","etapas":["E1"]}"#),
+        _ => text(r#"{"parecer":"approve","pendencias":[]}"#),
+    });
+    let access = Arc::new(GatedAccess {
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let mut svc = services(&agent, &Arc::default());
+    svc.access = access.clone();
+    let store = Arc::new(SwarmFileStore::new(dir.path()));
+    let hub = SwarmHub::new(svc, store.clone());
+    hub.restore(0).await.unwrap();
+
+    assert!(matches!(
+        hub.save_routine_variant(
+            &base_v1,
+            privacy_review_variant(&base_v1, "proj-a", None),
+            false,
+            &BTreeMap::new(),
+            Some(4),
+        )
+        .await,
+        RoutineVariantApplication::Applied { .. }
+    ));
+
+    let base_v2_lookup = base_v2.clone();
+    hub.set_base_routine(move |id| (id == PILOT_ROUTINE_ID).then(|| base_v2_lookup.clone()));
+
+    let mut p = base_plan(
+        2,
+        vec![SwarmContext {
+            id: "fonte-1".into(),
+            name: "Nota".into(),
+            text: "Contexto".into(),
+        }],
+    );
+    p.project_id = Some("proj-a".into());
+    let plan_v2 = resolved_routine_plan(
+        &p,
+        &base_v2,
+        &hub.variants(),
+        &seat(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        None,
+    );
+    hub.set_draft(Some(SwarmDraft::new(plan_v2)));
+
+    let hub_start = hub.clone();
+    let start_task = tokio::spawn(async move { hub_start.start().await });
+
+    // Aguarda start_draft resolver a variante reaplicada e pausar em check_sources.
+    soon(access.entered.notified()).await;
+
+    // Apaga a variante enquanto o início da execução ainda está em andamento.
+    hub.delete_routine_variant(&base_v1.id, "proj-a")
+        .await
+        .unwrap();
+    assert!(hub.routine_variant(&base_v1.id, Some("proj-a")).is_none());
+
+    // Libera start_draft para finalizar e tentar persistir a variante reaplicada.
+    access.release.notify_one();
+    let run_id = soon(start_task).await.unwrap().unwrap();
+    let _ = done(&hub.engine(&run_id).unwrap()).await;
+
+    assert!(
+        hub.routine_variant(&base_v1.id, Some("proj-a")).is_none(),
+        "variante apagada não pode ressuscitar na memória"
+    );
+    assert!(
+        store.load_variants().unwrap().is_empty(),
+        "variante apagada não pode ressuscitar no disco"
+    );
+}
+
+#[tokio::test]
+async fn variant_concurrency_delete_on_unreadable_sets_flag_and_keeps_disk_intact() {
+    let base = pilot_routine();
+    let agent = FakeAgent::new(|_, _| text("{}"));
+
+    // Caso A: arquivo já ilegível antes de restore().
+    let dir_a = tempfile::tempdir().unwrap();
+    let file_a = dir_a.path().join("routine-variants.json");
+    let raw_corrupt = "{json-corrompido";
+    std::fs::write(&file_a, raw_corrupt).unwrap();
+
+    let hub_a = SwarmHub::new(
+        services(&agent, &Arc::default()),
+        Arc::new(SwarmFileStore::new(dir_a.path())),
+    );
+    assert!(
+        hub_a
+            .delete_routine_variant(&base.id, "proj-a")
+            .await
+            .is_err()
+    );
+    assert!(hub_a.variants_unreadable());
+    assert_eq!(std::fs::read_to_string(&file_a).unwrap(), raw_corrupt);
+
+    // Caso B: variante carregada em memória e disco substituído por versão futura antes do delete().
+    let dir_b = tempfile::tempdir().unwrap();
+    let file_b = dir_b.path().join("routine-variants.json");
+    let hub_b = open_hub(dir_b.path(), &agent, "del-unreadable").await;
+    assert!(matches!(
+        hub_b
+            .save_routine_variant(
+                &base,
+                privacy_review_variant(&base, "proj-a", None),
+                false,
+                &BTreeMap::new(),
+                Some(4),
+            )
+            .await,
+        RoutineVariantApplication::Applied { .. }
+    ));
+    assert!(!hub_b.variants_unreadable());
+
+    let raw_future = r#"{"schema":99,"variants":[{"future":true}]}"#;
+    std::fs::write(&file_b, raw_future).unwrap();
+
+    assert!(
+        hub_b
+            .delete_routine_variant(&base.id, "proj-a")
+            .await
+            .is_err()
+    );
+    assert!(hub_b.variants_unreadable());
+    assert_eq!(std::fs::read_to_string(&file_b).unwrap(), raw_future);
+}

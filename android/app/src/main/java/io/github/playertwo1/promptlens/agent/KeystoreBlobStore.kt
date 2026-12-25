@@ -178,17 +178,27 @@ internal class KeystoreBlobStore<T : Any>(
     }
 }
 
-/** Temporário no mesmo diretório, fsync e rename: o arquivo antigo fica íntegro até a troca. */
+/** Temporário único no mesmo diretório, fsync e rename: o arquivo antigo fica íntegro até a troca. */
 internal fun writeFileAtomically(target: File, bytes: ByteArray) {
     val parent = target.parentFile ?: error("arquivo alvo precisa de diretório pai")
     parent.mkdirs()
-    val temp = File(parent, "${target.name}.tmp")
-    FileOutputStream(temp).use { out ->
-        out.write(bytes)
-        out.flush()
-        out.fd.sync()
+    val temp = Files.createTempFile(parent.toPath(), "${target.name}.", ".tmp").toFile()
+    try {
+        FileOutputStream(temp).use { out ->
+            out.write(bytes)
+            out.flush()
+            out.fd.sync()
+        }
+        Files.move(
+            temp.toPath(),
+            target.toPath(),
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING,
+        )
+    } catch (failure: Throwable) {
+        temp.delete()
+        throw failure
     }
-    Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
 }
 
 private val VaultJson = Json { ignoreUnknownKeys = true }
