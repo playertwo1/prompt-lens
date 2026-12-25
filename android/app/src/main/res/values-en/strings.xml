@@ -96,6 +96,8 @@
     <string name="start_balloon_detail">Shows the lens over other apps to open the editor</string>
     <string name="start_select_project">Select project</string>
     <string name="start_select_project_detail">Pick a local folder to use as context</string>
+    <string name="start_swarm_creator">Swarm Prompt Creator</string>
+    <string name="start_swarm_creator_detail">Build multi-agent prompts locally with no account required</string>
     <string name="theme_dark">Dark</string>
     <string name="theme_dark_desc">Always dark</string>
     <string name="theme_light">Light</string>
@@ -217,6 +219,7 @@
     <string name="agents_new_conversation">New conversation</string>
     <string name="agents_untitled">New conversation</string>
     <string name="agents_connect_first">Connect an account</string>
+    <string name="agents_create_swarm_prompt">Create Swarm prompt</string>
     <string name="agents_state_running">Reply in progress</string>
     <string name="agents_state_failed">Last reply failed</string>
     <string name="agents_state_uncertain">Reply uncertain</string>
@@ -759,8 +762,6 @@
     <string name="gemini_key_rejected">Google AI Studio did not accept this key. Check it and paste it again.</string>
     <string name="conversa_swarm">Open a swarm with this chat</string>
     <string name="agents_filter_swarms">Swarms</string>
-    <string name="claude_selected_swarm">Selected for swarms</string>
-    <string name="claude_available_swarm">Available for swarms</string>
     <string name="swarm_context_chat">Chat</string>
     <plurals name="agents_swarms_unreadable">
         <item quantity="one">%1$d saved swarm could not be read. It stays on the device.</item>
