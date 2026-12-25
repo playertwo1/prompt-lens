@@ -314,6 +314,7 @@ pub struct Inputs {
     pub sync_path: Entity<InputState>,
     pub cli_template: Entity<InputState>,
     pub paste_ctrl_shift_apps: Entity<InputState>,
+    pub trigger_blocked_apps: Entity<InputState>,
     pub timeout_secs: Entity<InputState>,
     pub custom_style_name: Entity<InputState>,
     pub custom_style_instructions: Entity<TextareaState>,
@@ -345,7 +346,7 @@ pub enum PasteKind {
     },
 }
 
-pub(super) const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(250);
+pub const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(250);
 
 pub(super) fn clipboard_restore_snapshot(
     backup: Option<&ClipboardBackup>,
@@ -505,6 +506,12 @@ pub(super) static ACTIVE_HOTKEY: std::sync::Mutex<String> = std::sync::Mutex::ne
 /// Espelho em memória de `Prefs::capture_selection` para o loop de atalho global não ler o disco.
 pub(super) static CAPTURE_SELECTION: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// Espelho em memória do estado da expansão automática para rótulos da bandeja.
+pub(super) static EXPANDER_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+pub(super) static EXPANDER_PAUSED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+pub(super) static TRAY_LANG: std::sync::Mutex<Lang> = std::sync::Mutex::new(Lang::PtBr);
 
 pub fn push_startup_warning(warning: StartupWarning) {
     if let Ok(mut list) = STARTUP_WARNINGS.lock() {
@@ -519,13 +526,30 @@ pub fn take_startup_warnings() -> Vec<StartupWarning> {
         .unwrap_or_default()
 }
 
-pub fn tray_labels(lang: Lang) -> TrayLabels {
+pub fn tray_labels_for(lang: Lang, expander_enabled: bool, expander_paused: bool) -> TrayLabels {
+    let toggle_expander = if !expander_enabled {
+        tx(lang, "ui.tray_expander_off")
+    } else if expander_paused {
+        tx(lang, "ui.tray_resume_expander")
+    } else {
+        tx(lang, "ui.tray_pause_expander")
+    };
     TrayLabels {
         open: tx(lang, "ui.tray_open").to_string(),
         toggle: tx(lang, "ui.tray_toggle").to_string(),
         mini: tx(lang, "ui.tray_mini").to_string(),
+        toggle_expander: toggle_expander.to_string(),
+        expander_enabled,
         exit: tx(lang, "ui.tray_exit").to_string(),
     }
+}
+
+pub fn tray_labels(lang: Lang) -> TrayLabels {
+    tray_labels_for(
+        lang,
+        EXPANDER_ENABLED.load(std::sync::atomic::Ordering::Relaxed),
+        EXPANDER_PAUSED.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 pub(super) static TRAY_LABELS_TX: std::sync::OnceLock<async_channel::Sender<TrayLabels>> =
@@ -538,8 +562,56 @@ pub fn install_tray_label_channel() -> async_channel::Receiver<TrayLabels> {
 }
 
 pub fn update_tray_labels(lang: Lang) {
+    if let Ok(mut slot) = TRAY_LANG.lock() {
+        *slot = lang;
+    }
     if let Some(sender) = TRAY_LABELS_TX.get() {
         let _ = sender.try_send(tray_labels(lang));
+    }
+}
+
+pub fn refresh_tray_expander_labels(enabled: bool, paused: bool) {
+    EXPANDER_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    EXPANDER_PAUSED.store(paused, std::sync::atomic::Ordering::Relaxed);
+    let lang = TRAY_LANG.lock().map(|g| *g).unwrap_or(Lang::PtBr);
+    if let Some(sender) = TRAY_LABELS_TX.get() {
+        let _ = sender.try_send(tray_labels_for(lang, enabled, paused));
+    }
+}
+
+/// Atualizações incrementais enviadas pela UI ao coordenador do hook de teclado em background.
+#[derive(Debug, Clone)]
+pub enum ExpanderSync {
+    Prefs {
+        enabled: bool,
+        paste_shortcut: String,
+        paste_ctrl_shift_apps: Vec<String>,
+        preserve_clipboard: bool,
+        trigger_blocked_apps: Vec<String>,
+    },
+    QuickPrompts(Vec<promptlens_core::quick::QuickPrompt>),
+    ProjectScope {
+        project_key: Option<String>,
+    },
+    LiveVars(promptlens_core::variables::Variables),
+}
+
+pub(super) static EXPANDER_SYNC_TX: std::sync::Mutex<Option<async_channel::Sender<ExpanderSync>>> =
+    std::sync::Mutex::new(None);
+
+pub fn install_expander_sync_channel() -> async_channel::Receiver<ExpanderSync> {
+    let (send, receive) = async_channel::unbounded();
+    if let Ok(mut slot) = EXPANDER_SYNC_TX.lock() {
+        *slot = Some(send);
+    }
+    receive
+}
+
+pub fn sync_expander(msg: ExpanderSync) {
+    if let Ok(slot) = EXPANDER_SYNC_TX.lock()
+        && let Some(sender) = slot.as_ref()
+    {
+        let _ = sender.try_send(msg);
     }
 }
 
