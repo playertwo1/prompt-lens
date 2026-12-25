@@ -645,6 +645,11 @@ const TABLE: &[Entry] = &[
         "Line numbers",
     ),
     (
+        "ui.payload_compress_code",
+        "Comprimir código",
+        "Compress code",
+    ),
+    (
         "ui.payload_bar_meta",
         "XML · {lines} linhas · ~{tokens} tokens (cópia inclui tudo)",
         "XML · {lines} lines · ~{tokens} tokens (copy includes full payload)",
@@ -3478,6 +3483,7 @@ fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() 
             "ui.payload_format_xml",
             "ui.payload_format_markdown",
             "ui.payload_line_numbers",
+            "ui.payload_compress_code",
             "ui.omission_budget_exhausted",
             "ui.omission_insufficient_room",
             "ui.omitted_pin_action",
