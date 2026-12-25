@@ -44,8 +44,7 @@ object ProviderRegistry {
     )
 
     /**
-     * Adaptadores reais, em debug e em release. O Codex entra direto pelo fluxo documentado da OpenAI: ela recusa
-     * o pedido montado pelo `oauth-kmp` ("Invalid authorize request"), e o login ficava preso nele até o tempo acabar.
+     * Adaptadores reais, em debug e em release. O Codex usa diretamente o fluxo de login loopback documentado da OpenAI.
      */
     internal fun realAdapters(noBackupFilesDir: File): List<AgentAdapter> {
         // Credencial da assinatura Claude, de versões anteriores: não serve mais e não deve ficar no aparelho.
