@@ -260,6 +260,13 @@ fun AgentesContent(
                     onClick = { start(isPrivate = true) },
                 )
             }
+            swarm?.openStandalone?.let { openSwarm ->
+                LensSecondaryButton(
+                    text = stringResource(R.string.agents_create_swarm_prompt),
+                    icon = R.drawable.ic_grid,
+                    onClick = openSwarm,
+                )
+            }
         }
     }
 }
