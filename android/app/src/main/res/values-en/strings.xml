@@ -754,6 +754,9 @@
     <string name="claude_key_label">API key</string>
     <string name="claude_key_use">Connect with the key</string>
     <string name="claude_key_rejected">Anthropic did not accept this key. Check it and paste it again.</string>
+    <string name="gemini_title">Gemini</string>
+    <string name="gemini_provider">Gemini API</string>
+    <string name="gemini_empty">Google AI Studio listed no models for this account.</string>
     <string name="gemini_key_body">Create a Gemini API key in Google AI Studio and paste it here. The key is stored encrypted on this device.</string>
     <string name="gemini_key_open">Open Google AI Studio</string>
     <string name="gemini_key_rejected">Google AI Studio did not accept this key. Check it and paste it again.</string>

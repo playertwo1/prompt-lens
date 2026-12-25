@@ -3,8 +3,9 @@ package io.github.playertwo1.promptlens.ui.agent
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentFailure
 import io.github.playertwo1.promptlens.agent.ChatSession
-import io.github.playertwo1.promptlens.agent.anthropic.CatalogModel
-import io.github.playertwo1.promptlens.agent.anthropic.CatalogState
+import io.github.playertwo1.promptlens.agent.catalog.CatalogModel
+import io.github.playertwo1.promptlens.agent.catalog.CatalogState
+import io.github.playertwo1.promptlens.agent.gemini.GeminiApiAdapter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -43,5 +44,24 @@ class ClaudeCatalogViewTest {
         val offline = catalogView(CatalogState.Offline(fresh), null)
         assertEquals(listOf("antiga"), sessionsWithoutModel(sessions, account, offline).map { it.id })
         assertEquals(3, sessionsWithoutModel(sessions, account, catalogView(CatalogState.Empty, null)).size)
+    }
+
+    @Test
+    fun `gemini catalog shows only orphaned sessions for that gemini account`() {
+        val geminiAccount = AccountRef(GeminiApiAdapter.PROVIDER_ID, "conta-g")
+        val legacyClaude = session("claude-antiga", "modelo-a", 10, AccountRef("claude", "x"))
+        val sessions = listOf(
+            legacyClaude,
+            session("gemini-ok", "modelo-a", 9, geminiAccount),
+            session("gemini-velha", "modelo-z", 2, geminiAccount),
+            session("gemini-nova", "modelo-z", 5, geminiAccount),
+            session("gemini-outra", "modelo-z", 8, AccountRef(GeminiApiAdapter.PROVIDER_ID, "outra")),
+        )
+        assertEquals(
+            listOf("gemini-nova"),
+            sessionsWithoutModel(sessions, geminiAccount, catalogView(fresh, null)).map { it.id },
+        )
+        val offline = catalogView(CatalogState.Offline(fresh), null)
+        assertTrue(sessionsWithoutModel(sessions, geminiAccount, offline).isEmpty())
     }
 }

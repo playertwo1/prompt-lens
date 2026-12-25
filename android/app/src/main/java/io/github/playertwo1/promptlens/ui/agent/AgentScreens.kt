@@ -77,6 +77,7 @@ import io.github.playertwo1.promptlens.agent.Capability
 import io.github.playertwo1.promptlens.agent.PrepareOutcome
 import io.github.playertwo1.promptlens.agent.PreparedChatSend
 import io.github.playertwo1.promptlens.agent.anthropic.AnthropicApiAdapter
+import io.github.playertwo1.promptlens.agent.catalog.CatalogCapableAdapter
 import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
 import io.github.playertwo1.promptlens.agent.gemini.GeminiApiAdapter
 import io.github.playertwo1.promptlens.agent.DisconnectResult
@@ -544,6 +545,7 @@ private fun ProviderSection(
     // APIs da Anthropic e do Gemini conectam por chave, sem navegador nem LoginCoordinator.
     val keyAdapter = adapter as? AnthropicApiAdapter
     val geminiKeyAdapter = adapter as? GeminiApiAdapter
+    val catalogCapable = adapter is CatalogCapableAdapter
     val usesApiKey = keyAdapter != null || geminiKeyAdapter != null
     var enteringKey by rememberSaveable(adapter.providerId) { mutableStateOf(false) }
     val connect: (AccountRef?) -> Unit = if (usesApiKey) ({ enteringKey = true }) else onConnect
@@ -577,8 +579,9 @@ private fun ProviderSection(
     if (geminiKeyAdapter != null && enteringKey) {
         GeminiKeyCard(
             adapter = geminiKeyAdapter,
-            onConnected = {
+            onConnected = { ref ->
                 enteringKey = false
+                onOpenCatalog(ref)
             },
             onCancel = { enteringKey = false },
         )
@@ -609,8 +612,8 @@ private fun ProviderSection(
                 stringResource(R.string.contas_capabilities, capabilities),
             ).joinToString("\n"),
             leading = { LensTile(icon = R.drawable.ic_user) },
-            trailing = if (keyAdapter != null) ({ RowArrow() }) else null,
-            onClick = if (keyAdapter != null) ({ onOpenCatalog(account.ref) }) else null,
+            trailing = if (catalogCapable) ({ RowArrow() }) else null,
+            onClick = if (catalogCapable) ({ onOpenCatalog(account.ref) }) else null,
         )
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
