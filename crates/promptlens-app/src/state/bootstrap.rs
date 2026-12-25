@@ -354,7 +354,8 @@ impl AppState {
             && self.mcp_config_gen == gens.mcp_config
             && mcp_config != self.agent.export_mcp_config_store()
         {
-            self.agent.hydrate_mcp_config(mcp_config);
+            let disconnect_ids = self.agent.hydrate_mcp_config(mcp_config);
+            self.disconnect_mcp_server_ids(disconnect_ids);
             effects.changed = true;
         }
         if delta.clis != self.clis {
@@ -402,7 +403,8 @@ impl AppState {
         self.detected_env_vars = snap.detected_env_vars;
         self.clis = snap.clis;
         self.telemetry = snap.telemetry;
-        self.agent.hydrate_mcp_config(snap.mcp_config);
+        let disconnect_ids = self.agent.hydrate_mcp_config(snap.mcp_config);
+        self.disconnect_mcp_server_ids(disconnect_ids);
         self.rules = snap.rules;
         self.structures = snap.structures;
         self.eval_cases = snap.eval_cases;
