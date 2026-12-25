@@ -5,8 +5,10 @@ import io.github.playertwo1.promptlens.core.QuickPrompt
 import io.github.playertwo1.promptlens.core.QuickScope
 import io.github.playertwo1.promptlens.core.Rule
 import io.github.playertwo1.promptlens.core.assignSlot
+import io.github.playertwo1.promptlens.core.restoreQuickRevision
 import io.github.playertwo1.promptlens.core.sanitizeLibrary
 import io.github.playertwo1.promptlens.core.sanitizeRules
+import io.github.playertwo1.promptlens.core.updateQuickPrompt
 import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -82,11 +84,30 @@ class LibraryRepository(
             } else {
                 val index = prompts.indexOfFirst { it.id == id }
                 if (index < 0) return@mutate null
-                prompts[index] = prompts[index].copy(title = title, text = text, updatedAt = at)
+                prompts[index] = updateQuickPrompt(prompts[index], title = title, text = text, now = at)
             }
             current.copy(quick = current.quick.copy(prompts = prompts))
         }
         return target.takeIf { saved }
+    }
+
+    /**
+     * Restaura uma revisão anterior de forma não destrutiva, preservando a versão atual no histórico.
+     * Devolve o prompt atualizado ou null se o prompt/revisão não existir ou não puder gravar.
+     */
+    fun restorePromptRevision(id: String, revisionIndex: Int): QuickPrompt? {
+        var restored: QuickPrompt? = null
+        val saved = mutate { current ->
+            val prompts = current.quick.prompts.toMutableList()
+            val index = prompts.indexOfFirst { it.id == id }
+            if (index < 0) return@mutate null
+            val next = restoreQuickRevision(prompts[index], revisionIndex, now()) ?: return@mutate null
+            prompts[index] = next
+            restored = next
+            current.copy(quick = current.quick.copy(prompts = prompts))
+        }
+        if (!saved) return null
+        return _state.value.quick.prompts.firstOrNull { it.id == id } ?: restored
     }
 
     fun deletePrompt(id: String): Boolean = mutate { current ->

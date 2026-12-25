@@ -191,6 +191,12 @@
     <string name="prompt_delete_title">Delete prompt?</string>
     <string name="prompt_delete_body">The prompt leaves the library. This cannot be undone.</string>
     <string name="prompt_delete_confirm">Delete</string>
+    <string name="prompt_history_title">History (%1$d)</string>
+    <string name="prompt_history_empty">No previous revisions saved yet.</string>
+    <string name="prompt_history_dialog_title">Revision from %1$s</string>
+    <string name="prompt_history_title_changed">Revision title: %1$s</string>
+    <string name="prompt_history_restore">Restore</string>
+    <string name="prompt_history_no_date">Unknown date</string>
     <string name="rules_caption">Active rules apply to every improvement request.</string>
     <string name="rules_new">New rule</string>
     <string name="rules_on">Active</string>

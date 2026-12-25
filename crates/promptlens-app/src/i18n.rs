@@ -1946,6 +1946,33 @@ const TABLE: &[Entry] = &[
         "Appended to the draft.",
     ),
     ("ui.quick_slots_bar", "Slots", "Slots"),
+    ("ui.quick_history", "Histórico ({n})", "History ({n})"),
+    (
+        "ui.quick_history_empty",
+        "Nenhuma revisão anterior salva ainda.",
+        "No previous revisions saved yet.",
+    ),
+    (
+        "ui.quick_history_before",
+        "Revisão selecionada",
+        "Selected revision",
+    ),
+    ("ui.quick_history_after", "Texto atual", "Current text"),
+    (
+        "ui.quick_history_title_changed",
+        "Título na revisão: {title}",
+        "Revision title: {title}",
+    ),
+    (
+        "ui.quick_history_restore",
+        "Restaurar esta revisão",
+        "Restore this revision",
+    ),
+    (
+        "ui.quick_history_restored",
+        "Revisão restaurada. A versão anterior foi salva no histórico.",
+        "Revision restored. The previous version was saved to history.",
+    ),
     (
         "ui.quick_search_placeholder",
         "Buscar quick prompts por título, texto ou pasta…",
