@@ -1693,6 +1693,176 @@ class GitHubFlowTest {
         )
     }
 
+    @Test
+    fun `31_existing_working_branch_updates_with_fast_forward_patch_directly_and_on_already_exists`() = runTest {
+        connectAndSelectRepo()
+        val selectedRepo = accountStore.state.value.authorizedRepos.first()
+
+        // Case A: workingBranch == baseBranch (non-default) -> directly calls PATCH updateBranchRef without POST createBranch
+        server.enqueue(MockResponse().setBody("""{"tree":[{"path":"src/Main.kt","type":"blob","sha":"111","size":10}]}"""))
+        repo.loadBranchTree(selectedRepo, GitHubBranch(name = "feat/existing", headSha = "feat_sha_123", isProtected = false))
+
+        // Drain setup requests so we can assert exact publish request sequence
+        repeat(server.requestCount) { server.takeRequest() }
+
+        val directProposal = repo.prepareCommitProposal(
+            changeset = sampleChangeset(),
+            workingBranch = "feat/existing",
+            commitMessage = "Update existing branch directly",
+        )
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"feat_sha_123"}}""")) // revalidate base
+        server.enqueue(MockResponse().setBody("""{"sha":"feat_sha_123","tree":{"sha":"base_tree_123"}}""")) // getCommitTreeSha
+        server.enqueue(MockResponse().setBody("""{"sha":"new_tree_direct"}""")) // createTree
+        server.enqueue(MockResponse().setBody("""{"sha":"commit_sha_direct"}""")) // createCommit
+        server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/feat/existing","object":{"sha":"commit_sha_direct"}}""")) // PATCH updateBranchRef
+
+        val directResult = repo.approveAndPublishProposal(directProposal.pushApprovalBindingHash)
+        assertEquals("feat/existing", directResult.workingBranch)
+        assertEquals("commit_sha_direct", directResult.commitSha)
+        assertNull(repo.workspace.value.pendingProposal)
+
+        val directRequests = List(5) { server.takeRequest() }
+        assertTrue("Direct existing-branch update must not call POST /git/refs", directRequests.none { it.method == "POST" && it.path!!.endsWith("/git/refs") })
+        val directPatch = directRequests.last()
+        assertEquals("PATCH", directPatch.method)
+        assertEquals("/repos/octocat/demo/git/refs/heads/feat%2Fexisting", directPatch.path)
+        val directPatchBody = directPatch.body.readUtf8()
+        assertTrue(directPatchBody.contains("\"sha\":\"commit_sha_direct\""))
+        assertTrue(directPatchBody.contains("\"force\":false"))
+
+        // Case B: workingBranch != baseBranch, but workingBranch already exists on GitHub -> 422 falls back to PATCH updateBranchRef
+        server.enqueue(MockResponse().setBody("""{"tree":[{"path":"src/Main.kt","type":"blob","sha":"111","size":10}]}"""))
+        repo.loadBranchTree(selectedRepo, GitHubBranch(name = "main", headSha = "base_sha_123", isProtected = true))
+        server.takeRequest() // drain tree fetch
+
+        val fallbackProposal = repo.prepareCommitProposal(
+            changeset = sampleChangeset(),
+            workingBranch = "feat/existing",
+            commitMessage = "Update existing branch via fallback",
+        )
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"base_sha_123"}}""")) // revalidate base
+        server.enqueue(MockResponse().setBody("""{"sha":"base_sha_123","tree":{"sha":"base_tree_123"}}""")) // getCommitTreeSha
+        server.enqueue(MockResponse().setBody("""{"sha":"new_tree_fallback"}""")) // createTree
+        server.enqueue(MockResponse().setBody("""{"sha":"commit_sha_fallback"}""")) // createCommit
+        server.enqueue(MockResponse().setResponseCode(422).setBody("""{"message":"Reference already exists"}""")) // createBranch -> Divergence
+        server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/feat/existing","object":{"sha":"commit_sha_fallback"}}""")) // fallback PATCH updateBranchRef
+
+        val fallbackResult = repo.approveAndPublishProposal(fallbackProposal.pushApprovalBindingHash)
+        assertEquals("feat/existing", fallbackResult.workingBranch)
+        assertEquals("commit_sha_fallback", fallbackResult.commitSha)
+        assertNull(repo.workspace.value.pendingProposal)
+
+        val fallbackRequests = List(6) { server.takeRequest() }
+        assertEquals("POST", fallbackRequests[4].method)
+        assertTrue(fallbackRequests[4].path!!.endsWith("/git/refs"))
+        val fallbackPatch = fallbackRequests[5]
+        assertEquals("PATCH", fallbackPatch.method)
+        assertEquals("/repos/octocat/demo/git/refs/heads/feat%2Fexisting", fallbackPatch.path)
+        val fallbackPatchBody = fallbackPatch.body.readUtf8()
+        assertTrue(fallbackPatchBody.contains("\"sha\":\"commit_sha_fallback\""))
+        assertTrue(fallbackPatchBody.contains("\"force\":false"))
+    }
+
+    @Test
+    fun `32_update_branch_ref_timeout_recovery_avoids_duplicate_writes_and_retries_missing_update`() = runTest {
+        connectAndSelectRepo()
+        val selectedRepo = accountStore.state.value.authorizedRepos.first()
+        server.enqueue(MockResponse().setBody("""{"tree":[{"path":"src/Main.kt","type":"blob","sha":"111","size":10}]}"""))
+        repo.loadBranchTree(selectedRepo, GitHubBranch(name = "feat/existing", headSha = "feat_sha_123", isProtected = false))
+        repeat(server.requestCount) { server.takeRequest() }
+
+        // Case A: PATCH times out AFTER succeeding on GitHub -> recovery GET sees targetSha -> no duplicate PATCH
+        val proposalLanded = repo.prepareCommitProposal(
+            changeset = sampleChangeset(),
+            workingBranch = "feat/existing",
+            commitMessage = "Timeout after remote update",
+        )
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"feat_sha_123"}}""")) // revalidate base
+        server.enqueue(MockResponse().setBody("""{"sha":"feat_sha_123","tree":{"sha":"base_tree_123"}}""")) // getCommitTreeSha
+        server.enqueue(MockResponse().setBody("""{"sha":"tree_landed"}""")) // createTree
+        server.enqueue(MockResponse().setBody("""{"sha":"commit_sha_landed"}""")) // createCommit
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)) // PATCH times out
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"commit_sha_landed"}}""")) // recovery GET == targetSha
+
+        val requestCountBeforeLanded = server.requestCount
+        val landedResult = repo.approveAndPublishProposal(proposalLanded.pushApprovalBindingHash)
+        assertEquals("commit_sha_landed", landedResult.commitSha)
+        val landedRequests = List(6) { server.takeRequest() }
+        assertEquals("PATCH", landedRequests[4].method)
+        assertEquals("GET", landedRequests[5].method)
+        assertEquals("/repos/octocat/demo/git/ref/heads/feat%2Fexisting", landedRequests[5].path)
+        assertEquals(requestCountBeforeLanded + 6, server.requestCount)
+
+        // Case B: PATCH times out BEFORE reaching GitHub -> recovery GET sees old SHA -> retries PATCH with force=false
+        val proposalRetry = repo.prepareCommitProposal(
+            changeset = sampleChangeset(),
+            workingBranch = "feat/existing",
+            commitMessage = "Timeout before remote update",
+        )
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"feat_sha_123"}}""")) // revalidate base
+        server.enqueue(MockResponse().setBody("""{"sha":"feat_sha_123","tree":{"sha":"base_tree_123"}}""")) // getCommitTreeSha
+        server.enqueue(MockResponse().setBody("""{"sha":"tree_retry"}""")) // createTree
+        server.enqueue(MockResponse().setBody("""{"sha":"commit_sha_retry"}""")) // createCommit
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)) // PATCH times out
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"feat_sha_123"}}""")) // recovery GET != targetSha
+        server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/feat/existing","object":{"sha":"commit_sha_retry"}}""")) // retry PATCH
+
+        val retryResult = repo.approveAndPublishProposal(proposalRetry.pushApprovalBindingHash)
+        assertEquals("commit_sha_retry", retryResult.commitSha)
+        val retryRequests = List(7) { server.takeRequest() }
+        assertEquals("PATCH", retryRequests[4].method)
+        assertEquals("GET", retryRequests[5].method)
+        assertEquals("PATCH", retryRequests[6].method)
+        val retryPatchBody = retryRequests[6].body.readUtf8()
+        assertTrue(retryPatchBody.contains("\"sha\":\"commit_sha_retry\""))
+        assertTrue(retryPatchBody.contains("\"force\":false"))
+    }
+
+    @Test
+    fun `33_non_fast_forward_branch_update_fails_with_divergence_and_preserves_proposal`() = runTest {
+        connectAndSelectRepo()
+        val selectedRepo = accountStore.state.value.authorizedRepos.first()
+
+        // Case A: workingBranch != baseBranch, existing branch diverged -> POST 422 already exists -> PATCH 422 not a fast forward -> Divergence
+        val fallbackProposal = repo.prepareCommitProposal(
+            changeset = sampleChangeset(),
+            workingBranch = "feat/diverged",
+            commitMessage = "Diverged branch fallback",
+        )
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"base_sha_123"}}""")) // revalidate base
+        server.enqueue(MockResponse().setBody("""{"sha":"base_sha_123","tree":{"sha":"base_tree_123"}}""")) // getCommitTreeSha
+        server.enqueue(MockResponse().setBody("""{"sha":"tree_div"}""")) // createTree
+        server.enqueue(MockResponse().setBody("""{"sha":"commit_div"}""")) // createCommit
+        server.enqueue(MockResponse().setResponseCode(422).setBody("""{"message":"Reference already exists"}""")) // createBranch
+        server.enqueue(MockResponse().setResponseCode(422).setBody("""{"message":"Update is not a fast forward"}""")) // updateBranchRef
+
+        val fallbackErr = runCatching {
+            repo.approveAndPublishProposal(fallbackProposal.pushApprovalBindingHash)
+        }.exceptionOrNull()
+        assertTrue("Expected GitHubError.Divergence, got $fallbackErr", fallbackErr is GitHubError.Divergence)
+        assertNotNull("Proposal must be preserved on non-fast-forward divergence", repo.workspace.value.pendingProposal)
+
+        // Case B: workingBranch == baseBranch, remote diverged between revalidate and PATCH -> PATCH 422 not a fast forward -> Divergence
+        server.enqueue(MockResponse().setBody("""{"tree":[{"path":"src/Main.kt","type":"blob","sha":"111","size":10}]}"""))
+        repo.loadBranchTree(selectedRepo, GitHubBranch(name = "feat/diverged", headSha = "feat_sha_123", isProtected = false))
+        val directProposal = repo.prepareCommitProposal(
+            changeset = sampleChangeset(),
+            workingBranch = "feat/diverged",
+            commitMessage = "Diverged branch direct",
+        )
+        server.enqueue(MockResponse().setBody("""{"object":{"sha":"feat_sha_123"}}""")) // revalidate base
+        server.enqueue(MockResponse().setBody("""{"sha":"feat_sha_123","tree":{"sha":"base_tree_123"}}""")) // getCommitTreeSha
+        server.enqueue(MockResponse().setBody("""{"sha":"tree_div_direct"}""")) // createTree
+        server.enqueue(MockResponse().setBody("""{"sha":"commit_div_direct"}""")) // createCommit
+        server.enqueue(MockResponse().setResponseCode(422).setBody("""{"message":"Update is not a fast forward"}""")) // updateBranchRef
+
+        val directErr = runCatching {
+            repo.approveAndPublishProposal(directProposal.pushApprovalBindingHash)
+        }.exceptionOrNull()
+        assertTrue("Expected GitHubError.Divergence, got $directErr", directErr is GitHubError.Divergence)
+        assertNotNull("Proposal must be preserved on non-fast-forward divergence", repo.workspace.value.pendingProposal)
+    }
+
     private suspend fun connectAndSelectRepo() {
         server.enqueue(MockResponse().setBody("""{"login":"octocat"}"""))
         server.enqueue(MockResponse().setBody("""[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]"""))
