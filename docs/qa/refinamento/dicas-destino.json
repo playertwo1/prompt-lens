@@ -56,6 +56,14 @@
     "verifiedAt": "2026-12-25"
   },
   {
+    "agent": "Claude Code",
+    "model": "   ",
+    "target": "claude",
+    "hint": "Target is Claude Code: write sections as Markdown headings (do not mix in XML tags) and state the exact verification command. Leave how it plans and tracks the work to it.",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices",
+    "verifiedAt": "2026-12-25"
+  },
+  {
     "agent": "codex",
     "model": null,
     "target": "codex",

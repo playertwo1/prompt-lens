@@ -117,6 +117,14 @@ data class UndoPoint(val previousText: String, val acceptedText: String)
  */
 data class ReceivedText(val text: String)
 
+/** Estado em memória do cartão opcional "Leitor novo" (R13). Nunca é persistido. */
+data class FreshReaderState(
+    val busy: Boolean = false,
+    val output: String? = null,
+    val error: String? = null,
+    val forText: String = "",
+)
+
 data class EditorUiState(
     val draft: Draft,
     val operation: ImproveState = ImproveState.Idle,
@@ -125,6 +133,7 @@ data class EditorUiState(
     val resultPresented: Boolean = false,
     val notice: EditorNotice? = null,
     val received: ReceivedText? = null,
+    val freshReader: FreshReaderState = FreshReaderState(),
 )
 
 /** Estado que sobrevive à recriação da Activity via SavedState (sem persistência em disco). */
@@ -151,6 +160,12 @@ interface PromptImprover {
 
     /** Texto bruto do modelo e a origem da conta que de fato respondeu. Pode lançar [NoProviderException]. */
     suspend fun improve(payload: PreparedPayload): ImprovedText
+
+    /**
+     * Executa o teste opcional do leitor novo (R13) enviando apenas [candidate],
+     * sem o pedido original, contexto ou histórico.
+     */
+    suspend fun runFreshReader(candidate: String): String = throw NoProviderException()
 }
 
 /** Resultado de um envio: o texto e a origem fixada no momento do envio, nunca a escolha de depois. */

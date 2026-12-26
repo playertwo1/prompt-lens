@@ -47,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.editor.EditorSession
+import io.github.playertwo1.promptlens.editor.FreshReaderState
 import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.editor.ResultSource
 import io.github.playertwo1.promptlens.ui.agent.SendToAgentConfirm
@@ -209,6 +210,12 @@ fun ResultContent(
             onSubmit = { session.refine(refinement) },
             isRunning = isRunning,
             focusRequester = refineFocus,
+        )
+        FreshReaderSection(
+            freshReader = state.freshReader,
+            current = current,
+            enabled = !isRunning,
+            onRun = session::runFreshReader,
         )
         if (compact) {
             LensPrimaryButton(
@@ -406,6 +413,53 @@ private fun RefinementComposer(
                 icon = R.drawable.ic_spark,
                 modifier = Modifier.testTag("refinement_submit"),
             )
+        }
+    }
+}
+
+@Composable
+private fun FreshReaderSection(
+    freshReader: FreshReaderState,
+    current: String,
+    enabled: Boolean,
+    onRun: () -> Unit,
+) {
+    val active = freshReader.forText == current &&
+        (freshReader.busy || freshReader.output != null || freshReader.error != null)
+    LensSecondaryButton(
+        text = stringResource(R.string.fresh_reader_btn),
+        onClick = onRun,
+        enabled = enabled && !freshReader.busy && current.isNotBlank(),
+        modifier = Modifier.testTag("fresh_reader_btn"),
+    )
+    if (active) {
+        LensCard(modifier = Modifier.fillMaxWidth().testTag("fresh_reader_card")) {
+            Text(
+                text = stringResource(R.string.fresh_reader_title),
+                style = LensTheme.type.action,
+                color = LensTheme.colors.text,
+            )
+            LensCaption(stringResource(R.string.fresh_reader_hint))
+            when {
+                freshReader.busy -> Text(
+                    text = stringResource(R.string.fresh_reader_loading),
+                    style = LensTheme.type.body,
+                    color = LensTheme.colors.textSecondary,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                freshReader.error != null -> Text(
+                    text = freshReader.error,
+                    style = LensTheme.type.body,
+                    color = LensTheme.colors.activity,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                freshReader.output != null -> Text(
+                    text = freshReader.output,
+                    style = LensTheme.type.body,
+                    color = LensTheme.colors.textSecondary,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
         }
     }
 }

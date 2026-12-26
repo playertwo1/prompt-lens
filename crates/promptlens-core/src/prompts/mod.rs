@@ -210,7 +210,7 @@ pub fn agent_hint_table() -> &'static [AgentHintEntry] {
 
 /// Busca a entrada de dica mais específica para o agente e modelo informados.
 pub fn agent_hint_for(agent: &str, model: Option<&str>) -> Option<&'static AgentHintEntry> {
-    if let Some(m) = model.filter(|s| !s.is_empty())
+    if let Some(m) = model.filter(|s| !s.trim().is_empty())
         && let Some((entry, _)) =
             AGENT_HINT_TABLE
                 .iter()
