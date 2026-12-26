@@ -59,32 +59,99 @@ enum class Style(val id: String, val label: String, val rule: String) {
 
 private fun asciiLower(cp: Int): Int = if (cp in 'A'.code..'Z'.code) cp + 32 else cp
 
-/** Dicas de agente alvo (primeira regra que casa; regex case-insensitive). */
-private val AGENT_HINTS: List<Pair<Pattern, String>> = listOf(
-    Pair(
-        Rx.compile("claude", true),
-        "Target is Claude Code: write sections as Markdown headings (do not mix in XML tags) and state the exact verification command. Leave how it plans and tracks the work to it.",
+/** Entrada estruturada de dica por destino (com fonte e data de verificação). */
+data class AgentHintEntry(
+    val target: String,
+    val pattern: String,
+    val modelPattern: String? = null,
+    val hint: String,
+    val source: String,
+    val verifiedAt: String,
+)
+
+private val AGENT_HINT_TABLE: List<AgentHintEntry> = listOf(
+    AgentHintEntry(
+        target = "antigravity",
+        pattern = "antigravity|${Rx.B}agy${Rx.B}",
+        modelPattern = null,
+        hint = "Target is Google Antigravity: state what you want, explicit constraints, and how to verify; leave planning, task splitting, and worker coordination to Antigravity.",
+        source = "https://antigravity.google/docs/swarm/",
+        verifiedAt = "2026-12-25",
     ),
-    Pair(
-        Rx.compile("codex", true),
-        "Target is OpenAI Codex CLI: prefer short imperative bullet points, explicit file paths and the exact test/lint command to run; avoid long prose.",
+    AgentHintEntry(
+        target = "claude",
+        pattern = "claude",
+        modelPattern = null,
+        hint = "Target is Claude Code: write sections as Markdown headings (do not mix in XML tags) and state the exact verification command. Leave how it plans and tracks the work to it.",
+        source = "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices",
+        verifiedAt = "2026-12-25",
     ),
-    Pair(
-        Rx.compile("gemini", true),
-        "Target is Gemini CLI: clear numbered steps, explicit file paths, and what to verify at the end.",
+    AgentHintEntry(
+        target = "codex",
+        pattern = "codex",
+        modelPattern = null,
+        hint = "Target is OpenAI Codex CLI: prefer short imperative bullet points, explicit file paths and the exact test/lint command to run; avoid long prose.",
+        source = "https://developers.openai.com/codex/subagents",
+        verifiedAt = "2026-12-25",
     ),
-    Pair(
-        Rx.compile("aider", true),
-        "Target is Aider: name the files to add to the chat first, then the change; keep it concise.",
+    AgentHintEntry(
+        target = "gemini",
+        pattern = "gemini",
+        modelPattern = null,
+        hint = "Target is Gemini CLI: clear numbered steps, explicit file paths, and what to verify at the end.",
+        source = "https://ai.google.dev/gemini-api/docs/prompting-strategies",
+        verifiedAt = "2026-12-25",
     ),
-    Pair(
-        Rx.compile("opencode|amp|cursor|droid|pi${Rx.B}|qwen|kimi|goose|cline", true),
-        "Target is a terminal coding agent: explicit file paths, clear steps, exact verification command.",
+    AgentHintEntry(
+        target = "aider",
+        pattern = "aider",
+        modelPattern = null,
+        hint = "Target is Aider: name the files to add to the chat first, then the change; keep it concise.",
+        source = "https://aider.chat/docs/usage/tips.html",
+        verifiedAt = "2026-12-25",
+    ),
+    AgentHintEntry(
+        target = "terminal-agent",
+        pattern = "opencode|amp|cursor|droid|pi${Rx.B}|qwen|kimi|goose|cline",
+        modelPattern = null,
+        hint = "Target is a terminal coding agent: explicit file paths, clear steps, exact verification command.",
+        source = "internal:promptlens-default",
+        verifiedAt = "2026-12-25",
     ),
 )
 
+private val AGENT_HINT_REGEXES: List<Pair<Pattern, Pattern?>> = AGENT_HINT_TABLE.map { entry ->
+    Pair(
+        Rx.compile(entry.pattern, true),
+        entry.modelPattern?.let { Rx.compile(it, true) },
+    )
+}
+
+/** Tabela ordenada de dicas por destino. */
+fun agentHintTable(): List<AgentHintEntry> = AGENT_HINT_TABLE
+
+/** Busca a entrada de dica mais específica para o agente e modelo informados. */
+fun agentHintFor(agent: String, model: String? = null): AgentHintEntry? {
+    if (!model.isNullOrEmpty()) {
+        for (i in AGENT_HINT_TABLE.indices) {
+            val (re, modelRe) = AGENT_HINT_REGEXES[i]
+            if (re.matcher(agent).find() && modelRe != null && modelRe.matcher(model).find()) {
+                return AGENT_HINT_TABLE[i]
+            }
+        }
+    }
+    for (i in AGENT_HINT_TABLE.indices) {
+        val entry = AGENT_HINT_TABLE[i]
+        val (re, _) = AGENT_HINT_REGEXES[i]
+        if (entry.modelPattern == null && re.matcher(agent).find()) {
+            return entry
+        }
+    }
+    return null
+}
+
 /** Dica específica do agente alvo (primeira regra que casa), ou null. */
-internal fun agentHint(agent: String): String? = AGENT_HINTS.firstOrNull { it.first.matcher(agent).find() }?.second
+internal fun agentHint(agent: String): String? = agentHintFor(agent, null)?.hint
 
 private val SDD_PATTERNS: List<Pattern> = listOf(
     "^(?:speckit\\.)?specify\\z",
