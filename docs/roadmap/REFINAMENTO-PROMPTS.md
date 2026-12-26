@@ -39,7 +39,7 @@
   - **Benefício** — Cada fatia seguinte entra ou sai por resultado.
   - **Correção de 25/12/2026** — A primeira versão deste documento dizia que não havia avaliação com modelo real. Havia: `eval_live.rs`.
   - **Aceite** — Relatório reproduzível com versão, modelo, repetições, vitórias, empates, derrotas e consumo. NOT_RUN continua NOT_RUN.
-  - **Andamento de 25/12/2026** — Primeira comparação real feita: 20 casos, 3 repetições, 180 chamadas. A versão enxuta venceu 31 a 22, sem significância estatística, e o `base.txt` atual foi mantido ([relatório](../qa/refinamento/avaliacao-2026-12-25.md)). Uma terceira versão, medida em mais 180 chamadas, perdeu para a atual em 13 casos a 4 e foi descartada. A rodada mostrou um defeito da atual: em 10 de 108 respostas em português, ela deixou frases em inglês. O `base.txt` recebeu uma frase para corrigir isso; efeito ainda NOT_RUN. Falta medir os sete modelos de enxame: NOT_RUN.
+  - **Andamento de 25/12/2026** — Primeira comparação real feita: 20 casos, 3 repetições, 180 chamadas. A versão enxuta venceu 31 a 22, sem significância estatística, e o `base.txt` atual foi mantido ([relatório](../qa/refinamento/avaliacao-2026-12-25.md)). Uma terceira versão, medida em mais 180 chamadas, perdeu para a atual em 13 casos a 4 e foi descartada. A rodada mostrou um defeito da atual: em 10 de 108 respostas em português, ela deixou frases em inglês. O `base.txt` recebeu uma frase para corrigir isso (`4af4b50`) e a avaliação de confirmação nos 6 casos afetados (18 execuções, 54 chamadas efetivas) comprovou a correção: **8/18 → 0/18** frases em inglês, com qualidade empatada no juiz cego (8–2–8), asserções idênticas (39/42) e mesmo tamanho médio (~2.269 chars). Falta medir os sete modelos de enxame: NOT_RUN.
 
 - [x] **R2 · Recomendar o modo, inclusive nenhum enxame**
   - **Melhorar** — Fazer até três perguntas locais: as partes são independentes? É difícil ou amplo? Dura minutos, horas ou dias? Recomendar agente único, subagente, Boost, Swarm ou Teamwork, com o motivo e um aviso de custo e plano. A pessoa pode ignorar. Avisar também sobre fatias que repetem o mesmo caminho e excesso de workers.
@@ -99,10 +99,11 @@
 
 ### Prioridade baixa
 
-- [ ] **R10 · Outros destinos oficiais**
+- [x] **R10 · Outros destinos oficiais**
   - **Melhorar** — Gerar versões para subagentes do Codex e subagentes ou agent teams do Claude Code: como dividir, esperar todos, formato do resumo. Marcar o que for experimental. Adaptar o retorno de cada subagente do Antigravity.
   - **Justificativa** — Orientações oficiais [O3][O6].
   - **Benefício** — Mesmo rascunho útil em mais ferramentas. Só depois de R3 e R4 estabilizarem o contrato.
+  - **Andamento de 25/12/2026** — Concluída no núcleo (`SwarmTarget` em `templates.rs` / `SwarmTemplates.kt`) e nas UIs Windows (`views/swarm/plan.rs`) e Android (`SwarmPromptScreens.kt`): suporte a `Codex (subagentes)` (`spawn_agent`/`wait`), `Claude Code (subagentes)` (`Agent`), `Claude Code (Agent Teams · experimental)` (todos avisando para não simular se indisponíveis e pedindo o que foi lido e o que faltou) e retornos específicos para subagentes do Antigravity (`research`, `browser`, `review`, `test`), com 5 novos casos em `docs/qa/refinamento/enxame-casos.json` idênticos em Rust e Kotlin e revisão independente aprovada. Efeito em execuções reais nesses destinos: NOT_RUN.
 
 - [x] **R11 · Alinhar documentos e testes ao criador de prompts**
   - **Melhorar** — E6 ainda descreve execução. `SwarmFlowTest` e `JourneyFlowTest` procuram `swarm_start`. Há componentes Android sem uso.

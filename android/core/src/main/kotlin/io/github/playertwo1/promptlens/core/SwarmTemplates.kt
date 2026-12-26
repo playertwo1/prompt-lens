@@ -24,6 +24,19 @@ enum class SwarmTemplateId(val wireName: String) {
     }
 }
 
+/** Destino oficial para o qual o prompt multiagente é gerado. */
+enum class SwarmTarget(val wireName: String) {
+    Antigravity("antigravity"),
+    CodexSubagents("codex_subagents"),
+    ClaudeSubagents("claude_subagents"),
+    ClaudeAgentTeams("claude_agent_teams"),
+    ;
+
+    companion object {
+        fun fromWireName(wireName: String): SwarmTarget? = entries.firstOrNull { it.wireName == wireName }
+    }
+}
+
 /** Caminhos de execução suportados pelo padrão `/teamwork`. */
 enum class TeamworkPath {
     DistributedCoding,
@@ -64,6 +77,7 @@ data class WorkerSlice(
 /** Rascunho editável usado para renderizar um prompt reutilizável pronto para uso. */
 data class SwarmPromptDraft(
     val template: SwarmTemplateId = SwarmTemplateId.SwarmParallelImpl,
+    val target: SwarmTarget = SwarmTarget.Antigravity,
     val goal: String = "",
     val slices: List<WorkerSlice> = emptyList(),
     val constraints: List<String> = emptyList(),
@@ -414,6 +428,69 @@ private fun pushSection(out: StringBuilder, heading: String, body: String) {
 
 private fun formatBullets(items: List<String>): String = items.joinToString("\n") { "- $it" }
 
+private fun externalTargetCoordination(target: SwarmTarget, pt: Boolean): String = when (target) {
+    SwarmTarget.CodexSubagents -> if (pt) {
+        "Destino: OpenAI Codex CLI (subagentes via `spawn_agent` e `wait`). Se a ferramenta de subagentes não estiver disponível neste ambiente, avise e não simule. Divida em fatias independentes sem sobreposição de arquivos, aguarde todos os subagentes concluírem com `wait` antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou."
+    } else {
+        "Target: OpenAI Codex CLI (subagents via `spawn_agent` and `wait`). If subagent tools are unavailable in this environment, report it and do not simulate them. Split into independent slices with no file overlap, wait for all subagents with `wait` before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out."
+    }
+    SwarmTarget.ClaudeSubagents -> if (pt) {
+        "Destino: Claude Code (subagentes via ferramenta `Agent`). Se a ferramenta `Agent` não estiver disponível neste ambiente, avise e não simule. Delegue fatias independentes em contexto isolado sem sobreposição de arquivos, aguarde o retorno de todos antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou."
+    } else {
+        "Target: Claude Code (subagents via the `Agent` tool). If the `Agent` tool is unavailable in this environment, report it and do not simulate it. Delegate independent slices in isolated context with no file overlap, wait for all subagents to return before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out."
+    }
+    SwarmTarget.ClaudeAgentTeams -> if (pt) {
+        "Destino: Claude Code — Agent Teams [Experimental]. Se Agent Teams não estiver habilitado neste ambiente, avise e não simule. Atribua donos exclusivos por arquivo sem sobreposição, coordene os colegas aguardando todos concluírem antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou."
+    } else {
+        "Target: Claude Code — Agent Teams [Experimental]. If Agent Teams is not enabled in this environment, report it and do not simulate it. Assign exclusive file owners with no overlap, coordinate teammates waiting for all to finish before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out."
+    }
+    SwarmTarget.Antigravity -> ""
+}
+
+private fun externalSliceLines(slices: List<WorkerSlice>, pt: Boolean): List<String> = slices.mapIndexed { i, slice ->
+    val label = slice.name.ifEmpty { "${i + 1}" }
+    val line = StringBuilder("- **$label**: ${slice.owns}")
+    listOf(
+        Triple(slice.avoid, "Não tocar", "Do not touch"),
+        Triple(slice.dependsOn, "Depende de", "Depends on"),
+        Triple(slice.doneWhen, "Pronto quando", "Done when"),
+        Triple(slice.returns, "Entrega", "Returns"),
+    ).forEach { (value, labelPt, labelEn) ->
+        if (value.isNotEmpty()) {
+            line.append("\n  - ").append(if (pt) labelPt else labelEn).append(": ").append(value)
+        }
+    }
+    line.toString()
+}
+
+private fun subagentReturnBody(subagentTarget: String, pt: Boolean): String = when (sanitizeSubagentTarget(subagentTarget).lowercase(Locale.ROOT)) {
+    "research" -> if (pt) {
+        "Execute esta pesquisa em contexto isolado (somente leitura) e retorne: o que foi lido (arquivos/fontes), evidências com caminhos e linhas, conclusões objetivas e o que faltou investigar."
+    } else {
+        "Run this research in isolated read-only context and return: what was read (files/sources), evidence with paths and lines, concise conclusions, and what could not be checked."
+    }
+    "browser" -> if (pt) {
+        "Execute esta tarefa de navegador em contexto isolado e retorne: URLs/telas visitadas, passos executados, estado observado (e capturas, se houver), problemas encontrados e o que faltou verificar."
+    } else {
+        "Run this browser task in isolated context and return: URLs/screens visited, steps taken, observed state (and screenshots if any), issues found, and what could not be verified."
+    }
+    "review" -> if (pt) {
+        "Faça esta revisão em contexto isolado (somente leitura) e retorne: achados agrupados por severidade com arquivo:linha e prova, o que foi lido e o que ficou fora da revisão."
+    } else {
+        "Run this review in isolated read-only context and return: findings grouped by severity with file:line and evidence, what was read, and what was left out of the review."
+    }
+    "test" -> if (pt) {
+        "Execute os testes em contexto isolado e retorne: comandos rodados, contagem de passou/falhou/não executado, causa raiz das falhas e o que não pôde ser executado."
+    } else {
+        "Run the tests in isolated context and return: commands run, passed/failed/not-run counts, root cause of failures, and what could not be run."
+    }
+    else -> if (pt) {
+        "Execute esta tarefa autocontida em segundo plano com contexto isolado e retorne um relatório objetivo com evidências (caminhos, trechos relevantes, conclusões e próximos passos) ao agente principal."
+    } else {
+        "Execute this self-contained task in the background with isolated context and return a concise report with evidence (paths, relevant excerpts, conclusions, and next steps) to the main agent."
+    }
+}
+
 /**
  * Renderiza um prompt reutilizável pronto para colar/usar. Nunca executa tarefas nem agentes.
  * Saída mantida idêntica byte-a-byte à implementação canônica em Rust.
@@ -422,17 +499,21 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
     val pt = isPt(lang)
     val spec = swarmTemplateSpec(draft.template)
 
-    val lead = when (draft.template) {
-        SwarmTemplateId.Subagents -> "@${sanitizeSubagentTarget(draft.subagentTarget)}"
-        else -> spec.command
-    }
-
     val goalText = draft.goal.trim()
     val goal = goalText.ifEmpty {
         if (pt) "[Descreva o objetivo...]" else "[Describe the goal...]"
     }
 
-    val out = StringBuilder().append(lead).append(' ').append(goal)
+    val out = StringBuilder()
+    if (draft.target == SwarmTarget.Antigravity) {
+        val lead = when (draft.template) {
+            SwarmTemplateId.Subagents -> "@${sanitizeSubagentTarget(draft.subagentTarget)}"
+            else -> spec.command
+        }
+        out.append(lead).append(' ').append(goal)
+    } else {
+        out.append(goal)
+    }
 
     val contracts = draft.slices.map {
         WorkerSlice(
@@ -444,292 +525,24 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
             returns = it.returns.rustTrim(),
         )
     }.filter { it.owns.isNotEmpty() }
-    val slices = contracts.map { it.owns }
-    val prefix = if (draft.template == SwarmTemplateId.SwarmTestRepair) "fix" else "worker"
-    val names = workerNames(contracts, prefix)
     val constraints = nonEmptyLines(draft.constraints)
     val verification = draft.verification.trim()
 
-    when (draft.template) {
-        SwarmTemplateId.SwarmParallelImpl -> {
-            var workersBody = if (slices.isEmpty()) {
-                if (pt) {
-                    "Crie 1 worker nomeado por arquivo/módulo independente, sem edições concorrentes no mesmo arquivo. Cada worker escreve os testes ao lado do próprio código e avisa o verificador ao concluir. Use um verificador para cada 2 a 4 workers."
-                } else {
-                    "Spawn 1 named worker per independent file/module with no concurrent edits to the same file. Each worker adds tests alongside its code and pings the verifier when done. Use one verifier for every 2 to 4 workers."
-                }
-            } else {
-                val duty = if (pt) {
-                    "revisa diffs, confere regressões e executa os testes integrados."
-                } else {
-                    "reviews diffs, checks for regressions, and runs the integrated tests."
-                }
-                (workerLines(contracts, names, draft.template, pt) + verifierLines(names, duty, pt))
-                    .joinToString("\n")
-            }
-            briefGapNote(contracts, pt)?.let { workersBody += "\n\n$it" }
+    if (draft.target != SwarmTarget.Antigravity) {
+        pushSection(
+            out,
+            if (pt) "Destino e coordenação" else "Target and coordination",
+            externalTargetCoordination(draft.target, pt),
+        )
+        if (contracts.isNotEmpty()) {
             pushSection(
                 out,
-                if (pt) "Workers e donos" else "Workers and ownership",
-                workersBody,
+                if (pt) "Fatias" else "Slices",
+                externalSliceLines(contracts, pt).joinToString("\n"),
             )
         }
-
-        SwarmTemplateId.SwarmCrossModel -> {
-            var modulesBody = if (slices.isEmpty()) {
-                if (pt) {
-                    "Divida o trabalho em módulos separados com um worker nomeado por módulo, sem edições concorrentes no mesmo arquivo."
-                } else {
-                    "Split the work into separate modules with one named worker per module and no concurrent edits to the same file."
-                }
-            } else {
-                workerLines(contracts, names, draft.template, pt).joinToString("\n")
-            }
-            briefGapNote(contracts, pt)?.let { modulesBody += "\n\n$it" }
-            pushSection(
-                out,
-                if (pt) "Módulos" else "Modules",
-                modulesBody,
-            )
-
-            val groups = verifierGroups(names)
-            val handles = groups.joinToString(", ") { "`${it.first}`" }
-            val model = draft.verifierModel.trim()
-            val who = if (slices.isEmpty()) {
-                if (model.isEmpty()) {
-                    if (pt) {
-                        "Use um verificador para cada 2 a 4 workers, em um modelo diferente dos workers,"
-                    } else {
-                        "Use one verifier for every 2 to 4 workers, on a different model than the workers,"
-                    }
-                } else if (pt) {
-                    "Use um verificador para cada 2 a 4 workers, no modelo `$model`,"
-                } else {
-                    "Use one verifier for every 2 to 4 workers, on model `$model`,"
-                }
-            } else if (model.isEmpty()) {
-                if (pt) "Use $handles em um modelo diferente dos workers" else "Run $handles on a different model than the workers"
-            } else if (pt) {
-                "Use $handles no modelo `$model`"
-            } else {
-                "Run $handles on model `$model`"
-            }
-            var verifierBody = if (pt) {
-                "$who para auditar diffs, race conditions, regressões e integridade dos testes antes de concluir."
-            } else {
-                "$who to audit diffs, race conditions, regressions, and test integrity before finishing."
-            }
-            if (groups.size > 1) {
-                val checks = if (pt) "confere" else "checks"
-                for ((handle, workers) in groups) {
-                    verifierBody += "\n- `$handle`: $checks $workers."
-                }
-            }
-            pushSection(
-                out,
-                if (pt) "Verificação entre modelos" else "Cross-model verification",
-                verifierBody,
-            )
-        }
-
-        SwarmTemplateId.SwarmInvestigation -> {
-            var hypBody = if (pt) {
-                "Crie workers somente leitura investigando hipóteses ou áreas separadas em paralelo. Cada worker posta evidências (arquivo:linha, logs, reproduções) no board compartilhado.\nPor hipótese, entregue evidência a favor, evidência contra, o teste que a refutaria e confiança (alta/média/baixa); separe fato de inferência."
-            } else {
-                "Spawn read-only workers investigating separate hypotheses or areas in parallel. Each worker posts evidence (file:line, logs, reproductions) to the shared board.\nFor each hypothesis, give evidence for, evidence against, the test that would refute it, and confidence (high/medium/low); separate fact from inference."
-            }
-            if (slices.isNotEmpty()) hypBody += "\n\n" + formatBullets(slices)
-            pushSection(
-                out,
-                if (pt) "Hipóteses e áreas" else "Hypotheses and areas",
-                hypBody,
-            )
-            pushSection(
-                out,
-                if (pt) "Board compartilhado e síntese" else "Shared board and synthesis",
-                if (pt) {
-                    "Cruze as descobertas no board compartilhado, descarte hipóteses refutadas e consolide um ranking de causas raiz com evidências e correções recomendadas."
-                } else {
-                    "Cross-check findings on the shared board, eliminate disproven hypotheses, and consolidate a ranked list of root causes with evidence and recommended fixes."
-                },
-            )
-        }
-
-        SwarmTemplateId.SwarmTestRepair -> {
-            var pkgBody = if (slices.isEmpty()) {
-                if (pt) {
-                    "Execute a suíte completa, agrupe as falhas por pacote e atribua 1 worker nomeado por pacote quebrado. Use um verificador para cada 2 a 4 workers; ao terminar, acorde os verificadores para reexecutar a suíte inteira."
-                } else {
-                    "Run the full test suite, group failures by package, and assign 1 named worker per failing package. Use one verifier for every 2 to 4 workers; once done, wake the verifiers to re-run the entire suite."
-                }
-            } else {
-                val duty = if (pt) {
-                    "reexecuta a suíte completa e confirma que nenhuma asserção foi enfraquecida."
-                } else {
-                    "re-runs the full suite and confirms no assertions were weakened."
-                }
-                (workerLines(contracts, names, draft.template, pt) + verifierLines(names, duty, pt))
-                    .joinToString("\n")
-            }
-            briefGapNote(contracts, pt)?.let { pkgBody += "\n\n$it" }
-            pushSection(
-                out,
-                if (pt) "Pacotes com falha" else "Failing packages",
-                pkgBody,
-            )
-        }
-
-        SwarmTemplateId.Boost -> {
-            if (slices.isNotEmpty()) {
-                pushSection(
-                    out,
-                    if (pt) "Áreas críticas / hipóteses" else "Focus areas / hypotheses",
-                    formatBullets(slices),
-                )
-            }
-            if (!draft.leanMode) {
-                pushSection(
-                    out,
-                    if (pt) "Pipeline iterativo" else "Iterative pipeline",
-                    if (pt) {
-                        "1. Implementação ou investigação inicial com análise de causa raiz.\n2. Rodadas de desafio e melhoria tentando quebrar a tentativa anterior (casos de borda, race conditions, invariantes).\n3. Verificação independente pelo orquestrador antes de encerrar."
-                    } else {
-                        "1. Initial implementation or investigation grounded in root-cause analysis.\n2. Challenge and refinement rounds actively trying to break the prior attempt (edge cases, race conditions, invariants).\n3. Independent verification by the orchestrator before finishing."
-                    },
-                )
-            }
-        }
-
-        SwarmTemplateId.Teamwork -> {
-            val pathDesc = when (draft.teamworkPath) {
-                TeamworkPath.DistributedCoding -> if (pt) {
-                    "Distributed coding — projeto multi-marco com workers paralelos coordenados."
-                } else {
-                    "Distributed coding — multi-milestone project with coordinated parallel workers."
-                }
-                TeamworkPath.IterativeCoding -> if (pt) {
-                    "Iterative coding (\"keep it small\") — entregas curtas e iterativas em escopo enxuto."
-                } else {
-                    "Iterative coding (\"keep it small\") — short iterative deliveries within a tight scope."
-                }
-                TeamworkPath.DocumentReview -> if (pt) {
-                    "Document review — revisão estruturada de documentos/especificações com auditoria."
-                } else {
-                    "Document review — structured document/spec review with independent auditing."
-                }
-                TeamworkPath.MathProof -> if (pt) {
-                    "Math proof — desenvolvimento e verificação rigorosa de prova matemática."
-                } else {
-                    "Math proof — rigorous derivation and verification of a mathematical proof."
-                }
-            }
-            pushSection(
-                out,
-                if (pt) "Caminho do Teamwork" else "Teamwork path",
-                pathDesc,
-            )
-
-            if (!draft.leanMode) {
-                val rolesBody = when (draft.teamworkPath) {
-                    TeamworkPath.IterativeCoding -> if (pt) {
-                        "Sem decomposição em múltiplos marcos: avance em ciclos curtos e iterativos mantendo o escopo enxuto, com revisão adversarial antes de encerrar."
-                    } else {
-                        "No upfront multi-milestone decomposition: work in short iterative cycles within a tight scope, with adversarial review before finishing."
-                    }
-                    TeamworkPath.DocumentReview -> if (pt) {
-                        "Sentinel, Explorers e revisores analisam o documento/especificação; Critic, Challenger, Auditor e Success Auditor validam rigor, lacunas e consistência antes da aprovação."
-                    } else {
-                        "Sentinel, Explorers, and reviewers analyze the document/spec; Critic, Challenger, Auditor, and Success Auditor validate rigor, gaps, and consistency before approval."
-                    }
-                    TeamworkPath.MathProof -> if (pt) {
-                        "Sentinel e provadores desenvolvem os lemas e passos da demonstração; Critic, Challenger, Auditor e Success Auditor verificam cada passo de forma adversarial."
-                    } else {
-                        "Sentinel and provers develop the lemmas and proof steps; Critic, Challenger, Auditor, and Success Auditor verify each step adversarially."
-                    }
-                    TeamworkPath.DistributedCoding -> if (pt) {
-                        "Sentinel, Project Orchestrator, Explorers e Workers executam os marcos; Critic, Challenger, Auditor e Success Auditor revisam de forma adversarial antes de cada avanço."
-                    } else {
-                        "Sentinel, Project Orchestrator, Explorers, and Workers execute milestones; Critic, Challenger, Auditor, and Success Auditor run adversarial gates before each advance."
-                    }
-                }
-                pushSection(
-                    out,
-                    if (pt) "Papéis e portões adversariais" else "Roles and adversarial gates",
-                    rolesBody,
-                )
-            }
-
-            val done = draft.teamworkDone.trim()
-            val keep = draft.teamworkKeep.trim()
-            val check = draft.teamworkCheck.trim()
-            val scopeLines = mutableListOf<String>()
-            if (done.isNotEmpty()) {
-                scopeLines += if (pt) "- Pronto quando: $done" else "- Done when: $done"
-            }
-            if (keep.isNotEmpty()) {
-                scopeLines += if (pt) "- Manter / não mudar: $keep" else "- Keep / do not change: $keep"
-            }
-            if (check.isNotEmpty()) {
-                scopeLines += if (pt) "- Como verificar: $check" else "- How to check: $check"
-            }
-            if (scopeLines.isEmpty()) {
-                scopeLines += if (pt) {
-                    "Defina o quê entregar (não prescreva o como): pergunte apenas decisões bloqueantes antes de iniciar os marcos."
-                } else {
-                    "Specify what to deliver (not how to implement it): interview only for blocking decisions before starting milestones."
-                }
-            }
-            pushSection(
-                out,
-                if (pt) "Escopo (o quê, não o como)" else "Scope (what, not how)",
-                scopeLines.joinToString("\n"),
-            )
-            if (slices.isNotEmpty()) {
-                val slicesHeading = if (draft.teamworkPath == TeamworkPath.IterativeCoding) {
-                    if (pt) "Passos iterativos" else "Iterative steps"
-                } else if (pt) {
-                    "Marcos"
-                } else {
-                    "Milestones"
-                }
-                pushSection(out, slicesHeading, formatBullets(slices))
-            }
-        }
-
-        SwarmTemplateId.Subagents -> {
-            if (slices.isNotEmpty()) {
-                pushSection(
-                    out,
-                    if (pt) "Escopo da delegação" else "Delegation scope",
-                    formatBullets(slices),
-                )
-            }
-            pushSection(
-                out,
-                if (pt) "Contexto isolado e retorno" else "Isolated context and return format",
-                if (pt) {
-                    "Execute esta tarefa autocontida em segundo plano com contexto isolado e retorne um relatório objetivo com evidências (caminhos, trechos relevantes, conclusões e próximos passos) ao agente principal."
-                } else {
-                    "Execute this self-contained task in the background with isolated context and return a concise report with evidence (paths, relevant excerpts, conclusions, and next steps) to the main agent."
-                },
-            )
-        }
-    }
-
-    if (spec.supportsWorkspaceIsolation) {
-        val ws = when (draft.workspaceIsolation) {
-            WorkspaceIsolation.Shared -> if (pt) {
-                "Workspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição."
-            } else {
-                "Shared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap."
-            }
-            WorkspaceIsolation.PerWorkerCopy -> if (pt) {
-                "Cópias de trabalho isoladas por worker (worktree/branch separada). Integre os diffs apenas após verificação."
-            } else {
-                "Isolated per-worker working copies (separate worktree/branch). Integrate diffs only after verification."
-            }
-        }
-        pushSection(out, "Workspace", ws)
+    } else {
+        appendAntigravitySections(out, draft, contracts, pt)
     }
 
     val constraintLines = constraints.map { "- $it" }.toMutableList()
@@ -824,4 +637,350 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
     }
 
     return out.toString()
+}
+
+private fun appendAntigravitySections(
+    out: StringBuilder,
+    draft: SwarmPromptDraft,
+    contracts: List<WorkerSlice>,
+    pt: Boolean,
+) {
+    val spec = swarmTemplateSpec(draft.template)
+    val slices = contracts.map { it.owns }
+    val prefix = if (draft.template == SwarmTemplateId.SwarmTestRepair) "fix" else "worker"
+    val names = workerNames(contracts, prefix)
+
+    when (draft.template) {
+        SwarmTemplateId.SwarmParallelImpl -> appendSwarmParallelImpl(out, draft.template, contracts, names, pt)
+        SwarmTemplateId.SwarmCrossModel -> appendSwarmCrossModel(out, draft, contracts, names, pt)
+        SwarmTemplateId.SwarmInvestigation -> appendSwarmInvestigation(out, slices, pt)
+        SwarmTemplateId.SwarmTestRepair -> appendSwarmTestRepair(out, draft.template, contracts, names, pt)
+        SwarmTemplateId.Boost -> appendBoost(out, draft.leanMode, slices, pt)
+        SwarmTemplateId.Teamwork -> appendTeamwork(out, draft, slices, pt)
+        SwarmTemplateId.Subagents -> appendSubagents(out, draft.subagentTarget, slices, pt)
+    }
+
+    if (spec.supportsWorkspaceIsolation) {
+        appendWorkspaceIsolation(out, draft.workspaceIsolation, pt)
+    }
+}
+
+private fun appendSwarmParallelImpl(
+    out: StringBuilder,
+    template: SwarmTemplateId,
+    contracts: List<WorkerSlice>,
+    names: List<String>,
+    pt: Boolean,
+) {
+    var workersBody = if (contracts.isEmpty()) {
+        if (pt) {
+            "Crie 1 worker nomeado por arquivo/módulo independente, sem edições concorrentes no mesmo arquivo. Cada worker escreve os testes ao lado do próprio código e avisa o verificador ao concluir. Use um verificador para cada 2 a 4 workers."
+        } else {
+            "Spawn 1 named worker per independent file/module with no concurrent edits to the same file. Each worker adds tests alongside its code and pings the verifier when done. Use one verifier for every 2 to 4 workers."
+        }
+    } else {
+        val duty = if (pt) {
+            "revisa diffs, confere regressões e executa os testes integrados."
+        } else {
+            "reviews diffs, checks for regressions, and runs the integrated tests."
+        }
+        (workerLines(contracts, names, template, pt) + verifierLines(names, duty, pt))
+            .joinToString("\n")
+    }
+    briefGapNote(contracts, pt)?.let { workersBody += "\n\n$it" }
+    pushSection(
+        out,
+        if (pt) "Workers e donos" else "Workers and ownership",
+        workersBody,
+    )
+}
+
+private fun appendSwarmCrossModel(
+    out: StringBuilder,
+    draft: SwarmPromptDraft,
+    contracts: List<WorkerSlice>,
+    names: List<String>,
+    pt: Boolean,
+) {
+    var modulesBody = if (contracts.isEmpty()) {
+        if (pt) {
+            "Divida o trabalho em módulos separados com um worker nomeado por módulo, sem edições concorrentes no mesmo arquivo."
+        } else {
+            "Split the work into separate modules with one named worker per module and no concurrent edits to the same file."
+        }
+    } else {
+        workerLines(contracts, names, draft.template, pt).joinToString("\n")
+    }
+    briefGapNote(contracts, pt)?.let { modulesBody += "\n\n$it" }
+    pushSection(
+        out,
+        if (pt) "Módulos" else "Modules",
+        modulesBody,
+    )
+
+    val groups = verifierGroups(names)
+    val handles = groups.joinToString(", ") { "`${it.first}`" }
+    val who = crossModelVerifierLead(contracts.isEmpty(), draft.verifierModel.trim(), handles, pt)
+    var verifierBody = if (pt) {
+        "$who para auditar diffs, race conditions, regressões e integridade dos testes antes de concluir."
+    } else {
+        "$who to audit diffs, race conditions, regressions, and test integrity before finishing."
+    }
+    if (groups.size > 1) {
+        val checks = if (pt) "confere" else "checks"
+        for ((handle, workers) in groups) {
+            verifierBody += "\n- `$handle`: $checks $workers."
+        }
+    }
+    pushSection(
+        out,
+        if (pt) "Verificação entre modelos" else "Cross-model verification",
+        verifierBody,
+    )
+}
+
+private fun crossModelVerifierLead(
+    noSlices: Boolean,
+    model: String,
+    handles: String,
+    pt: Boolean,
+): String = when {
+    noSlices && model.isEmpty() -> if (pt) {
+        "Use um verificador para cada 2 a 4 workers, em um modelo diferente dos workers,"
+    } else {
+        "Use one verifier for every 2 to 4 workers, on a different model than the workers,"
+    }
+    noSlices -> if (pt) {
+        "Use um verificador para cada 2 a 4 workers, no modelo `$model`,"
+    } else {
+        "Use one verifier for every 2 to 4 workers, on model `$model`,"
+    }
+    model.isEmpty() -> if (pt) {
+        "Use $handles em um modelo diferente dos workers"
+    } else {
+        "Run $handles on a different model than the workers"
+    }
+    pt -> "Use $handles no modelo `$model`"
+    else -> "Run $handles on model `$model`"
+}
+
+private fun appendSwarmInvestigation(
+    out: StringBuilder,
+    slices: List<String>,
+    pt: Boolean,
+) {
+    var hypBody = if (pt) {
+        "Crie workers somente leitura investigando hipóteses ou áreas separadas em paralelo. Cada worker posta evidências (arquivo:linha, logs, reproduções) no board compartilhado.\nPor hipótese, entregue evidência a favor, evidência contra, o teste que a refutaria e confiança (alta/média/baixa); separe fato de inferência."
+    } else {
+        "Spawn read-only workers investigating separate hypotheses or areas in parallel. Each worker posts evidence (file:line, logs, reproductions) to the shared board.\nFor each hypothesis, give evidence for, evidence against, the test that would refute it, and confidence (high/medium/low); separate fact from inference."
+    }
+    if (slices.isNotEmpty()) hypBody += "\n\n" + formatBullets(slices)
+    pushSection(
+        out,
+        if (pt) "Hipóteses e áreas" else "Hypotheses and areas",
+        hypBody,
+    )
+    pushSection(
+        out,
+        if (pt) "Board compartilhado e síntese" else "Shared board and synthesis",
+        if (pt) {
+            "Cruze as descobertas no board compartilhado, descarte hipóteses refutadas e consolide um ranking de causas raiz com evidências e correções recomendadas."
+        } else {
+            "Cross-check findings on the shared board, eliminate disproven hypotheses, and consolidate a ranked list of root causes with evidence and recommended fixes."
+        },
+    )
+}
+
+private fun appendSwarmTestRepair(
+    out: StringBuilder,
+    template: SwarmTemplateId,
+    contracts: List<WorkerSlice>,
+    names: List<String>,
+    pt: Boolean,
+) {
+    var pkgBody = if (contracts.isEmpty()) {
+        if (pt) {
+            "Execute a suíte completa, agrupe as falhas por pacote e atribua 1 worker nomeado por pacote quebrado. Use um verificador para cada 2 a 4 workers; ao terminar, acorde os verificadores para reexecutar a suíte inteira."
+        } else {
+            "Run the full test suite, group failures by package, and assign 1 named worker per failing package. Use one verifier for every 2 to 4 workers; once done, wake the verifiers to re-run the entire suite."
+        }
+    } else {
+        val duty = if (pt) {
+            "reexecuta a suíte completa e confirma que nenhuma asserção foi enfraquecida."
+        } else {
+            "re-runs the full suite and confirms no assertions were weakened."
+        }
+        (workerLines(contracts, names, template, pt) + verifierLines(names, duty, pt))
+            .joinToString("\n")
+    }
+    briefGapNote(contracts, pt)?.let { pkgBody += "\n\n$it" }
+    pushSection(
+        out,
+        if (pt) "Pacotes com falha" else "Failing packages",
+        pkgBody,
+    )
+}
+
+private fun appendBoost(
+    out: StringBuilder,
+    leanMode: Boolean,
+    slices: List<String>,
+    pt: Boolean,
+) {
+    if (slices.isNotEmpty()) {
+        pushSection(
+            out,
+            if (pt) "Áreas críticas / hipóteses" else "Focus areas / hypotheses",
+            formatBullets(slices),
+        )
+    }
+    if (!leanMode) {
+        pushSection(
+            out,
+            if (pt) "Pipeline iterativo" else "Iterative pipeline",
+            if (pt) {
+                "1. Implementação ou investigação inicial com análise de causa raiz.\n2. Rodadas de desafio e melhoria tentando quebrar a tentativa anterior (casos de borda, race conditions, invariantes).\n3. Verificação independente pelo orquestrador antes de encerrar."
+            } else {
+                "1. Initial implementation or investigation grounded in root-cause analysis.\n2. Challenge and refinement rounds actively trying to break the prior attempt (edge cases, race conditions, invariants).\n3. Independent verification by the orchestrator before finishing."
+            },
+        )
+    }
+}
+
+private fun appendTeamwork(
+    out: StringBuilder,
+    draft: SwarmPromptDraft,
+    slices: List<String>,
+    pt: Boolean,
+) {
+    pushSection(
+        out,
+        if (pt) "Caminho do Teamwork" else "Teamwork path",
+        teamworkPathDescription(draft.teamworkPath, pt),
+    )
+
+    if (!draft.leanMode) {
+        pushSection(
+            out,
+            if (pt) "Papéis e portões adversariais" else "Roles and adversarial gates",
+            teamworkRolesBody(draft.teamworkPath, pt),
+        )
+    }
+
+    val scopeLines = buildList {
+        val done = draft.teamworkDone.trim()
+        val keep = draft.teamworkKeep.trim()
+        val check = draft.teamworkCheck.trim()
+        if (done.isNotEmpty()) add(if (pt) "- Pronto quando: $done" else "- Done when: $done")
+        if (keep.isNotEmpty()) add(if (pt) "- Manter / não mudar: $keep" else "- Keep / do not change: $keep")
+        if (check.isNotEmpty()) add(if (pt) "- Como verificar: $check" else "- How to check: $check")
+        if (isEmpty()) {
+            add(
+                if (pt) {
+                    "Defina o quê entregar (não prescreva o como): pergunte apenas decisões bloqueantes antes de iniciar os marcos."
+                } else {
+                    "Specify what to deliver (not how to implement it): interview only for blocking decisions before starting milestones."
+                },
+            )
+        }
+    }
+    pushSection(
+        out,
+        if (pt) "Escopo (o quê, não o como)" else "Scope (what, not how)",
+        scopeLines.joinToString("\n"),
+    )
+    if (slices.isNotEmpty()) {
+        val slicesHeading = when {
+            draft.teamworkPath == TeamworkPath.IterativeCoding -> if (pt) "Passos iterativos" else "Iterative steps"
+            pt -> "Marcos"
+            else -> "Milestones"
+        }
+        pushSection(out, slicesHeading, formatBullets(slices))
+    }
+}
+
+private fun teamworkPathDescription(path: TeamworkPath, pt: Boolean): String = when (path) {
+    TeamworkPath.DistributedCoding -> if (pt) {
+        "Distributed coding — projeto multi-marco com workers paralelos coordenados."
+    } else {
+        "Distributed coding — multi-milestone project with coordinated parallel workers."
+    }
+    TeamworkPath.IterativeCoding -> if (pt) {
+        "Iterative coding (\"keep it small\") — entregas curtas e iterativas em escopo enxuto."
+    } else {
+        "Iterative coding (\"keep it small\") — short iterative deliveries within a tight scope."
+    }
+    TeamworkPath.DocumentReview -> if (pt) {
+        "Document review — revisão estruturada de documentos/especificações com auditoria."
+    } else {
+        "Document review — structured document/spec review with independent auditing."
+    }
+    TeamworkPath.MathProof -> if (pt) {
+        "Math proof — desenvolvimento e verificação rigorosa de prova matemática."
+    } else {
+        "Math proof — rigorous derivation and verification of a mathematical proof."
+    }
+}
+
+private fun teamworkRolesBody(path: TeamworkPath, pt: Boolean): String = when (path) {
+    TeamworkPath.IterativeCoding -> if (pt) {
+        "Sem decomposição em múltiplos marcos: avance em ciclos curtos e iterativos mantendo o escopo enxuto, com revisão adversarial antes de encerrar."
+    } else {
+        "No upfront multi-milestone decomposition: work in short iterative cycles within a tight scope, with adversarial review before finishing."
+    }
+    TeamworkPath.DocumentReview -> if (pt) {
+        "Sentinel, Explorers e revisores analisam o documento/especificação; Critic, Challenger, Auditor e Success Auditor validam rigor, lacunas e consistência antes da aprovação."
+    } else {
+        "Sentinel, Explorers, and reviewers analyze the document/spec; Critic, Challenger, Auditor, and Success Auditor validate rigor, gaps, and consistency before approval."
+    }
+    TeamworkPath.MathProof -> if (pt) {
+        "Sentinel e provadores desenvolvem os lemas e passos da demonstração; Critic, Challenger, Auditor e Success Auditor verificam cada passo de forma adversarial."
+    } else {
+        "Sentinel and provers develop the lemmas and proof steps; Critic, Challenger, Auditor, and Success Auditor verify each step adversarially."
+    }
+    TeamworkPath.DistributedCoding -> if (pt) {
+        "Sentinel, Project Orchestrator, Explorers e Workers executam os marcos; Critic, Challenger, Auditor e Success Auditor revisam de forma adversarial antes de cada avanço."
+    } else {
+        "Sentinel, Project Orchestrator, Explorers, and Workers execute milestones; Critic, Challenger, Auditor, and Success Auditor run adversarial gates before each advance."
+    }
+}
+
+private fun appendSubagents(
+    out: StringBuilder,
+    subagentTarget: String,
+    slices: List<String>,
+    pt: Boolean,
+) {
+    if (slices.isNotEmpty()) {
+        pushSection(
+            out,
+            if (pt) "Escopo da delegação" else "Delegation scope",
+            formatBullets(slices),
+        )
+    }
+    pushSection(
+        out,
+        if (pt) "Contexto isolado e retorno" else "Isolated context and return format",
+        subagentReturnBody(subagentTarget, pt),
+    )
+}
+
+private fun appendWorkspaceIsolation(
+    out: StringBuilder,
+    workspaceIsolation: WorkspaceIsolation,
+    pt: Boolean,
+) {
+    val ws = when (workspaceIsolation) {
+        WorkspaceIsolation.Shared -> if (pt) {
+            "Workspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição."
+        } else {
+            "Shared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap."
+        }
+        WorkspaceIsolation.PerWorkerCopy -> if (pt) {
+            "Cópias de trabalho isoladas por worker (worktree/branch separada). Integre os diffs apenas após verificação."
+        } else {
+            "Isolated per-worker working copies (separate worktree/branch). Integrate diffs only after verification."
+        }
+    }
+    pushSection(out, "Workspace", ws)
 }
