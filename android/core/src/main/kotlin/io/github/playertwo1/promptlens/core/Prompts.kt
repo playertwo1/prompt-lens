@@ -122,7 +122,7 @@ fun agentHintTable(): List<AgentHintEntry> = AGENT_HINT_TABLE
 
 /** Busca a entrada de dica mais específica para o agente e modelo informados. */
 fun agentHintFor(agent: String, model: String? = null): AgentHintEntry? {
-    if (!model.isNullOrEmpty()) {
+    if (!model.isNullOrBlank()) {
         for (i in AGENT_HINT_TABLE.indices) {
             val (re, modelRe) = AGENT_HINT_REGEXES[i]
             if (re.matcher(agent).find() && modelRe != null && modelRe.matcher(model).find()) {
