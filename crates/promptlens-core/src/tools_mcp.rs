@@ -1643,62 +1643,10 @@ impl McpHttpClient {
         timeout: Duration,
     ) -> Result<Vec<McpToolDescriptor>, McpClientError> {
         validate_remote_server(server)?;
-        let mut tools = Vec::new();
-        let mut seen_cursors = HashSet::new();
-        let mut cursor: Option<String> = None;
-        let mut pages = 0usize;
-
-        loop {
-            if pages >= MAX_MCP_TOOLS_LIST_PAGES {
-                return Err(McpClientError::PageLimitExceeded {
-                    max_pages: MAX_MCP_TOOLS_LIST_PAGES,
-                });
-            }
-            pages += 1;
-
-            let params = match &cursor {
-                Some(c) => json!({ "cursor": c }),
-                None => json!({}),
-            };
-
-            let response = self
-                .execute_rpc_with_recovery(server, "tools/list", params, timeout)
-                .await?;
-
-            let result = response
-                .get("result")
-                .and_then(Value::as_object)
-                .ok_or_else(|| {
-                    McpClientError::Protocol("tools/list response missing `result` object".into())
-                })?;
-
-            if let Some(arr) = result.get("tools").and_then(Value::as_array) {
-                for item in arr {
-                    if let Some(desc) = parse_tool_descriptor(item) {
-                        tools.push(desc);
-                    }
-                }
-            }
-
-            let next_cursor = result
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-
-            let Some(next) = next_cursor else {
-                break;
-            };
-            if !seen_cursors.insert(next.clone()) {
-                return Err(McpClientError::Protocol(
-                    "repeated nextCursor detected in tools/list pagination".into(),
-                ));
-            }
-            cursor = Some(next);
-        }
-
-        Ok(tools)
+        paginate_tools_list(|params| {
+            self.execute_rpc_with_recovery(server, "tools/list", params, timeout)
+        })
+        .await
     }
 
     /// Discovers tools from `server` and updates `catalog` with the discovered tools and
@@ -1709,20 +1657,7 @@ impl McpHttpClient {
         catalog: &mut McpCatalog,
         timeout: Duration,
     ) -> Result<Vec<McpToolDescriptor>, McpClientError> {
-        match self.list_tools(server, timeout).await {
-            Ok(tools) => {
-                let _ = catalog.update_discovered_tools(
-                    &server.id,
-                    tools.clone(),
-                    McpServerState::Connected,
-                );
-                Ok(tools)
-            }
-            Err(err) => {
-                let _ = catalog.set_state(&server.id, McpServerState::Error);
-                Err(err)
-            }
-        }
+        record_discovered_tools(catalog, &server.id, self.list_tools(server, timeout).await)
     }
 
     /// Invokes an MCP tool via `tools/call` after enforcing [`McpGate`] authorization.
@@ -1736,24 +1671,14 @@ impl McpHttpClient {
         timeout: Duration,
     ) -> Result<Value, McpClientError> {
         validate_remote_server(server)?;
-        let key = McpPermissionKey::new(&server.id, tool_name, project_id);
-        let audit_detail = format!("tools/call {tool_name}");
-        if !gate.check_and_record(&key, &audit_detail) {
-            return Err(McpClientError::PermissionDenied {
-                server_id: server.id.clone(),
-                tool_name: tool_name.to_owned(),
-            });
-        }
+        authorize_tool_call(gate, &server.id, tool_name, project_id)?;
 
-        let params = json!({
-            "name": tool_name,
-            "arguments": arguments,
-        });
+        let params = build_tool_call_params(tool_name, arguments);
         let response = self
             .execute_rpc_with_recovery(server, "tools/call", params, timeout)
             .await?;
 
-        Ok(response.get("result").cloned().unwrap_or(response))
+        Ok(unwrap_rpc_result(response))
     }
 
     async fn execute_rpc_with_recovery(
@@ -2197,6 +2122,118 @@ fn apply_server_headers(
         req = req.header(header_name, header_value);
     }
     Ok(req)
+}
+
+async fn paginate_tools_list<F, Fut>(
+    mut fetch_page: F,
+) -> Result<Vec<McpToolDescriptor>, McpClientError>
+where
+    F: FnMut(Value) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, McpClientError>>,
+{
+    let mut tools = Vec::new();
+    let mut seen_cursors = HashSet::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0usize;
+
+    loop {
+        if pages >= MAX_MCP_TOOLS_LIST_PAGES {
+            return Err(McpClientError::PageLimitExceeded {
+                max_pages: MAX_MCP_TOOLS_LIST_PAGES,
+            });
+        }
+        pages += 1;
+
+        let params = match &cursor {
+            Some(c) => json!({ "cursor": c }),
+            None => json!({}),
+        };
+
+        let response = fetch_page(params).await?;
+
+        let result = response
+            .get("result")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                McpClientError::Protocol("tools/list response missing `result` object".into())
+            })?;
+
+        if let Some(arr) = result.get("tools").and_then(Value::as_array) {
+            for item in arr {
+                if let Some(desc) = parse_tool_descriptor(item) {
+                    tools.push(desc);
+                }
+            }
+        }
+
+        let next_cursor = result
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let Some(next) = next_cursor else {
+            break;
+        };
+        if !seen_cursors.insert(next.clone()) {
+            return Err(McpClientError::Protocol(
+                "repeated nextCursor detected in tools/list pagination".into(),
+            ));
+        }
+        cursor = Some(next);
+    }
+
+    Ok(tools)
+}
+
+fn record_discovered_tools(
+    catalog: &mut McpCatalog,
+    server_id: &str,
+    result: Result<Vec<McpToolDescriptor>, McpClientError>,
+) -> Result<Vec<McpToolDescriptor>, McpClientError> {
+    match result {
+        Ok(tools) => {
+            let _ = catalog.update_discovered_tools(
+                server_id,
+                tools.clone(),
+                McpServerState::Connected,
+            );
+            Ok(tools)
+        }
+        Err(err) => {
+            let _ = catalog.set_state(server_id, McpServerState::Error);
+            Err(err)
+        }
+    }
+}
+
+fn authorize_tool_call(
+    gate: &mut McpGate,
+    server_id: &str,
+    tool_name: &str,
+    project_id: &str,
+) -> Result<(), McpClientError> {
+    let key = McpPermissionKey::new(server_id, tool_name, project_id);
+    let audit_detail = format!("tools/call {tool_name}");
+    if !gate.check_and_record(&key, &audit_detail) {
+        return Err(McpClientError::PermissionDenied {
+            server_id: server_id.to_owned(),
+            tool_name: tool_name.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn build_tool_call_params(tool_name: &str, arguments: Value) -> Value {
+    json!({
+        "name": tool_name,
+        "arguments": arguments,
+    })
+}
+
+fn unwrap_rpc_result(response: Value) -> Value {
+    response.get("result").cloned().unwrap_or(response)
 }
 
 fn validate_remote_server(server: &McpServerConfig) -> Result<(), McpClientError> {
@@ -2815,62 +2852,10 @@ impl McpStdioClient {
         validate_stdio_server(server)?;
         let session = self.ensure_session(server, timeout, false).await?;
 
-        let mut tools = Vec::new();
-        let mut seen_cursors = HashSet::new();
-        let mut cursor: Option<String> = None;
-        let mut pages = 0usize;
-
-        loop {
-            if pages >= MAX_MCP_TOOLS_LIST_PAGES {
-                return Err(McpClientError::PageLimitExceeded {
-                    max_pages: MAX_MCP_TOOLS_LIST_PAGES,
-                });
-            }
-            pages += 1;
-
-            let params = match &cursor {
-                Some(c) => json!({ "cursor": c }),
-                None => json!({}),
-            };
-
-            let response = self
-                .send_json_rpc_request(&session, &server.id, "tools/list", params, timeout, None)
-                .await?;
-
-            let result = response
-                .get("result")
-                .and_then(Value::as_object)
-                .ok_or_else(|| {
-                    McpClientError::Protocol("tools/list response missing `result` object".into())
-                })?;
-
-            if let Some(arr) = result.get("tools").and_then(Value::as_array) {
-                for item in arr {
-                    if let Some(desc) = parse_tool_descriptor(item) {
-                        tools.push(desc);
-                    }
-                }
-            }
-
-            let next_cursor = result
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-
-            let Some(next) = next_cursor else {
-                break;
-            };
-            if !seen_cursors.insert(next.clone()) {
-                return Err(McpClientError::Protocol(
-                    "repeated nextCursor detected in tools/list pagination".into(),
-                ));
-            }
-            cursor = Some(next);
-        }
-
-        Ok(tools)
+        paginate_tools_list(|params| {
+            self.send_json_rpc_request(&session, &server.id, "tools/list", params, timeout, None)
+        })
+        .await
     }
 
     /// Discovers tools from a local stdio `server` and updates `catalog` with the discovered tools
@@ -2881,20 +2866,7 @@ impl McpStdioClient {
         catalog: &mut McpCatalog,
         timeout: Duration,
     ) -> Result<Vec<McpToolDescriptor>, McpClientError> {
-        match self.list_tools(server, timeout).await {
-            Ok(tools) => {
-                let _ = catalog.update_discovered_tools(
-                    &server.id,
-                    tools.clone(),
-                    McpServerState::Connected,
-                );
-                Ok(tools)
-            }
-            Err(err) => {
-                let _ = catalog.set_state(&server.id, McpServerState::Error);
-                Err(err)
-            }
-        }
+        record_discovered_tools(catalog, &server.id, self.list_tools(server, timeout).await)
     }
 
     /// Invokes a tool on a local stdio `server` via `tools/call` after enforcing [`McpGate`]
@@ -2909,14 +2881,7 @@ impl McpStdioClient {
         timeout: Duration,
     ) -> Result<Value, McpClientError> {
         validate_stdio_server(server)?;
-        let key = McpPermissionKey::new(&server.id, tool_name, project_id);
-        let audit_detail = format!("tools/call {tool_name}");
-        if !gate.check_and_record(&key, &audit_detail) {
-            return Err(McpClientError::PermissionDenied {
-                server_id: server.id.clone(),
-                tool_name: tool_name.to_owned(),
-            });
-        }
+        authorize_tool_call(gate, &server.id, tool_name, project_id)?;
 
         // If an existing session already died mid-session, surface the failure and evict it so
         // the caller transitions to Error and can explicitly reconnect.
@@ -2938,15 +2903,12 @@ impl McpStdioClient {
         }
 
         let session = self.ensure_session(server, timeout, false).await?;
-        let params = json!({
-            "name": tool_name,
-            "arguments": arguments,
-        });
+        let params = build_tool_call_params(tool_name, arguments);
         let response = self
             .send_json_rpc_request(&session, &server.id, "tools/call", params, timeout, None)
             .await?;
 
-        Ok(response.get("result").cloned().unwrap_or(response))
+        Ok(unwrap_rpc_result(response))
     }
 
     async fn ensure_session(
@@ -3436,20 +3398,7 @@ impl McpClient {
         catalog: &mut McpCatalog,
         timeout: Duration,
     ) -> Result<Vec<McpToolDescriptor>, McpClientError> {
-        match self.list_tools(server, timeout).await {
-            Ok(tools) => {
-                let _ = catalog.update_discovered_tools(
-                    &server.id,
-                    tools.clone(),
-                    McpServerState::Connected,
-                );
-                Ok(tools)
-            }
-            Err(err) => {
-                let _ = catalog.set_state(&server.id, McpServerState::Error);
-                Err(err)
-            }
-        }
+        record_discovered_tools(catalog, &server.id, self.list_tools(server, timeout).await)
     }
 
     /// Invokes an MCP tool via `tools/call` after enforcing [`McpGate`] authorization.

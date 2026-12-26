@@ -186,12 +186,12 @@ private fun sentenceOrLineCount(text: String): Int {
     var hasContent = false
     for (i in text.indices) {
         val c = text[i]
+        val isSentenceBreak = c == '\n' ||
+            c == '!' ||
+            c == '?' ||
+            (c == '.' && (i + 1 >= text.length || text[i + 1].isWhitespace()))
         when {
-            c == '\n' || c == '!' || c == '?' -> if (hasContent) {
-                count++
-                hasContent = false
-            }
-            c == '.' && (i + 1 >= text.length || text[i + 1].isWhitespace()) -> if (hasContent) {
+            isSentenceBreak -> if (hasContent) {
                 count++
                 hasContent = false
             }

@@ -336,11 +336,6 @@
     <string name="project_recents">Recentes</string>
     <string name="project_forget">Esquecer pasta</string>
     <string name="project_active_label">Projeto ativo</string>
-    <string name="project_diff_title">Revisar alterações (%1$d)</string>
-    <string name="project_diff_reject">Rejeitar</string>
-    <string name="project_diff_rejected">Rejeitado</string>
-    <string name="project_diff_expand">Tela cheia</string>
-    <string name="project_diff_apply">Aplicar selecionadas</string>
     <string name="github_title">GitHub (conta separada)</string>
     <string name="github_sign_in_browser">Entrar com GitHub</string>
     <string name="github_use_pat_fallback">Usar um token de acesso pessoal</string>
@@ -806,10 +801,14 @@
     <string name="fidelity_added">Foi acrescentado (%1$d)</string>
     <string name="fidelity_note">Conferência automática; pode errar.</string>
     <string name="fidelity_prepare">Preparar correção</string>
-    <string name="fidelity_copied">Correção copiada. Revise antes de enviar.</string>
+    <string name="fidelity_prepared">Correção pronta abaixo. Revise e toque em Refinar.</string>
     <string name="fidelity_correction_intro">Corrija o prompt melhorado.</string>
     <string name="fidelity_correction_restore">Restaure o que faltou do meu pedido:</string>
     <string name="fidelity_correction_remove">Remova ou justifique o que foi acrescentado:</string>
+    <string name="result_refine_label">Refinar resultado</string>
+    <string name="result_refine_hint">Peça um ajuste sobre este resultado…</string>
+    <string name="result_refine_action">Refinar</string>
+    <string name="result_refining">Refinando…</string>
     <string name="clarify_title">Antes de melhorar</string>
     <string name="clarify_answer_ph">Resposta opcional…</string>
     <string name="clarify_submit">Melhorar com respostas</string>

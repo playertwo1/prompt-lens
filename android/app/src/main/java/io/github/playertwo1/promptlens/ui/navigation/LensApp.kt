@@ -265,7 +265,9 @@ private fun LensNavHost(
                     onOpenSettings = openSettings,
                 ) {
                     val state by editor.state.collectAsStateWithLifecycle()
-                    if (state.operation is ImproveState.Done) {
+                    val hasResult = state.operation is ImproveState.Done ||
+                        (state.operation as? ImproveState.Running)?.previousResult != null
+                    if (hasResult) {
                         ResultContent(
                             session = editor,
                             onAccepted = { navController.popBackStack() },

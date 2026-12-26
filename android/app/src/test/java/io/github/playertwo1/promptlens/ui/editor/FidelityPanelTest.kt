@@ -18,11 +18,21 @@ class FidelityPanelTest {
     private fun result(fidelity: FidelityReport?) = ImproveResult("d", 1, "texto", ResultSource.Synthetic, fidelity = fidelity)
 
     @Test
-    fun showsOnlyFindingsOfTheCheckedText() {
-        assertEquals(report, visibleFidelity(result(report), "texto"))
-        assertNull(visibleFidelity(result(report), "texto editado"))
-        assertNull(visibleFidelity(result(FidelityReport(emptyList(), emptyList())), "texto"))
-        assertNull(visibleFidelity(result(null), "texto"))
+    fun showsFindingsWheneverReportIsNonEmpty() {
+        assertEquals(report, visibleFidelity(result(report)))
+        assertNull(visibleFidelity(result(FidelityReport(emptyList(), emptyList()))))
+        assertNull(visibleFidelity(result(null)))
+    }
+
+    @Test
+    fun mergeCorrectionPreservesManualNotesAndReplacesPreviousCorrection() {
+        val intro = "Ajuste o prompt:"
+        val first = "$intro\n\nR:\n- a/b.kt"
+        val updated = "$intro\n\nR:\n- c/d.kt"
+
+        assertEquals(first, mergeCorrectionIntoRefinement("", first, intro))
+        assertEquals("Mais curto\n\n$first", mergeCorrectionIntoRefinement("Mais curto", first, intro))
+        assertEquals(updated, mergeCorrectionIntoRefinement(first, updated, intro))
     }
 
     @Test

@@ -373,7 +373,9 @@ private fun ResultPane(
     onSentToAgent: (String) -> Unit,
 ) {
     val state by session.state.collectAsStateWithLifecycle()
-    if (state.operation is ImproveState.Done) {
+    val hasResult = state.operation is ImproveState.Done ||
+        (state.operation as? ImproveState.Running)?.previousResult != null
+    if (hasResult) {
         ResultContent(
             session = session,
             onAccepted = {},

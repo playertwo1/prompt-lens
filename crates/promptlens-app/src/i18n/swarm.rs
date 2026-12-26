@@ -291,11 +291,7 @@ pub const TABLE: &[super::Entry] = &[
     ),
     // --- formulário ---
     ("ui.swarm_target_label", "Destino", "Target"),
-    (
-        "ui.swarm_target_antigravity",
-        "Antigravity",
-        "Antigravity",
-    ),
+    ("ui.swarm_target_antigravity", "Antigravity", "Antigravity"),
     (
         "ui.swarm_target_codex_subagents",
         "Codex (subagentes)",

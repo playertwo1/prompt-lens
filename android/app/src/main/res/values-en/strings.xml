@@ -336,11 +336,6 @@
     <string name="project_recents">Recent</string>
     <string name="project_forget">Forget folder</string>
     <string name="project_active_label">Active project</string>
-    <string name="project_diff_title">Review changes (%1$d)</string>
-    <string name="project_diff_reject">Reject</string>
-    <string name="project_diff_rejected">Rejected</string>
-    <string name="project_diff_expand">Fullscreen</string>
-    <string name="project_diff_apply">Apply selected</string>
 
     <!-- Marco 4: Android Integration (A2a, A2b, A3b) -->
     <string name="cap_attach_image">Attach image</string>
@@ -808,10 +803,14 @@
     <string name="fidelity_added">Added (%1$d)</string>
     <string name="fidelity_note">Automatic check; it can be wrong.</string>
     <string name="fidelity_prepare">Prepare correction</string>
-    <string name="fidelity_copied">Correction copied. Review it before sending.</string>
+    <string name="fidelity_prepared">Correction ready below. Review and tap Refine.</string>
     <string name="fidelity_correction_intro">Fix the improved prompt.</string>
     <string name="fidelity_correction_restore">Restore what is missing from my request:</string>
     <string name="fidelity_correction_remove">Remove or justify what was added:</string>
+    <string name="result_refine_label">Refine result</string>
+    <string name="result_refine_hint">Ask for an adjustment on this result…</string>
+    <string name="result_refine_action">Refine</string>
+    <string name="result_refining">Refining…</string>
     <string name="clarify_title">Before improving</string>
     <string name="clarify_answer_ph">Optional answer…</string>
     <string name="clarify_submit">Improve with answers</string>

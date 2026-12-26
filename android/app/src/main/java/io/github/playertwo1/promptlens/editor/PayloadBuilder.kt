@@ -102,25 +102,41 @@ class PayloadBuilder(
     /** Projeto ativo opcional para resolver regras de escopo do projeto e registrar a origem. */
     private val activeProject: () -> OriginProject? = { null },
 ) {
-    fun build(draft: Draft): PayloadResult {
+    private data class RedactedInputs(
+        val draftReport: RedactionReport,
+        val priorReport: RedactionReport?,
+        val refinementReport: RedactionReport?,
+        val attachments: List<Pair<Attachment, RedactionReport>>,
+    )
+
+    private data class PackedSources(
+        val fitted: List<Item>,
+        val sources: List<PayloadSource>,
+        val omitted: List<String>,
+        val maskedTotal: Int,
+    )
+
+    private fun redactInputs(
+        draft: Draft,
+        priorResult: String?,
+        refinement: String?,
+    ): RedactedInputs? {
         // Variáveis resolvíveis (data e hora) entram antes da redação: o envio leva o texto final.
         val expanded = expand(draft.text, variables())
-        val draftReport = try {
-            redactor.text(expanded)
-        } catch (failure: RuntimeException) {
-            return PayloadResult.Blocked(FailureReason.RedactionFailed)
+        return try {
+            RedactedInputs(
+                draftReport = redactor.text(expanded),
+                priorReport = priorResult?.let { redactor.text(it) },
+                refinementReport = refinement?.let { redactor.text(it) },
+                attachments = draft.attachments.map { it to redactor.attachment(it.name, it.text) },
+            )
+        } catch (_: RuntimeException) {
+            null
         }
-        val masked = draft.attachments.map { attachment ->
-            val report = try {
-                redactor.attachment(attachment.name, attachment.text)
-            } catch (failure: RuntimeException) {
-                return PayloadResult.Blocked(FailureReason.RedactionFailed)
-            }
-            attachment to report
-        }
+    }
 
-        val level = contextLevelOf(draft.level)
-        val items = masked.map { (attachment, report) ->
+    private fun packSources(redacted: RedactedInputs, level: ContextLevel): PackedSources {
+        val items = redacted.attachments.map { (attachment, report) ->
             itemOf(
                 id = attachment.id,
                 kind = if (attachment.kind == AttachmentKind.File) FILE_KIND else SNIPPET_KIND,
@@ -135,15 +151,17 @@ class PayloadBuilder(
             PayloadSource(
                 attachmentId = null,
                 name = "",
-                chars = codePointLength(draftReport.text),
-                estimatedTokens = estimateTokens(draftReport.text),
+                chars = codePointLength(redacted.draftReport.text),
+                estimatedTokens = estimateTokens(redacted.draftReport.text),
                 truncated = false,
-                maskedSecrets = draftReport.count,
+                maskedSecrets = redacted.draftReport.count,
             ),
         )
         val omitted = mutableListOf<String>()
-        var maskedTotal = draftReport.count
-        masked.forEach { (attachment, report) ->
+        var maskedTotal = redacted.draftReport.count +
+            (redacted.priorReport?.count ?: 0) +
+            (redacted.refinementReport?.count ?: 0)
+        redacted.attachments.forEach { (attachment, report) ->
             val item = fittedById[attachment.id]
             if (item == null) {
                 omitted += attachment.name
@@ -159,7 +177,19 @@ class PayloadBuilder(
                 )
             }
         }
+        return PackedSources(fitted, sources, omitted, maskedTotal)
+    }
 
+    fun build(
+        draft: Draft,
+        priorResult: String? = null,
+        refinement: String? = null,
+    ): PayloadResult {
+        val redacted = redactInputs(draft, priorResult, refinement)
+            ?: return PayloadResult.Blocked(FailureReason.RedactionFailed)
+
+        val level = contextLevelOf(draft.level)
+        val packed = packSources(redacted, level)
         val style = draft.mode.style()
         val structure = draft.structureId?.let { findStructure(it, emptyList()) }
         val proj = activeProject()
@@ -180,33 +210,17 @@ class PayloadBuilder(
             unavailableFiles = unavailableFiles,
             mask = maskFn,
         )
-        val envelope = envelopeFor(draftReport.text, style, structure, fitted, resolvedRules.activeTexts)
+        val envelope = envelopeFor(
+            text = redacted.draftReport.text,
+            style = style,
+            structure = structure,
+            fitted = packed.fitted,
+            activeRules = resolvedRules.activeTexts,
+            priorResult = redacted.priorReport?.text,
+            refinement = redacted.refinementReport?.text,
+        )
         val safeProject = sanitizeProjectLabel(effectiveProjectName ?: effectiveProjectId, maskFn)
-        val origins = buildList {
-            add(
-                InstructionOrigin(
-                    id = "editor:${draft.mode.name.lowercase()}",
-                    kind = OriginKind.InstrucaoInterna,
-                    source = OriginSource.Embutida,
-                    revision = skillDigest(envelope.system),
-                    project = safeProject,
-                    reason = OriginReason.PADRAO_EMBUTIDO,
-                ),
-            )
-            if (structure != null) {
-                add(
-                    InstructionOrigin(
-                        id = "structure:${structure.id}",
-                        kind = OriginKind.InstrucaoInterna,
-                        source = OriginSource.Embutida,
-                        revision = skillDigest(structure.sections.joinToString("\n")),
-                        project = safeProject,
-                        reason = OriginReason.ESTRUTURA_SELECIONADA,
-                    ),
-                )
-            }
-            addAll(resolvedRules.origins)
-        }
+        val origins = buildOrigins(draft, structure, envelope, resolvedRules.origins, safeProject)
         val bytes = (envelope.system + envelope.user).toByteArray(Charsets.UTF_8).size
         return PayloadResult.Ready(
             PreparedPayload(
@@ -216,17 +230,49 @@ class PayloadBuilder(
                 user = envelope.user,
                 activeCommand = envelope.activeCommand,
                 bypass = envelope.bypass,
-                request = draftReport.text,
+                request = redacted.draftReport.text,
                 level = level,
-                sources = sources,
-                omittedSources = omitted,
-                maskedSecrets = maskedTotal,
-                usedChars = fitted.sumOf(Item::chars),
+                sources = packed.sources,
+                omittedSources = packed.omitted,
+                maskedSecrets = packed.maskedTotal,
+                usedChars = packed.fitted.sumOf(Item::chars),
                 bytes = bytes,
                 origins = origins,
                 systemContext = resolvedRules.activeTexts + structure?.sections.orEmpty(),
             ),
         )
+    }
+
+    private fun buildOrigins(
+        draft: Draft,
+        structure: Structure?,
+        envelope: Envelope,
+        ruleOrigins: List<InstructionOrigin>,
+        safeProject: String?,
+    ): List<InstructionOrigin> = buildList {
+        add(
+            InstructionOrigin(
+                id = "editor:${draft.mode.name.lowercase()}",
+                kind = OriginKind.InstrucaoInterna,
+                source = OriginSource.Embutida,
+                revision = skillDigest(envelope.system),
+                project = safeProject,
+                reason = OriginReason.PADRAO_EMBUTIDO,
+            ),
+        )
+        if (structure != null) {
+            add(
+                InstructionOrigin(
+                    id = "structure:${structure.id}",
+                    kind = OriginKind.InstrucaoInterna,
+                    source = OriginSource.Embutida,
+                    revision = skillDigest(structure.sections.joinToString("\n")),
+                    project = safeProject,
+                    reason = OriginReason.ESTRUTURA_SELECIONADA,
+                ),
+            )
+        }
+        addAll(ruleOrigins)
     }
 
     private class Envelope(
@@ -246,6 +292,8 @@ class PayloadBuilder(
         structure: Structure?,
         fitted: List<Item>,
         activeRules: List<String>,
+        priorResult: String? = null,
+        refinement: String? = null,
     ): Envelope {
         val input = buildEnhanceInput(
             EnhanceParams(
@@ -254,6 +302,8 @@ class PayloadBuilder(
                 structure = structure,
                 context = ContextBlock(items = fitted),
                 rules = activeRules,
+                priorResult = priorResult,
+                refinement = refinement,
             ),
         )
         if (input.bypass == null || fitted.isEmpty()) {
@@ -262,7 +312,7 @@ class PayloadBuilder(
         val system = buildSystemPrompt(
             SystemPromptInput(style = style, structure = structure, requestForLang = text, rules = activeRules),
         )
-        val user = buildUserMessageWithRefinement(fitted, text, emptyList(), emptyList(), null, null, false)
+        val user = buildUserMessageWithRefinement(fitted, text, emptyList(), emptyList(), priorResult, refinement, false)
         return Envelope(system, user, null, null)
     }
 

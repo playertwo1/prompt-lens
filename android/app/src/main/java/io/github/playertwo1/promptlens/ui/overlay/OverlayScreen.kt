@@ -396,7 +396,7 @@ private fun OverlayPanel(
                     onOpenAccounts = { actions.onOpenApp(LensRoutes.CONTAS) },
                     maxHeight = bodyMaxHeight,
                 )
-            } else if (done) {
+            } else if (done || (editor.operation as? ImproveState.Running)?.previousResult != null) {
                 ResultContent(
                     session = session,
                     onAccepted = {},

@@ -32,8 +32,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -48,6 +51,7 @@ import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.editor.ResultSource
 import io.github.playertwo1.promptlens.ui.agent.SendToAgentConfirm
 import io.github.playertwo1.promptlens.ui.components.LensCaption
+import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
@@ -119,16 +123,25 @@ fun ResultContent(
     onSentToAgent: (String) -> Unit = {},
 ) {
     val state by session.state.collectAsStateWithLifecycle()
-    val done = state.operation as? ImproveState.Done ?: return
+    val result = (state.operation as? ImproveState.Done)?.result
+        ?: (state.operation as? ImproveState.Running)?.previousResult
+        ?: return
+    val isRunning = state.operation is ImproveState.Running
     val context = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(TAB_RESULT) }
     var confirming by rememberSaveable { mutableStateOf(false) }
+    var refinement by rememberSaveable(result.draftId, result.revision, result.text) { mutableStateOf("") }
+    var focusTick by remember { mutableIntStateOf(0) }
+    val refineFocus = remember { FocusRequester() }
+    LaunchedEffect(focusTick) {
+        if (focusTick > 0) refineFocus.requestFocus()
+    }
     val useCases = agents
     if (confirming && useCases != null) {
         // Confirmação do envio (destino, projeto e conteúdo mascarado) no mesmo painel, sem diálogo.
         SendToAgentConfirm(
             useCases = useCases,
-            text = state.resultEdit ?: done.result.text,
+            text = state.resultEdit ?: result.text,
             onCancel = { confirming = false },
             onSent = {
                 confirming = false
@@ -137,8 +150,8 @@ fun ResultContent(
         )
         return
     }
-    val result = done.result
     val current = state.resultEdit ?: result.text
+    val correctionIntro = stringResource(R.string.fidelity_correction_intro)
     var copyCount by remember(current) { mutableIntStateOf(0) }
     var copied by remember(current) { mutableStateOf(false) }
     LaunchedEffect(compact, current, copyCount) {
@@ -182,7 +195,21 @@ fun ResultContent(
             TAB_ORIGINAL -> OriginalText(text = state.draft.text)
             else -> EditResult(value = current, onChange = session::editResult)
         }
-        FidelityPanel(result, current)
+        FidelityPanel(
+            result = result,
+            enabled = !isRunning,
+            onPrepareCorrection = { correction ->
+                refinement = mergeCorrectionIntoRefinement(refinement, correction, correctionIntro)
+                focusTick += 1
+            },
+        )
+        RefinementComposer(
+            value = refinement,
+            onValueChange = { refinement = it },
+            onSubmit = { session.refine(refinement) },
+            isRunning = isRunning,
+            focusRequester = refineFocus,
+        )
         if (compact) {
             LensPrimaryButton(
                 text = stringResource(R.string.action_use_result),
@@ -190,6 +217,7 @@ fun ResultContent(
                     session.acceptResult()
                     onAccepted()
                 },
+                enabled = !isRunning,
                 icon = R.drawable.ic_check,
             )
             LensSecondaryButton(
@@ -331,6 +359,55 @@ private fun EditResult(value: String, onChange: (String) -> Unit) {
             .background(colors.surface, LensTheme.shapes.editor)
             .padding(16.dp),
     )
+}
+
+@Composable
+private fun RefinementComposer(
+    value: String,
+    onValueChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    isRunning: Boolean,
+    focusRequester: FocusRequester,
+) {
+    val colors = LensTheme.colors
+    LensCard(modifier = Modifier.testTag("refinement_composer")) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LensCaption(stringResource(R.string.result_refine_label))
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                enabled = !isRunning,
+                textStyle = LensTheme.type.body.copy(color = colors.text),
+                cursorBrush = SolidColor(colors.accent),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .background(colors.surface, LensTheme.shapes.editor)
+                    .padding(12.dp)
+                    .testTag("refinement_input"),
+                decorationBox = { inner ->
+                    if (value.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.result_refine_hint),
+                            style = LensTheme.type.body,
+                            color = colors.textSecondary,
+                        )
+                    }
+                    inner()
+                },
+            )
+            LensSecondaryButton(
+                text = stringResource(if (isRunning) R.string.result_refining else R.string.result_refine_action),
+                onClick = onSubmit,
+                enabled = !isRunning && value.isNotBlank(),
+                icon = R.drawable.ic_spark,
+                modifier = Modifier.testTag("refinement_submit"),
+            )
+        }
+    }
 }
 
 private const val TAB_RESULT = 0
