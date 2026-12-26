@@ -217,13 +217,18 @@ impl AppState {
         if !self.guard_provider_setup(cx) {
             return;
         }
+        if let Some(prev) = self.fresh_reader.cancel.take() {
+            prev.cancel();
+        }
         let next_gen = self.fresh_reader.generation.wrapping_add(1);
+        let cancel = CancellationToken::new();
         self.fresh_reader = FreshReaderUiState {
             busy: true,
             output: None,
             error: None,
             for_text: candidate.clone(),
             generation: next_gen,
+            cancel: Some(cancel.clone()),
         };
         let preferred = self
             .active_profile_override
@@ -240,7 +245,6 @@ impl AppState {
             timeout_s: self.settings.timeout_seconds,
             allow_env: self.settings.allow_env_keys,
         };
-        let cancel = CancellationToken::new();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let outcome = promptlens_core::runtime::shared()
@@ -251,24 +255,47 @@ impl AppState {
                     return;
                 }
                 state.fresh_reader.busy = false;
+                state.fresh_reader.cancel = None;
                 match outcome {
                     Ok(Ok(text)) => {
                         state.fresh_reader.output = Some(text);
                         state.fresh_reader.error = None;
                     }
+                    Ok(Err(crate::engine::FreshReaderError::Cancelled)) => {
+                        state.fresh_reader.clear();
+                    }
                     Ok(Err(err)) => {
                         state.fresh_reader.output = None;
                         state.fresh_reader.error = Some(err);
                     }
-                    Err(join_err) => {
+                    Err(_join_err) => {
                         state.fresh_reader.output = None;
-                        state.fresh_reader.error = Some(join_err.to_string());
+                        state.fresh_reader.error =
+                            Some(crate::engine::FreshReaderError::Unexpected);
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Cancela a consulta em andamento do leitor novo e limpa o cartão sem alterar o prompt.
+    pub fn cancel_fresh_reader(&mut self, cx: &mut Context<Self>) {
+        if !self.fresh_reader.has_content() {
+            return;
+        }
+        self.fresh_reader.clear();
+        cx.notify();
+    }
+
+    /// Dispensa o cartão do leitor novo sem alterar o prompt melhorado.
+    pub fn dismiss_fresh_reader(&mut self, cx: &mut Context<Self>) {
+        if !self.fresh_reader.has_content() {
+            return;
+        }
+        self.fresh_reader.clear();
+        cx.notify();
     }
 
     pub fn cancel_enhance(&mut self, cx: &mut Context<Self>) {

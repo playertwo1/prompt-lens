@@ -186,6 +186,9 @@ pub fn floating_height(s: &AppState, composer_lines: usize) -> f32 {
     if s.context.len() > 3 {
         h += 28.0;
     }
+    if !s.clarify.questions.is_empty() {
+        h += 88.0 + s.clarify.questions.len() as f32 * 56.0;
+    }
     h.clamp(FLOATING_SIZE.1, FLOATING_MAX_HEIGHT)
 }
 
@@ -713,6 +716,30 @@ impl PromptLens {
                 _ => {}
             },
         ));
+        for (idx, answer_inp) in inp.clarify_answers.iter().enumerate() {
+            subs.push(cx.subscribe_in(
+                answer_inp,
+                window,
+                move |this, _, event: &InputEvent, window, cx| {
+                    if matches!(
+                        event,
+                        InputEvent::PressEnter {
+                            secondary: false,
+                            shift: false,
+                        }
+                    ) {
+                        let count = this.st.read(cx).clarify.questions.len();
+                        if idx + 1 < count
+                            && let Some(next) = this.inp.clarify_answers.get(idx + 1)
+                        {
+                            next.update(cx, |i, cx| i.focus(window, cx));
+                        } else {
+                            this.submit_clarify_answers(window, cx);
+                        }
+                    }
+                },
+            ));
+        }
         subs.push(cx.subscribe_in(
             &inp.history_search,
             window,

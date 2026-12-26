@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.PersistableBundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,7 +22,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +50,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.editor.EditorSession
+import io.github.playertwo1.promptlens.editor.FreshReaderError
 import io.github.playertwo1.promptlens.editor.FreshReaderState
 import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.editor.ResultSource
@@ -211,12 +215,6 @@ fun ResultContent(
             isRunning = isRunning,
             focusRequester = refineFocus,
         )
-        FreshReaderSection(
-            freshReader = state.freshReader,
-            current = current,
-            enabled = !isRunning,
-            onRun = session::runFreshReader,
-        )
         if (compact) {
             LensPrimaryButton(
                 text = stringResource(R.string.action_use_result),
@@ -255,36 +253,46 @@ fun ResultContent(
                 },
                 icon = R.drawable.ic_back,
             )
-            return@Column
+        } else {
+            LensPrimaryButton(
+                text = stringResource(R.string.action_send_to_agent),
+                onClick = { confirming = true },
+                enabled = agents != null,
+                icon = R.drawable.ic_send,
+            )
+            if (agents == null) LensCaption(stringResource(R.string.send_to_agent_unavailable))
+            LensSecondaryButton(
+                text = stringResource(R.string.action_copy_and_back),
+                onClick = {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(clipFor(clipLabel, current, sensitive = result.sensitive))
+                    session.acceptResult()
+                    onAccepted()
+                },
+                icon = R.drawable.ic_copy,
+            )
+            LensSecondaryButton(
+                text = stringResource(R.string.action_share),
+                onClick = {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, current)
+                    }
+                    shareLauncher.launch(Intent.createChooser(send, shareTitle))
+                },
+                icon = R.drawable.ic_send,
+            )
         }
-        LensPrimaryButton(
-            text = stringResource(R.string.action_send_to_agent),
-            onClick = { confirming = true },
-            enabled = agents != null,
-            icon = R.drawable.ic_send,
-        )
-        if (agents == null) LensCaption(stringResource(R.string.send_to_agent_unavailable))
-        LensSecondaryButton(
-            text = stringResource(R.string.action_copy_and_back),
-            onClick = {
-                val clipboard = context.getSystemService(ClipboardManager::class.java)
-                clipboard?.setPrimaryClip(clipFor(clipLabel, current, sensitive = result.sensitive))
-                session.acceptResult()
-                onAccepted()
-            },
-            icon = R.drawable.ic_copy,
-        )
-        LensSecondaryButton(
-            text = stringResource(R.string.action_share),
-            onClick = {
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, current)
-                }
-                shareLauncher.launch(Intent.createChooser(send, shareTitle))
-            },
-            icon = R.drawable.ic_send,
-        )
+        if (tab == TAB_RESULT) {
+            FreshReaderSection(
+                freshReader = state.freshReader,
+                current = current,
+                enabled = !isRunning,
+                onRun = session::runFreshReader,
+                onCancel = session::cancelFreshReader,
+                onDismiss = session::dismissFreshReader,
+            )
+        }
     }
 }
 
@@ -417,12 +425,21 @@ private fun RefinementComposer(
     }
 }
 
+@StringRes
+internal fun freshReaderErrorMessage(error: FreshReaderError): Int = when (error) {
+    is FreshReaderError.Failed -> improveFailureMessage(error.reason)
+    FreshReaderError.EmptyResponse -> R.string.fresh_reader_error_empty
+    FreshReaderError.Unexpected -> R.string.fresh_reader_error_unexpected
+}
+
 @Composable
 private fun FreshReaderSection(
     freshReader: FreshReaderState,
     current: String,
     enabled: Boolean,
     onRun: () -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
     val active = freshReader.forText == current &&
         (freshReader.busy || freshReader.output != null || freshReader.error != null)
@@ -433,31 +450,89 @@ private fun FreshReaderSection(
         modifier = Modifier.testTag("fresh_reader_btn"),
     )
     if (active) {
-        LensCard(modifier = Modifier.fillMaxWidth().testTag("fresh_reader_card")) {
+        FreshReaderCard(
+            freshReader = freshReader,
+            onCancel = onCancel,
+            onDismiss = onDismiss,
+        )
+    }
+}
+
+@Composable
+private fun FreshReaderCard(
+    freshReader: FreshReaderState,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    LensCard(modifier = Modifier.fillMaxWidth().testTag("fresh_reader_card")) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 text = stringResource(R.string.fresh_reader_title),
                 style = LensTheme.type.action,
                 color = LensTheme.colors.text,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { heading() }
+                    .testTag("fresh_reader_title"),
             )
-            LensCaption(stringResource(R.string.fresh_reader_hint))
-            when {
-                freshReader.busy -> Text(
-                    text = stringResource(R.string.fresh_reader_loading),
-                    style = LensTheme.type.body,
-                    color = LensTheme.colors.textSecondary,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-                freshReader.error != null -> Text(
-                    text = freshReader.error,
-                    style = LensTheme.type.body,
-                    color = LensTheme.colors.activity,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-                freshReader.output != null -> Text(
+            if (freshReader.busy) {
+                TextButton(
+                    onClick = onCancel,
+                    modifier = Modifier.testTag("fresh_reader_cancel"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        style = LensTheme.type.caption,
+                        color = LensTheme.colors.accent,
+                    )
+                }
+            } else {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("fresh_reader_dismiss"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.fresh_reader_dismiss),
+                        style = LensTheme.type.caption,
+                        color = LensTheme.colors.accent,
+                    )
+                }
+            }
+        }
+        LensCaption(stringResource(R.string.fresh_reader_hint))
+        when {
+            freshReader.busy -> Text(
+                text = stringResource(R.string.fresh_reader_loading),
+                style = LensTheme.type.body,
+                color = LensTheme.colors.textSecondary,
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+                    .testTag("fresh_reader_loading"),
+            )
+            freshReader.error != null -> Text(
+                text = stringResource(freshReaderErrorMessage(freshReader.error)),
+                style = LensTheme.type.body,
+                color = LensTheme.colors.activity,
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+                    .testTag("fresh_reader_error"),
+            )
+            freshReader.output != null -> SelectionContainer(
+                modifier = Modifier
+                    .padding(top = 6.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+                    .testTag("fresh_reader_output"),
+            ) {
+                Text(
                     text = freshReader.output,
                     style = LensTheme.type.body,
                     color = LensTheme.colors.textSecondary,
-                    modifier = Modifier.padding(top = 6.dp),
                 )
             }
         }

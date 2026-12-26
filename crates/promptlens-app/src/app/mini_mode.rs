@@ -477,7 +477,7 @@ impl PromptLens {
         if self.area_escape(window, cx) {
             return;
         }
-        let (draft_open, mode, tab, has_visible_result, busy, ab_busy, ab_open) = {
+        let (draft_open, mode, tab, has_visible_result, busy, clarify_open, ab_busy, ab_open) = {
             let s = self.st.read(cx);
             (
                 s.draft.is_some(),
@@ -485,6 +485,7 @@ impl PromptLens {
                 s.tab,
                 s.has_visible_result(),
                 s.phase.busy(),
+                !s.phase.busy() && !s.clarify.questions.is_empty(),
                 s.ab_compare_busy(),
                 s.ab_compare.is_some(),
             )
@@ -504,6 +505,7 @@ impl PromptLens {
             editing_draft_visible,
             active_inline_edit.is_some(),
             busy,
+            clarify_open,
             ab_busy,
             ab_open,
             self.comparing,
@@ -554,6 +556,7 @@ impl PromptLens {
                 self.st.update(cx, |s, cx| s.cancel_enhance(cx));
                 self.refocus(window, cx);
             }
+            EscapeAction::DismissClarify => self.dismiss_clarify(window, cx),
             EscapeAction::CancelAbCompare => {
                 self.st.update(cx, |s, cx| s.cancel_ab_compare(cx));
                 self.refocus(window, cx);

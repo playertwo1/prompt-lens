@@ -1348,21 +1348,31 @@ pub struct FreshReaderJob {
     pub allow_env: bool,
 }
 
+/// Erro tipado da execução do leitor novo (R13), traduzido pela camada `i18n` segundo `AppState::lang`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FreshReaderError {
+    NoProvider,
+    Cancelled,
+    EmptyResponse,
+    Provider(String),
+    Unexpected,
+}
+
 /// Executa o teste do leitor novo (R13) usando a cadeia ativa de provedores de Melhorar.
 pub async fn run_fresh_reader_job(
     job: FreshReaderJob,
     cancel: CancellationToken,
-) -> Result<String, String> {
+) -> Result<String, FreshReaderError> {
     let (profiles, _labels) = resolve_profiles_and_labels(job.profiles, &job.clis, job.allow_env);
     let selected = candidates(&profiles, job.preferred.as_deref(), job.fallback);
     if selected.is_empty() {
-        return Err("Nenhum provedor configurado.".into());
+        return Err(FreshReaderError::NoProvider);
     }
     let env = EnvKeyFallback::new(job.allow_env);
     let mut chain = Vec::with_capacity(selected.len());
     for profile in selected {
         if cancel.is_cancelled() {
-            return Err("Cancelado.".into());
+            return Err(FreshReaderError::Cancelled);
         }
         let key = resolve_key(
             &profile,
@@ -1377,7 +1387,7 @@ pub async fn run_fresh_reader_job(
         .backend
         .http_client()
         .map(DefaultCompleter::with_client)
-        .map_err(|e| e.message)?;
+        .map_err(|e| FreshReaderError::Provider(e.message))?;
     let (system, user) = promptlens_core::eval_judge::fresh_reader_prompt(&job.candidate);
     let req = promptlens_core::fallback::CompletionRequest {
         system: system.to_string(),
@@ -1392,12 +1402,18 @@ pub async fn run_fresh_reader_job(
         Ok(out) => {
             let text = out.text.trim().to_string();
             if text.is_empty() {
-                Err("Resposta vazia.".into())
+                Err(FreshReaderError::EmptyResponse)
             } else {
                 Ok(text)
             }
         }
-        Err(err) => Err(err.message),
+        Err(err) => {
+            if cancel.is_cancelled() {
+                Err(FreshReaderError::Cancelled)
+            } else {
+                Err(FreshReaderError::Provider(err.message))
+            }
+        }
     }
 }
 

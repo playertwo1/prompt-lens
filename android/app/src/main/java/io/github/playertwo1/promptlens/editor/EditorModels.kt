@@ -117,11 +117,18 @@ data class UndoPoint(val previousText: String, val acceptedText: String)
  */
 data class ReceivedText(val text: String)
 
+/** Erro tipado do leitor novo (R13), sempre traduzido via recursos de string na UI. */
+sealed interface FreshReaderError {
+    data class Failed(val reason: FailureReason) : FreshReaderError
+    data object EmptyResponse : FreshReaderError
+    data object Unexpected : FreshReaderError
+}
+
 /** Estado em memória do cartão opcional "Leitor novo" (R13). Nunca é persistido. */
 data class FreshReaderState(
     val busy: Boolean = false,
     val output: String? = null,
-    val error: String? = null,
+    val error: FreshReaderError? = null,
     val forText: String = "",
 )
 

@@ -50,7 +50,12 @@ pub(crate) fn panel(
                         .border_1()
                         .border_color(p.border_control())
                         .bg(p.surface())
-                        .child(Input::new(input).appearance(false).bordered(false)),
+                        .child(
+                            Input::new(input)
+                                .aria_label(question.prompt.clone())
+                                .appearance(false)
+                                .bordered(false),
+                        ),
                 ),
         );
     }

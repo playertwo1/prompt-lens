@@ -1402,7 +1402,9 @@ fn left_column(
                                 ),
                             )
                         })
-                        .child(primary_action),
+                        .when(s.phase.busy() || s.clarify.questions.is_empty(), |d| {
+                            d.child(primary_action)
+                        }),
                 ),
         )
         .when(ab_bar_visible, |d| {

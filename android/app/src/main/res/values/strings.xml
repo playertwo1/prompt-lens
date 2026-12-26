@@ -816,5 +816,8 @@
     <string name="fresh_reader_btn">Leitor novo</string>
     <string name="fresh_reader_loading">Lendo como leitor novo…</string>
     <string name="fresh_reader_title">Leitor novo</string>
+    <string name="fresh_reader_dismiss">Dispensar</string>
+    <string name="fresh_reader_error_empty">O modelo devolveu uma resposta vazia.</string>
+    <string name="fresh_reader_error_unexpected">Não foi possível consultar o leitor novo.</string>
     <string name="fresh_reader_hint">Só o prompt final foi enviado (sem pedido original nem histórico). Gasta 1 chamada e não altera o prompt.</string>
 </resources>

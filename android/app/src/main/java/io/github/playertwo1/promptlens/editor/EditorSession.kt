@@ -376,18 +376,56 @@ class EditorSession(
                 freshReaderJob = null
                 _state.value = s.copy(
                     freshReader = outcome.fold(
-                        onSuccess = {
-                            FreshReaderState(busy = false, output = it.trim(), forText = candidate)
+                        onSuccess = { raw ->
+                            val trimmed = raw.trim()
+                            if (trimmed.isEmpty()) {
+                                FreshReaderState(
+                                    busy = false,
+                                    error = FreshReaderError.EmptyResponse,
+                                    forText = candidate,
+                                )
+                            } else {
+                                FreshReaderState(busy = false, output = trimmed, forText = candidate)
+                            }
                         },
-                        onFailure = {
+                        onFailure = { failure ->
+                            val typedError = when (failure) {
+                                is NoProviderException -> FreshReaderError.Failed(FailureReason.NoProvider)
+                                is ImproveFailedException -> FreshReaderError.Failed(failure.reason)
+                                else -> FreshReaderError.Unexpected
+                            }
                             FreshReaderState(
                                 busy = false,
-                                error = it.message ?: "Erro ao consultar leitor novo.",
+                                error = typedError,
                                 forText = candidate,
                             )
                         },
                     ),
                 )
+            }
+        }
+    }
+
+    /** Cancela a consulta em andamento do leitor novo e limpa o cartão sem alterar o prompt. */
+    fun cancelFreshReader() {
+        synchronized(lock) {
+            val s = _state.value
+            freshReaderJob?.cancel()
+            freshReaderJob = null
+            if (s.freshReader != FreshReaderState()) {
+                _state.value = s.copy(freshReader = FreshReaderState())
+            }
+        }
+    }
+
+    /** Dispensa o cartão do leitor novo sem alterar o prompt melhorado. */
+    fun dismissFreshReader() {
+        synchronized(lock) {
+            val s = _state.value
+            freshReaderJob?.cancel()
+            freshReaderJob = null
+            if (s.freshReader != FreshReaderState()) {
+                _state.value = s.copy(freshReader = FreshReaderState())
             }
         }
     }

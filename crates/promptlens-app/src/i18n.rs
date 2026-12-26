@@ -59,6 +59,27 @@ const TABLE: &[Entry] = &[
         "Reading as a fresh reader…",
     ),
     ("ui.fresh_reader_title", "Leitor novo", "Fresh reader"),
+    ("ui.fresh_reader_dismiss", "Dispensar", "Dismiss"),
+    (
+        "ui.fresh_reader_err_no_provider",
+        "Nenhum provedor configurado.",
+        "No provider configured.",
+    ),
+    (
+        "ui.fresh_reader_err_cancelled",
+        "Leitor novo cancelado.",
+        "Fresh reader cancelled.",
+    ),
+    (
+        "ui.fresh_reader_err_empty",
+        "O modelo devolveu uma resposta vazia.",
+        "The model returned an empty response.",
+    ),
+    (
+        "ui.fresh_reader_err_unexpected",
+        "Não foi possível consultar o leitor novo.",
+        "Could not run fresh reader.",
+    ),
     (
         "ui.fresh_reader_hint",
         "Só o prompt final foi enviado (sem pedido original nem histórico). Gasta 1 chamada e não altera o prompt.",
@@ -2219,6 +2240,25 @@ impl L {
 
     pub fn lang(self) -> Lang {
         self.0
+    }
+
+    pub fn fresh_reader_error(self, err: &crate::engine::FreshReaderError) -> String {
+        match err {
+            crate::engine::FreshReaderError::NoProvider => {
+                self.t("ui.fresh_reader_err_no_provider").to_string()
+            }
+            crate::engine::FreshReaderError::Cancelled => {
+                self.t("ui.fresh_reader_err_cancelled").to_string()
+            }
+            crate::engine::FreshReaderError::EmptyResponse => {
+                self.t("ui.fresh_reader_err_empty").to_string()
+            }
+            crate::engine::FreshReaderError::Provider(msg) if !msg.trim().is_empty() => msg.clone(),
+            crate::engine::FreshReaderError::Provider(_)
+            | crate::engine::FreshReaderError::Unexpected => {
+                self.t("ui.fresh_reader_err_unexpected").to_string()
+            }
+        }
     }
 }
 
