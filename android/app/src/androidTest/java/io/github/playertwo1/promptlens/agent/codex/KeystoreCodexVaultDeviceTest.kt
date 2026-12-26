@@ -4,9 +4,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.playertwo1.promptlens.codex.CodexAccount
 import io.github.playertwo1.promptlens.codex.CodexTokens
-import java.io.File
-import java.security.KeyStore
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -16,6 +13,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.security.KeyStore
+import java.util.UUID
 
 /** Cofre real no AndroidKeyStore do emulador: ida e volta, arquivo sem segredo em claro, chave perdida. */
 @RunWith(AndroidJUnit4::class)

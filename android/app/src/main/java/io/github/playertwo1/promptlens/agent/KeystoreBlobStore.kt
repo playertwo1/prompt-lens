@@ -2,18 +2,6 @@ package io.github.playertwo1.promptlens.agent
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
-import java.security.GeneralSecurityException
-import java.security.KeyStore
-import java.security.ProviderException
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -29,6 +17,18 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.GeneralSecurityException
+import java.security.KeyStore
+import java.security.ProviderException
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /** Chave do cofre no AndroidKeyStore. Não exportável, sem biometria. */
 internal interface VaultKeys {
@@ -177,11 +177,10 @@ internal fun writeFileAtomically(target: File, bytes: ByteArray) {
 
 private val VaultJson = Json { ignoreUnknownKeys = true }
 
-internal fun <T> encodeVaultAccounts(entries: List<T>, encodeEntry: (T) -> JsonObject): String =
-    buildJsonObject {
-        put("v", 1)
-        put("accounts", buildJsonArray { entries.forEach { add(encodeEntry(it)) } })
-    }.toString()
+internal fun <T> encodeVaultAccounts(entries: List<T>, encodeEntry: (T) -> JsonObject): String = buildJsonObject {
+    put("v", 1)
+    put("accounts", buildJsonArray { entries.forEach { add(encodeEntry(it)) } })
+}.toString()
 
 internal fun <T> decodeVaultAccounts(text: String, decodeEntry: (JsonObject) -> T): List<T> {
     val root = VaultJson.parseToJsonElement(text).jsonObject

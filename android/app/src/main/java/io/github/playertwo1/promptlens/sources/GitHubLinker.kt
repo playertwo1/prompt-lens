@@ -2,8 +2,6 @@ package io.github.playertwo1.promptlens.sources
 
 import io.github.playertwo1.promptlens.github.GitHubDeviceCodePrompt
 import io.github.playertwo1.promptlens.github.GitHubError
-import java.io.IOException
-import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +14,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.UUID
 
 enum class GitHubStep { Closed, SignIn, Repositories, Files }
 
@@ -225,8 +225,12 @@ class GitHubLinker(
             current.step == GitHubStep.Files -> {
                 job?.cancel()
                 _state.value = current.copy(
-                    step = GitHubStep.Repositories, selected = emptySet(), entries = emptyList(),
-                    location = emptyList(), loading = false, failure = null,
+                    step = GitHubStep.Repositories,
+                    selected = emptySet(),
+                    entries = emptyList(),
+                    location = emptyList(),
+                    loading = false,
+                    failure = null,
                 )
             }
             else -> close()
@@ -285,12 +289,14 @@ class GitHubLinker(
     private fun show(folder: GitHubFolder) = _state.update { it.copy(entries = folder.entries, truncated = folder.truncated) }
 
     private fun GitHubLinkState.atRoot(commit: String) = copy(
-        commit = commit, location = listOf(GitHubLocation("", commit)),
-        entries = emptyList(), truncated = false, selected = emptySet(),
+        commit = commit,
+        location = listOf(GitHubLocation("", commit)),
+        entries = emptyList(),
+        truncated = false,
+        selected = emptySet(),
     )
 
-    private fun client(state: GitHubLinkState): GitHubSourceClient =
-        access.client(state.account?.ref ?: throw Stop(GitHubFailure.NoAccess))
+    private fun client(state: GitHubLinkState): GitHubSourceClient = access.client(state.account?.ref ?: throw Stop(GitHubFailure.NoAccess))
 
     /** Uma operação por vez: a anterior é cancelada e a resposta tardia dela não altera a tela. */
     private fun run(start: GitHubLinkState, loading: Boolean = true, block: suspend () -> Unit) {

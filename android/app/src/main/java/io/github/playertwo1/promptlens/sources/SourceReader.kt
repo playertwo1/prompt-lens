@@ -17,9 +17,8 @@ data class SourceReadResult(
     val discarded: Boolean = false,
 ) {
     /** Não expõe o conteúdo do documento em logs ou diagnósticos. */
-    override fun toString(): String =
-        "SourceReadResult(state=$state, sourceId=${source.id}, revision=${source.revision}, " +
-            "fromCache=$fromCache, revisionChanged=$revisionChanged, stale=$stale, discarded=$discarded)"
+    override fun toString(): String = "SourceReadResult(state=$state, sourceId=${source.id}, revision=${source.revision}, " +
+        "fromCache=$fromCache, revisionChanged=$revisionChanged, stale=$stale, discarded=$discarded)"
 }
 
 /**
@@ -231,13 +230,12 @@ class SourceReader(
 
     private fun isEpochStale(source: SourceRef, startEpoch: Long): Boolean = currentEpoch(source.account) != startEpoch
 
-    private fun discarded(source: SourceRef): SourceReadResult =
-        SourceReadResult(
-            state = SourceState.Failed(reason = EPOCH_CHANGED),
-            source = source,
-            content = null,
-            discarded = true,
-        )
+    private fun discarded(source: SourceRef): SourceReadResult = SourceReadResult(
+        state = SourceState.Failed(reason = EPOCH_CHANGED),
+        source = source,
+        content = null,
+        discarded = true,
+    )
 
     private companion object {
         const val EPOCH_CHANGED = "account_epoch_changed"

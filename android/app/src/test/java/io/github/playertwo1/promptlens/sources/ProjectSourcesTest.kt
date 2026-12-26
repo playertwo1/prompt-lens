@@ -1,10 +1,6 @@
 package io.github.playertwo1.promptlens.sources
 
 import android.content.Intent
-import java.io.File
-import java.nio.file.Files
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,6 +21,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** Jornada das fontes do Drive contra um servidor HTTP local: a rede e o cliente são os de produção. */
 class ProjectSourcesTest {
@@ -67,7 +67,9 @@ class ProjectSourcesTest {
         override suspend fun pick(email: String?, fileIds: List<String>): DriveAuth = onPick.also { picks += email to fileIds }
         override fun finish(data: Intent?): DriveAuth = onFinish
         override suspend fun silent(email: String): DriveAuth = onSilent
-        override suspend fun clear(token: String) { cleared += token }
+        override suspend fun clear(token: String) {
+            cleared += token
+        }
         override suspend fun revoke(email: String): Boolean {
             revoked = email
             return true
@@ -81,7 +83,9 @@ class ProjectSourcesTest {
             list.removeAll { it.id == account.id }
             list += account
         }
-        override suspend fun remove(id: String) { list.removeAll { it.id == id } }
+        override suspend fun remove(id: String) {
+            list.removeAll { it.id == id }
+        }
     }
 
     private val cipher = object : SourceCipher {
@@ -100,7 +104,10 @@ class ProjectSourcesTest {
     @Before
     fun setUp() {
         dir = Files.createTempDirectory("project-sources-").toFile()
-        server = MockWebServer().apply { dispatcher = drive; start() }
+        server = MockWebServer().apply {
+            dispatcher = drive
+            start()
+        }
         drive.valid += "t1"
         drive.docs["docA"] = Doc(12, "Primeiro parágrafo.\n\nSegundo parágrafo.")
         auth.onFinish = DriveAuth.Granted("t1", listOf("docA"))
@@ -127,8 +134,7 @@ class ProjectSourcesTest {
         )
     }
 
-    private suspend inline fun <reified T : DriveFlow> ProjectSources.await(): T =
-        withTimeout(10_000) { flow.first { it is T } as T }
+    private suspend inline fun <reified T : DriveFlow> ProjectSources.await(): T = withTimeout(10_000) { flow.first { it is T } as T }
 
     private fun ProjectSources.ticket(): String? = (flow.value as? DriveFlow.Working)?.ticket
 

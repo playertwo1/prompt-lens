@@ -9,13 +9,13 @@ import io.github.playertwo1.promptlens.editor.NoProviderException
 import io.github.playertwo1.promptlens.editor.PreparedPayload
 import io.github.playertwo1.promptlens.editor.PromptImprover
 import io.github.playertwo1.promptlens.editor.ResultSource
-import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.transformWhile
+import java.util.UUID
 
 /** Escolha de conta e modelo para Melhorar. Persiste só IDs; a conversa tem a sua própria escolha. */
 data class FunctionChoice(
@@ -69,26 +69,23 @@ class AgentImprover(
 
     private fun accounts(): List<AgentAccount> = adapters.flatMap { it.accounts.value }
 
-    private fun originOf(ref: AccountRef): ResultSource =
-        if (ref.providerId == ProviderRegistry.SIMULATED_PROVIDER_ID) {
-            ResultSource.Synthetic
-        } else {
-            ResultSource.Provider(name = adapters.firstOrNull { it.providerId == ref.providerId }?.displayName.orEmpty())
-        }
+    private fun originOf(ref: AccountRef): ResultSource = if (ref.providerId == ProviderRegistry.SIMULATED_PROVIDER_ID) {
+        ResultSource.Synthetic
+    } else {
+        ResultSource.Provider(name = adapters.firstOrNull { it.providerId == ref.providerId }?.displayName.orEmpty())
+    }
 
-    override suspend fun improve(payload: PreparedPayload): ImprovedText =
-        sendSingleTurn(
-            sessionId = IMPROVE_SESSION_ID,
-            system = payload.system,
-            user = payload.user,
-        )
+    override suspend fun improve(payload: PreparedPayload): ImprovedText = sendSingleTurn(
+        sessionId = IMPROVE_SESSION_ID,
+        system = payload.system,
+        user = payload.user,
+    )
 
-    override suspend fun runFreshReader(candidate: String): String =
-        sendSingleTurn(
-            sessionId = FRESH_READER_SESSION_ID,
-            system = freshReaderSystem(),
-            user = freshReaderUser(candidate),
-        ).text
+    override suspend fun runFreshReader(candidate: String): String = sendSingleTurn(
+        sessionId = FRESH_READER_SESSION_ID,
+        system = freshReaderSystem(),
+        user = freshReaderUser(candidate),
+    ).text
 
     private suspend fun sendSingleTurn(
         sessionId: String,
@@ -167,6 +164,7 @@ internal fun AgentFailure.toFailureReason(): FailureReason = when (this) {
     AgentFailure.OutputLimit -> FailureReason.OutputLimit
     AgentFailure.RequestTooLarge -> FailureReason.RequestTooLarge
     AgentFailure.OutcomeUnknown, AgentFailure.Unexpected, AgentFailure.BrowserUnavailable, AgentFailure.LoginTimedOut,
-    AgentFailure.StorageUnavailable ->
+    AgentFailure.StorageUnavailable,
+    ->
         FailureReason.Unexpected
 }

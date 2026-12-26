@@ -161,8 +161,7 @@ private fun hasConcreteReference(text: String): Boolean {
     }
 }
 
-private fun isIdentifierWord(word: String): Boolean =
-    word !in TARGET_STOPWORDS && word.count { it.isLetterOrDigit() } >= 2
+private fun isIdentifierWord(word: String): Boolean = word !in TARGET_STOPWORDS && word.count { it.isLetterOrDigit() } >= 2
 
 private fun hasNamedTarget(text: String): Boolean {
     val words = text.splitWhitespace()
@@ -179,8 +178,7 @@ private fun hasNamedTarget(text: String): Boolean {
     return false
 }
 
-private fun String.splitWhitespace(): List<String> =
-    trim().let { if (it.isEmpty()) emptyList() else it.split(Regex("\\s+")).filter(String::isNotEmpty) }
+private fun String.splitWhitespace(): List<String> = trim().let { if (it.isEmpty()) emptyList() else it.split(Regex("\\s+")).filter(String::isNotEmpty) }
 
 private fun hasAny(lower: String, keywords: List<String>): Boolean = keywords.any { it in lower }
 

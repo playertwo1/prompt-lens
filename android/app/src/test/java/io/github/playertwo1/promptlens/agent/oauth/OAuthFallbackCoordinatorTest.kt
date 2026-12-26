@@ -19,17 +19,6 @@ import io.github.playertwo1.promptlens.codex.CodexAccount
 import io.github.playertwo1.promptlens.codex.CodexEndpoints
 import io.github.playertwo1.promptlens.codex.CodexTokens
 import io.github.playertwo1.promptlens.codex.CodexVault
-import java.net.HttpURLConnection
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.ServerSocket
-import java.net.URI
-import java.net.URL
-import java.net.URLDecoder
-import java.nio.file.Files
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import kotlin.concurrent.thread
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -48,6 +37,17 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.URI
+import java.net.URL
+import java.net.URLDecoder
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 class OAuthFallbackCoordinatorTest {
     private lateinit var server: MockWebServer
@@ -283,8 +283,7 @@ class OAuthFallbackCoordinatorTest {
         var startSignInCalled = false
         val fakeService = object : OAuthService {
             override val clientId: String = "test-client"
-            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
-                error("should not exchange without host")
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse = error("should not exchange without host")
             override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
         }
 
@@ -387,8 +386,7 @@ class OAuthFallbackCoordinatorTest {
             platformPKCEFlow = platformFlow,
             oauthService = object : OAuthService {
                 override val clientId: String = "dynamic_agent_client"
-                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
-                    TokenResponse("tok", "Bearer", 3600, "ref", 1_700_000_000)
+                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse = TokenResponse("tok", "Bearer", 3600, "ref", 1_700_000_000)
                 override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
             },
             onTokenExchanged = { _, _ -> account(CodexAdapter.PROVIDER_ID, "codex-url-test") },
@@ -460,7 +458,6 @@ class OAuthFallbackCoordinatorTest {
             ioDispatcher = Dispatchers.Unconfined,
             useLoopbackListener = true,
         )
-
 
         val result = auth.authenticate(reauth = null)
         assertTrue(result is OAuthAttemptResult.Success)
@@ -621,8 +618,7 @@ class OAuthFallbackCoordinatorTest {
         }
         val fakeService = object : OAuthService {
             override val clientId: String = "test-client"
-            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
-                error("should not exchange on cancel")
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse = error("should not exchange on cancel")
             override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
         }
 
@@ -684,8 +680,7 @@ class OAuthFallbackCoordinatorTest {
             }
             val fakeService = object : OAuthService {
                 override val clientId: String = "test-client"
-                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
-                    error("should not exchange on cancel")
+                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse = error("should not exchange on cancel")
                 override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
             }
 
@@ -732,8 +727,7 @@ class OAuthFallbackCoordinatorTest {
         }
         val fakeService = object : OAuthService {
             override val clientId: String = "test-client"
-            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
-                error("should not exchange on timeout")
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse = error("should not exchange on timeout")
             override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
         }
 
@@ -881,8 +875,7 @@ class OAuthFallbackCoordinatorTest {
             platformPKCEFlow = platformFlow,
             oauthService = object : OAuthService {
                 override val clientId: String = "test-client"
-                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
-                    error("should not exchange when cancelled")
+                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse = error("should not exchange when cancelled")
                 override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
             },
             onTokenExchanged = { _, _ -> error("should not save tokens when cancelled") },
@@ -943,8 +936,7 @@ class OAuthFallbackCoordinatorTest {
             platformPKCEFlow = platformFlow,
             oauthService = object : OAuthService {
                 override val clientId: String = "test-client"
-                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
-                    error("should not exchange on timeout")
+                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse = error("should not exchange on timeout")
                 override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
             },
             onTokenExchanged = { _, _ -> error("should not save tokens on timeout") },
@@ -967,8 +959,7 @@ class OAuthFallbackCoordinatorTest {
         var fallbackCalled = false
         val unusedService = object : OAuthService {
             override val clientId: String = "client-id"
-            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
-                error("unexpected token exchange")
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse = error("unexpected token exchange")
             override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
         }
         val authenticator = OAuthKmpAuthenticator(
@@ -1017,8 +1008,7 @@ class OAuthFallbackCoordinatorTest {
         var fallbackCalled = false
         val unusedService = object : OAuthService {
             override val clientId: String = "client-id"
-            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
-                error("unexpected token exchange")
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse = error("unexpected token exchange")
             override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
         }
         val authenticator = OAuthKmpAuthenticator(
@@ -1076,8 +1066,7 @@ class OAuthFallbackCoordinatorTest {
         }
         val fakeService = object : OAuthService {
             override val clientId: String = "test-client"
-            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
-                error("should not exchange on /cancel")
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse = error("should not exchange on /cancel")
             override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
         }
 
@@ -1144,8 +1133,7 @@ class OAuthFallbackCoordinatorTest {
             platformPKCEFlow = platformFlow,
             oauthService = object : OAuthService {
                 override val clientId: String = "test-client"
-                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
-                    error("should not exchange on cancel")
+                override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse = error("should not exchange on cancel")
                 override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
             },
             onTokenExchanged = { _, _ -> error("should not save tokens on cancel") },
@@ -1176,8 +1164,7 @@ class OAuthFallbackCoordinatorTest {
         val launched = java.util.concurrent.CountDownLatch(1)
         val unusedService = object : OAuthService {
             override val clientId: String = "client-id"
-            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse =
-                error("unexpected token exchange")
+            override suspend fun exchangeAuthorizationCode(code: String, verifier: String, redirectUrl: String): TokenResponse = error("unexpected token exchange")
             override suspend fun refreshTokens(refreshToken: String): TokenResponse = error("not used")
         }
         val cancellingAuth = OAuthKmpAuthenticator(

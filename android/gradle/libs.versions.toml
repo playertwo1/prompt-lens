@@ -17,6 +17,9 @@ playServicesAuth = "22.0.0"
 okhttp = "4.12.0"
 # 0.4.0/0.3.0/0.2.0 exigem Kotlin 2.4.x (metadata 2.4.0). 0.1.2 é a versão mais recente compatível com Kotlin 2.2.10.
 oauthKmp = "0.1.2"
+spotless = "7.2.1"
+ktlint = "1.5.0"
+detekt = "1.23.8"
 
 [libraries]
 androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
@@ -50,3 +53,5 @@ androidx-test-uiautomator = { group = "androidx.test.uiautomator", name = "uiaut
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
+detekt = { id = "io.gitlab.arturbosch.detekt", version.ref = "detekt" }

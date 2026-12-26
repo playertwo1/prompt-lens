@@ -7,7 +7,6 @@ import io.github.playertwo1.promptlens.core.Rule
 import io.github.playertwo1.promptlens.core.assignSlot
 import io.github.playertwo1.promptlens.core.sanitizeLibrary
 import io.github.playertwo1.promptlens.core.sanitizeRules
-import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 /** Situação do arquivo da biblioteca. Escritas são recusadas quando o conteúdo atual não foi lido. */
 enum class LibraryStatus { Ready, RecoveredFromCorrupt, UnsupportedVersion, ReadFailed }
@@ -91,8 +91,11 @@ class LibraryRepository(
 
     fun deletePrompt(id: String): Boolean = mutate { current ->
         val prompts = current.quick.prompts.filterNot { it.id == id }
-        if (prompts.size == current.quick.prompts.size) null
-        else current.copy(quick = current.quick.copy(prompts = prompts))
+        if (prompts.size == current.quick.prompts.size) {
+            null
+        } else {
+            current.copy(quick = current.quick.copy(prompts = prompts))
+        }
     }
 
     /** Fixa o prompt no slot 1..8, ou desafixa com null. Quem ocupava o slot perde a fixação. */

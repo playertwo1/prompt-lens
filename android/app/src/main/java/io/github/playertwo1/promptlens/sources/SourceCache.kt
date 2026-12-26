@@ -6,15 +6,15 @@ import io.github.playertwo1.promptlens.agent.history.flag
 import io.github.playertwo1.promptlens.agent.history.long
 import io.github.playertwo1.promptlens.agent.history.str
 import io.github.playertwo1.promptlens.agent.history.strOrNull
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.File
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 /** Contrato de cifragem injetado para proteger cópias locais no cache de fontes. */
 interface SourceCipher {
@@ -31,8 +31,7 @@ data class CachedSourceEntry(
     val warning: String? = null,
 ) {
     /** Não expõe o conteúdo do documento em logs ou diagnósticos. */
-    override fun toString(): String =
-        "CachedSourceEntry(revision=$revision, cachedAt=$cachedAt, truncated=$truncated, bytes=${content.toByteArray(Charsets.UTF_8).size})"
+    override fun toString(): String = "CachedSourceEntry(revision=$revision, cachedAt=$cachedAt, truncated=$truncated, bytes=${content.toByteArray(Charsets.UTF_8).size})"
 }
 
 /**
@@ -267,11 +266,9 @@ class SourceCache(
         }
     }
 
-    private fun accountKey(account: AccountRef): String =
-        "${account.providerId}\u0000${account.accountId}\u0000${account.organizationId.orEmpty()}"
+    private fun accountKey(account: AccountRef): String = "${account.providerId}\u0000${account.accountId}\u0000${account.organizationId.orEmpty()}"
 
-    private fun sourceKey(source: SourceRef): String =
-        "${accountKey(source.account)}\u0000${source.projectId}\u0000${source.cacheItem}"
+    private fun sourceKey(source: SourceRef): String = "${accountKey(source.account)}\u0000${source.projectId}\u0000${source.cacheItem}"
 
     /** No GitHub o item é o repositório: o caminho separa os arquivos dele. */
     private val SourceRef.cacheItem: String get() = if (path == null) itemId else "$itemId\u0000$path"

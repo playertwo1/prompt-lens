@@ -107,7 +107,7 @@ private fun SlotOption(
         modifier = modifier
             .defaultMinSize(minHeight = SlotOptionMinHeight)
             .clip(shape)
-            .background(if (selected) colors.accent.copy(alpha = SelectedAlpha) else Color.Transparent)
+            .background(if (selected) colors.accent.copy(alpha = SELECTED_ALPHA) else Color.Transparent)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .then(
                 if (description != null) Modifier.semantics { contentDescription = description } else Modifier,
@@ -130,7 +130,7 @@ private fun SlotOption(
 }
 
 private val SlotOptionMinHeight = 48.dp
-private const val SelectedAlpha = 0.16f
+private const val SELECTED_ALPHA = 0.16f
 
 @LensPreviews
 @Composable

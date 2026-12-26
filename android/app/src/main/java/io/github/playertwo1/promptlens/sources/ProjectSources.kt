@@ -2,10 +2,6 @@ package io.github.playertwo1.promptlens.sources
 
 import android.content.Intent
 import io.github.playertwo1.promptlens.agent.AccountRef
-import java.io.IOException
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +18,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /** Documento devolvido pelo seletor oficial, ainda não vinculado. */
 data class DriveChoice(val item: RemoteItem?, val fileId: String, val state: SourceState, val selected: Boolean) {
@@ -102,6 +102,7 @@ class ProjectSources(
     private var job: Job? = null
     private val instance = UUID.randomUUID().toString()
     private val serial = AtomicLong()
+
     @Volatile private var request: DriveTicket? = null
 
     private val reader = SourceReader(
@@ -390,20 +391,19 @@ class ProjectSources(
         return DriveFlow.Choosing(projectId, account, choices)
     }
 
-    private suspend fun choice(client: DriveClient, fileId: String): DriveChoice =
-        when (val result = client.metadata(fileId)) {
-            is RemoteResult.Failure -> DriveChoice(null, fileId, result.state, selected = false)
-            is RemoteResult.Ok -> {
-                val item = result.value
-                val state = when {
-                    item.trashed -> SourceState.Removed
-                    !item.canDownload -> SourceState.NoAccess
-                    !DriveClient.isReadable(item.mimeType) -> SourceState.Unsupported
-                    else -> SourceState.Ok
-                }
-                DriveChoice(item, fileId, state, selected = state == SourceState.Ok)
+    private suspend fun choice(client: DriveClient, fileId: String): DriveChoice = when (val result = client.metadata(fileId)) {
+        is RemoteResult.Failure -> DriveChoice(null, fileId, result.state, selected = false)
+        is RemoteResult.Ok -> {
+            val item = result.value
+            val state = when {
+                item.trashed -> SourceState.Removed
+                !item.canDownload -> SourceState.NoAccess
+                !DriveClient.isReadable(item.mimeType) -> SourceState.Unsupported
+                else -> SourceState.Ok
             }
+            DriveChoice(item, fileId, state, selected = state == SourceState.Ok)
         }
+    }
 
     /** Token da conta: o da memória, ou um novo sem tela. Nulo = só a pessoa pode reautorizar. */
     private fun clientFor(account: AccountRef): DriveClient = driveClient { force ->
@@ -452,5 +452,4 @@ fun SourceState.endsAccess(): Boolean = when (this) {
 }
 
 /** A resposta não chegou, com ou sem rede confirmada. */
-internal fun SourceState.isConnection(): Boolean =
-    this is SourceState.Offline || (this is SourceState.Failed && reason == RemoteHttp.NETWORK)
+internal fun SourceState.isConnection(): Boolean = this is SourceState.Offline || (this is SourceState.Failed && reason == RemoteHttp.NETWORK)

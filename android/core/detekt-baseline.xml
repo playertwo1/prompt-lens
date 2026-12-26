@@ -1,0 +1,38 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>ComplexCondition:Assemble.kt$activeCommand != null &amp;&amp; hasLeadCommand(activeCommand, prefix) &amp;&amp; !cleaned.startsWith(prefix) &amp;&amp; !prefix.rustTrimEnd().endsWith(activeCommand)</ID>
+    <ID>ComplexCondition:Assemble.kt$noFiles &amp;&amp; !isRefining &amp;&amp; !isContinuing &amp;&amp; isBareCommand(trimmed, known)</ID>
+    <ID>ComplexCondition:Clarify.kt$hasRef &amp;&amp; (doneOk || (wordCount &gt;= 28 &amp;&amp; segments &gt;= 2))</ID>
+    <ID>ComplexCondition:Command.kt$pos &lt; prefix.length &amp;&amp; Character.isLowSurrogate(prefix[pos]) &amp;&amp; pos &gt; 0 &amp;&amp; Character.isHighSurrogate(prefix[pos - 1])</ID>
+    <ID>ComplexCondition:Fidelity.kt$digits &lt; 2 &amp;&amp; !versionPrefix &amp;&amp; !hasUnit &amp;&amp; !keyword</ID>
+    <ID>ComplexCondition:Fidelity.kt$t.length &gt; 3 &amp;&amp; isAsciiLetter(t[0].code) &amp;&amp; t[1] == ':' &amp;&amp; (t[2] == '\\' || t[2] == '/')</ID>
+    <ID>ComplexCondition:Quick.kt$slot != null &amp;&amp; p.id != id &amp;&amp; p.scope == scope &amp;&amp; p.pinSlot == slot</ID>
+    <ID>ComplexCondition:Rules.kt$s.id.isEmpty() || label.isEmpty() || sections.isEmpty() || s.id in seen</ID>
+    <ID>ComplexCondition:SwarmTemplates.kt$ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '-' || ch == '_' || ch == '.'</ID>
+    <ID>ComplexCondition:SwarmTemplates.kt$only != null &amp;&amp; (only.contains('/') || only.contains('\\') || fileStem(only) != null)</ID>
+    <ID>ComplexCondition:SwarmTemplates.kt$pendingDash &amp;&amp; out.isNotEmpty() &amp;&amp; out[out.length - 1] != '-' &amp;&amp; ch != '-'</ID>
+    <ID>CyclomaticComplexMethod:Fidelity.kt$private fun numberCandidate(chars: IntArray, start: Int, end: Int): Candidate?</ID>
+    <ID>CyclomaticComplexMethod:Prompts.kt$fun sddPhaseHint(command: String?, structureId: String?): String?</ID>
+    <ID>CyclomaticComplexMethod:Quick.kt$fun matchInlineTriggers(prompts: List&lt;QuickPrompt&gt;, projectKey: String?, draft: String): InlineTriggerLookup?</ID>
+    <ID>CyclomaticComplexMethod:Quick.kt$fun sanitizeLibrary(lib: QuickLibrary): QuickLibrary</ID>
+    <ID>CyclomaticComplexMethod:Secrets.kt$private fun maskContextual(text: String, tracker: Tracker): String</ID>
+    <ID>CyclomaticComplexMethod:Secrets.kt$private fun subSecretFlagHits( hits: List&lt;Pair&lt;Int, Int&gt;&gt;, text: String, f: (leadingWs: String, flag: String, value: String) -&gt; String?, ): Pair&lt;String, Boolean&gt;</ID>
+    <ID>CyclomaticComplexMethod:Secrets.kt$private fun subSecretIdentHits( suffix: Pattern, hits: List&lt;Pair&lt;Int, Int&gt;&gt;, text: String, f: (name: String, m: Matcher) -&gt; String?, ): Pair&lt;String, Boolean&gt;</ID>
+    <ID>CyclomaticComplexMethod:SwarmTemplates.kt$fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String</ID>
+    <ID>LongMethod:SwarmTemplates.kt$fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String</ID>
+    <ID>LoopWithTooManyJumpStatements:Clarify.kt$for</ID>
+    <ID>LoopWithTooManyJumpStatements:Fidelity.kt$for</ID>
+    <ID>LoopWithTooManyJumpStatements:Fidelity.kt$while</ID>
+    <ID>LoopWithTooManyJumpStatements:Quick.kt$for</ID>
+    <ID>LoopWithTooManyJumpStatements:Rules.kt$for</ID>
+    <ID>LoopWithTooManyJumpStatements:Secrets.kt$for</ID>
+    <ID>LoopWithTooManyJumpStatements:Variables.kt$while</ID>
+    <ID>MatchingDeclarationName:Command.kt$LeadCommand</ID>
+    <ID>NestedBlockDepth:SwarmTemplates.kt$fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String</ID>
+    <ID>ReturnCount:Command.kt$fun splitLeadCommand(prompt: String, knownTriggers: List&lt;String&gt;, listRead: Boolean): LeadCommand?</ID>
+    <ID>ReturnCount:Language.kt$fun detectLanguage(text: String): String?</ID>
+    <ID>ReturnCount:Prompts.kt$fun sddPhaseHint(command: String?, structureId: String?): String?</ID>
+  </CurrentIssues>
+</SmellBaseline>

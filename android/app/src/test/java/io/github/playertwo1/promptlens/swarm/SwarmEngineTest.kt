@@ -5,7 +5,6 @@ import io.github.playertwo1.promptlens.agent.AgentEvent
 import io.github.playertwo1.promptlens.agent.AgentFailure
 import io.github.playertwo1.promptlens.agent.AgentRequest
 import io.github.playertwo1.promptlens.agent.history.Decoded
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -25,14 +24,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Testes determinísticos do motor do enxame para os quatro modos, cota, falhas e retomada. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SwarmEngineTest {
     private val accountA = AccountRef("simulado", "conta-a", null)
 
-    private fun TestScope.newEngineScope(): CoroutineScope =
-        CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
+    private fun TestScope.newEngineScope(): CoroutineScope = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
 
     private fun idGen(): () -> String {
         val seq = AtomicInteger(0)
@@ -171,8 +170,8 @@ class SwarmEngineTest {
                             }
                             "V" -> emit(
                                 AgentEvent.Completed(
-                                    """{"verdict":"reject","objections":["Falta risco operacional"],"question":null,"minority":[]}"""
-                                )
+                                    """{"verdict":"reject","objections":["Falta risco operacional"],"question":null,"minority":[]}""",
+                                ),
                             )
                         }
                     }
@@ -246,8 +245,8 @@ class SwarmEngineTest {
                             if (challengerCalls == 1) {
                                 flowOf(
                                     AgentEvent.Completed(
-                                        """{"verdict":"reject","objections":["Falha com lista vazia"],"question":null,"minority":[]}"""
-                                    )
+                                        """{"verdict":"reject","objections":["Falha com lista vazia"],"question":null,"minority":[]}""",
+                                    ),
                                 )
                             } else {
                                 flowOf(AgentEvent.Completed("""{"verdict":"approve","objections":[]}"""))
@@ -303,8 +302,8 @@ class SwarmEngineTest {
                             verifierCalls += 1
                             flowOf(
                                 AgentEvent.Completed(
-                                    """{"verdict":"reject","objections":["Faltam exemplos"],"question":null,"minority":[]}"""
-                                )
+                                    """{"verdict":"reject","objections":["Faltam exemplos"],"question":null,"minority":[]}""",
+                                ),
                             )
                         }
                         else -> emptyFlow()
@@ -367,20 +366,20 @@ class SwarmEngineTest {
                                 // Parecer sobre versão 0 (antiga) para M1 v1 -> nunca libera!
                                 1 -> flowOf(
                                     AgentEvent.Completed(
-                                        """{"verdict":"approve","artifactVersion":0,"objections":[]}"""
-                                    )
+                                        """{"verdict":"approve","artifactVersion":0,"objections":[]}""",
+                                    ),
                                 )
                                 // Aprova M1 v2 com versão exata.
                                 2 -> flowOf(
                                     AgentEvent.Completed(
-                                        """{"verdict":"approve","artifactVersion":2,"objections":[]}"""
-                                    )
+                                        """{"verdict":"approve","artifactVersion":2,"objections":[]}""",
+                                    ),
                                 )
                                 // Aprova M2 v1.
                                 else -> flowOf(
                                     AgentEvent.Completed(
-                                        """{"verdict":"approve","artifactVersion":1,"objections":[]}"""
-                                    )
+                                        """{"verdict":"approve","artifactVersion":1,"objections":[]}""",
+                                    ),
                                 )
                             }
                         }
@@ -436,8 +435,9 @@ class SwarmEngineTest {
                                   "question":"Qual o volume esperado de registros?",
                                   "minority":["JSON reduz migrações iniciais"],
                                   "summary":"Empate técnico entre SQLite e JSON."
-                                }""".trimIndent()
-                            )
+                                }
+                                """.trimIndent(),
+                            ),
                         )
                         else -> emptyFlow()
                     }
@@ -788,8 +788,12 @@ class SwarmEngineTest {
 
     /** Mata a execução na enésima chamada e devolve o que o disco guardou. */
     private fun planOf(mode: SwarmMode, vararg tasks: SwarmTaskSpec, maxCalls: Int = 9) = SwarmPlan(
-        id = "p", version = 1, mode = mode, goal = "Objetivo",
-        budget = SwarmBudget(maxCalls = maxCalls, maxConcurrency = 2, maxIterations = 3), tasks = tasks.toList(),
+        id = "p",
+        version = 1,
+        mode = mode,
+        goal = "Objetivo",
+        budget = SwarmBudget(maxCalls = maxCalls, maxConcurrency = 2, maxIterations = 3),
+        tasks = tasks.toList(),
     )
 
     private fun engineFor(
@@ -801,8 +805,15 @@ class SwarmEngineTest {
     ): SwarmEngine {
         var seq = 0
         return SwarmEngine(
-            send = { send(extractTaskId(it)) }, scope = engineScope, ids = { "$prefix${seq++}" }, clock = clockGen(),
-            persist = { saved += SwarmCodec.encodeRun(it); true }, initialRun = initial,
+            send = { send(extractTaskId(it)) },
+            scope = engineScope,
+            ids = { "$prefix${seq++}" },
+            clock = clockGen(),
+            persist = {
+                saved += SwarmCodec.encodeRun(it)
+                true
+            },
+            initialRun = initial,
         )
     }
 
@@ -816,7 +827,10 @@ class SwarmEngineTest {
             val saved = mutableListOf<String>()
             val calls = mutableListOf<String>()
             val plan = planOf(
-                SwarmMode.Boost, task("CAND", SwarmRole.Candidate), task("DES", SwarmRole.Challenger), task("VER", SwarmRole.Verifier),
+                SwarmMode.Boost,
+                task("CAND", SwarmRole.Candidate),
+                task("DES", SwarmRole.Challenger),
+                task("VER", SwarmRole.Verifier),
             )
             engineFor(engineScope, saved) { id ->
                 calls += id
@@ -832,7 +846,10 @@ class SwarmEngineTest {
             // O disco ainda diz "running": é o que sobra de um processo morto.
             val restored = (SwarmCodec.decodeRun(saved.last()) as Decoded.Ok).value
             calls.clear()
-            val second = engineFor(engineScope, initial = restored, prefix = "m") { id -> calls += id; flowOf(approve) }
+            val second = engineFor(engineScope, initial = restored, prefix = "m") { id ->
+                calls += id
+                flowOf(approve)
+            }
             assertTrue(second.retry("VER"))
             advanceUntilIdle()
 
@@ -861,7 +878,10 @@ class SwarmEngineTest {
             advanceUntilIdle()
             val restored = (SwarmCodec.decodeRun(saved.last()) as Decoded.Ok).value
             calls.clear()
-            val second = engineFor(engineScope, initial = restored, prefix = "m") { id -> calls += id; flowOf(approve) }
+            val second = engineFor(engineScope, initial = restored, prefix = "m") { id ->
+                calls += id
+                flowOf(approve)
+            }
             assertTrue(second.retry("REV"))
             advanceUntilIdle()
             assertEquals(listOf("REV"), calls)
@@ -878,13 +898,17 @@ class SwarmEngineTest {
             val calls = mutableListOf<String>()
             val engine = engineFor(engineScope) { id ->
                 calls += id
-                if (id != "ARB") flowOf(AgentEvent.Completed("tese $id"))
-                else flowOf(if (calls.count { it == "ARB" } == 1) AgentEvent.Completed("""{"verdict":"tie","question":"Prazo ou custo?"}""") else approve)
+                if (id != "ARB") {
+                    flowOf(AgentEvent.Completed("tese $id"))
+                } else {
+                    flowOf(if (calls.count { it == "ARB" } == 1) AgentEvent.Completed("""{"verdict":"tie","question":"Prazo ou custo?"}""") else approve)
+                }
             }
             engine.start(planOf(SwarmMode.Debate, task("H1", SwarmRole.Debater), task("H2", SwarmRole.Debater), task("ARB", SwarmRole.Arbiter)))
             advanceUntilIdle()
             assertEquals("Prazo ou custo?", engine.state.value?.pendingQuestion)
-            calls.clear(); calls += "ARB"
+            calls.clear()
+            calls += "ARB"
             assertTrue(engine.answer("Prazo"))
             advanceUntilIdle()
             assertEquals(listOf("ARB", "ARB"), calls)
@@ -901,7 +925,13 @@ class SwarmEngineTest {
         val engineScope = newEngineScope()
         try {
             var calls = 0
-            val engine = engineFor(engineScope) { calls++; flow { emit(AgentEvent.Started); throw java.io.IOException("queda") } }
+            val engine = engineFor(engineScope) {
+                calls++
+                flow {
+                    emit(AgentEvent.Started)
+                    throw java.io.IOException("queda")
+                }
+            }
             engine.start(planOf(SwarmMode.Boost, task("CAND", SwarmRole.Candidate), task("DES", SwarmRole.Challenger)))
             advanceUntilIdle()
             assertEquals(SwarmTaskStatus.Uncertain, engine.state.value?.status)
@@ -924,9 +954,17 @@ class SwarmEngineTest {
         val engineScope = newEngineScope()
         try {
             var calls = 0
-            val engine = engineFor(engineScope) { calls++; flow { kotlinx.coroutines.awaitCancellation() } }
+            val engine = engineFor(engineScope) {
+                calls++
+                flow { kotlinx.coroutines.awaitCancellation() }
+            }
             engine.start(planOf(SwarmMode.Parallel, task("A"), maxCalls = 2))
-            repeat(4) { advanceUntilIdle(); engine.pause(); advanceUntilIdle(); engine.resume() }
+            repeat(4) {
+                advanceUntilIdle()
+                engine.pause()
+                advanceUntilIdle()
+                engine.resume()
+            }
             advanceUntilIdle()
             assertEquals(2, calls)
             assertEquals(SwarmOutcome.Partial, engine.state.value?.outcome)

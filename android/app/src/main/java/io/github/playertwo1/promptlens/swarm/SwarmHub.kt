@@ -7,8 +7,6 @@ import io.github.playertwo1.promptlens.core.SwarmPromptDraft
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +18,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** Plano em montagem. Vive só na memória até a pessoa iniciar. */
 data class SwarmDraft(
@@ -121,6 +121,7 @@ class SwarmHub(
     val promptDraft: StateFlow<Pair<String, SwarmPromptDraft>?> = _promptDraft.asStateFlow()
 
     private val _unreadable = MutableStateFlow(0)
+
     /** Execuções guardadas que esta versão não conseguiu ler. Continuam no aparelho. */
     val unreadable: StateFlow<Int> = _unreadable.asStateFlow()
 
@@ -128,10 +129,12 @@ class SwarmHub(
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
 
     private val _variants = MutableStateFlow<List<RoutineVariant>>(emptyList())
+
     /** Variantes locais de rotina por projeto (S18), guardadas separadas das rotinas. */
     val variants: StateFlow<List<RoutineVariant>> = _variants.asStateFlow()
 
     private val _variantsUnreadable = MutableStateFlow(false)
+
     /** Verdadeiro quando o arquivo de variantes está corrompido ou é de versão mais nova. */
     val variantsUnreadable: StateFlow<Boolean> = _variantsUnreadable.asStateFlow()
 
@@ -275,12 +278,14 @@ class SwarmHub(
         val routine = plan.routine
         if (routine != null && routine.isolatedStepId == null) {
             val base = baseRoutineLookup(routine.spec.id) ?: routine.spec
-            when (val resolved = resolveProjectRoutine(
-                base = base,
-                variants = _variants.value,
-                projectId = routineVariantProjectId(plan),
-                subroutines = routine.subroutines,
-            )) {
+            when (
+                val resolved = resolveProjectRoutine(
+                    base = base,
+                    variants = _variants.value,
+                    projectId = routineVariantProjectId(plan),
+                    subroutines = routine.subroutines,
+                )
+            ) {
                 is ResolvedProjectRoutine.Conflict -> return Result.Refused(SwarmStart.VariantConflict)
                 is ResolvedProjectRoutine.WithVariant -> {
                     if (routine.variantConflict) return Result.Refused(SwarmStart.VariantConflict)
@@ -367,8 +372,7 @@ class SwarmHub(
         }
     }
 
-    private fun from(contextId: String, sourceIds: Set<String>): Boolean =
-        SourceAttachmentId.parse(contextId)?.sourceId in sourceIds
+    private fun from(contextId: String, sourceIds: Set<String>): Boolean = SourceAttachmentId.parse(contextId)?.sourceId in sourceIds
 
     private fun withEngine(id: String, action: (SwarmEngine) -> Unit) {
         entries[id]?.engine?.let(action)
@@ -384,15 +388,14 @@ class SwarmHub(
         },
     )
 
-    private fun maskRoutineValue(element: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement =
-        when (element) {
-            is kotlinx.serialization.json.JsonPrimitive ->
-                if (element.isString) kotlinx.serialization.json.JsonPrimitive(redact(element.content)) else element
-            is kotlinx.serialization.json.JsonArray ->
-                kotlinx.serialization.json.JsonArray(element.map(::maskRoutineValue))
-            is kotlinx.serialization.json.JsonObject ->
-                kotlinx.serialization.json.JsonObject(element.mapValues { (_, v) -> maskRoutineValue(v) })
-        }
+    private fun maskRoutineValue(element: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement = when (element) {
+        is kotlinx.serialization.json.JsonPrimitive ->
+            if (element.isString) kotlinx.serialization.json.JsonPrimitive(redact(element.content)) else element
+        is kotlinx.serialization.json.JsonArray ->
+            kotlinx.serialization.json.JsonArray(element.map(::maskRoutineValue))
+        is kotlinx.serialization.json.JsonObject ->
+            kotlinx.serialization.json.JsonObject(element.mapValues { (_, v) -> maskRoutineValue(v) })
+    }
 
     private fun open(id: String): SwarmEngine = engine(id, isPrivate = false).also { register(id, it) }
 

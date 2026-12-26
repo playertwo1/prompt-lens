@@ -321,7 +321,9 @@ fun GitHubPanel(
                         } else {
                             null
                         },
-                        onClick = if (isBusy) null else {
+                        onClick = if (isBusy) {
+                            null
+                        } else {
                             { onSelectRepo(repo) }
                         },
                         horizontalPadding = 0.dp,
@@ -516,4 +518,3 @@ private fun PatTokenInput(
         }
     }
 }
-

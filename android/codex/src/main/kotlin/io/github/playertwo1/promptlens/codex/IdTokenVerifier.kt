@@ -1,16 +1,16 @@
 package io.github.playertwo1.promptlens.codex
 
-import java.math.BigInteger
-import java.security.KeyFactory
-import java.security.Signature
-import java.security.GeneralSecurityException
-import java.security.interfaces.RSAPublicKey
-import java.security.spec.RSAPublicKeySpec
-import java.util.Base64
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.math.BigInteger
+import java.security.GeneralSecurityException
+import java.security.KeyFactory
+import java.security.Signature
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.RSAPublicKeySpec
+import java.util.Base64
 
 internal data class IdTokenClaims(
     val issuer: String,
@@ -105,10 +105,9 @@ internal class IdTokenVerifier(
         if (!ok) protocol("assinatura de id_token inválida")
     }
 
-    private fun audienceMatches(aud: kotlinx.serialization.json.JsonElement?, clientId: String): Boolean =
-        when (aud) {
-            is JsonPrimitive -> aud.isString && aud.contentOrNull == clientId
-            is JsonArray -> aud.any { it is JsonPrimitive && it.isString && it.contentOrNull == clientId }
-            else -> false
-        }
+    private fun audienceMatches(aud: kotlinx.serialization.json.JsonElement?, clientId: String): Boolean = when (aud) {
+        is JsonPrimitive -> aud.isString && aud.contentOrNull == clientId
+        is JsonArray -> aud.any { it is JsonPrimitive && it.isString && it.contentOrNull == clientId }
+        else -> false
+    }
 }

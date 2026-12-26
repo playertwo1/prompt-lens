@@ -19,7 +19,8 @@ enum class LensDestination(
     Agentes("agentes", "grafo/agentes", R.string.area_agentes, R.drawable.ic_nav_chat),
     Projetos("projetos", "grafo/projetos", R.string.area_projetos, R.drawable.ic_nav_folder),
     Biblioteca("biblioteca", "grafo/biblioteca", R.string.area_biblioteca, R.drawable.ic_nav_book),
-    Configuracoes("configuracoes", "grafo/configuracoes", R.string.area_configuracoes, R.drawable.ic_nav_settings);
+    Configuracoes("configuracoes", "grafo/configuracoes", R.string.area_configuracoes, R.drawable.ic_nav_settings),
+    ;
 
     companion object {
         const val EXTRA_ROUTE = "io.github.playertwo1.promptlens.extra.ROUTE"
@@ -40,6 +41,7 @@ object LensRoutes {
 
     /** Editor de um prompt. `id` é [NEW_PROMPT_ID] para criar; `slot` 0 significa sem slot. */
     const val BIBLIOTECA_PROMPT = "biblioteca/prompt/{id}/{slot}"
+
     /** Catálogo de skills e uma skill (A03). */
     const val BIBLIOTECA_SKILLS = "biblioteca/skills"
     const val BIBLIOTECA_SKILL = "biblioteca/skill/{id}"
@@ -69,8 +71,8 @@ object LensRoutes {
 
     fun projectSourcesRoute(projectId: String): String = "projetos/fontes/${Uri.encode(projectId)}"
 
-    fun projectSourceRoute(projectId: String, sourceId: String): String =
-        "${projectSourcesRoute(projectId)}/${Uri.encode(sourceId)}"
+    fun projectSourceRoute(projectId: String, sourceId: String): String = "${projectSourcesRoute(projectId)}/${Uri.encode(sourceId)}"
+
     /** Integração GitHub (conta separada), dentro de Configurações. */
     const val GITHUB = "configuracoes/github"
 
@@ -84,6 +86,5 @@ object LensRoutes {
 
     fun swarmRunRoute(runId: String): String = "agentes/enxame/${Uri.encode(runId)}"
 
-    fun swarmArtifactRoute(runId: String, artifactId: String, version: Int): String =
-        "${swarmRunRoute(runId)}/${Uri.encode(artifactId)}/$version"
+    fun swarmArtifactRoute(runId: String, artifactId: String, version: Int): String = "${swarmRunRoute(runId)}/${Uri.encode(artifactId)}/$version"
 }

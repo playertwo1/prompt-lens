@@ -31,6 +31,7 @@ import io.github.playertwo1.promptlens.agent.ChatSession
 import io.github.playertwo1.promptlens.agent.FakeAgent
 import io.github.playertwo1.promptlens.agent.MessageState
 import io.github.playertwo1.promptlens.agent.ProviderRegistry
+import io.github.playertwo1.promptlens.agent.history.HistoryStatus
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.editor.AttachmentKind
 import io.github.playertwo1.promptlens.github.GitHubAccountStore
@@ -38,7 +39,6 @@ import io.github.playertwo1.promptlens.github.GitHubProjectCache
 import io.github.playertwo1.promptlens.github.GitHubRepository
 import io.github.playertwo1.promptlens.github.KeystoreGitHubTokenStorage
 import io.github.playertwo1.promptlens.github.OkHttpGitHubApiClient
-import io.github.playertwo1.promptlens.agent.history.HistoryStatus
 import io.github.playertwo1.promptlens.project.ProjectRef
 import io.github.playertwo1.promptlens.skills.InterviewStatus
 import io.github.playertwo1.promptlens.sources.ConsentPrompt
@@ -70,7 +70,6 @@ import io.github.playertwo1.promptlens.ui.navigation.DetailFrame
 import io.github.playertwo1.promptlens.ui.navigation.LensApp
 import io.github.playertwo1.promptlens.ui.project.ProjectSourcesContent
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
-import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -90,6 +89,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 
 /**
  * Jornada principal e resiliência (E7.1 e E7.2): o app real sobre arquivos só do teste, com o provedor
@@ -544,8 +544,7 @@ class JourneyFlowTest {
         waitStored(text)
     }
 
-    private fun waitReply(app: AppGraph) =
-        rule.waitUntil(WAIT) { app.session().let { it.activeRequestId == null && it.messages.lastOrNull()?.state == MessageState.Completed } }
+    private fun waitReply(app: AppGraph) = rule.waitUntil(WAIT) { app.session().let { it.activeRequestId == null && it.messages.lastOrNull()?.state == MessageState.Completed } }
 
     private fun AppGraph.session(): ChatSession = sessions.sessions.value.single()
 
@@ -557,8 +556,12 @@ class JourneyFlowTest {
 
     private fun startSwarm(app: AppGraph, mode: SwarmMode, goal: String) {
         val empty = SwarmPlan(
-            id = app.swarm.newId(), version = 1, mode = mode, goal = goal,
-            budget = SwarmBudget(1, 2, 2), tasks = emptyList(),
+            id = app.swarm.newId(),
+            version = 1,
+            mode = mode,
+            goal = goal,
+            budget = SwarmBudget(1, 2, 2),
+            tasks = emptyList(),
         )
         val seat = SwarmSeat(SIMULATED, "simulado-rapido", "Simulado", "Simulado rápido")
         val plan = crewPlan(empty, mode, seat, app.swarm::newId) { role, number -> "${role.wireName} $number" }
@@ -604,14 +607,11 @@ class JourneyFlowTest {
 
     private fun str(id: Int, vararg args: Any): String = base.getString(id, *args)
 
-    private fun waitText(text: String) =
-        rule.waitUntil(WAIT) { rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
+    private fun waitText(text: String) = rule.waitUntil(WAIT) { rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
 
-    private fun waitTag(tag: String) =
-        rule.waitUntil(WAIT) { rule.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty() }
+    private fun waitTag(tag: String) = rule.waitUntil(WAIT) { rule.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty() }
 
-    private fun waitQuestion(app: AppGraph, id: String) =
-        rule.waitUntil(WAIT) { app.sessions.sessions.value.firstOrNull()?.let { it.activeRequestId == null && it.interview?.currentId == id } == true }
+    private fun waitQuestion(app: AppGraph, id: String) = rule.waitUntil(WAIT) { app.sessions.sessions.value.firstOrNull()?.let { it.activeRequestId == null && it.interview?.currentId == id } == true }
 
     /** Toca no primeiro item clicável com o texto, rolando até ele quando a tela rola. */
     private fun press(text: String) {
@@ -662,8 +662,7 @@ class JourneyFlowTest {
         override fun getNoBackupFilesDir(): File = File(root, "no_backup").apply { mkdirs() }
         override fun getCacheDir(): File = File(root, "cache").apply { mkdirs() }
 
-        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
-            super.getSharedPreferences(PREFS + name, mode)
+        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences = super.getSharedPreferences(PREFS + name, mode)
 
         fun clear() {
             File(baseContext.dataDir, "shared_prefs").listFiles().orEmpty()

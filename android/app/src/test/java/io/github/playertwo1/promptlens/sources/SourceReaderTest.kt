@@ -1,9 +1,6 @@
 package io.github.playertwo1.promptlens.sources
 
 import io.github.playertwo1.promptlens.agent.AccountRef
-import java.io.File
-import java.nio.file.Files
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -14,6 +11,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicLong
 
 /** Testes do SourceReader: revisão alterada, offline com allowStale, revogação com zero bytes e descarte por epoch. */
 class SourceReaderTest {

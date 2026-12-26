@@ -6,8 +6,6 @@ import io.github.playertwo1.promptlens.agent.history.str
 import io.github.playertwo1.promptlens.agent.history.versioned
 import io.github.playertwo1.promptlens.agent.writeFileAtomically
 import io.github.playertwo1.promptlens.skills.skillDigest
-import java.io.File
-import java.io.IOException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -15,6 +13,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import java.io.File
+import java.io.IOException
 
 /** Versão do contrato JSON do arquivo de variantes de rotina (S18). */
 const val ROUTINE_VARIANTS_SCHEMA_VERSION = 1
@@ -113,8 +113,7 @@ sealed interface VariantLoadResult {
 }
 
 /** Chave de projeto válida para variantes: usa exclusivamente `projectId` (nunca `projectName`). */
-fun routineVariantProjectId(plan: SwarmPlan): String? =
-    plan.projectId?.trim()?.takeIf { it.isNotEmpty() }
+fun routineVariantProjectId(plan: SwarmPlan): String? = plan.projectId?.trim()?.takeIf { it.isNotEmpty() }
 
 /** Decisão única usada pela seleção do piloto, pela troca de projeto e pelo `start` do hub. */
 fun resolveProjectRoutine(
@@ -223,29 +222,46 @@ data class RoutineVariantPreview(
 fun canonicalRoutineJson(spec: RoutineSpec): String = buildJsonObject {
     put("id", spec.id)
     put("version", spec.version)
-    put("steps", buildJsonArray {
-        spec.steps.forEach { step ->
-            add(buildJsonObject {
-                put("id", step.id)
-                step.skill?.let { put("skill", it) }
-                step.routine?.let { put("routine", it) }
-                put("inputs", buildJsonObject {
-                    step.inputs.keys.sorted().forEach { k -> put(k, step.inputs.getValue(k)) }
-                })
-                put("outputs", buildJsonObject {
-                    step.outputs.keys.sorted().forEach { k -> put(k, step.outputs.getValue(k).wireName) }
-                })
-                put("dependsOn", buildJsonArray { step.dependsOn.forEach { add(JsonPrimitive(it)) } })
-            })
-        }
-    })
-    put("inputs", buildJsonObject {
-        spec.inputs.keys.sorted().forEach { k -> put(k, spec.inputs.getValue(k).wireName) }
-    })
-    put("budget", buildJsonObject {
-        put("maxCalls", spec.budget.maxCalls)
-        put("maxDepth", spec.budget.maxDepth)
-    })
+    put(
+        "steps",
+        buildJsonArray {
+            spec.steps.forEach { step ->
+                add(
+                    buildJsonObject {
+                        put("id", step.id)
+                        step.skill?.let { put("skill", it) }
+                        step.routine?.let { put("routine", it) }
+                        put(
+                            "inputs",
+                            buildJsonObject {
+                                step.inputs.keys.sorted().forEach { k -> put(k, step.inputs.getValue(k)) }
+                            },
+                        )
+                        put(
+                            "outputs",
+                            buildJsonObject {
+                                step.outputs.keys.sorted().forEach { k -> put(k, step.outputs.getValue(k).wireName) }
+                            },
+                        )
+                        put("dependsOn", buildJsonArray { step.dependsOn.forEach { add(JsonPrimitive(it)) } })
+                    },
+                )
+            }
+        },
+    )
+    put(
+        "inputs",
+        buildJsonObject {
+            spec.inputs.keys.sorted().forEach { k -> put(k, spec.inputs.getValue(k).wireName) }
+        },
+    )
+    put(
+        "budget",
+        buildJsonObject {
+            put("maxCalls", spec.budget.maxCalls)
+            put("maxDepth", spec.budget.maxDepth)
+        },
+    )
 }.toString()
 
 /** 16 primeiros hex do SHA-256 do JSON canônico da rotina, reutilizando [skillDigest]. */
@@ -446,14 +462,19 @@ object RoutineVariantCodec {
         put("version", variant.version)
         put("digest", variant.digest)
         put("project", variant.project)
-        put("insert", buildJsonArray {
-            variant.insert.forEach { ins ->
-                add(buildJsonObject {
-                    put("before", ins.before)
-                    put("step", encodeStep(ins.step))
-                })
-            }
-        })
+        put(
+            "insert",
+            buildJsonArray {
+                variant.insert.forEach { ins ->
+                    add(
+                        buildJsonObject {
+                            put("before", ins.before)
+                            put("step", encodeStep(ins.step))
+                        },
+                    )
+                }
+            },
+        )
         variant.lastValid?.let { put("lastValid", RoutineCodec.encodeSpec(it)) }
     }
 
@@ -479,9 +500,12 @@ object RoutineVariantCodec {
 
     fun encodeFile(variants: List<RoutineVariant>): String = buildJsonObject {
         put("schema", ROUTINE_VARIANTS_SCHEMA_VERSION)
-        put("variants", buildJsonArray {
-            variants.forEach { add(encodeVariant(it)) }
-        })
+        put(
+            "variants",
+            buildJsonArray {
+                variants.forEach { add(encodeVariant(it)) }
+            },
+        )
     }.toString()
 
     fun decodeFile(text: String): Decoded<List<RoutineVariant>> {

@@ -11,8 +11,6 @@ import io.github.playertwo1.promptlens.codex.CodexAccount
 import io.github.playertwo1.promptlens.codex.CodexEndpoints
 import io.github.playertwo1.promptlens.codex.CodexTokens
 import io.github.playertwo1.promptlens.codex.CodexVault
-import java.io.IOException
-import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,6 +23,8 @@ import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
+import java.util.UUID
 
 /**
  * Fábricas que conectam `oauth-kmp` (0.1.2) aos contratos e cofres cifrados (Keystore) do Codex,
@@ -37,17 +37,16 @@ object ProviderOAuthFactories {
     private const val CODEX_CLIENT_ID = "dynamic_agent_client"
     private const val CODEX_SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
 
-    internal fun codexOAuthConfig(endpoints: CodexEndpoints = CodexEndpoints()): OAuthKmpProviderConfig =
-        OAuthKmpProviderConfig(
-            providerId = CodexAdapter.PROVIDER_ID,
-            clientId = CODEX_CLIENT_ID,
-            oauthBaseUrl = deriveOAuthBaseUrl(endpoints.authorize),
-            redirectUrl = OAuthKmpProviderConfig.CODEX_REDIRECT_URL,
-            scopes = CODEX_SCOPES.split(' '),
-            authorizeUrl = endpoints.authorize,
-            extraAuthParams = OAuthKmpProviderConfig.CODEX_EXTRA_AUTH_PARAMS,
-            preferExternalBrowser = false,
-        )
+    internal fun codexOAuthConfig(endpoints: CodexEndpoints = CodexEndpoints()): OAuthKmpProviderConfig = OAuthKmpProviderConfig(
+        providerId = CodexAdapter.PROVIDER_ID,
+        clientId = CODEX_CLIENT_ID,
+        oauthBaseUrl = deriveOAuthBaseUrl(endpoints.authorize),
+        redirectUrl = OAuthKmpProviderConfig.CODEX_REDIRECT_URL,
+        scopes = CODEX_SCOPES.split(' '),
+        authorizeUrl = endpoints.authorize,
+        extraAuthParams = OAuthKmpProviderConfig.CODEX_EXTRA_AUTH_PARAMS,
+        preferExternalBrowser = false,
+    )
 
     /** Cria o coordenador `oauth-kmp` -> loopback fallback para o Codex. */
     fun codexCoordinator(
