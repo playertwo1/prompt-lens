@@ -99,7 +99,11 @@ impl PromptLens {
                 crate::i18n::Lang::PtBr => "pt-BR",
                 crate::i18n::Lang::En => "en",
             };
-            (s.clarify.text.clone(), s.clarify.questions.clone(), lang_code)
+            (
+                s.clarify.text.clone(),
+                s.clarify.questions.clone(),
+                lang_code,
+            )
         };
         if questions.is_empty() {
             return;

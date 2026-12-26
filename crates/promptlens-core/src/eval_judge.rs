@@ -712,9 +712,16 @@ pub async fn run_fresh_reader_pilot(
             };
             used.generation_calls += 1;
             used.input_chars += reader_req.system.chars().count() + reader_req.user.chars().count();
-            let reader_outcome =
-                run_chain(reader_chain, completer, &reader_req, chain_opts, cancel, None, None)
-                    .await;
+            let reader_outcome = run_chain(
+                reader_chain,
+                completer,
+                &reader_req,
+                chain_opts,
+                cancel,
+                None,
+                None,
+            )
+            .await;
             if cancel.is_cancelled() {
                 cancelled = true;
                 break 'cases;
@@ -1199,9 +1206,11 @@ mod tests {
         assert!(report.passed);
 
         // Reader never sees the original prompt.
-        let seen = fake.seen.lock().unwrap();
-        for req in seen.iter().filter(|r| r.system == FRESH_READER_RUBRIC) {
-            assert!(!req.user.contains("ORIG-A"));
+        {
+            let seen = fake.seen.lock().unwrap();
+            for req in seen.iter().filter(|r| r.system == FRESH_READER_RUBRIC) {
+                assert!(!req.user.contains("ORIG-A"));
+            }
         }
 
         // High false alarm fails the gate.

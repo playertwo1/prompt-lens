@@ -1174,10 +1174,9 @@ pub async fn run_fresh_reader_job(
         ..Default::default()
     };
     let opts = build_chain_options(job.timeout_s, job.fallback_on);
-    let outcome = promptlens_core::fallback::run_chain(
-        &chain, &completer, &req, &opts, &cancel, None, None,
-    )
-    .await;
+    let outcome =
+        promptlens_core::fallback::run_chain(&chain, &completer, &req, &opts, &cancel, None, None)
+            .await;
     match outcome.result {
         Ok(out) => {
             let text = out.text.trim().to_string();
