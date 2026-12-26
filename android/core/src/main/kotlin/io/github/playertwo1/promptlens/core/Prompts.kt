@@ -38,7 +38,7 @@ enum class Style(val id: String, val label: String, val rule: String) {
     REVIEW(
         "review",
         "Code review",
-        "Shape: a code-review request: What to review (diff, branch or files), Focus areas (correctness, edge cases, security, performance, readability, tests), Output format (findings grouped by severity with file:line and a suggested fix). Tell the agent not to modify code unless asked.",
+        "Shape: a code-review request: What to review (diff, branch or files), Focus areas (correctness, edge cases, security, performance, readability, tests), Output format (findings grouped by severity with file:line and a suggested fix). Only flag a blocker when citing the violated requirement or concrete evidence at file:line; turn unproven doubts into open questions, and do not reopen decisions already stated in the request. Tell the agent not to modify code unless asked.",
     ),
     PLAN(
         "plan",
@@ -132,7 +132,7 @@ fun agentHintTable(): List<AgentHintEntry> = AGENT_HINT_TABLE
 
 /** Busca a entrada de dica mais específica para o agente e modelo informados. */
 fun agentHintFor(agent: String, model: String? = null): AgentHintEntry? {
-    if (!model.isNullOrEmpty()) {
+    if (!model.isNullOrBlank()) {
         for (i in AGENT_HINT_TABLE.indices) {
             val (re, modelRe) = AGENT_HINT_REGEXES[i]
             if (re.matcher(agent).find() && modelRe != null && modelRe.matcher(model).find()) {
