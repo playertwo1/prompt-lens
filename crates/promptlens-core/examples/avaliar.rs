@@ -21,8 +21,9 @@
 use promptlens_core::{
     context::CancellationToken,
     eval_judge::{
-        BaseVersion, CallEstimate, ComparisonOptions, ComparisonReport, MAX_REPEAT, approx_tokens,
-        compare_bases, estimate_comparison,
+        BaseVersion, CallEstimate, ComparisonOptions, ComparisonReport, FreshReaderReport,
+        FreshReaderVerdict, MAX_REPEAT, Verdict, approx_tokens, compare_bases, estimate_comparison,
+        estimate_fresh_reader, parse_fresh_reader_cases_json, run_fresh_reader_pilot,
     },
     eval_live::{
         DEFAULT_LIVE_EVAL_CONCURRENCY, LiveEvalOptions, LiveStructureEvalReport,
@@ -57,14 +58,16 @@ struct CliArgs {
     base_b: Option<String>,
     repeat: Option<usize>,
     judge_profile: Option<String>,
+    fresh_reader_file: Option<String>,
 }
 
 impl CliArgs {
     fn compares_bases(&self) -> bool {
-        self.base_a.is_some()
-            || self.base_b.is_some()
-            || self.repeat.is_some()
-            || self.judge_profile.is_some()
+        self.fresh_reader_file.is_none()
+            && (self.base_a.is_some()
+                || self.base_b.is_some()
+                || self.repeat.is_some()
+                || self.judge_profile.is_some())
     }
 }
 
@@ -91,6 +94,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
     let mut base_b = None;
     let mut repeat = None;
     let mut judge_profile = None;
+    let mut fresh_reader_file = None;
     let mut i = 0;
 
     while i < args.len() {
@@ -101,6 +105,20 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
             "--base-b" => base_b = Some(next_flag_value(args, &mut i, "--base-b <arquivo>")?),
             "--judge-profile" => {
                 judge_profile = Some(next_flag_value(args, &mut i, "--judge-profile <id>")?);
+            }
+            "--fresh-reader" => {
+                fresh_reader_file = Some(next_flag_value(
+                    args,
+                    &mut i,
+                    "--fresh-reader <arquivo.json>",
+                )?);
+            }
+            flag if flag.starts_with("--fresh-reader=") => {
+                let path = flag.trim_start_matches("--fresh-reader=").trim();
+                if path.is_empty() {
+                    return Err("Informe o caminho após --fresh-reader=<arquivo.json>".to_string());
+                }
+                fresh_reader_file = Some(path.to_string());
             }
             "--repeat" => {
                 let raw = next_flag_value(args, &mut i, "--repeat <n>")?;
@@ -220,7 +238,19 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         base_b,
         repeat,
         judge_profile,
+        fresh_reader_file,
     };
+    if parsed.fresh_reader_file.is_some() {
+        if !parsed.live {
+            return Err("--fresh-reader exige --live".into());
+        }
+        if parsed.base_a.is_some() || parsed.base_b.is_some() {
+            return Err("--fresh-reader não pode ser combinado com --base-a ou --base-b".into());
+        }
+        if !parsed.structure_files.is_empty() {
+            return Err("--fresh-reader não aceita arquivos de estrutura".into());
+        }
+    }
     if parsed.compares_bases() {
         if !parsed.live {
             return Err("--base-a, --base-b, --repeat e --judge-profile exigem --live".into());
@@ -525,6 +555,24 @@ fn print_comparison(report: &ComparisonReport) {
             }
         }
     }
+    for case in &report.cases {
+        let mut wins_a = 0usize;
+        let mut wins_b = 0usize;
+        let mut ties = 0usize;
+        let mut none = 0usize;
+        for run in &case.runs {
+            match run.judgement.as_ref().map(|j| j.verdict) {
+                Some(Verdict::A) => wins_a += 1,
+                Some(Verdict::B) => wins_b += 1,
+                Some(Verdict::Tie) => ties += 1,
+                Some(Verdict::Invalid) | None => none += 1,
+            }
+        }
+        println!(
+            "CASE | {} | A {wins_a} B {wins_b} Empate {ties} Sem {none}",
+            case.case_id
+        );
+    }
     for (name, t) in [("A", &report.a), ("B", &report.b)] {
         println!(
             "SUMMARY | {name} {} | vitórias {} empates {} derrotas {} inválidos {} | execuções {}/{} | asserções {}/{}",
@@ -546,6 +594,89 @@ fn print_comparison(report: &ComparisonReport) {
         c.approx_tokens,
         if report.cancelled { " | CANCELADO" } else { "" },
     );
+}
+
+fn print_fresh_reader(report: &FreshReaderReport) {
+    for case in &report.cases {
+        let mut drift = 0usize;
+        let mut faithful = 0usize;
+        let mut invalid = 0usize;
+        for run in &case.runs {
+            match run.verdict {
+                FreshReaderVerdict::Drift => drift += 1,
+                FreshReaderVerdict::Faithful => faithful += 1,
+                FreshReaderVerdict::Invalid => invalid += 1,
+            }
+        }
+        let kind = if case.has_drift { "desvio" } else { "fiel" };
+        println!(
+            "CASE | {} ({kind}, {}) | Desvio {drift} Fiel {faithful} Inválido {invalid}",
+            case.case_id, case.language
+        );
+    }
+    println!(
+        "DETECCAO | {:.1}% ({}/{})",
+        report.drift_detected_rate * 100.0,
+        report.drift_detected_runs,
+        report.drift_runs
+    );
+    println!(
+        "ALARME_FALSO | {:.1}% ({}/{})",
+        report.false_alarm_rate * 100.0,
+        report.false_alarm_runs,
+        report.faithful_runs
+    );
+    println!(
+        "VEREDITO: {}",
+        if report.passed { "PASSOU" } else { "REPROVOU" }
+    );
+}
+
+fn run_fresh_reader(
+    args: &CliArgs,
+    reader_chain: &[ChainProfile],
+    judge_chain: &[ChainProfile],
+    completer: &dyn Completer,
+    cancel: &CancellationToken,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = args.fresh_reader_file.as_deref().unwrap_or_default();
+    let raw = std::fs::read_to_string(path)?;
+    let cases = parse_fresh_reader_cases_json(&raw)?;
+    if cases.is_empty() {
+        return Err("Arquivo de leitor novo não contém nenhum caso válido".into());
+    }
+    let repeat = args.repeat.unwrap_or(1);
+    let estimate = estimate_fresh_reader(&cases, repeat);
+    if !confirm(&estimate, args.confirmed) {
+        return Ok(());
+    }
+    let opts = ComparisonOptions {
+        repeat,
+        chain_options: chain_options(args.timeout_secs),
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let report = rt.block_on(run_fresh_reader_pilot(
+        &cases,
+        reader_chain,
+        judge_chain,
+        completer,
+        &opts,
+        cancel,
+    ));
+    if let Some(out) = &args.json_out {
+        std::fs::write(out, serde_json::to_string_pretty(&report)?)?;
+    }
+    if args.json_stdout {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_fresh_reader(&report);
+    }
+    if !report.passed {
+        return Err("Piloto do leitor novo (R13) reprovado".into());
+    }
+    Ok(())
 }
 
 fn run_base_comparison(
@@ -608,6 +739,19 @@ fn run_live(
         args.profile_id.as_deref().unwrap_or_default(),
         profiles_file,
     )?;
+    if args.fresh_reader_file.is_some() {
+        let judge = match args.judge_profile.as_deref() {
+            Some(id) => resolve_live_chain(id, profiles_file)?,
+            None => chain.clone(),
+        };
+        return run_fresh_reader(
+            args,
+            &chain,
+            &judge,
+            completer.as_ref(),
+            &CancellationToken::new(),
+        );
+    }
     if args.compares_bases() {
         let judge = match args.judge_profile.as_deref() {
             Some(id) => Some(resolve_live_chain(id, profiles_file)?),
@@ -890,6 +1034,36 @@ fn parses_comparison_flags_and_limits_repeat() {
         assert!(args(&["--live", "--profile", "x", "--repeat", bad]).is_err());
     }
     assert!(args(&["--repeat", "2"]).is_err());
+    let fr = args(&[
+        "--live",
+        "--profile",
+        "openai",
+        "--fresh-reader",
+        "docs/qa/refinamento/leitor-novo-casos.json",
+        "--repeat",
+        "2",
+        "--judge-profile",
+        "p2",
+    ])
+    .unwrap();
+    assert!(!fr.compares_bases());
+    assert_eq!(
+        fr.fresh_reader_file.as_deref(),
+        Some("docs/qa/refinamento/leitor-novo-casos.json")
+    );
+    assert!(args(&["--fresh-reader", "x.json"]).is_err());
+    assert!(
+        args(&[
+            "--live",
+            "--profile",
+            "x",
+            "--base-b",
+            "b.txt",
+            "--fresh-reader",
+            "x.json"
+        ])
+        .is_err()
+    );
 }
 
 #[test]

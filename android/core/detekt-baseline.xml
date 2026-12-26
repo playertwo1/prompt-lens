@@ -30,6 +30,7 @@
     <ID>LoopWithTooManyJumpStatements:Secrets.kt$for</ID>
     <ID>LoopWithTooManyJumpStatements:Variables.kt$while</ID>
     <ID>MatchingDeclarationName:Command.kt$LeadCommand</ID>
+    <ID>NestedBlockDepth:SwarmTemplates.kt$fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String</ID>
     <ID>ReturnCount:Command.kt$fun splitLeadCommand(prompt: String, knownTriggers: List&lt;String&gt;, listRead: Boolean): LeadCommand?</ID>
     <ID>ReturnCount:Language.kt$fun detectLanguage(text: String): String?</ID>
     <ID>ReturnCount:Prompts.kt$fun sddPhaseHint(command: String?, structureId: String?): String?</ID>

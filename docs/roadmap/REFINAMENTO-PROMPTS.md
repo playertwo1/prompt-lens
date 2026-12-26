@@ -99,10 +99,11 @@
 
 ### Prioridade baixa
 
-- [ ] **R10 · Outros destinos oficiais**
+- [x] **R10 · Outros destinos oficiais**
   - **Melhorar** — Gerar versões para subagentes do Codex e subagentes ou agent teams do Claude Code: como dividir, esperar todos, formato do resumo. Marcar o que for experimental. Adaptar o retorno de cada subagente do Antigravity.
   - **Justificativa** — Orientações oficiais [O3][O6].
   - **Benefício** — Mesmo rascunho útil em mais ferramentas. Só depois de R3 e R4 estabilizarem o contrato.
+  - **Andamento de 25/12/2026** — Concluída no núcleo (`SwarmTarget` em `templates.rs` / `SwarmTemplates.kt`) e nas UIs Windows (`views/swarm/plan.rs`) e Android (`SwarmPromptScreens.kt`): suporte a `Codex (subagentes)` (`spawn_agent`/`wait`), `Claude Code (subagentes)` (`Agent`), `Claude Code (Agent Teams · experimental)` (todos avisando para não simular se indisponíveis e pedindo o que foi lido e o que faltou) e retornos específicos para subagentes do Antigravity (`research`, `browser`, `review`, `test`), com 5 novos casos em `docs/qa/refinamento/enxame-casos.json` idênticos em Rust e Kotlin e revisão independente aprovada. Efeito em execuções reais nesses destinos: NOT_RUN.
 
 - [x] **R11 · Alinhar documentos e testes ao criador de prompts**
   - **Melhorar** — E6 ainda descreve execução. `SwarmFlowTest` e `JourneyFlowTest` procuram `swarm_start`. Há componentes Android sem uso.

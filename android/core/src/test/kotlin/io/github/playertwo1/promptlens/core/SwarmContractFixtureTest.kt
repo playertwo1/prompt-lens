@@ -29,8 +29,11 @@ class SwarmContractFixtureTest {
             .jsonObject.getValue("casos").jsonArray.map { it.jsonObject }
         assertTrue(cases.isNotEmpty())
         for (case in cases) {
+            val targetWire = case.text("target").ifEmpty { "antigravity" }
+            val subagentTarget = case.text("subagent_target").ifEmpty { "research" }
             val draft = SwarmPromptDraft(
                 template = SwarmTemplateId.fromWireName(case.text("template"))!!,
+                target = SwarmTarget.fromWireName(targetWire)!!,
                 goal = case.text("goal"),
                 slices = case.list("slices").map { it.jsonObject }.map {
                     WorkerSlice(
@@ -45,6 +48,7 @@ class SwarmContractFixtureTest {
                 constraints = case.list("constraints").map { it.jsonPrimitive.content },
                 verification = case.text("verification"),
                 verifierModel = case.text("verifier_model"),
+                subagentTarget = subagentTarget,
                 leanMode = case["leanMode"]?.jsonPrimitive?.booleanOrNull ?: false,
             )
             assertEquals("${case.text("nome")} (pt)", case.text("pt"), renderSwarmPrompt(draft, "pt-BR"))
