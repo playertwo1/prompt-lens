@@ -322,7 +322,9 @@ fun SwarmPromptBuilderContent(
             }
         }
 
-        if (spec.supportsWorkspaceIsolation) {
+        val isAntigravity = draft.target == SwarmTarget.Antigravity
+
+        if (isAntigravity && spec.supportsWorkspaceIsolation) {
             LensSectionTitle(stringResource(R.string.swarm_tpl_workspace_label))
             WorkspaceIsolation.entries.forEach { isolation ->
                 LensListRow(
@@ -340,7 +342,7 @@ fun SwarmPromptBuilderContent(
             }
         }
 
-        if (spec.supportsVerifierModel) {
+        if (isAntigravity && spec.supportsVerifierModel) {
             PromptField(
                 value = draft.verifierModel,
                 onChange = { model -> onEdit { it.copy(verifierModel = model) } },
@@ -350,7 +352,7 @@ fun SwarmPromptBuilderContent(
             )
         }
 
-        if (draft.template == SwarmTemplateId.Boost || draft.template == SwarmTemplateId.Teamwork) {
+        if (isAntigravity && (draft.template == SwarmTemplateId.Boost || draft.template == SwarmTemplateId.Teamwork)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -377,7 +379,7 @@ fun SwarmPromptBuilderContent(
             }
         }
 
-        if (spec.supportsTeamworkPath) {
+        if (isAntigravity && spec.supportsTeamworkPath) {
             LensSectionTitle(stringResource(R.string.swarm_tpl_teamwork_path_label))
             TeamworkPath.entries.forEach { path ->
                 LensListRow(
@@ -414,7 +416,7 @@ fun SwarmPromptBuilderContent(
             )
         }
 
-        if (spec.supportsSubagentTarget) {
+        if (isAntigravity && spec.supportsSubagentTarget) {
             PromptField(
                 value = draft.subagentTarget,
                 onChange = { target -> onEdit { it.copy(subagentTarget = target) } },

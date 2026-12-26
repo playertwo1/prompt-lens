@@ -3,11 +3,13 @@
 use super::{assist, logic};
 use crate::app::PromptLens;
 use crate::i18n::L;
-use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_SMALL};
+use crate::theme::{RADIUS_FULL, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_SMALL};
 use crate::views::area;
 use crate::views::history::short;
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{Context, Div, FontWeight, ParentElement, Styled, Window, div, px};
+use gpui::{
+    Context, Div, FontWeight, ParentElement, Role, Styled, Toggled, Window, div, prelude::*, px,
+};
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use promptlens_core::agent_chat::Conversation;
 use promptlens_core::agent_hub::AgentHub;
@@ -223,7 +225,9 @@ pub fn render_main(
         ))
         .children(assist::slices_extra(this, ui, cx));
 
-    if spec.supports_workspace_isolation {
+    let is_antigravity = draft.target == SwarmTarget::Antigravity;
+
+    if is_antigravity && spec.supports_workspace_isolation {
         let mut row = div().flex().flex_wrap().gap(px(8.));
         for ws in [
             WorkspaceIsolation::Shared,
@@ -260,7 +264,7 @@ pub fn render_main(
         form = form.child(field_block(ui, l.t("ui.swarm_ws_label"), row));
     }
 
-    if spec.supports_verifier_model {
+    if is_antigravity && spec.supports_verifier_model {
         form = form.child(input_field(
             ui,
             l.t("ui.swarm_verifier_model"),
@@ -268,35 +272,57 @@ pub fn render_main(
         ));
     }
 
-    if matches!(
-        draft.template,
-        SwarmTemplateId::Boost | SwarmTemplateId::Teamwork
-    ) {
+    if is_antigravity
+        && matches!(
+            draft.template,
+            SwarmTemplateId::Boost | SwarmTemplateId::Teamwork
+        )
+    {
         let on = draft.lean_mode;
         let label = l.t("ui.swarm_lean_mode");
+        let switch_pill = div()
+            .w(px(36.))
+            .h(px(20.))
+            .rounded(px(RADIUS_FULL))
+            .border_1()
+            .flex()
+            .items_center()
+            .px(px(2.))
+            .when(on, |d| {
+                d.bg(p.primary()).border_color(p.primary()).justify_end()
+            })
+            .when(!on, |d| {
+                d.bg(p.hover())
+                    .border_color(p.border_control())
+                    .justify_start()
+            })
+            .child(div().size(px(14.)).rounded(px(RADIUS_FULL)).bg(if on {
+                p.on_primary()
+            } else {
+                p.text2()
+            }));
         let row = div()
+            .id("swarm-lean-mode")
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(
-                ui.toggle(
-                    "swarm-lean-mode",
-                    label.clone(),
-                    on,
-                    this.focus.get("swarm-lean-mode", cx),
-                )
-                    .on_activate(cx, move |this, _, cx| {
-                        this.areas.swarm.draft.lean_mode = !this.areas.swarm.draft.lean_mode;
-                        this.areas.swarm.copied_feedback = false;
-                        this.areas.swarm.notice = None;
-                        cx.notify();
-                    }),
-            )
+            .cursor_pointer()
+            .focusable_primary_ring(this.focus.get("swarm-lean-mode", cx), p)
+            .role(Role::Switch)
+            .aria_label(label.clone())
+            .aria_toggled(Toggled::from(on))
+            .on_activate(cx, move |this, _, cx| {
+                this.areas.swarm.draft.lean_mode = !this.areas.swarm.draft.lean_mode;
+                this.areas.swarm.copied_feedback = false;
+                this.areas.swarm.notice = None;
+                cx.notify();
+            })
+            .child(switch_pill)
             .child(ui.body_sm(label).text_color(p.text()));
         form = form.child(row);
     }
 
-    if spec.supports_teamwork_path {
+    if is_antigravity && spec.supports_teamwork_path {
         let mut row = div().flex().flex_wrap().gap(px(8.));
         for path in TeamworkPath::ALL {
             let key = format!("swarm-tw:{}", path.as_str());
@@ -336,7 +362,7 @@ pub fn render_main(
             ));
     }
 
-    if spec.supports_subagent_target {
+    if is_antigravity && spec.supports_subagent_target {
         form = form.child(input_field(
             ui,
             l.t("ui.swarm_subagent_target"),

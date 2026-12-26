@@ -116,7 +116,7 @@ impl Style {
                 "Shape: a refactor brief: Target code, Motivation, Desired structure, Scope (inside the target code the agent may merge repeated code and reshape it as it sees fit; code outside it stays as it is), Hard constraint that behaviour must not change, Steps in small safe increments, Verification (existing tests pass; add tests first if coverage is missing)."
             }
             Style::Review => {
-                "Shape: a code-review request: What to review (diff, branch or files), Focus areas (correctness, edge cases, security, performance, readability, tests), Output format (findings grouped by severity with file:line and a suggested fix). Tell the agent not to modify code unless asked."
+                "Shape: a code-review request: What to review (diff, branch or files), Focus areas (correctness, edge cases, security, performance, readability, tests), Output format (findings grouped by severity with file:line and a suggested fix). Only flag a blocker when citing the violated requirement or concrete evidence at file:line; turn unproven doubts into open questions, and do not reopen decisions already stated in the request. Tell the agent not to modify code unless asked."
             }
             Style::Plan => {
                 "Shape: ask the agent to plan before coding: first explore the relevant code and write a short step-by-step plan with risks and open questions, then wait for confirmation (or proceed if the plan is low-risk, say which). Include the goal and requirements."
@@ -210,7 +210,7 @@ pub fn agent_hint_table() -> &'static [AgentHintEntry] {
 
 /// Busca a entrada de dica mais específica para o agente e modelo informados.
 pub fn agent_hint_for(agent: &str, model: Option<&str>) -> Option<&'static AgentHintEntry> {
-    if let Some(m) = model.filter(|s| !s.is_empty())
+    if let Some(m) = model.filter(|s| !s.trim().is_empty())
         && let Some((entry, _)) = AGENT_HINT_TABLE
             .iter()
             .zip(AGENT_HINT_REGEXES.iter())
