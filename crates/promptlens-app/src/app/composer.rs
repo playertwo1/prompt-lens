@@ -42,6 +42,7 @@ impl PromptLens {
         self.draft_delivered = false;
         self.st.update(cx, |s, _| {
             s.result = None;
+            s.fresh_reader.clear();
             s.phase = Phase::Idle;
             s.mini_review_pending = false;
             s.ephemeral_mentions.clear();
@@ -273,6 +274,20 @@ impl PromptLens {
         self.st.update(cx, |s, cx| {
             s.mini_review_pending = false;
             s.refine(instruction, cx);
+        });
+    }
+
+    /// Dispara manualmente o teste opcional do leitor novo (R13) apenas com o prompt final.
+    pub fn run_fresh_reader(&mut self, cx: &mut Context<Self>) {
+        self.commit_draft(cx);
+        let Some(text) = self.st.read(cx).visible_result().map(|r| r.text.clone()) else {
+            return;
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        self.st.update(cx, |s, cx| {
+            s.run_fresh_reader(text, cx);
         });
     }
 

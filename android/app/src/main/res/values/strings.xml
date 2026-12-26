@@ -814,4 +814,8 @@
     <string name="clarify_answer_ph">Resposta opcional…</string>
     <string name="clarify_submit">Melhorar com respostas</string>
     <string name="clarify_skip">Seguir assim mesmo</string>
+    <string name="fresh_reader_btn">Leitor novo</string>
+    <string name="fresh_reader_loading">Lendo como leitor novo…</string>
+    <string name="fresh_reader_title">Leitor novo</string>
+    <string name="fresh_reader_hint">Só o prompt final foi enviado (sem pedido original nem histórico). Gasta 1 chamada e não altera o prompt.</string>
 </resources>

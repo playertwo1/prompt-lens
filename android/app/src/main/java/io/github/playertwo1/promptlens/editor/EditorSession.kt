@@ -52,6 +52,7 @@ class EditorSession(
 ) {
     private val lock = Any()
     private var job: Job? = null
+    private var freshReaderJob: Job? = null
 
     /** Origens que a pessoa viu na última prévia. O envio recusa uma vez se elas mudaram depois. */
     private var previewedOrigins: List<InstructionOrigin>? = null
@@ -195,11 +196,14 @@ class EditorSession(
             if (unresolvedVariables(s.draft.text, clock()).isNotEmpty()) return
             val operationId = newId()
             val snapshot = s.draft
+            freshReaderJob?.cancel()
+            freshReaderJob = null
             _state.value = s.copy(
                 operation = ImproveState.Running(operationId),
                 resultEdit = null,
                 resultPresented = false,
                 notice = null,
+                freshReader = FreshReaderState(),
             )
             runningDraft = snapshot
             job = scope.launch { execute(operationId, snapshot, previewedOrigins) }
@@ -222,7 +226,14 @@ class EditorSession(
         synchronized(lock) {
             val s = _state.value
             if (s.operation !is ImproveState.Done) return
-            _state.value = s.copy(resultEdit = text)
+            if (s.freshReader.forText != text) {
+                freshReaderJob?.cancel()
+                freshReaderJob = null
+            }
+            _state.value = s.copy(
+                resultEdit = text,
+                freshReader = if (s.freshReader.forText == text) s.freshReader else FreshReaderState(),
+            )
         }
     }
 
@@ -231,7 +242,14 @@ class EditorSession(
         synchronized(lock) {
             val s = _state.value
             if (s.operation !is ImproveState.Done) return
-            _state.value = s.copy(operation = ImproveState.Idle, resultEdit = null, resultPresented = false)
+            freshReaderJob?.cancel()
+            freshReaderJob = null
+            _state.value = s.copy(
+                operation = ImproveState.Idle,
+                resultEdit = null,
+                resultPresented = false,
+                freshReader = FreshReaderState(),
+            )
         }
     }
 
@@ -242,6 +260,8 @@ class EditorSession(
             val done = s.operation as? ImproveState.Done ?: return
             val accepted = s.resultEdit ?: done.result.text
             val previous = s.draft.text
+            freshReaderJob?.cancel()
+            freshReaderJob = null
             _state.value = s.copy(
                 draft = s.draft.copy(text = accepted, revision = s.draft.revision + 1),
                 operation = ImproveState.Idle,
@@ -249,7 +269,56 @@ class EditorSession(
                 resultPresented = false,
                 undo = UndoPoint(previousText = previous, acceptedText = accepted),
                 notice = null,
+                freshReader = FreshReaderState(),
             )
+        }
+    }
+
+    /**
+     * Executa manualmente o teste opcional do leitor novo (R13).
+     * Envia apenas o prompt final melhorado, nunca o pedido original nem o histórico.
+     */
+    fun runFreshReader() {
+        val candidate = synchronized(lock) {
+            val s = _state.value
+            val done = s.operation as? ImproveState.Done ?: return
+            if (s.freshReader.busy) return
+            val text = s.resultEdit ?: done.result.text
+            if (text.isBlank()) return
+            _state.value = s.copy(
+                freshReader = FreshReaderState(busy = true, forText = text),
+            )
+            text
+        }
+        freshReaderJob = scope.launch {
+            val outcome = try {
+                Result.success(improver.runFreshReader(candidate))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+            synchronized(lock) {
+                val s = _state.value
+                val done = s.operation as? ImproveState.Done ?: return@synchronized
+                val currentText = s.resultEdit ?: done.result.text
+                if (currentText != candidate || !s.freshReader.busy) return@synchronized
+                freshReaderJob = null
+                _state.value = s.copy(
+                    freshReader = outcome.fold(
+                        onSuccess = {
+                            FreshReaderState(busy = false, output = it.trim(), forText = candidate)
+                        },
+                        onFailure = {
+                            FreshReaderState(
+                                busy = false,
+                                error = it.message ?: "Erro ao consultar leitor novo.",
+                                forText = candidate,
+                            )
+                        },
+                    ),
+                )
+            }
         }
     }
 
@@ -438,11 +507,16 @@ class EditorSession(
     /** Resultado e aviso dependem do rascunho; qualquer mudança os descarta. Operação em curso continua. */
     private fun invalidate(s: EditorUiState): EditorUiState {
         val keepRunning = s.operation is ImproveState.Running
+        if (!keepRunning) {
+            freshReaderJob?.cancel()
+            freshReaderJob = null
+        }
         return s.copy(
             operation = if (keepRunning) s.operation else ImproveState.Idle,
             resultEdit = null,
             resultPresented = false,
             notice = null,
+            freshReader = if (keepRunning) s.freshReader else FreshReaderState(),
         )
     }
 

@@ -1142,6 +1142,7 @@ impl PromptLens {
             if s.has_visible_result() {
                 s.result = None;
                 s.phase = Phase::Idle;
+                s.fresh_reader.clear();
                 s.compare_base = crate::state::CompareBase::Original;
             }
             cx.notify();
