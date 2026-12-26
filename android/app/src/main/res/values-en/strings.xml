@@ -802,4 +802,8 @@
     <string name="fidelity_correction_intro">Fix the improved prompt.</string>
     <string name="fidelity_correction_restore">Restore what is missing from my request:</string>
     <string name="fidelity_correction_remove">Remove or justify what was added:</string>
+    <string name="clarify_title">Before improving</string>
+    <string name="clarify_answer_ph">Optional answer…</string>
+    <string name="clarify_submit">Improve with answers</string>
+    <string name="clarify_skip">Proceed anyway</string>
 </resources>

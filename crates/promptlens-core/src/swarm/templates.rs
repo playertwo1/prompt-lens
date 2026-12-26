@@ -80,6 +80,42 @@ impl SwarmTemplateId {
     }
 }
 
+/// Destino oficial para o qual o prompt multiagente é gerado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SwarmTarget {
+    #[default]
+    Antigravity,
+    CodexSubagents,
+    ClaudeSubagents,
+    ClaudeAgentTeams,
+}
+
+impl SwarmTarget {
+    pub const ALL: [SwarmTarget; 4] = [
+        SwarmTarget::Antigravity,
+        SwarmTarget::CodexSubagents,
+        SwarmTarget::ClaudeSubagents,
+        SwarmTarget::ClaudeAgentTeams,
+    ];
+
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            SwarmTarget::Antigravity => "antigravity",
+            SwarmTarget::CodexSubagents => "codex_subagents",
+            SwarmTarget::ClaudeSubagents => "claude_subagents",
+            SwarmTarget::ClaudeAgentTeams => "claude_agent_teams",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.wire_name()
+    }
+
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|item| item.wire_name() == name)
+    }
+}
+
 /// Caminho de execução oficial do `/teamwork`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TeamworkPath {
@@ -304,6 +340,7 @@ pub struct SwarmContextNote {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwarmPromptDraft {
     pub template: SwarmTemplateId,
+    pub target: SwarmTarget,
     pub goal: String,
     pub slices: Vec<WorkerSlice>,
     pub constraints: Vec<String>,
@@ -323,6 +360,7 @@ impl Default for SwarmPromptDraft {
     fn default() -> Self {
         Self {
             template: SwarmTemplateId::SwarmParallelImpl,
+            target: SwarmTarget::Antigravity,
             goal: String::new(),
             slices: Vec::new(),
             constraints: Vec::new(),
@@ -616,17 +654,96 @@ fn format_bullets(items: &[&str]) -> String {
         .join("\n")
 }
 
+fn external_target_coordination(target: SwarmTarget, pt: bool) -> &'static str {
+    match (target, pt) {
+        (SwarmTarget::CodexSubagents, true) => {
+            "Destino: OpenAI Codex CLI (subagentes via `spawn_agent` e `wait`). Se a ferramenta de subagentes não estiver disponível neste ambiente, avise e não simule. Divida em fatias independentes sem sobreposição de arquivos, aguarde todos os subagentes concluírem com `wait` antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou."
+        }
+        (SwarmTarget::CodexSubagents, false) => {
+            "Target: OpenAI Codex CLI (subagents via `spawn_agent` and `wait`). If subagent tools are unavailable in this environment, report it and do not simulate them. Split into independent slices with no file overlap, wait for all subagents with `wait` before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out."
+        }
+        (SwarmTarget::ClaudeSubagents, true) => {
+            "Destino: Claude Code (subagentes via ferramenta `Agent`). Se a ferramenta `Agent` não estiver disponível neste ambiente, avise e não simule. Delegue fatias independentes em contexto isolado sem sobreposição de arquivos, aguarde o retorno de todos antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou."
+        }
+        (SwarmTarget::ClaudeSubagents, false) => {
+            "Target: Claude Code (subagents via the `Agent` tool). If the `Agent` tool is unavailable in this environment, report it and do not simulate it. Delegate independent slices in isolated context with no file overlap, wait for all subagents to return before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out."
+        }
+        (SwarmTarget::ClaudeAgentTeams, true) => {
+            "Destino: Claude Code — Agent Teams [Experimental]. Se Agent Teams não estiver habilitado neste ambiente, avise e não simule. Atribua donos exclusivos por arquivo sem sobreposição, coordene os colegas aguardando todos concluírem antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou."
+        }
+        (SwarmTarget::ClaudeAgentTeams, false) => {
+            "Target: Claude Code — Agent Teams [Experimental]. If Agent Teams is not enabled in this environment, report it and do not simulate it. Assign exclusive file owners with no overlap, coordinate teammates waiting for all to finish before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out."
+        }
+        (SwarmTarget::Antigravity, _) => "",
+    }
+}
+
+fn external_slice_lines(slices: &[WorkerSlice], pt: bool) -> Vec<String> {
+    slices
+        .iter()
+        .enumerate()
+        .map(|(i, slice)| {
+            let label = if slice.name.is_empty() {
+                format!("{}", i + 1)
+            } else {
+                slice.name.clone()
+            };
+            let mut line = format!("- **{label}**: {}", slice.owns);
+            for (value, label_pt, label_en) in [
+                (&slice.avoid, "Não tocar", "Do not touch"),
+                (&slice.depends_on, "Depende de", "Depends on"),
+                (&slice.done_when, "Pronto quando", "Done when"),
+                (&slice.returns, "Entrega", "Returns"),
+            ] {
+                if !value.is_empty() {
+                    let field_label = if pt { label_pt } else { label_en };
+                    line.push_str(&format!("\n  - {field_label}: {value}"));
+                }
+            }
+            line
+        })
+        .collect()
+}
+
+fn subagent_return_body(subagent_target: &str, pt: bool) -> &'static str {
+    match (sanitize_subagent_target(subagent_target).to_ascii_lowercase().as_str(), pt) {
+        ("research", true) => {
+            "Execute esta pesquisa em contexto isolado (somente leitura) e retorne: o que foi lido (arquivos/fontes), evidências com caminhos e linhas, conclusões objetivas e o que faltou investigar."
+        }
+        ("research", false) => {
+            "Run this research in isolated read-only context and return: what was read (files/sources), evidence with paths and lines, concise conclusions, and what could not be checked."
+        }
+        ("browser", true) => {
+            "Execute esta tarefa de navegador em contexto isolado e retorne: URLs/telas visitadas, passos executados, estado observado (e capturas, se houver), problemas encontrados e o que faltou verificar."
+        }
+        ("browser", false) => {
+            "Run this browser task in isolated context and return: URLs/screens visited, steps taken, observed state (and screenshots if any), issues found, and what could not be verified."
+        }
+        ("review", true) => {
+            "Faça esta revisão em contexto isolado (somente leitura) e retorne: achados agrupados por severidade com arquivo:linha e prova, o que foi lido e o que ficou fora da revisão."
+        }
+        ("review", false) => {
+            "Run this review in isolated read-only context and return: findings grouped by severity with file:line and evidence, what was read, and what was left out of the review."
+        }
+        ("test", true) => {
+            "Execute os testes em contexto isolado e retorne: comandos rodados, contagem de passou/falhou/não executado, causa raiz das falhas e o que não pôde ser executado."
+        }
+        ("test", false) => {
+            "Run the tests in isolated context and return: commands run, passed/failed/not-run counts, root cause of failures, and what could not be run."
+        }
+        (_, true) => {
+            "Execute esta tarefa autocontida em segundo plano com contexto isolado e retorne um relatório objetivo com evidências (caminhos, trechos relevantes, conclusões e próximos passos) ao agente principal."
+        }
+        (_, false) => {
+            "Execute this self-contained task in the background with isolated context and return a concise report with evidence (paths, relevant excerpts, conclusions, and next steps) to the main agent."
+        }
+    }
+}
+
 /// Renderiza um prompt reutilizável pronto para colar/usar. Nunca executa tarefas nem agentes.
 pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
     let pt = is_pt(lang);
     let spec = swarm_template_spec(draft.template);
-
-    let lead = match draft.template {
-        SwarmTemplateId::Subagents => {
-            format!("@{}", sanitize_subagent_target(&draft.subagent_target))
-        }
-        _ => spec.command.to_string(),
-    };
 
     let goal_text = draft.goal.trim();
     let goal = if goal_text.is_empty() {
@@ -639,7 +756,17 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
         goal_text
     };
 
-    let mut out = format!("{lead} {goal}");
+    let mut out = if draft.target == SwarmTarget::Antigravity {
+        let lead = match draft.template {
+            SwarmTemplateId::Subagents => {
+                format!("@{}", sanitize_subagent_target(&draft.subagent_target))
+            }
+            _ => spec.command.to_string(),
+        };
+        format!("{lead} {goal}")
+    } else {
+        goal.to_string()
+    };
 
     let contracts: Vec<WorkerSlice> = draft
         .slices
@@ -664,6 +791,24 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
     let constraints = non_empty_lines(&draft.constraints);
     let verification = draft.verification.trim();
 
+    if draft.target != SwarmTarget::Antigravity {
+        push_section(
+            &mut out,
+            if pt {
+                "Destino e coordenação"
+            } else {
+                "Target and coordination"
+            },
+            external_target_coordination(draft.target, pt),
+        );
+        if !contracts.is_empty() {
+            push_section(
+                &mut out,
+                if pt { "Fatias" } else { "Slices" },
+                &external_slice_lines(&contracts, pt).join("\n"),
+            );
+        }
+    } else {
     match draft.template {
         SwarmTemplateId::SwarmParallelImpl => {
             let mut workers_body = if slices.is_empty() {
@@ -1017,11 +1162,7 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
                 } else {
                     "Isolated context and return format"
                 },
-                if pt {
-                    "Execute esta tarefa autocontida em segundo plano com contexto isolado e retorne um relatório objetivo com evidências (caminhos, trechos relevantes, conclusões e próximos passos) ao agente principal."
-                } else {
-                    "Execute this self-contained task in the background with isolated context and return a concise report with evidence (paths, relevant excerpts, conclusions, and next steps) to the main agent."
-                },
+                subagent_return_body(&draft.subagent_target, pt),
             );
         }
     }
@@ -1044,6 +1185,7 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
             }
         };
         push_section(&mut out, "Workspace", ws);
+    }
     }
 
     let mut constraint_lines: Vec<String> = constraints.iter().map(|s| format!("- {s}")).collect();
@@ -1182,8 +1324,17 @@ mod tests {
     pub(super) fn fixture_draft(case: &serde_json::Value) -> SwarmPromptDraft {
         let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
         let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+        let target = case["target"]
+            .as_str()
+            .and_then(SwarmTarget::from_wire_name)
+            .unwrap_or(SwarmTarget::Antigravity);
+        let subagent_target = case["subagent_target"]
+            .as_str()
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| "research".to_string());
         SwarmPromptDraft {
             template: SwarmTemplateId::parse(&text(&case["template"])).expect("template"),
+            target,
             goal: text(&case["goal"]),
             slices: list(&case["slices"])
                 .iter()
@@ -1199,6 +1350,7 @@ mod tests {
             constraints: list(&case["constraints"]).iter().map(text).collect(),
             verification: text(&case["verification"]),
             verifier_model: text(&case["verifier_model"]),
+            subagent_target,
             lean_mode: case["leanMode"].as_bool().unwrap_or(false),
             ..Default::default()
         }
@@ -1482,6 +1634,43 @@ mod tests {
                 render_swarm_prompt(&normal, "en"),
                 render_swarm_prompt(&lean, "en")
             );
+        }
+    }
+
+    #[test]
+    fn adapts_antigravity_subagent_returns_and_external_targets() {
+        for (target, needle_pt, needle_en) in [
+            ("research", "o que foi lido (arquivos/fontes)", "what was read (files/sources)"),
+            ("browser", "URLs/telas visitadas", "URLs/screens visited"),
+            ("REVIEW", "achados agrupados por severidade", "findings grouped by severity"),
+            ("@@test", "contagem de passou/falhou/não executado", "passed/failed/not-run counts"),
+            ("subagent", "Execute esta tarefa autocontida em segundo plano", "Execute this self-contained task in the background"),
+            ("custom-agent", "Execute esta tarefa autocontida em segundo plano", "Execute this self-contained task in the background"),
+        ] {
+            let mut draft = SwarmPromptDraft::for_template(SwarmTemplateId::Subagents);
+            draft.goal = "Tarefa".to_string();
+            draft.subagent_target = target.to_string();
+            assert!(render_swarm_prompt(&draft, "pt-BR").contains(needle_pt), "pt {target}");
+            assert!(render_swarm_prompt(&draft, "en").contains(needle_en), "en {target}");
+        }
+
+        for target in [
+            SwarmTarget::CodexSubagents,
+            SwarmTarget::ClaudeSubagents,
+            SwarmTarget::ClaudeAgentTeams,
+        ] {
+            assert_eq!(SwarmTarget::from_wire_name(target.wire_name()), Some(target));
+            let mut draft = SwarmPromptDraft::for_template(SwarmTemplateId::SwarmParallelImpl);
+            draft.target = target;
+            draft.goal = "Entregar feature".to_string();
+            let pt = render_swarm_prompt(&draft, "pt-BR");
+            let en = render_swarm_prompt(&draft, "en");
+            assert!(pt.starts_with("Entregar feature\n\n## Destino e coordenação"));
+            assert!(en.starts_with("Entregar feature\n\n## Target and coordination"));
+            assert!(!pt.contains("/swarm"));
+            assert!(!pt.contains("/boost"));
+            assert!(!pt.contains("/teamwork"));
+            assert!(!pt.contains("@subagent"));
         }
     }
 }

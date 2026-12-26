@@ -80,6 +80,75 @@ impl PromptLens {
         cx.notify();
     }
 
+    fn enhance_direct(&mut self, text: String, _window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_draft = false;
+        self.pop = None;
+        self.comparing = false;
+        self.draft_delivered = false;
+        self.st.update(cx, |s, cx| {
+            s.mini_review_pending = false;
+            s.enhance(text, cx);
+        });
+    }
+
+    pub fn submit_clarify_answers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (original, questions, lang_code) = {
+            let s = self.st.read(cx);
+            let lang_code = match s.lang {
+                crate::i18n::Lang::PtBr => "pt-BR",
+                crate::i18n::Lang::En => "en",
+            };
+            (s.clarify.text.clone(), s.clarify.questions.clone(), lang_code)
+        };
+        if questions.is_empty() {
+            return;
+        }
+        let pairs: Vec<(promptlens_core::clarify::ClarifyQuestion, String)> = questions
+            .into_iter()
+            .enumerate()
+            .map(|(i, q)| {
+                let answer = self
+                    .inp
+                    .clarify_answers
+                    .get(i)
+                    .map(|inp| inp.read(cx).value().to_string())
+                    .unwrap_or_default();
+                (q, answer)
+            })
+            .collect();
+        let final_text =
+            promptlens_core::clarify::apply_clarify_answers(&original, &pairs, lang_code);
+        for inp in &self.inp.clarify_answers {
+            inp.update(cx, |i, cx| i.set_value("", window, cx));
+        }
+        self.set_composer(&final_text, window, cx);
+        self.st.update(cx, |s, cx| {
+            s.clarify.questions.clear();
+            s.clarify.text.clear();
+            s.clarify.dismissed_for = Some(final_text.clone());
+            cx.notify();
+        });
+        self.enhance_direct(final_text, window, cx);
+    }
+
+    pub fn skip_clarify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let original = self.st.read(cx).clarify.text.clone();
+        if original.trim().is_empty() {
+            return;
+        }
+        for inp in &self.inp.clarify_answers {
+            inp.update(cx, |i, cx| i.set_value("", window, cx));
+        }
+        self.st.update(cx, |s, cx| {
+            s.clarify.questions.clear();
+            s.clarify.text.clear();
+            s.clarify.dismissed_for = Some(original.clone());
+            s.clarify.clarify_dismissed = s.clarify.clarify_dismissed.saturating_add(1);
+            cx.notify();
+        });
+        self.enhance_direct(original, window, cx);
+    }
+
     pub fn enhance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer_text(cx);
         let unconfigured = {
@@ -96,14 +165,31 @@ impl PromptLens {
             self.open_provider_setup(window, cx);
             return;
         }
-        self.editing_draft = false;
-        self.pop = None;
-        self.comparing = false;
-        self.draft_delivered = false;
-        self.st.update(cx, |s, cx| {
-            s.mini_review_pending = false;
-            s.enhance(text, cx);
-        });
+        let questions = {
+            let s = self.st.read(cx);
+            if s.clarify.dismissed_for.as_deref() == Some(text.as_str()) {
+                Vec::new()
+            } else {
+                let lang_code = match s.lang {
+                    crate::i18n::Lang::PtBr => "pt-BR",
+                    crate::i18n::Lang::En => "en",
+                };
+                promptlens_core::clarify::clarify_questions(&text, false, lang_code)
+            }
+        };
+        if !questions.is_empty() {
+            for inp in &self.inp.clarify_answers {
+                inp.update(cx, |i, cx| i.set_value("", window, cx));
+            }
+            self.st.update(cx, |s, cx| {
+                s.clarify.text = text;
+                s.clarify.questions = questions;
+                s.clarify.clarify_offered = s.clarify.clarify_offered.saturating_add(1);
+                cx.notify();
+            });
+            return;
+        }
+        self.enhance_direct(text, window, cx);
     }
 
     pub fn enhance_with_profile(&mut self, profile_id: String, cx: &mut Context<Self>) {

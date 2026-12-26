@@ -39,7 +39,7 @@
   - **Benefício** — Cada fatia seguinte entra ou sai por resultado.
   - **Correção de 25/12/2026** — A primeira versão deste documento dizia que não havia avaliação com modelo real. Havia: `eval_live.rs`.
   - **Aceite** — Relatório reproduzível com versão, modelo, repetições, vitórias, empates, derrotas e consumo. NOT_RUN continua NOT_RUN.
-  - **Andamento de 25/12/2026** — Primeira comparação real feita: 20 casos, 3 repetições, 180 chamadas. A versão enxuta venceu 31 a 22, sem significância estatística, e o `base.txt` atual foi mantido ([relatório](../qa/refinamento/avaliacao-2026-12-25.md)). Uma terceira versão, medida em mais 180 chamadas, perdeu para a atual em 13 casos a 4 e foi descartada. A rodada mostrou um defeito da atual: em 10 de 108 respostas em português, ela deixou frases em inglês. O `base.txt` recebeu uma frase para corrigir isso; efeito ainda NOT_RUN. Falta medir os sete modelos de enxame: NOT_RUN.
+  - **Andamento de 25/12/2026** — Primeira comparação real feita: 20 casos, 3 repetições, 180 chamadas. A versão enxuta venceu 31 a 22, sem significância estatística, e o `base.txt` atual foi mantido ([relatório](../qa/refinamento/avaliacao-2026-12-25.md)). Uma terceira versão, medida em mais 180 chamadas, perdeu para a atual em 13 casos a 4 e foi descartada. A rodada mostrou um defeito da atual: em 10 de 108 respostas em português, ela deixou frases em inglês. O `base.txt` recebeu uma frase para corrigir isso (`4af4b50`) e a avaliação de confirmação nos 6 casos afetados (18 execuções, 54 chamadas efetivas) comprovou a correção: **8/18 → 0/18** frases em inglês, com qualidade empatada no juiz cego (8–2–8), asserções idênticas (39/42) e mesmo tamanho médio (~2.269 chars). Falta medir os sete modelos de enxame: NOT_RUN.
 
 - [x] **R2 · Recomendar o modo, inclusive nenhum enxame**
   - **Melhorar** — Fazer até três perguntas locais: as partes são independentes? É difícil ou amplo? Dura minutos, horas ou dias? Recomendar agente único, subagente, Boost, Swarm ou Teamwork, com o motivo e um aviso de custo e plano. A pessoa pode ignorar. Avisar também sobre fatias que repetem o mesmo caminho e excesso de workers.
@@ -78,15 +78,17 @@
   - **Benefício** — Texto mais curto e sem conflito com a ferramenta quando ela mudar.
   - **Andamento de 25/12/2026** — Concluída no núcleo e nas telas do Windows e do Android (`lean_mode` / `leanMode`, default `false` mantendo o formato atual como opção; `Boost` enxuto omite etapas internas e `Teamwork` enxuto omite papéis/portões internos e pede verificação objetiva por requisito), com 4 casos novos em `docs/qa/refinamento/enxame-casos.json` idênticos em Rust e Kotlin e revisão independente aprovada. Comparação paga no R1: NOT_RUN.
 
-- [ ] **R7 · Perguntar só o que muda o resultado**
+- [x] **R7 · Perguntar só o que muda o resultado**
   - **Melhorar** — Antes de Melhorar, oferecer no máximo três perguntas que a pessoa consiga responder, com "seguir assim mesmo". Pedido claro ou continuação de conversa não gera pergunta.
   - **Justificativa** — Interagir melhorou o desempenho em até 74% nos pedidos incompletos, mas os modelos têm dificuldade de reconhecer quais são [C4]. Relevância e facilidade de resposta definem uma boa pergunta [P8].
   - **Benefício** — Menos suposição e retrabalho. O risco é incomodar; medir a taxa de perguntas dispensadas.
+  - **Andamento de 25/12/2026** — Concluída no núcleo (`clarify.rs` / `Clarify.kt`) e nas telas do Windows (`views/improve/clarify.rs`, `composer.rs`) e do Android (`EditorPanel.kt`), com 15 casos compartilhados em `docs/qa/refinamento/perguntas-casos.json` idênticos em Rust e Kotlin, botão "Seguir assim mesmo", contadores em memória de oferta/dispensa e correção pós-auditoria independente. Taxa de dispensa em uso real: NOT_RUN.
 
-- [ ] **R8 · Dicas por destino, com data e fonte**
+- [x] **R8 · Dicas por destino, com data e fonte**
   - **Melhorar** — Mover as dicas para uma tabela com destino, modelo opcional, fonte e data. Incluir Antigravity. Só criar dica por modelo quando o R1 mostrar o problema. Testar pedido antes ou depois do contexto longo.
   - **Justificativa** — Os guias oficiais já são por modelo [O5]. Instruções feitas para um modelo antigo podem atrapalhar o novo [E4]. A posição da informação afetou modelos em artigo de periódico, com modelos de 2023 [C5].
   - **Benefício** — Atualizar um modelo sem mexer no prompt inteiro.
+  - **Andamento de 25/12/2026** — Concluída no núcleo Rust (`prompts/mod.rs`) e Kotlin (`Prompts.kt`): `AgentHintEntry` + `AGENT_HINT_TABLE` com destino, `model_pattern` opcional (vazio até medição no R1), fonte oficial e data (`2026-12-25`), inclusão do Google Antigravity (`antigravity|\bagy\b`), 14 casos compartilhados em `docs/qa/refinamento/dicas-destino.json` validados em Rust e Kotlin, e revisão independente aprovada. Experimento pago de posição do pedido antes/depois do contexto longo: NOT_RUN (aguarda R1).
 
 - [x] **R9 · Investigação com hipóteses rivais**
   - **Melhorar** — Corrigir a perda de instruções quando há fatias. Pedir, por hipótese, evidência a favor, contra, teste que a refuta e confiança. Separar fato de inferência.
@@ -97,10 +99,11 @@
 
 ### Prioridade baixa
 
-- [ ] **R10 · Outros destinos oficiais**
+- [x] **R10 · Outros destinos oficiais**
   - **Melhorar** — Gerar versões para subagentes do Codex e subagentes ou agent teams do Claude Code: como dividir, esperar todos, formato do resumo. Marcar o que for experimental. Adaptar o retorno de cada subagente do Antigravity.
   - **Justificativa** — Orientações oficiais [O3][O6].
   - **Benefício** — Mesmo rascunho útil em mais ferramentas. Só depois de R3 e R4 estabilizarem o contrato.
+  - **Andamento de 25/12/2026** — Concluída no núcleo (`SwarmTarget` em `templates.rs` / `SwarmTemplates.kt`) e nas UIs Windows (`views/swarm/plan.rs`) e Android (`SwarmPromptScreens.kt`): suporte a `Codex (subagentes)` (`spawn_agent`/`wait`), `Claude Code (subagentes)` (`Agent`), `Claude Code (Agent Teams · experimental)` (todos avisando para não simular se indisponíveis e pedindo o que foi lido e o que faltou) e retornos específicos para subagentes do Antigravity (`research`, `browser`, `review`, `test`), com 5 novos casos em `docs/qa/refinamento/enxame-casos.json` idênticos em Rust e Kotlin e revisão independente aprovada. Efeito em execuções reais nesses destinos: NOT_RUN.
 
 - [x] **R11 · Alinhar documentos e testes ao criador de prompts**
   - **Melhorar** — E6 ainda descreve execução. `SwarmFlowTest` e `JourneyFlowTest` procuram `swarm_start`. Há componentes Android sem uso.
