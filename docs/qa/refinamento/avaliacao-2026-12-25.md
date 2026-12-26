@@ -110,7 +110,27 @@ A v3 diz de forma explícita para nunca deixar frase em inglês num prompt em ou
 
 A conferência da R5 acusou 18 das 60 respostas da atual e 3 das 60 da v3. Foram 20 respostas com itens que não estavam no pedido e 1 com perda. A perda era alarme falso: o pedido dizia para não enviar nada de verdade nos testes, e a resposta manteve isso com outras palavras. É a primeira taxa medida em respostas que não serviram para ajustar as regras: 1 alarme falso de perda em 120. Os acréscimos não foram classificados como úteis ou ruins.
 
+### R12 (2ª etapa) — Regra de bloqueio com prova no estilo `Review`
+
+- **Escopo:** 6 casos em [casos-revisao-r12.json](casos-revisao-r12.json) (3 PT, 3 EN), 3 repetições cada (18 execuções, 54 chamadas, ~106.753 tokens), comparando `Style::Review` original (`A`) vs com frase adicional de bloqueador/dúvida/decisão (`B`), `claude-sonnet-5-6` em geração e juiz cego.
+- **Resultado:** **A 11 × 3 B** (4 empates; asserções 42/42 em ambas).
+  - Por caso: `r12-pt-decisao-registrada` (A 3–0 B), `r12-pt-bloqueio-com-prova` (A 2–1 B), `r12-pt-migracao-sem-editar` (1–1–1), `r12-en-stated-decision` (A 1–0 B, 2 empates), `r12-en-evidence-only-blocker` (A 3–0 B), `r12-en-readability-and-tests` (1–1–1).
+- **Decisão:** 2ª etapa **reprovada e revertida**; mantida apenas a 1ª etapa da R12 nos 3 modelos de enxame com verificador.
+
+### Piloto R13 — Teste do leitor novo cego (`--fresh-reader`)
+
+- **Escopo:** 12 pares congelados em [leitor-novo-casos.json](leitor-novo-casos.json) (24 prompts: 12 fiéis + 12 com desvio semântico invisível à R5, validado por teste unitário), 3 repetições cada (72 execuções, 144 chamadas, ~101.800 tokens), `claude-sonnet-5-6`.
+- **Critério congelado:** detecção ≥ 70%, alarme falso ≤ 10%, zero execuções inválidas.
+- **Resultado:** **DETECÇÃO 100,0% (36/36)** · **ALARME FALSO 0,0% (0/36)** · **0 inválidos** → **PASSOU**.
+- **Decisão:** implementado o botão opcional **"Leitor novo"** sob demanda após Melhorar no Windows e no Android (`289f56f`), sem alterar nem reenviar o prompt sozinho.
+
+### R1 / R6 — Medição dos 7 modelos de enxame e comparação enxuto vs detalhado
+
+- **7 modelos de enxame** (escala 0–10 pelo juiz `claude-sonnet-5-6` sobre os casos da fixture `enxame-casos.json`): `investigacao_com_fatias` (7/10, 813 chars), `paralelo_2_workers` (4/10, 1.237 chars), `entre_modelos_2` (4/10, 1.254 chars), `boost_enxuto_com_fatias` (4/10, 225 chars), `subagente_antigravity_research` (4/10, 368 chars), `reparo_1_completo` (3/10, 1.227 chars), `teamwork_enxuto_com_fatias` (2/10, 544 chars). As notas baixas refletem o objetivo sintético curto de 3 palavras da fixture ("Refatorar o login"), enquanto fronteiras de arquivo e protocolos de verificação foram elogiados.
+- **Comparação cega R6 (3 repetições cada, ordem alternada):**
+  - **Boost:** **Enxuto 3 × 0 Detalhado** (225 vs 472 chars, −52%).
+  - **Teamwork:** **Enxuto 3 × 0 Detalhado** (544 vs 625 chars, −13%).
+
 ## Não executado
 
-- Medição dos sete modelos de enxame: NOT_RUN.
-- Comparação com outros provedores: NOT_RUN.
+- Comparação com outros provedores além do Claude CLI local: NOT_RUN.
