@@ -262,12 +262,12 @@ pub fn render_main(
                     on,
                     this.focus.get("swarm-lean-mode", cx),
                 )
-                    .on_activate(cx, move |this, _, cx| {
-                        this.areas.swarm.draft.lean_mode = !this.areas.swarm.draft.lean_mode;
-                        this.areas.swarm.copied_feedback = false;
-                        this.areas.swarm.notice = None;
-                        cx.notify();
-                    }),
+                .on_activate(cx, move |this, _, cx| {
+                    this.areas.swarm.draft.lean_mode = !this.areas.swarm.draft.lean_mode;
+                    this.areas.swarm.copied_feedback = false;
+                    this.areas.swarm.notice = None;
+                    cx.notify();
+                }),
             )
             .child(ui.body_sm(label).text_color(p.text()));
         form = form.child(row);

@@ -4,9 +4,7 @@ use crate::app::PromptLens;
 use crate::state::AppState;
 use crate::theme::RADIUS_SM;
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, div, px,
-};
+use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::input::Input;
 
 pub(crate) fn panel(

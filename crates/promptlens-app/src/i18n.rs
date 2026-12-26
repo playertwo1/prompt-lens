@@ -67,11 +67,7 @@ const TABLE: &[Entry] = &[
         "Remova ou justifique o que foi acrescentado: {items}.",
         "Remove or justify what was added: {items}.",
     ),
-    (
-        "ui.clarify_title",
-        "Antes de melhorar",
-        "Before improving",
-    ),
+    ("ui.clarify_title", "Antes de melhorar", "Before improving"),
     (
         "ui.clarify_answer_ph",
         "Resposta opcional…",
@@ -82,11 +78,7 @@ const TABLE: &[Entry] = &[
         "Melhorar com respostas",
         "Improve with answers",
     ),
-    (
-        "ui.clarify_skip",
-        "Seguir assim mesmo",
-        "Proceed anyway",
-    ),
+    ("ui.clarify_skip", "Seguir assim mesmo", "Proceed anyway"),
     (
         "ui.ctx_basic",
         "Projeto, branch e agente",

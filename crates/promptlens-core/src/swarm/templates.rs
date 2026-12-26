@@ -1381,8 +1381,14 @@ mod tests {
             normal.goal = "Obj".to_string();
             let mut lean = normal.clone();
             lean.lean_mode = true;
-            assert_eq!(render_swarm_prompt(&normal, "pt-BR"), render_swarm_prompt(&lean, "pt-BR"));
-            assert_eq!(render_swarm_prompt(&normal, "en"), render_swarm_prompt(&lean, "en"));
+            assert_eq!(
+                render_swarm_prompt(&normal, "pt-BR"),
+                render_swarm_prompt(&lean, "pt-BR")
+            );
+            assert_eq!(
+                render_swarm_prompt(&normal, "en"),
+                render_swarm_prompt(&lean, "en")
+            );
         }
     }
 }
