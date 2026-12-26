@@ -4,11 +4,11 @@ import io.github.playertwo1.promptlens.core.DeliveryMode
 import io.github.playertwo1.promptlens.core.QuickFolder
 import io.github.playertwo1.promptlens.core.QuickLibrary
 import io.github.playertwo1.promptlens.core.QuickPrompt
+import io.github.playertwo1.promptlens.core.QuickPromptRevision
 import io.github.playertwo1.promptlens.core.QuickScope
 import io.github.playertwo1.promptlens.core.Rule
 import io.github.playertwo1.promptlens.core.sanitizeLibrary
 import io.github.playertwo1.promptlens.core.sanitizeRules
-import java.io.IOException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.IOException
 
 /** Versão do esquema do arquivo. Arquivos de versão maior que esta não são sobrescritos. */
 const val LIBRARY_SCHEMA_VERSION = 1
@@ -76,10 +77,13 @@ internal object LibraryCodec {
     fun encode(quick: QuickLibrary, rules: List<Rule>): ByteArray {
         val root = buildJsonObject {
             put("schema", LIBRARY_SCHEMA_VERSION)
-            put("quick", buildJsonObject {
-                put("folders", buildJsonArray { quick.folders.forEach { add(folderJson(it)) } })
-                put("prompts", buildJsonArray { quick.prompts.forEach { add(promptJson(it)) } })
-            })
+            put(
+                "quick",
+                buildJsonObject {
+                    put("folders", buildJsonArray { quick.folders.forEach { add(folderJson(it)) } })
+                    put("prompts", buildJsonArray { quick.prompts.forEach { add(promptJson(it)) } })
+                },
+            )
             put("rules", buildJsonArray { rules.forEach { add(ruleJson(it)) } })
         }
         return root.toString().toByteArray(Charsets.UTF_8)
@@ -133,6 +137,15 @@ internal object LibraryCodec {
         put("confirm2Clicks", p.confirm2Clicks)
         put("deliveryMode", p.deliveryMode.name)
         put("updatedAt", p.updatedAt)
+        if (p.revisions.isNotEmpty()) {
+            put("revisions", buildJsonArray { p.revisions.forEach { add(revisionJson(it)) } })
+        }
+    }
+
+    private fun revisionJson(r: QuickPromptRevision): JsonObject = buildJsonObject {
+        put("savedAt", r.savedAt)
+        put("title", r.title)
+        put("text", r.text)
     }
 
     private fun ruleJson(r: Rule): JsonObject = buildJsonObject {
@@ -166,19 +179,33 @@ internal object LibraryCodec {
         updatedAt = o.long("updatedAt"),
     )
 
-    private fun promptFrom(o: JsonObject) = QuickPrompt(
-        id = o.str("id"),
+    private fun promptFrom(o: JsonObject): QuickPrompt {
+        val revisions = when (val raw = o["revisions"]) {
+            null, is JsonNull -> emptyList()
+            is JsonArray -> raw.map { revisionFrom(it.asObject()) }
+            else -> throw IllegalArgumentException("campo revisions não é lista")
+        }
+        return QuickPrompt(
+            id = o.str("id"),
+            title = o.str("title"),
+            text = o.str("text"),
+            folderId = o.strOrNull("folderId"),
+            icon = o.str("icon"),
+            color = o.str("color"),
+            scope = scopeFrom(o.obj("scope")),
+            pinSlot = o["pinSlot"]?.takeIf { it !is JsonNull }?.let { (it as JsonPrimitive).content.toInt() },
+            trigger = o.strOrNull("trigger"),
+            confirm2Clicks = o.bool("confirm2Clicks"),
+            deliveryMode = DeliveryMode.valueOf(o.str("deliveryMode")),
+            updatedAt = o.long("updatedAt"),
+            revisions = revisions,
+        )
+    }
+
+    private fun revisionFrom(o: JsonObject) = QuickPromptRevision(
+        savedAt = o.long("savedAt"),
         title = o.str("title"),
         text = o.str("text"),
-        folderId = o.strOrNull("folderId"),
-        icon = o.str("icon"),
-        color = o.str("color"),
-        scope = scopeFrom(o.obj("scope")),
-        pinSlot = o["pinSlot"]?.takeIf { it !is JsonNull }?.let { (it as JsonPrimitive).content.toInt() },
-        trigger = o.strOrNull("trigger"),
-        confirm2Clicks = o.bool("confirm2Clicks"),
-        deliveryMode = DeliveryMode.valueOf(o.str("deliveryMode")),
-        updatedAt = o.long("updatedAt"),
     )
 
     private fun ruleFrom(o: JsonObject) = Rule(
@@ -200,8 +227,7 @@ internal object LibraryCodec {
         return value.content
     }
 
-    private fun JsonObject.strOrNull(key: String): String? =
-        this[key]?.takeIf { it !is JsonNull }?.let { (it as JsonPrimitive).content }
+    private fun JsonObject.strOrNull(key: String): String? = this[key]?.takeIf { it !is JsonNull }?.let { (it as JsonPrimitive).content }
 
     private fun JsonObject.bool(key: String): Boolean {
         val value = getValue(key) as JsonPrimitive

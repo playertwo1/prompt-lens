@@ -17,9 +17,8 @@ data class SourceReadResult(
     val discarded: Boolean = false,
 ) {
     /** Não expõe o conteúdo do documento em logs ou diagnósticos. */
-    override fun toString(): String =
-        "SourceReadResult(state=$state, sourceId=${source.id}, revision=${source.revision}, " +
-            "fromCache=$fromCache, revisionChanged=$revisionChanged, stale=$stale, discarded=$discarded)"
+    override fun toString(): String = "SourceReadResult(state=$state, sourceId=${source.id}, revision=${source.revision}, " +
+        "fromCache=$fromCache, revisionChanged=$revisionChanged, stale=$stale, discarded=$discarded)"
 }
 
 /**
@@ -61,7 +60,7 @@ class SourceReader(
         }
 
         return when (metadataResult) {
-            is RemoteResult.Failure -> handleRemoteFailure(source, metadataResult.state, allowStale)
+            is RemoteResult.Failure -> handleRemoteFailure(source, metadataResult.state, startEpoch, allowStale)
             is RemoteResult.Ok -> readWithMetadata(reader, source, metadataResult.value, startEpoch, allowStale)
         }
     }
@@ -80,10 +79,12 @@ class SourceReader(
             }
         }
         // A conta pode ter saído enquanto a origem respondia.
-        if (cache.isRevoked(source)) return SourceState.Revoked
-        if (isEpochStale(source, startEpoch)) return SourceState.Failed(reason = EPOCH_CHANGED)
-        block(source, state)
-        return state
+        return exclusive {
+            if (cache.isRevoked(source)) return@exclusive SourceState.Revoked
+            if (isEpochStale(source, startEpoch)) return@exclusive SourceState.Failed(reason = EPOCH_CHANGED)
+            block(source, state, startEpoch)
+            state
+        }
     }
 
     /** Revoga acesso a uma fonte específica e remove suas cópias locais. */
@@ -104,11 +105,11 @@ class SourceReader(
         allowStale: Boolean,
     ): SourceReadResult {
         if (meta.trashed) {
-            block(source, SourceState.Removed)
+            block(source, SourceState.Removed, startEpoch)
             return SourceReadResult(state = SourceState.Removed, source = source, content = null)
         }
         if (!meta.canDownload) {
-            block(source, SourceState.NoAccess)
+            block(source, SourceState.NoAccess, startEpoch)
             return SourceReadResult(state = SourceState.NoAccess, source = source, content = null)
         }
 
@@ -140,7 +141,7 @@ class SourceReader(
         }
 
         return when (textResult) {
-            is RemoteResult.Failure -> handleRemoteFailure(source, textResult.state, allowStale)
+            is RemoteResult.Failure -> handleRemoteFailure(source, textResult.state, startEpoch, allowStale)
             is RemoteResult.Ok -> {
                 if (cache.isRevoked(source)) {
                     return SourceReadResult(state = SourceState.Revoked, source = source, content = null)
@@ -177,6 +178,7 @@ class SourceReader(
     private fun handleRemoteFailure(
         source: SourceRef,
         failure: SourceState,
+        startEpoch: Long,
         allowStale: Boolean,
     ): SourceReadResult {
         if (failure is SourceState.Offline) {
@@ -196,7 +198,7 @@ class SourceReader(
                 SourceReadResult(state = SourceState.Offline(copiaDe = null), source = source, content = null)
             }
         }
-        block(source, failure)
+        block(source, failure, startEpoch)
         return SourceReadResult(state = failure, source = source, content = null)
     }
 
@@ -221,25 +223,27 @@ class SourceReader(
     }
 
     /** Sem acesso confirmado pela origem, a cópia não pode mais ser usada, nem depois sem rede. */
-    private fun block(source: SourceRef, state: SourceState) {
-        when (state) {
-            SourceState.Revoked, SourceState.ReauthRequired -> cache.markRevoked(source)
-            SourceState.NoAccess, SourceState.Removed -> cache.purge(source)
-            else -> Unit
+    private fun block(source: SourceRef, state: SourceState, startEpoch: Long) {
+        exclusive {
+            if (isEpochStale(source, startEpoch) || cache.isRevoked(source)) return@exclusive
+            when (state) {
+                SourceState.Revoked, SourceState.ReauthRequired -> cache.markRevoked(source)
+                SourceState.NoAccess, SourceState.Removed -> cache.purge(source)
+                else -> Unit
+            }
         }
     }
 
     private fun isEpochStale(source: SourceRef, startEpoch: Long): Boolean = currentEpoch(source.account) != startEpoch
 
-    private fun discarded(source: SourceRef): SourceReadResult =
-        SourceReadResult(
-            state = SourceState.Failed(reason = EPOCH_CHANGED),
-            source = source,
-            content = null,
-            discarded = true,
-        )
+    private fun discarded(source: SourceRef): SourceReadResult = SourceReadResult(
+        state = SourceState.Failed(reason = EPOCH_CHANGED),
+        source = source,
+        content = null,
+        discarded = true,
+    )
 
-    private companion object {
+    internal companion object {
         const val EPOCH_CHANGED = "account_epoch_changed"
     }
 }

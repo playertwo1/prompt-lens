@@ -2,10 +2,6 @@ package io.github.playertwo1.promptlens.sources
 
 import android.content.Intent
 import io.github.playertwo1.promptlens.agent.AccountRef
-import java.io.IOException
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +18,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /** Documento devolvido pelo seletor oficial, ainda não vinculado. */
 data class DriveChoice(val item: RemoteItem?, val fileId: String, val state: SourceState, val selected: Boolean) {
@@ -102,6 +102,7 @@ class ProjectSources(
     private var job: Job? = null
     private val instance = UUID.randomUUID().toString()
     private val serial = AtomicLong()
+
     @Volatile private var request: DriveTicket? = null
 
     private val reader = SourceReader(
@@ -188,8 +189,9 @@ class ProjectSources(
 
     /** Lê a fonte na origem. Sem rede, só entrega a cópia quando [allowStale] vem de uma escolha da pessoa. */
     suspend fun read(source: SourceRef, allowStale: Boolean = false): SourceReadResult = withContext(io) {
+        val epoch = epochOf(source.account)
         val result = reader.read(source, allowStale)
-        if (!result.discarded) settle(source, result.state)
+        if (!result.discarded) settle(source, result.state, epoch)
         result
     }
 
@@ -202,24 +204,36 @@ class ProjectSources(
         if (client == null || repoId == null || branch == null || path == null) {
             return@withContext SourceUpdate.Failed(SourceState.Unsupported)
         }
+        val epoch = epochOf(source.account)
         // O repositório responde primeiro: só assim um 404 seguinte quer dizer "a branch não existe mais".
         val access = when (val repo = client.repository(repoId)) {
             is RemoteResult.Ok -> if (repo.value.canRead) SourceState.Ok else SourceState.NoAccess
             is RemoteResult.Failure -> repo.state
         }
         if (access != SourceState.Ok) {
-            settle(source, access)
+            settle(source, access, epoch)
             return@withContext SourceUpdate.Failed(access)
         }
         val commit = when (val head = client.head(repoId, branch)) {
             is RemoteResult.Ok -> head.value
-            is RemoteResult.Failure ->
-                return@withContext if (head.state == SourceState.Removed) SourceUpdate.BranchGone else SourceUpdate.Failed(head.state)
+            is RemoteResult.Failure -> {
+                if (head.state == SourceState.Removed) return@withContext SourceUpdate.BranchGone
+                settle(source, head.state, epoch)
+                return@withContext SourceUpdate.Failed(head.state)
+            }
         }
         if (commit == source.revision) return@withContext SourceUpdate.Current
         when (val text = client.file(repoId, path, commit)) {
             is RemoteResult.Ok -> SourceUpdate.Available(commit, text.value.text)
-            is RemoteResult.Failure -> if (text.state == SourceState.Removed) SourceUpdate.FileGone(commit) else SourceUpdate.Failed(text.state)
+            is RemoteResult.Failure -> when (text.state) {
+                SourceState.Removed -> SourceUpdate.FileGone(commit)
+                // O arquivo novo ficar ilegível não encerra o acesso à revisão atual.
+                SourceState.NoAccess -> SourceUpdate.Failed(SourceState.NoAccess)
+                else -> {
+                    settle(source, text.state, epoch)
+                    SourceUpdate.Failed(text.state)
+                }
+            }
         }
     }
 
@@ -230,7 +244,8 @@ class ProjectSources(
             replaced = reader.exclusive {
                 store.replace(source.projectId, source.id, source.copy(revision = commit, readAt = null), expectedRevision = source.revision)
             }
-        } && replaced
+        } &&
+            replaced
     }
 
     /** Retira o vínculo, a cópia e os trechos em rascunho. O documento original não é tocado. */
@@ -278,11 +293,14 @@ class ProjectSources(
     }
 
     /** Nada desta conta sai mais do aparelho: cópias apagadas, trechos retirados e respostas em voo ignoradas. */
-    fun endAccount(account: AccountRef) {
-        reader.exclusive {
+    fun endAccount(account: AccountRef, expectedEpoch: Long? = null) {
+        val ended = reader.exclusive {
+            if (expectedEpoch != null && epochOf(account) != expectedEpoch) return@exclusive false
             nextEpoch(account)
             cache.markAccountRevoked(account)
+            true
         }
+        if (!ended) return
         val affected = store.state.value.sources.filter { it.account == account }.map { it.id }.toSet()
         _health.update { current -> current + affected.associateWith { SourceState.ReauthRequired } }
         onBlocked(affected)
@@ -298,7 +316,7 @@ class ProjectSources(
         _health.update { it - linked.map(SourceRef::id).toSet() }
     }
 
-    private fun epochOf(account: AccountRef): Long = epochs[account] ?: 0L
+    internal fun epochOf(account: AccountRef): Long = epochs[account] ?: 0L
 
     private fun nextEpoch(account: AccountRef) = epochs.merge(account, 1L, Long::plus)
 
@@ -314,7 +332,17 @@ class ProjectSources(
     }
 
     override suspend fun check(attachmentIds: List<String>): SourceCheck = withContext(io) {
-        val used = attachmentIds.mapNotNull(SourceAttachmentId::parse).groupBy { it.sourceId }
+        val parsed = buildList {
+            for (id in attachmentIds) {
+                val attachment = SourceAttachmentId.parse(id)
+                if (attachment != null) {
+                    add(attachment)
+                } else if (SourceAttachmentId.isSourceAttachment(id)) {
+                    return@withContext SourceCheck.Blocked
+                }
+            }
+        }
+        val used = parsed.groupBy { it.sourceId }
         coroutineScope {
             used.map { (sourceId, ids) -> async { checkOne(sourceId, ids.all { it.staleAccepted }) } }.awaitAll()
         }.maxOrNull() ?: SourceCheck.Ok
@@ -326,12 +354,13 @@ class ProjectSources(
             onBlocked(setOf(sourceId))
             return SourceCheck.Blocked
         }
+        val epoch = epochOf(source.account)
         val state = reader.check(source)
-        settle(source, state)
+        settle(source, state, epoch)
         return when {
             state == SourceState.Ok -> SourceCheck.Ok
             state.endsAccess() -> SourceCheck.Blocked
-            state is SourceState.Offline && staleAccepted -> SourceCheck.Ok
+            state is SourceState.Offline && staleAccepted && cache.get(source) != null -> SourceCheck.Ok
             else -> SourceCheck.Unconfirmed
         }
     }
@@ -340,14 +369,22 @@ class ProjectSources(
      * O acesso é da conta ao item: quando acaba, vale para todos os projetos que vinculam o mesmo item. Uma
      * credencial recusada vale para a conta inteira.
      */
-    private fun settle(source: SourceRef, state: SourceState) {
-        noteHealth(source.id, state)
-        if (!state.endsAccess()) return
-        if (state == SourceState.ReauthRequired) return endAccount(source.account)
+    private fun settle(source: SourceRef, state: SourceState, epoch: Long) {
+        if (state == SourceState.Failed(reason = SourceReader.EPOCH_CHANGED) || epochOf(source.account) != epoch) return
+        if (state == SourceState.ReauthRequired) return endAccount(source.account, expectedEpoch = epoch)
+        if (!state.endsAccess()) {
+            noteHealth(source.id, state)
+            return
+        }
         val same = store.state.value.sources.filter {
             it.account == source.account && it.itemId == source.itemId && it.path == source.path
         }
-        reader.exclusive { same.forEach(cache::purge) }
+        val purged = reader.exclusive {
+            if (epochOf(source.account) != epoch) return@exclusive false
+            same.forEach(cache::purge)
+            true
+        }
+        if (!purged) return
         same.forEach { noteHealth(it.id, state) }
         onBlocked(same.mapTo(mutableSetOf(source.id)) { it.id })
     }
@@ -390,20 +427,19 @@ class ProjectSources(
         return DriveFlow.Choosing(projectId, account, choices)
     }
 
-    private suspend fun choice(client: DriveClient, fileId: String): DriveChoice =
-        when (val result = client.metadata(fileId)) {
-            is RemoteResult.Failure -> DriveChoice(null, fileId, result.state, selected = false)
-            is RemoteResult.Ok -> {
-                val item = result.value
-                val state = when {
-                    item.trashed -> SourceState.Removed
-                    !item.canDownload -> SourceState.NoAccess
-                    !DriveClient.isReadable(item.mimeType) -> SourceState.Unsupported
-                    else -> SourceState.Ok
-                }
-                DriveChoice(item, fileId, state, selected = state == SourceState.Ok)
+    private suspend fun choice(client: DriveClient, fileId: String): DriveChoice = when (val result = client.metadata(fileId)) {
+        is RemoteResult.Failure -> DriveChoice(null, fileId, result.state, selected = false)
+        is RemoteResult.Ok -> {
+            val item = result.value
+            val state = when {
+                item.trashed -> SourceState.Removed
+                !item.canDownload -> SourceState.NoAccess
+                !DriveClient.isReadable(item.mimeType) -> SourceState.Unsupported
+                else -> SourceState.Ok
             }
+            DriveChoice(item, fileId, state, selected = state == SourceState.Ok)
         }
+    }
 
     /** Token da conta: o da memória, ou um novo sem tela. Nulo = só a pessoa pode reautorizar. */
     private fun clientFor(account: AccountRef): DriveClient = driveClient { force ->
@@ -452,5 +488,4 @@ fun SourceState.endsAccess(): Boolean = when (this) {
 }
 
 /** A resposta não chegou, com ou sem rede confirmada. */
-internal fun SourceState.isConnection(): Boolean =
-    this is SourceState.Offline || (this is SourceState.Failed && reason == RemoteHttp.NETWORK)
+internal fun SourceState.isConnection(): Boolean = this is SourceState.Offline || (this is SourceState.Failed && reason == RemoteHttp.NETWORK)

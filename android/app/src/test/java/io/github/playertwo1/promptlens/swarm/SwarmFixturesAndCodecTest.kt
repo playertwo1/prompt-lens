@@ -17,17 +17,16 @@ import org.junit.Test
 class SwarmFixturesAndCodecTest {
     private val accountA = AccountRef("simulado", "conta-a", null)
 
-    private fun planCases(): List<Triple<String, String, JsonObject>> =
-        ContractFixturesTest.root().getValue("cases").jsonArray
-            .map { it.jsonObject }
-            .filter { it.getValue("contract").jsonPrimitive.content == "plan" }
-            .map {
-                Triple(
-                    it.getValue("name").jsonPrimitive.content,
-                    it.getValue("expect").jsonPrimitive.content,
-                    it.getValue("value").jsonObject,
-                )
-            }
+    private fun planCases(): List<Triple<String, String, JsonObject>> = ContractFixturesTest.root().getValue("cases").jsonArray
+        .map { it.jsonObject }
+        .filter { it.getValue("contract").jsonPrimitive.content == "plan" }
+        .map {
+            Triple(
+                it.getValue("name").jsonPrimitive.content,
+                it.getValue("expect").jsonPrimitive.content,
+                it.getValue("value").jsonObject,
+            )
+        }
 
     private fun outcome(result: Decoded<*>): String = when (result) {
         is Decoded.Ok -> "ok"
@@ -134,7 +133,7 @@ class SwarmFixturesAndCodecTest {
                             number = 1,
                             status = SwarmTaskStatus.Running,
                             startedAt = 100L,
-                        )
+                        ),
                     ),
                 ),
             ),
@@ -148,7 +147,7 @@ class SwarmFixturesAndCodecTest {
                     modelId = "m1",
                     content = "Resultado A",
                     createdAt = 100L,
-                )
+                ),
             ),
             createdAt = 10L,
             updatedAt = 200L,

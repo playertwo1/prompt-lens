@@ -34,3 +34,35 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run Clippy on full workspace
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  android-lint:
+    name: Android Spotless & Detekt
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+
+      - name: Run Spotless and Detekt
+        working-directory: android
+        run: ./gradlew spotlessCheck detekt --console=plain
+
+      - name: Upload Detekt reports on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-detekt-reports
+          path: |
+            android/app/build/reports/detekt/
+            android/core/build/reports/detekt/
+            android/codex/build/reports/detekt/
+          if-no-files-found: ignore

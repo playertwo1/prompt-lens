@@ -150,12 +150,10 @@ data class SwarmRun(
     val updatedAt: Long,
 ) {
     /** Devolve o artefato mais recente e válido de [artifactId], ou nulo se não houver. */
-    fun latestValidArtifact(artifactId: String): SwarmArtifact? =
-        artifacts.lastOrNull { it.id == artifactId && !it.invalidated }
+    fun latestValidArtifact(artifactId: String): SwarmArtifact? = artifacts.lastOrNull { it.id == artifactId && !it.invalidated }
 
     /** Devolve todas as objeções abertas e não invalidadas. */
-    fun openObjections(): List<SwarmObjection> =
-        objections.filter { !it.resolved && !it.invalidated }
+    fun openObjections(): List<SwarmObjection> = objections.filter { !it.resolved && !it.invalidated }
 
     /** Último parecer de [taskId] quando ele avaliou outra versão que não a recebida: não aprova nem reprova. */
     fun discardedReview(taskId: String): SwarmReview? = reviews.lastOrNull { it.taskId == taskId }?.takeIf { review ->

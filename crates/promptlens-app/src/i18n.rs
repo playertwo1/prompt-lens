@@ -59,6 +59,27 @@ const TABLE: &[Entry] = &[
         "Reading as a fresh reader…",
     ),
     ("ui.fresh_reader_title", "Leitor novo", "Fresh reader"),
+    ("ui.fresh_reader_dismiss", "Dispensar", "Dismiss"),
+    (
+        "ui.fresh_reader_err_no_provider",
+        "Nenhum provedor configurado.",
+        "No provider configured.",
+    ),
+    (
+        "ui.fresh_reader_err_cancelled",
+        "Leitor novo cancelado.",
+        "Fresh reader cancelled.",
+    ),
+    (
+        "ui.fresh_reader_err_empty",
+        "O modelo devolveu uma resposta vazia.",
+        "The model returned an empty response.",
+    ),
+    (
+        "ui.fresh_reader_err_unexpected",
+        "Não foi possível consultar o leitor novo.",
+        "Could not run fresh reader.",
+    ),
     (
         "ui.fresh_reader_hint",
         "Só o prompt final foi enviado (sem pedido original nem histórico). Gasta 1 chamada e não altera o prompt.",
@@ -202,6 +223,21 @@ const TABLE: &[Entry] = &[
         "Toggle Floating / Window",
     ),
     ("ui.tray_mini", "Modo Mini", "Mini mode"),
+    (
+        "ui.tray_pause_expander",
+        "Pausar expansão automática",
+        "Pause auto-expand",
+    ),
+    (
+        "ui.tray_resume_expander",
+        "Retomar expansão automática",
+        "Resume auto-expand",
+    ),
+    (
+        "ui.tray_expander_off",
+        "Expansão automática: Desativada",
+        "Auto-expand: Off",
+    ),
     ("ui.tray_exit", "Sair", "Exit"),
     // --- entrega ---
     ("ui.paste_back", "Colar de volta", "Paste back"),
@@ -667,6 +703,11 @@ const TABLE: &[Entry] = &[
         "ui.payload_line_numbers",
         "Números de linha",
         "Line numbers",
+    ),
+    (
+        "ui.payload_compress_code",
+        "Comprimir código",
+        "Compress code",
     ),
     (
         "ui.payload_bar_meta",
@@ -1813,6 +1854,41 @@ const TABLE: &[Entry] = &[
         "Restore clipboard after paste-back",
     ),
     (
+        "ui.system_trigger_expansion",
+        "Expandir gatilhos automaticamente em outros apps (Windows)",
+        "Auto-expand triggers in external apps (Windows)",
+    ),
+    (
+        "ui.system_trigger_expansion_hint",
+        "Opcional (desativado por padrão). Detecta gatilhos de Quick Prompts em outros apps sem gravar teclas em disco e pode ser pausado pela bandeja.",
+        "Opt-in (off by default). Expands Quick Prompt triggers in external apps without logging keystrokes, and can be paused from the tray.",
+    ),
+    (
+        "ui.trigger_blocked_apps",
+        "Apps bloqueados para expansão automática",
+        "Blocked apps for auto-expansion",
+    ),
+    (
+        "ui.trigger_blocked_apps_placeholder",
+        "ex.: myvault.exe, banking.exe",
+        "e.g. myvault.exe, banking.exe",
+    ),
+    (
+        "ui.trigger_blocked_apps_hint",
+        "Separe executáveis por vírgula. Janelas elevadas (Administrador) e o próprio PromptLens são sempre ignorados.",
+        "Separate executable names with commas. Elevated (Administrator) windows and PromptLens itself are always skipped.",
+    ),
+    (
+        "ui.trigger_builtin_blocked_apps",
+        "Apps sensíveis bloqueados automaticamente: {apps}",
+        "Sensitive apps blocked automatically: {apps}",
+    ),
+    (
+        "ui.trigger_blocked_apps_saved",
+        "Lista de apps bloqueados salva.",
+        "Blocked apps list saved.",
+    ),
+    (
         "ui.external_terminal",
         "Terminal externo",
         "External terminal",
@@ -1970,6 +2046,33 @@ const TABLE: &[Entry] = &[
         "Appended to the draft.",
     ),
     ("ui.quick_slots_bar", "Slots", "Slots"),
+    ("ui.quick_history", "Histórico ({n})", "History ({n})"),
+    (
+        "ui.quick_history_empty",
+        "Nenhuma revisão anterior salva ainda.",
+        "No previous revisions saved yet.",
+    ),
+    (
+        "ui.quick_history_before",
+        "Revisão selecionada",
+        "Selected revision",
+    ),
+    ("ui.quick_history_after", "Texto atual", "Current text"),
+    (
+        "ui.quick_history_title_changed",
+        "Título na revisão: {title}",
+        "Revision title: {title}",
+    ),
+    (
+        "ui.quick_history_restore",
+        "Restaurar esta revisão",
+        "Restore this revision",
+    ),
+    (
+        "ui.quick_history_restored",
+        "Revisão restaurada. A versão anterior foi salva no histórico.",
+        "Revision restored. The previous version was saved to history.",
+    ),
     (
         "ui.quick_search_placeholder",
         "Buscar quick prompts por título, texto ou pasta…",
@@ -2137,6 +2240,25 @@ impl L {
 
     pub fn lang(self) -> Lang {
         self.0
+    }
+
+    pub fn fresh_reader_error(self, err: &crate::engine::FreshReaderError) -> String {
+        match err {
+            crate::engine::FreshReaderError::NoProvider => {
+                self.t("ui.fresh_reader_err_no_provider").to_string()
+            }
+            crate::engine::FreshReaderError::Cancelled => {
+                self.t("ui.fresh_reader_err_cancelled").to_string()
+            }
+            crate::engine::FreshReaderError::EmptyResponse => {
+                self.t("ui.fresh_reader_err_empty").to_string()
+            }
+            crate::engine::FreshReaderError::Provider(msg) if !msg.trim().is_empty() => msg.clone(),
+            crate::engine::FreshReaderError::Provider(_)
+            | crate::engine::FreshReaderError::Unexpected => {
+                self.t("ui.fresh_reader_err_unexpected").to_string()
+            }
+        }
     }
 }
 
@@ -3502,6 +3624,7 @@ fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() 
             "ui.payload_format_xml",
             "ui.payload_format_markdown",
             "ui.payload_line_numbers",
+            "ui.payload_compress_code",
             "ui.omission_budget_exhausted",
             "ui.omission_insufficient_room",
             "ui.omitted_pin_action",

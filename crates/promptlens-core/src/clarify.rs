@@ -250,9 +250,9 @@ fn sentence_or_line_count(text: &str) -> usize {
     let mut count = 0usize;
     let mut has_content = false;
     for (i, &c) in chars.iter().enumerate() {
-        if matches!(c, '\n' | '!' | '?')
-            || (c == '.' && chars.get(i + 1).is_none_or(|n| n.is_whitespace()))
-        {
+        let is_sentence_break = matches!(c, '\n' | '!' | '?')
+            || (c == '.' && chars.get(i + 1).is_none_or(|n| n.is_whitespace()));
+        if is_sentence_break {
             if has_content {
                 count += 1;
                 has_content = false;

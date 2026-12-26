@@ -5,9 +5,10 @@ import io.github.playertwo1.promptlens.core.QuickPrompt
 import io.github.playertwo1.promptlens.core.QuickScope
 import io.github.playertwo1.promptlens.core.Rule
 import io.github.playertwo1.promptlens.core.assignSlot
+import io.github.playertwo1.promptlens.core.restoreQuickRevision
 import io.github.playertwo1.promptlens.core.sanitizeLibrary
 import io.github.playertwo1.promptlens.core.sanitizeRules
-import java.util.UUID
+import io.github.playertwo1.promptlens.core.updateQuickPrompt
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 /** Situação do arquivo da biblioteca. Escritas são recusadas quando o conteúdo atual não foi lido. */
 enum class LibraryStatus { Ready, RecoveredFromCorrupt, UnsupportedVersion, ReadFailed }
@@ -82,17 +84,39 @@ class LibraryRepository(
             } else {
                 val index = prompts.indexOfFirst { it.id == id }
                 if (index < 0) return@mutate null
-                prompts[index] = prompts[index].copy(title = title, text = text, updatedAt = at)
+                prompts[index] = updateQuickPrompt(prompts[index], title = title, text = text, now = at)
             }
             current.copy(quick = current.quick.copy(prompts = prompts))
         }
         return target.takeIf { saved }
     }
 
+    /**
+     * Restaura uma revisão anterior de forma não destrutiva, preservando a versão atual no histórico.
+     * Devolve o prompt atualizado ou null se o prompt/revisão não existir ou não puder gravar.
+     */
+    fun restorePromptRevision(id: String, revisionIndex: Int): QuickPrompt? {
+        var restored: QuickPrompt? = null
+        val saved = mutate { current ->
+            val prompts = current.quick.prompts.toMutableList()
+            val index = prompts.indexOfFirst { it.id == id }
+            if (index < 0) return@mutate null
+            val next = restoreQuickRevision(prompts[index], revisionIndex, now()) ?: return@mutate null
+            prompts[index] = next
+            restored = next
+            current.copy(quick = current.quick.copy(prompts = prompts))
+        }
+        if (!saved) return null
+        return _state.value.quick.prompts.firstOrNull { it.id == id } ?: restored
+    }
+
     fun deletePrompt(id: String): Boolean = mutate { current ->
         val prompts = current.quick.prompts.filterNot { it.id == id }
-        if (prompts.size == current.quick.prompts.size) null
-        else current.copy(quick = current.quick.copy(prompts = prompts))
+        if (prompts.size == current.quick.prompts.size) {
+            null
+        } else {
+            current.copy(quick = current.quick.copy(prompts = prompts))
+        }
     }
 
     /** Fixa o prompt no slot 1..8, ou desafixa com null. Quem ocupava o slot perde a fixação. */

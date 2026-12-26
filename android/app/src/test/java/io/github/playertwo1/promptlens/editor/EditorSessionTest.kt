@@ -2,7 +2,6 @@ package io.github.playertwo1.promptlens.editor
 
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
 import io.github.playertwo1.promptlens.sources.SourceCheck
-import java.time.LocalDateTime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -18,6 +17,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDateTime
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class EditorSessionTest {
@@ -27,14 +27,25 @@ class EditorSessionTest {
         override val source: ResultSource = ResultSource.Synthetic,
     ) : PromptImprover {
         val calls = mutableListOf<PreparedPayload>()
+        val freshReaderCalls = mutableListOf<String>()
         var gate = CompletableDeferred<Unit>()
         var failure: Throwable? = null
+        var freshReaderGate: CompletableDeferred<Unit>? = null
+        var freshReaderResponse: String = "resposta do leitor novo"
+        var freshReaderFailure: Throwable? = null
 
         override suspend fun improve(payload: PreparedPayload): ImprovedText {
             calls += payload
             gate.await()
             failure?.let { throw it }
             return ImprovedText("resultado para: ${payload.request}", source)
+        }
+
+        override suspend fun runFreshReader(candidate: String): String {
+            freshReaderCalls += candidate
+            freshReaderGate?.await()
+            freshReaderFailure?.let { throw it }
+            return freshReaderResponse
         }
     }
 
@@ -455,8 +466,7 @@ class EditorSessionTest {
         val improver = object : PromptImprover {
             override val source: ResultSource get() = backing.value
             override val sourceFlow: Flow<ResultSource> = backing
-            override suspend fun improve(payload: PreparedPayload): ImprovedText =
-                ImprovedText("ok", backing.value)
+            override suspend fun improve(payload: PreparedPayload): ImprovedText = ImprovedText("ok", backing.value)
         }
         val session = EditorSession(
             scope = backgroundScope,
@@ -516,5 +526,197 @@ class EditorSessionTest {
         assertEquals(ImproveState.Failed(FailureReason.SourceBlocked), session.state.value.operation)
         assertEquals(listOf("comum"), session.state.value.draft.attachments.map { it.id })
         assertTrue(improver.calls.isEmpty())
+    }
+
+    @Test
+    fun refineUsesEditedResultPreservesSensitiveAndRecomputesFidelity() = runTest {
+        val improver = ScriptedImprover()
+        val session = session(improver)
+        session.updateText("corrigir src/busca.kt com $fakeToken")
+        session.improve()
+        improver.gate.complete(Unit)
+        advanceUntilIdle()
+
+        val initial = (session.state.value.operation as ImproveState.Done).result
+        session.editResult("versão editada manualmente")
+        improver.gate = CompletableDeferred()
+        session.refine("inclua src/busca.kt")
+
+        val running = session.state.value.operation as ImproveState.Running
+        assertEquals(initial, running.previousResult)
+
+        improver.gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(2, improver.calls.size)
+        val secondPayload = improver.calls[1]
+        assertTrue(secondPayload.user.contains("versão editada manualmente"))
+        assertTrue(secondPayload.user.contains("inclua src/busca.kt"))
+
+        val done = session.state.value.operation as ImproveState.Done
+        assertTrue(done.result.sensitive)
+        assertNull(session.state.value.resultEdit)
+        assertTrue(done.result.fidelity!!.missing.isEmpty())
+    }
+
+    @Test
+    fun cancelDuringRefineRestoresPreviousResult() = runTest {
+        val improver = ScriptedImprover()
+        val session = session(improver)
+        session.updateText("corrigir busca")
+        session.improve()
+        improver.gate.complete(Unit)
+        advanceUntilIdle()
+
+        val initial = (session.state.value.operation as ImproveState.Done).result
+        improver.gate = CompletableDeferred()
+        session.refine("mais direto")
+        assertTrue(session.state.value.operation is ImproveState.Running)
+
+        session.cancel()
+        val restored = session.state.value.operation as ImproveState.Done
+        assertEquals(initial, restored.result)
+
+        improver.gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(initial, (session.state.value.operation as ImproveState.Done).result)
+    }
+
+    @Test
+    fun refineEnforcesSourceGateAndBlankGuard() = runTest {
+        var allowSources = true
+        val improver = ScriptedImprover()
+        val session = EditorSession(
+            scope = this,
+            improver = improver,
+            payloadDispatcher = StandardTestDispatcher(testScheduler),
+            sourceGate = { if (allowSources) SourceCheck.Ok else SourceCheck.Blocked },
+        )
+        session.updateText("resuma")
+        session.addAttachment(attachment(SourceAttachmentId("f1", false, "n").encode(), "conteudo"))
+        session.improve()
+        improver.gate.complete(Unit)
+        advanceUntilIdle()
+
+        session.refine("   ")
+        assertEquals(1, improver.calls.size)
+
+        allowSources = false
+        improver.gate = CompletableDeferred()
+        session.refine("mais curto")
+        advanceUntilIdle()
+
+        assertEquals(ImproveState.Failed(FailureReason.SourceBlocked), session.state.value.operation)
+        assertEquals(1, improver.calls.size)
+    }
+
+    @Test
+    fun editResultRecomputesFidelityLocallyAfterDebounce() = runTest {
+        val improver = ScriptedImprover()
+        val session = session(improver)
+        session.updateText("corrigir src/busca.kt")
+        session.improve()
+        improver.gate.complete(Unit)
+        advanceUntilIdle()
+
+        val initial = (session.state.value.operation as ImproveState.Done).result
+        assertTrue(initial.fidelity!!.missing.isEmpty())
+
+        // Removing the path from the edited result should surface a missing finding after debounce.
+        session.editResult("corrigir a tela sem mencionar o arquivo")
+        advanceUntilIdle()
+        val afterRemove = (session.state.value.operation as ImproveState.Done).result
+        assertTrue(afterRemove.fidelity!!.missing.any { it.text == "src/busca.kt" })
+
+        // Restoring the path in the manual edit clears the missing finding.
+        session.editResult("corrigir src/busca.kt com calma")
+        advanceUntilIdle()
+        val afterRestore = (session.state.value.operation as ImproveState.Done).result
+        assertTrue(afterRestore.fidelity!!.missing.isEmpty())
+        assertEquals(1, improver.calls.size)
+    }
+
+    @Test
+    fun cancelFreshReaderStopsInFlightCallAndLeavesResultUntouched() = runTest {
+        val improver = ScriptedImprover()
+        val session = session(improver)
+        session.updateText("corrigir busca")
+        session.improve()
+        improver.gate.complete(Unit)
+        advanceUntilIdle()
+
+        val initial = (session.state.value.operation as ImproveState.Done).result
+        val gate = CompletableDeferred<Unit>()
+        improver.freshReaderGate = gate
+
+        session.runFreshReader()
+        assertTrue(session.state.value.freshReader.busy)
+
+        session.cancelFreshReader()
+        assertEquals(FreshReaderState(), session.state.value.freshReader)
+        assertEquals(initial, (session.state.value.operation as ImproveState.Done).result)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(FreshReaderState(), session.state.value.freshReader)
+        assertEquals(initial, (session.state.value.operation as ImproveState.Done).result)
+    }
+
+    @Test
+    fun dismissFreshReaderClearsOutputWithoutModifyingResult() = runTest {
+        val improver = ScriptedImprover()
+        val session = session(improver)
+        session.updateText("corrigir busca")
+        session.improve()
+        improver.gate.complete(Unit)
+        advanceUntilIdle()
+
+        val initial = (session.state.value.operation as ImproveState.Done).result
+        improver.freshReaderResponse = "  leitura limpa  "
+        session.runFreshReader()
+        advanceUntilIdle()
+
+        assertEquals("leitura limpa", session.state.value.freshReader.output)
+        assertEquals(listOf(initial.text), improver.freshReaderCalls)
+
+        session.dismissFreshReader()
+        assertEquals(FreshReaderState(), session.state.value.freshReader)
+        assertEquals(initial, (session.state.value.operation as ImproveState.Done).result)
+    }
+
+    @Test
+    fun freshReaderMapsEmptyAndTypedErrors() = runTest {
+        val improver = ScriptedImprover()
+        val session = session(improver)
+        session.updateText("corrigir busca")
+        session.improve()
+        improver.gate.complete(Unit)
+        advanceUntilIdle()
+
+        improver.freshReaderResponse = "   "
+        session.runFreshReader()
+        advanceUntilIdle()
+        assertEquals(FreshReaderError.EmptyResponse, session.state.value.freshReader.error)
+
+        improver.freshReaderFailure = NoProviderException()
+        session.runFreshReader()
+        advanceUntilIdle()
+        assertEquals(
+            FreshReaderError.Failed(FailureReason.NoProvider),
+            session.state.value.freshReader.error,
+        )
+
+        improver.freshReaderFailure = ImproveFailedException(FailureReason.ServiceUnavailable)
+        session.runFreshReader()
+        advanceUntilIdle()
+        assertEquals(
+            FreshReaderError.Failed(FailureReason.ServiceUnavailable),
+            session.state.value.freshReader.error,
+        )
+
+        improver.freshReaderFailure = IllegalStateException("boom")
+        session.runFreshReader()
+        advanceUntilIdle()
+        assertEquals(FreshReaderError.Unexpected, session.state.value.freshReader.error)
     }
 }

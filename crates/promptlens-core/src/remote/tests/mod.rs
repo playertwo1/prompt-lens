@@ -139,8 +139,10 @@ type Hold = (Sender<()>, Arc<Mutex<Receiver<()>>>);
 /// GitHub de mentira: um repositório com branches, árvores e blobs, e uma conta por token.
 struct Hub {
     users: BTreeMap<String, (u64, String)>,
+    allowed_users: BTreeSet<u64>,
     heads: BTreeMap<String, String>,
     trees: BTreeMap<String, String>,
+    recursive_trees: BTreeMap<String, String>,
     blobs: BTreeMap<String, String>,
     full_name: String,
     failure: Option<Response>,
@@ -148,6 +150,8 @@ struct Hub {
     polls: Vec<Response>,
     /// Avisa que o download começou e espera a liberação.
     hold: Option<Hold>,
+    /// Atraso simulado por requisição, aplicado fora do mutex para permitir concorrência real.
+    delay: Option<Duration>,
 }
 
 impl Hub {
@@ -163,11 +167,13 @@ impl Hub {
                 ("SEGREDO-equipe".into(), (7, "equipe-atlas".into())),
                 ("SEGREDO-outra".into(), (8, "outra".into())),
             ]),
+            allowed_users: BTreeSet::from([7]),
             heads: owned(&[("main", C1.into())]),
             trees: owned(&[
                 (C1, tree(&[("README.md", B1), ("src", T1), (".env", B2)])),
                 (T1, tree(&[("Main.kt", B2), ("logo.txt", B3)])),
             ]),
+            recursive_trees: BTreeMap::new(),
             blobs: owned(&[
                 (B1, "# Atlas\n\nLeia primeiro.".into()),
                 (B2, "fun main() {}".into()),
@@ -177,6 +183,73 @@ impl Hub {
             failure: None,
             polls: vec![Response::ok(r#"{"access_token":"SEGREDO-equipe"}"#)],
             hold: None,
+            delay: None,
+        }
+    }
+
+    fn expand_tree(&self, sha: &str) -> Option<String> {
+        let raw = self.trees.get(sha)?;
+        let Ok(root) = serde_json::from_str::<serde_json::Value>(raw) else {
+            return Some(raw.clone());
+        };
+        if root
+            .get("tree")
+            .and_then(serde_json::Value::as_array)
+            .is_none()
+        {
+            return Some(raw.clone());
+        }
+        let mut out = Vec::new();
+        let mut truncated = false;
+        self.collect_tree_entries(sha, "", &mut out, &mut truncated);
+        Some(serde_json::json!({ "truncated": truncated, "tree": out }).to_string())
+    }
+
+    fn collect_tree_entries(
+        &self,
+        sha: &str,
+        prefix: &str,
+        out: &mut Vec<serde_json::Value>,
+        truncated: &mut bool,
+    ) {
+        let Some(raw) = self.trees.get(sha) else {
+            return;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+            return;
+        };
+        if value.get("truncated").and_then(serde_json::Value::as_bool) == Some(true) {
+            *truncated = true;
+        }
+        let Some(entries) = value.get("tree").and_then(serde_json::Value::as_array) else {
+            return;
+        };
+        for item in entries {
+            let mut item = item.clone();
+            let Some(name) = item
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let full_path = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let is_tree = item.get("type").and_then(serde_json::Value::as_str) == Some("tree");
+            let child_sha = item
+                .get("sha")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("path".into(), serde_json::Value::String(full_path.clone()));
+            }
+            out.push(item);
+            if is_tree && let Some(child_sha) = child_sha {
+                self.collect_tree_entries(&child_sha, &full_path, out, truncated);
+            }
         }
     }
 
@@ -209,7 +282,7 @@ impl Hub {
             };
         }
         let missing = || Response::status(404, "");
-        if *id != 7 {
+        if !self.allowed_users.contains(id) {
             return missing();
         }
         let Some(rest) = path.strip_prefix("/repositories/42") else {
@@ -219,6 +292,7 @@ impl Hub {
             rest.strip_prefix(prefix)
                 .and_then(|key| map.get(key).cloned())
         };
+        let recursive = request.query.split('&').any(|pair| pair == "recursive=1");
         let body = if rest.is_empty() {
             Some(repo(42, &self.full_name))
         } else if rest == "/branches" {
@@ -231,7 +305,18 @@ impl Hub {
         } else {
             found(&self.heads, "/git/ref/heads/")
                 .map(|sha| format!(r#"{{"object":{{"sha":"{sha}"}}}}"#))
-                .or_else(|| found(&self.trees, "/git/trees/"))
+                .or_else(|| {
+                    rest.strip_prefix("/git/trees/").and_then(|sha| {
+                        if recursive {
+                            self.recursive_trees
+                                .get(sha)
+                                .cloned()
+                                .or_else(|| self.expand_tree(sha))
+                        } else {
+                            self.trees.get(sha).cloned()
+                        }
+                    })
+                })
                 .or_else(|| found(&self.blobs, "/git/blobs/"))
         };
         body.map_or_else(missing, Response::ok)
@@ -285,8 +370,13 @@ impl Lab {
             {
                 return lock(&drive).answer(request);
             }
-            let answer = lock(&github).answer(request);
-            let hold = lock(&github).hold.clone();
+            let (answer, hold, delay) = {
+                let mut hub = lock(&github);
+                (hub.answer(request), hub.hold.clone(), hub.delay)
+            };
+            if let Some(delay) = delay {
+                std::thread::sleep(delay);
+            }
             if let Some((reached, release)) = hold
                 && (request.path.contains("/git/blobs/") || request.path.ends_with("access_token"))
             {

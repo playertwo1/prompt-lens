@@ -14,14 +14,12 @@ object OverlayPermissions {
     fun canDrawOverlays(context: Context): Boolean = Settings.canDrawOverlays(context)
 
     /** Tela do sistema para liberar a sobreposição deste app. */
-    fun overlaySettingsIntent(context: Context): Intent =
-        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri())
+    fun overlaySettingsIntent(context: Context): Intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri())
 
     /** POST_NOTIFICATIONS só existe como pedido separado a partir da API 33. */
     fun needsNotificationPermission(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
-    fun notificationsGranted(context: Context): Boolean =
-        !needsNotificationPermission() ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
+    fun notificationsGranted(context: Context): Boolean = !needsNotificationPermission() ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
 }

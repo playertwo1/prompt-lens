@@ -2,16 +2,13 @@
 //! e [`crate::fallback::Completer`] com concorrência limitada e cancelamento imediato.
 
 use crate::context::CancellationToken;
-use crate::context::format::build_user_message;
 use crate::error::ErrorCode;
 use crate::eval_structure::{
-    EvalCase, EvalContext, OutputAssertionReport, evaluate_output_assertions,
+    EvalCase, EvalContext, OutputAssertionReport, assemble_eval_prompt, evaluate_output_assertions,
 };
 use crate::fallback::{ChainOptions, ChainProfile, Completer};
 use crate::pipeline::{Attachments, run_enhance};
-use crate::prompts::{
-    EnhanceInput, SystemPromptInput, build_system_prompt, detect_language, split_lead_command,
-};
+use crate::prompts::EnhanceInput;
 use crate::rules::Structure;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -161,57 +158,23 @@ pub fn build_live_enhance_input(
     case: &EvalCase,
     ctx: &EvalContext,
 ) -> (EnhanceInput, String) {
-    let known_triggers: Vec<String> = case.expected_lead_command.iter().cloned().collect();
-    let trimmed = case.request.trim();
-    let (active_command, request_body) = match split_lead_command(trimmed, &known_triggers, false) {
-        Some(lead) => (Some(lead.command), lead.rest),
-        None => (None, trimmed.to_string()),
-    };
-
-    let effective_lang = if case.language.trim().is_empty() || case.language.trim() == "auto" {
-        if ctx.output_language.trim().is_empty() {
-            "auto"
-        } else {
-            ctx.output_language.trim()
-        }
-    } else {
-        case.language.trim()
-    };
-
-    let system = build_system_prompt(&SystemPromptInput {
-        style: ctx.style,
-        structure: Some(structure),
-        agent: ctx.agent.as_deref(),
-        active_command: active_command.as_deref(),
-        has_skills_catalog: false,
-        language: effective_lang,
-        request_for_lang: &request_body,
-        custom: &ctx.custom_instructions,
-        rules: &ctx.rules,
-    });
-    let user = build_user_message(&[], &request_body, &[], &[]);
-    let bypass = if request_body.trim().is_empty() {
-        active_command.clone()
+    let assembled = assemble_eval_prompt(structure, case, ctx);
+    let bypass = if assembled.request_body.trim().is_empty() {
+        assembled.active_command.clone()
     } else {
         None
     };
 
-    let resolved_lang_code = if effective_lang == "auto" {
-        detect_language(&request_body).unwrap_or("auto").to_string()
-    } else {
-        effective_lang.to_string()
-    };
-
     (
         EnhanceInput {
-            system,
-            user,
-            active_command,
-            request: request_body,
+            system: assembled.system,
+            user: assembled.user,
+            active_command: assembled.active_command,
+            request: assembled.request_body,
             bypass,
             continuation_prefix: None,
         },
-        resolved_lang_code,
+        assembled.resolved_lang_code,
     )
 }
 
@@ -732,5 +695,85 @@ mod tests {
         }
         assert_eq!(events.len(), 4);
         assert!(events.iter().all(|e| e.total == 4));
+    }
+
+    #[test]
+    fn build_live_enhance_input_matches_assemble_eval_prompt() {
+        let structure = test_structure("parity");
+        let base_ctx = EvalContext {
+            output_language: "  es  ".into(),
+            custom_instructions: "Keep answers concise.".into(),
+            rules: vec!["Preserve file paths.".into()],
+            ..EvalContext::default()
+        };
+
+        // 1. Lead command with request body + explicit language with surrounding whitespace
+        let mut lead_case = sample_case("lead", OutputAssertions::default());
+        lead_case.request = "  /review   Check auth.rs carefully  ".into();
+        lead_case.language = "  pt-BR  ".into();
+        lead_case.expected_lead_command = Some("/review".into());
+
+        let assembled = assemble_eval_prompt(&structure, &lead_case, &base_ctx);
+        let (input, lang_code) = build_live_enhance_input(&structure, &lead_case, &base_ctx);
+        assert_eq!(input.system, assembled.system);
+        assert_eq!(input.user, assembled.user);
+        assert_eq!(input.active_command, assembled.active_command);
+        assert_eq!(input.request, assembled.request_body);
+        assert_eq!(lang_code, assembled.resolved_lang_code);
+        assert_eq!(input.active_command.as_deref(), Some("/review"));
+        assert_eq!(input.request, "Check auth.rs carefully");
+        assert_eq!(input.bypass, None);
+        assert_eq!(input.continuation_prefix, None);
+        assert_eq!(lang_code, "pt-BR");
+
+        // 2. Lead command with empty body sets bypass to the active command
+        let mut bypass_case = sample_case("bypass", OutputAssertions::default());
+        bypass_case.request = "  /review   ".into();
+        bypass_case.language = "en".into();
+        bypass_case.expected_lead_command = Some("/review".into());
+
+        let assembled = assemble_eval_prompt(&structure, &bypass_case, &base_ctx);
+        let (input, lang_code) = build_live_enhance_input(&structure, &bypass_case, &base_ctx);
+        assert_eq!(input.system, assembled.system);
+        assert_eq!(input.user, assembled.user);
+        assert_eq!(input.active_command, assembled.active_command);
+        assert_eq!(input.request, assembled.request_body);
+        assert_eq!(lang_code, assembled.resolved_lang_code);
+        assert_eq!(input.bypass.as_deref(), Some("/review"));
+
+        // 3. Case language "auto" falls back to ctx.output_language (trimmed)
+        let mut ctx_fallback_case = sample_case("ctx-lang", OutputAssertions::default());
+        ctx_fallback_case.request = "Explain the caching strategy".into();
+        ctx_fallback_case.language = " auto ".into();
+
+        let assembled = assemble_eval_prompt(&structure, &ctx_fallback_case, &base_ctx);
+        let (input, lang_code) =
+            build_live_enhance_input(&structure, &ctx_fallback_case, &base_ctx);
+        assert_eq!(input.system, assembled.system);
+        assert_eq!(input.user, assembled.user);
+        assert_eq!(input.active_command, assembled.active_command);
+        assert_eq!(input.request, assembled.request_body);
+        assert_eq!(lang_code, assembled.resolved_lang_code);
+        assert_eq!(assembled.effective_lang, "es");
+        assert_eq!(lang_code, "es");
+
+        // 4. Both case.language and ctx.output_language empty/"auto" fall back to auto detection
+        let auto_ctx = EvalContext {
+            output_language: "   ".into(),
+            ..EvalContext::default()
+        };
+        let mut auto_case = sample_case("auto", OutputAssertions::default());
+        auto_case.request = "Explique como corrigir a falha no módulo de autenticação".into();
+        auto_case.language = String::new();
+
+        let assembled = assemble_eval_prompt(&structure, &auto_case, &auto_ctx);
+        let (input, lang_code) = build_live_enhance_input(&structure, &auto_case, &auto_ctx);
+        assert_eq!(input.system, assembled.system);
+        assert_eq!(input.user, assembled.user);
+        assert_eq!(input.active_command, assembled.active_command);
+        assert_eq!(input.request, assembled.request_body);
+        assert_eq!(lang_code, assembled.resolved_lang_code);
+        assert_eq!(assembled.effective_lang, "auto");
+        assert_eq!(input.bypass, None);
     }
 }

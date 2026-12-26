@@ -9,7 +9,6 @@ import io.github.playertwo1.promptlens.agent.AgentRole
 import io.github.playertwo1.promptlens.agent.ChatMessage
 import io.github.playertwo1.promptlens.agent.ChatSession
 import io.github.playertwo1.promptlens.agent.MessageState
-import java.io.File
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -19,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 
 /** SQLite real do aparelho, em pasta descartável. Não toca o histórico do aplicativo. */
 @RunWith(AndroidJUnit4::class)
@@ -37,23 +37,26 @@ class SqliteSessionRepositoryTest {
         dir.deleteRecursively()
     }
 
-    private fun session(id: String, project: String? = null, at: Long = 100, favorite: Boolean = false, vararg texts: String) =
-        ChatSession(
-            id = id, title = texts.firstOrNull().orEmpty(), account = AccountRef("simulado", "conta-a"), accountName = "Conta A",
-            modelId = "m1", modelName = "M1",
-            messages = texts.mapIndexed { i, t ->
-                ChatMessage("$id-$i", if (i % 2 == 0) AgentRole.User else AgentRole.Assistant, t, MessageState.Completed, "r$i", createdAt = at)
-            },
-            revision = 0, activeRequestId = null, updatedAt = at, projectId = project, projectName = project, createdAt = at,
-            favorite = favorite,
-        )
+    private fun session(id: String, project: String? = null, at: Long = 100, favorite: Boolean = false, vararg texts: String) = ChatSession(
+        id = id, title = texts.firstOrNull().orEmpty(), account = AccountRef("simulado", "conta-a"), accountName = "Conta A",
+        modelId = "m1", modelName = "M1",
+        messages = texts.mapIndexed { i, t ->
+            ChatMessage("$id-$i", if (i % 2 == 0) AgentRole.User else AgentRole.Assistant, t, MessageState.Completed, "r$i", createdAt = at)
+        },
+        revision = 0, activeRequestId = null, updatedAt = at, projectId = project, projectName = project, createdAt = at,
+        favorite = favorite,
+    )
 
     private fun SqliteSessionRepository.put(session: ChatSession) = save(session, session.messages.withIndex().toList())
 
     @Test
     fun reopensWithOrderMetadataAndMessages() {
         val stored = session("s1", "atlas", 200, true, "Ação é rápida", "resposta")
-        SqliteSessionRepository(file).run { open(); put(session("s0", at = 50, texts = arrayOf("antiga"))); put(stored) }
+        SqliteSessionRepository(file).run {
+            open()
+            put(session("s0", at = 50, texts = arrayOf("antiga")))
+            put(stored)
+        }
 
         val again = SqliteSessionRepository(file)
         assertEquals(HistoryStatus.Ready, again.open())
@@ -100,7 +103,10 @@ class SqliteSessionRepositoryTest {
     @Test
     fun aLaterMigrationAddsColumnsWithoutTouchingOldRows() {
         val stored = session("s1", texts = arrayOf("a", "b"))
-        SqliteSessionRepository(file).run { open(); put(stored) }
+        SqliteSessionRepository(file).run {
+            open()
+            put(stored)
+        }
         val newer = SqliteSessionRepository(file, SqliteSessionRepository.MIGRATIONS + listOf(listOf("ALTER TABLE sessions ADD COLUMN extra TEXT")))
         assertEquals(HistoryStatus.Ready, newer.open())
         assertEquals(stored.messages, newer.messages("s1"))
@@ -109,7 +115,10 @@ class SqliteSessionRepositoryTest {
     @Test
     fun aFailedMigrationRollsBackAndKeepsTheFile() {
         val stored = session("s1", texts = arrayOf("a"))
-        SqliteSessionRepository(file).run { open(); put(stored) }
+        SqliteSessionRepository(file).run {
+            open()
+            put(stored)
+        }
         val broken = SqliteSessionRepository(
             file,
             SqliteSessionRepository.MIGRATIONS + listOf(listOf("ALTER TABLE sessions ADD COLUMN extra TEXT", "ISTO NÃO É SQL")),
@@ -123,7 +132,10 @@ class SqliteSessionRepositoryTest {
 
     @Test
     fun aNewerFileIsNotTouched() {
-        SqliteSessionRepository(file).run { open(); put(session("s1", texts = arrayOf("a"))) }
+        SqliteSessionRepository(file).run {
+            open()
+            put(session("s1", texts = arrayOf("a")))
+        }
         SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { it.version = 99 }
         val before = file.readBytes()
         assertEquals(HistoryStatus.NewerVersion, SqliteSessionRepository(file).open())

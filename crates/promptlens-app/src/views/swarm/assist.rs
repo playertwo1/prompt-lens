@@ -10,7 +10,7 @@ use gpui::{Context, Div, ParentElement, Styled, Window, div, px};
 use gpui_component::input::Input;
 use promptlens_core::swarm::SwarmTemplateId;
 use promptlens_core::swarm::advisor::{
-    Answers, GoalKind, Horizon, Mode, Nature, SliceWarning, Split, recommend_mode, slice_warnings,
+    Answers, GoalKind, Horizon, Mode, Nature, SliceWarning, Split, recommend_mode,
 };
 use promptlens_core::swarm::templates::WorkerSlice;
 
@@ -128,7 +128,7 @@ fn toggle_row(
     let view = &mut this.areas.swarm;
     if view.contract_open == Some(index) {
         view.contract_open = None;
-    } else if let Some(slice) = view.draft.slices.get(index) {
+    } else if let Some(slice) = view.draft().slices.get(index) {
         let mut slice = slice.clone();
         view.contract_open = Some(index);
         for (field, input) in view.contract.clone().into_iter().enumerate() {
@@ -298,10 +298,9 @@ pub fn slices_extra(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
     let l = ui.l;
     let p = ui.p;
     let view = &this.areas.swarm;
-    let slices = &view.draft.slices;
-    let owners: Vec<String> = slices.iter().map(|s| s.owns.clone()).collect();
-    let warnings = slice_warnings(&owners);
-    let contract = has_contract(view.draft.template) && !slices.is_empty();
+    let slices = &view.draft().slices;
+    let warnings = view.slice_warnings();
+    let contract = has_contract(view.draft().template) && !slices.is_empty();
     if warnings.is_empty() && !contract {
         return None;
     }
@@ -427,7 +426,11 @@ mod tests {
     fn avisos_citam_as_fatias() {
         let slices: Vec<WorkerSlice> = vec!["./src".into(), "src/a.rs".into()];
         let owners: Vec<String> = slices.iter().map(|s| s.owns.clone()).collect();
-        let text = warning_text(L(Lang::En), &slice_warnings(&owners)[0], &slices);
+        let text = warning_text(
+            L(Lang::En),
+            &promptlens_core::swarm::advisor::slice_warnings(&owners)[0],
+            &slices,
+        );
         assert_eq!(text, "Slice 2 (src/a.rs) is inside slice 1 (./src).");
     }
 }

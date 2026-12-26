@@ -6,8 +6,7 @@ import java.util.regex.Pattern
 private class Word(val text: String, val start: Int)
 
 /** Intervalos CJK do Rust: U+3040-30FF, U+3400-9FFF, U+F900-FAFF. */
-private fun isCjk(cp: Int): Boolean =
-    cp in 0x3040..0x30FF || cp in 0x3400..0x9FFF || cp in 0xF900..0xFAFF
+private fun isCjk(cp: Int): Boolean = cp in 0x3040..0x30FF || cp in 0x3400..0x9FFF || cp in 0xF900..0xFAFF
 
 private val FENCED: Pattern = Rx.compile("```[\\s\\S]*?```")
 private val INLINE: Pattern = Rx.compile("`[^`\\n]*`")
@@ -83,14 +82,11 @@ private fun wordsOf(stripped: String): List<Word> {
 /** `proseWords`: as palavras do texto "falado", sem código nem trechos citados. */
 fun proseWords(text: String): List<String> = wordsOf(stripNonProse(text)).map { it.text }
 
-private fun shareAtLeast(count: Int, total: Int, num: Int, den: Int): Boolean =
-    total > 0 && count * den >= total * num
+private fun shareAtLeast(count: Int, total: Int, num: Int, den: Int): Boolean = total > 0 && count * den >= total * num
 
-private fun startsUpper(word: String): Boolean =
-    word.isNotEmpty() && Character.isUpperCase(word.codePointAt(0))
+private fun startsUpper(word: String): Boolean = word.isNotEmpty() && Character.isUpperCase(word.codePointAt(0))
 
-private fun startsLower(word: String): Boolean =
-    word.isNotEmpty() && Character.isLowerCase(word.codePointAt(0))
+private fun startsLower(word: String): Boolean = word.isNotEmpty() && Character.isLowerCase(word.codePointAt(0))
 
 private fun isMarked(word: String): Boolean = ACCENTED.matcher(word).find()
 
@@ -216,10 +212,9 @@ private fun latinLanguage(words: List<Word>): String? {
     }
 }
 
-private fun countWithScript(words: List<Word>, scripts: Set<Character.UnicodeScript>): Int =
-    words.count { w ->
-        w.text.codePoints().anyMatch { cp -> Character.UnicodeScript.of(cp) in scripts }
-    }
+private fun countWithScript(words: List<Word>, scripts: Set<Character.UnicodeScript>): Int = words.count { w ->
+    w.text.codePoints().anyMatch { cp -> Character.UnicodeScript.of(cp) in scripts }
+}
 
 private val KANA = setOf(Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA)
 

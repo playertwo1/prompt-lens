@@ -186,6 +186,9 @@ pub fn floating_height(s: &AppState, composer_lines: usize) -> f32 {
     if s.context.len() > 3 {
         h += 28.0;
     }
+    if !s.clarify.questions.is_empty() {
+        h += 88.0 + s.clarify.questions.len() as f32 * 56.0;
+    }
     h.clamp(FLOATING_SIZE.1, FLOATING_MAX_HEIGHT)
 }
 
@@ -564,6 +567,7 @@ impl PromptLens {
             prov_key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("sk-…")),
             prov_model: input(window, cx, ""),
             prov_model_search: input(window, cx, &lang.t("ui.model_search_placeholder")),
+            account_model_search: input(window, cx, &lang.t("ui.models_search_placeholder")),
             prov_url: input(window, cx, "https://"),
             prov_cmd: input(window, cx, "claude"),
             prov_args: input(window, cx, "--model ..."),
@@ -573,6 +577,7 @@ impl PromptLens {
             sync_path: input(window, cx, &lang.t("ui.sync_path_placeholder")),
             cli_template: input(window, cx, "aider --message {{prompt}}"),
             paste_ctrl_shift_apps: input(window, cx, &lang.t("ui.paste_custom_apps_placeholder")),
+            trigger_blocked_apps: input(window, cx, &lang.t("ui.trigger_blocked_apps_placeholder")),
             timeout_secs: input(window, cx, "60"),
             custom_style_name: input(window, cx, &lang.t("style.custom_name_placeholder")),
             custom_style_instructions: textarea(
@@ -601,6 +606,9 @@ impl PromptLens {
             if s.omitted_context.is_empty() {
                 this.show_omitted_context = false;
             }
+            if let Some(hub) = s.agents() {
+                this.areas.swarm.sync_dropped_sources(hub);
+            }
             let mention_index_changed = this.inline_triggers.kind == InlineTriggerKind::Mention
                 && this.inline_triggers.token.is_some()
                 && this.inline_triggers.cached_mention_index_version
@@ -628,6 +636,9 @@ impl PromptLens {
                     this.reconcile_mini_collapse(window, cx);
                     if this.st.read(cx).mode == Mode::Mini {
                         this.apply_mini_window_geometry(window, cx);
+                    }
+                    if let Some(prompt_id) = this.pending_external_trigger.take() {
+                        this.open_external_trigger(&prompt_id, window, cx);
                     }
                 }
                 StateEvent::EnhanceStarted => this.reconcile_focus(window, cx),
@@ -705,6 +716,30 @@ impl PromptLens {
                 _ => {}
             },
         ));
+        for (idx, answer_inp) in inp.clarify_answers.iter().enumerate() {
+            subs.push(cx.subscribe_in(
+                answer_inp,
+                window,
+                move |this, _, event: &InputEvent, window, cx| {
+                    if matches!(
+                        event,
+                        InputEvent::PressEnter {
+                            secondary: false,
+                            shift: false,
+                        }
+                    ) {
+                        let count = this.st.read(cx).clarify.questions.len();
+                        if idx + 1 < count
+                            && let Some(next) = this.inp.clarify_answers.get(idx + 1)
+                        {
+                            next.update(cx, |i, cx| i.focus(window, cx));
+                        } else {
+                            this.submit_clarify_answers(window, cx);
+                        }
+                    }
+                },
+            ));
+        }
         subs.push(cx.subscribe_in(
             &inp.history_search,
             window,
@@ -793,6 +828,17 @@ impl PromptLens {
                     });
                     this.modal_model_scroll.set_offset(Point::default());
                     this.modal_model_scroll.scroll_to_item(0);
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &inp.account_model_search,
+            window,
+            |this, _, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.models_account_visible_limit =
+                        crate::views::models::MODEL_PICKER_MAX_VISIBLE;
                     cx.notify();
                 }
             },
@@ -902,11 +948,13 @@ impl PromptLens {
             style_query: String::new(),
             quick_pop_scope: QuickScopeFilter::All,
             quick_form: None,
+            pending_external_trigger: None,
             inline_triggers: InlineTriggerState::default(),
             comparing: false,
             ab_panel_open: false,
             agent_skill: None,
             models_account: None,
+            models_account_visible_limit: crate::views::models::MODEL_PICKER_MAX_VISIBLE,
             ab_diff_mode: AbDiffMode::VsOriginal,
             history_diff: false,
             filters_open: false,

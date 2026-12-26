@@ -154,11 +154,30 @@ impl PromptLens {
         self.enhance_direct(original, window, cx);
     }
 
+    pub fn dismiss_clarify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.st.read(cx).clarify.questions.is_empty() {
+            return;
+        }
+        for inp in &self.inp.clarify_answers {
+            inp.update(cx, |i, cx| i.set_value("", window, cx));
+        }
+        self.st.update(cx, |s, cx| {
+            s.clarify.questions.clear();
+            s.clarify.text.clear();
+            cx.notify();
+        });
+        self.focus_composer(window, cx);
+    }
+
     pub fn enhance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer_text(cx);
-        let unconfigured = {
+        let (unconfigured, is_mini, clarify_active_for_text) = {
             let s = self.st.read(cx);
-            s.loaded && s.primary_model_line(s.lang).is_none()
+            (
+                s.loaded && s.primary_model_line(s.lang).is_none(),
+                s.mode == Mode::Mini,
+                !s.clarify.questions.is_empty() && s.clarify.text == text,
+            )
         };
         if unconfigured {
             self.pop = None;
@@ -168,6 +187,14 @@ impl PromptLens {
                 s.notify_user(msg, cx);
             });
             self.open_provider_setup(window, cx);
+            return;
+        }
+        if is_mini {
+            self.enhance_direct(text, window, cx);
+            return;
+        }
+        if clarify_active_for_text {
+            self.submit_clarify_answers(window, cx);
             return;
         }
         let questions = {
@@ -192,6 +219,9 @@ impl PromptLens {
                 s.clarify.clarify_offered = s.clarify.clarify_offered.saturating_add(1);
                 cx.notify();
             });
+            if let Some(first) = self.inp.clarify_answers.first() {
+                first.update(cx, |i, cx| i.focus(window, cx));
+            }
             return;
         }
         self.enhance_direct(text, window, cx);
@@ -288,6 +318,18 @@ impl PromptLens {
         }
         self.st.update(cx, |s, cx| {
             s.run_fresh_reader(text, cx);
+        });
+    }
+
+    pub fn cancel_fresh_reader(&mut self, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, cx| {
+            s.cancel_fresh_reader(cx);
+        });
+    }
+
+    pub fn dismiss_fresh_reader(&mut self, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, cx| {
+            s.dismiss_fresh_reader(cx);
         });
     }
 
@@ -442,7 +484,7 @@ impl PromptLens {
 
     /// Mostra nos campos de texto das Configurações os valores salvos.
     pub fn fill_settings_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (terminal, editor, sync, template, paste_apps, timeout) = {
+        let (terminal, editor, sync, template, paste_apps, blocked_apps, timeout) = {
             let s = self.st.read(cx);
             (
                 s.prefs.external_terminal.clone(),
@@ -450,6 +492,7 @@ impl PromptLens {
                 s.settings.sync_file_path.clone().unwrap_or_default(),
                 s.prefs.cli_template.clone(),
                 format_paste_override_apps(&s.prefs.paste_ctrl_shift_apps),
+                format_paste_override_apps(&s.prefs.trigger_blocked_apps),
                 s.settings.timeout_seconds.to_string(),
             )
         };
@@ -459,6 +502,7 @@ impl PromptLens {
             (&self.inp.sync_path, sync),
             (&self.inp.cli_template, template),
             (&self.inp.paste_ctrl_shift_apps, paste_apps),
+            (&self.inp.trigger_blocked_apps, blocked_apps),
             (&self.inp.timeout_secs, timeout),
         ] {
             input.update(cx, |i, cx| i.set_value(value, window, cx));

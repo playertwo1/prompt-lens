@@ -142,18 +142,6 @@ pub fn result_header(
                         d.on_activate(cx, |this, _window, cx| this.undo_result(cx))
                     })
                 })
-                .child({
-                    let fr_busy = s.fresh_reader.busy;
-                    ui.btn_ghost_state(
-                        "fresh-reader-btn",
-                        ui.l.t("ui.fresh_reader_btn"),
-                        !fr_busy,
-                        this.focus.get("fresh-reader-btn", cx),
-                    )
-                    .when(!fr_busy, |d| {
-                        d.on_activate(cx, |this, _window, cx| this.run_fresh_reader(cx))
-                    })
-                })
                 .child(if this.editing_draft {
                     ui.btn_ghost(
                         "edit-draft",
@@ -295,15 +283,64 @@ pub fn result_body_card(
             ),
         )
         .child(refine_btn);
+    const FRESH_READER_BODY_MAX_H: f32 = 112.0;
     let fresh_reader_card: Option<AnyElement> = s.current_fresh_reader().map(|fr| {
-        let mut card = div()
+        let mut actions = div().flex().flex_none().items_center().gap(px(4.));
+        if fr.busy {
+            actions = actions.child(
+                ui.btn_ghost(
+                    "fresh-reader-cancel",
+                    ui.l.t("improve.cancel"),
+                    this.focus.get("fresh-reader-cancel", cx),
+                )
+                .on_activate(cx, |this, _window, cx| this.cancel_fresh_reader(cx)),
+            );
+        } else {
+            if let Some(out) = &fr.output {
+                let copy_out = out.clone();
+                actions = actions.child(
+                    ui.btn_ghost(
+                        "fresh-reader-copy",
+                        ui.l.t("ui.copy"),
+                        this.focus.get("fresh-reader-copy", cx),
+                    )
+                    .on_activate(cx, move |this, _window, cx| {
+                        this.copy_text(copy_out.clone(), cx);
+                    }),
+                );
+            }
+            actions = actions.child(
+                ui.btn_ghost(
+                    "fresh-reader-dismiss",
+                    ui.l.t("ui.fresh_reader_dismiss"),
+                    this.focus.get("fresh-reader-dismiss", cx),
+                )
+                .on_activate(cx, |this, _window, cx| this.dismiss_fresh_reader(cx)),
+            );
+        }
+        let body: AnyElement = if fr.busy {
+            ui.body_sm(ui.l.t("ui.fresh_reader_loading"))
+                .text_color(p.text2())
+                .into_any_element()
+        } else if let Some(err) = &fr.error {
+            ui.body_sm(ui.l.fresh_reader_error(err))
+                .text_color(p.warning())
+                .into_any_element()
+        } else if let Some(out) = &fr.output {
+            gpui_component::text::TextView::markdown("fresh-reader-output", out.clone())
+                .selectable(true)
+                .text_size(px(TEXT_SMALL))
+                .text_color(p.text2())
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        div()
             .id("fresh-reader-card")
             .flex()
             .flex_col()
             .flex_none()
-            .gap(px(4.))
-            .px(px(12.))
-            .py(px(8.))
+            .overflow_hidden()
             .rounded(px(RADIUS_SM))
             .border_1()
             .border_color(if fr.error.is_some() {
@@ -313,25 +350,70 @@ pub fn result_body_card(
             })
             .bg(p.card())
             .child(
-                ui.label(ui.l.t("ui.fresh_reader_title"))
-                    .text_color(p.text()),
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(12.))
+                    .pt(px(6.))
+                    .pb(px(2.))
+                    .child(
+                        ui.label(ui.l.t("ui.fresh_reader_title"))
+                            .text_color(p.text()),
+                    )
+                    .child(actions),
             )
             .child(
-                ui.micro(ui.l.t("ui.fresh_reader_hint"))
-                    .text_color(p.muted()),
-            );
-        if fr.busy {
-            card = card.child(
-                ui.body_sm(ui.l.t("ui.fresh_reader_loading"))
-                    .text_color(p.text2()),
-            );
-        } else if let Some(err) = &fr.error {
-            card = card.child(ui.body_sm(err.clone()).text_color(p.warning()));
-        } else if let Some(out) = &fr.output {
-            card = card.child(ui.body_sm(out.clone()).text_color(p.text2()));
-        }
-        card.into_any_element()
+                div()
+                    .flex_none()
+                    .px(px(12.))
+                    .pb(px(6.))
+                    .border_b_1()
+                    .border_color(p.border())
+                    .child(
+                        ui.micro(ui.l.t("ui.fresh_reader_hint"))
+                            .text_color(p.muted()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("fresh-reader-scroll")
+                    .max_h(px(FRESH_READER_BODY_MAX_H))
+                    .overflow_y_scroll()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .child(body),
+            )
+            .into_any_element()
     });
+    let fresh_reader_trigger_row: Option<AnyElement> = if fresh_reader_card.is_none() {
+        let fr_busy = s.fresh_reader.busy;
+        Some(
+            div()
+                .id("fresh-reader-utility-row")
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_end()
+                .gap(px(6.))
+                .child(
+                    ui.btn_ghost_state(
+                        "fresh-reader-btn",
+                        ui.l.t("ui.fresh_reader_btn"),
+                        !fr_busy,
+                        this.focus.get("fresh-reader-btn", cx),
+                    )
+                    .when(!fr_busy, |d| {
+                        d.on_activate(cx, |this, _window, cx| this.run_fresh_reader(cx))
+                    }),
+                )
+                .into_any_element(),
+        )
+    } else {
+        None
+    };
     div()
         .flex()
         .flex_col()
@@ -342,6 +424,7 @@ pub fn result_body_card(
         .child(result_card_body)
         .when(show_scroll_hint, |d| d.child(ui.scroll_hint()))
         .children(fresh_reader_card)
+        .children(fresh_reader_trigger_row)
         .child(followup_bar)
         .into_any_element()
 }

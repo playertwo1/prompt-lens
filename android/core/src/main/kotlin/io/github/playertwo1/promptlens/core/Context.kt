@@ -22,7 +22,8 @@ enum class ContextLevel(
     Basic(2, 1_000, 0, 1400, 5000),
     Standard(3, 12_000, 0, 1400, 5000),
     Deep(4, 28_000, 6, 1400, 5000),
-    Max(5, 45_000, 10, 1800, 9000);
+    Max(5, 45_000, 10, 1800, 9000),
+    ;
 
     /** Posição de riqueza (`Level::rank` no Rust: 0 = Off). */
     val rank: Int get() = ordinal
@@ -69,8 +70,7 @@ data class Item(
 }
 
 /** Constrói um item medindo o conteúdo em caracteres (`Item::new` do Rust). */
-fun itemOf(id: String, kind: String, label: String, content: String): Item =
-    Item(id, kind, label, null, content, content.charCount())
+fun itemOf(id: String, kind: String, label: String, content: String): Item = Item(id, kind, label, null, content, content.charCount())
 
 /** Bloco de contexto montado para um pedido: itens e capacidades (sem coleta de arquivos). */
 data class ContextBlock(
@@ -117,8 +117,7 @@ fun fitBudget(items: List<Item>, budget: Int): List<Item> {
 }
 
 /** Escapa um valor de atributo XML. */
-fun escapeAttr(s: String): String =
-    s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+fun escapeAttr(s: String): String = s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
 
 // Tags estruturais (case-insensitive) que o conteúdo não pode forjar (anti prompt injection).
 private val STRUCT_TAG: Pattern = Rx.compile(

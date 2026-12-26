@@ -22,14 +22,21 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use logic::Screen;
 use promptlens_core::agent_chat::Conversation;
+use promptlens_core::agent_hub::AgentHub;
+use promptlens_core::i18n::Lang;
 use promptlens_core::quick::MAX_QUICK_TEXT_CHARS;
+use promptlens_core::swarm::advisor::SliceWarning;
 use promptlens_core::swarm::{SwarmPromptDraft, SwarmTemplateId};
 use std::cell::RefCell;
 
 /// Campos e rascunho local do Criador de Prompts de Enxame e estado da leitura de histórico.
 pub struct View {
     pub(super) screen: Screen,
-    pub(super) draft: SwarmPromptDraft,
+    draft: SwarmPromptDraft,
+    draft_revision: u64,
+    cache: RefCell<logic::BuilderCache>,
+    /// Última sequência de revogação de fontes já aplicada a `draft.context_notes`.
+    pub(super) drop_cursor: u64,
     pub(super) goal: Entity<TextareaState>,
     pub(super) slices: Entity<TextareaState>,
     pub(super) constraints: Entity<TextareaState>,
@@ -70,6 +77,9 @@ impl View {
             teamwork_check: app::input(window, cx, &l.t("ui.swarm_tw_check_hint")),
             subagent_target: app::input(window, cx, &l.t("ui.swarm_subagent_target_hint")),
             draft,
+            draft_revision: 0,
+            cache: RefCell::default(),
+            drop_cursor: 0,
             quiz: assist::Quiz::default(),
             contract: assist::CONTRACT_HINTS.map(|key| app::input(window, cx, &l.t(key))),
             contract_open: None,
@@ -83,6 +93,27 @@ impl View {
         view
     }
 
+    pub(super) fn draft(&self) -> &SwarmPromptDraft {
+        &self.draft
+    }
+
+    pub(super) fn draft_mut(&mut self) -> &mut SwarmPromptDraft {
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+        &mut self.draft
+    }
+
+    pub(super) fn preview_prompt(&self, lang: Lang) -> SharedString {
+        self.cache
+            .borrow_mut()
+            .preview_prompt(self.draft_revision, &self.draft, lang)
+    }
+
+    pub(super) fn slice_warnings(&self) -> Vec<SliceWarning> {
+        self.cache
+            .borrow_mut()
+            .slice_warnings(self.draft_revision, &self.draft.slices)
+    }
+
     pub fn subscribe(
         &self,
         window: &mut Window,
@@ -90,67 +121,69 @@ impl View {
     ) -> Vec<Subscription> {
         let mut subscriptions = vec![
             on_change(&self.goal, window, cx, |this, _, cx| {
-                this.areas.swarm.draft.goal = this.areas.swarm.goal.read(cx).value().to_string();
+                let value = this.areas.swarm.goal.read(cx).value().to_string();
+                this.areas.swarm.draft_mut().goal = value;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
             }),
             on_change(&self.slices, window, cx, |this, _, cx| {
                 let raw = this.areas.swarm.slices.read(cx).value().to_string();
                 let view = &mut this.areas.swarm;
-                let merged = logic::merge_slices(&view.draft.slices, &logic::parse_lines(&raw));
+                let merged = logic::merge_slices(&view.draft().slices, &logic::parse_lines(&raw));
                 if let Some(open) = view.contract_open
-                    && view.draft.slices.get(open) != merged.get(open)
+                    && view.draft().slices.get(open) != merged.get(open)
                 {
                     view.contract_open = None;
                 }
-                view.draft.slices = merged;
+                view.draft_mut().slices = merged;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
             }),
             on_change(&self.constraints, window, cx, |this, _, cx| {
                 let raw = this.areas.swarm.constraints.read(cx).value().to_string();
-                this.areas.swarm.draft.constraints = logic::parse_lines(&raw);
+                this.areas.swarm.draft_mut().constraints = logic::parse_lines(&raw);
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
             }),
             on_change(&self.verification, window, cx, |this, _, cx| {
-                this.areas.swarm.draft.verification =
-                    this.areas.swarm.verification.read(cx).value().to_string();
+                let value = this.areas.swarm.verification.read(cx).value().to_string();
+                this.areas.swarm.draft_mut().verification = value;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
             }),
             on_change(&self.verifier_model, window, cx, |this, _, cx| {
-                this.areas.swarm.draft.verifier_model =
-                    this.areas.swarm.verifier_model.read(cx).value().to_string();
+                let value = this.areas.swarm.verifier_model.read(cx).value().to_string();
+                this.areas.swarm.draft_mut().verifier_model = value;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
             }),
             on_change(&self.teamwork_done, window, cx, |this, _, cx| {
-                this.areas.swarm.draft.teamwork_done =
-                    this.areas.swarm.teamwork_done.read(cx).value().to_string();
+                let value = this.areas.swarm.teamwork_done.read(cx).value().to_string();
+                this.areas.swarm.draft_mut().teamwork_done = value;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
             }),
             on_change(&self.teamwork_keep, window, cx, |this, _, cx| {
-                this.areas.swarm.draft.teamwork_keep =
-                    this.areas.swarm.teamwork_keep.read(cx).value().to_string();
+                let value = this.areas.swarm.teamwork_keep.read(cx).value().to_string();
+                this.areas.swarm.draft_mut().teamwork_keep = value;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
             }),
             on_change(&self.teamwork_check, window, cx, |this, _, cx| {
-                this.areas.swarm.draft.teamwork_check =
-                    this.areas.swarm.teamwork_check.read(cx).value().to_string();
+                let value = this.areas.swarm.teamwork_check.read(cx).value().to_string();
+                this.areas.swarm.draft_mut().teamwork_check = value;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
             }),
             on_change(&self.subagent_target, window, cx, |this, _, cx| {
-                this.areas.swarm.draft.subagent_target = this
+                let value = this
                     .areas
                     .swarm
                     .subagent_target
                     .read(cx)
                     .value()
                     .to_string();
+                this.areas.swarm.draft_mut().subagent_target = value;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
             }),
@@ -159,11 +192,10 @@ impl View {
             subscriptions.push(on_change(input, window, cx, move |this, _, cx| {
                 let view = &mut this.areas.swarm;
                 let value = view.contract[field].read(cx).value().to_string();
-                if let Some(slice) = view
-                    .contract_open
-                    .and_then(|i| view.draft.slices.get_mut(i))
+                if let Some(open) = view.contract_open
+                    && open < view.draft().slices.len()
                 {
-                    *assist::contract_field(slice, field) = value;
+                    *assist::contract_field(&mut view.draft_mut().slices[open], field) = value;
                     view.copied_feedback = false;
                     view.notice = None;
                 }
@@ -202,6 +234,16 @@ impl View {
         });
         for (input, key) in self.contract.iter().zip(assist::CONTRACT_HINTS) {
             input.update(cx, |i, cx| i.set_placeholder(l.t(key), window, cx));
+        }
+    }
+
+    /// Aplica revogações de fontes pendentes às notas do rascunho atual.
+    pub(crate) fn sync_dropped_sources(&mut self, hub: &AgentHub) {
+        let (next_cursor, dropped) = hub.swarm().dropped_sources_since(self.drop_cursor);
+        self.drop_cursor = next_cursor;
+        if self.draft.drop_sources(&dropped) {
+            self.draft_revision = self.draft_revision.wrapping_add(1);
+            self.copied_feedback = false;
         }
     }
 }
@@ -320,8 +362,12 @@ pub(super) fn delegate(
     let l = this.st.read(cx).l();
     this.set_tab(Tab::Swarm, window, cx);
     this.areas.swarm.screen = Screen::Builder;
-    this.areas.swarm.draft.goal = goal.to_string();
-    this.areas.swarm.draft.context_notes = plan::conversation_notes(conversation, l);
+    let notes = plan::conversation_notes(conversation, l);
+    {
+        let draft = this.areas.swarm.draft_mut();
+        draft.goal = goal.to_string();
+        draft.context_notes = notes;
+    }
     this.areas.swarm.copied_feedback = false;
     this.areas.swarm.notice = None;
     this.areas
@@ -339,7 +385,7 @@ pub(super) fn select_template(
     cx: &mut Context<PromptLens>,
 ) {
     let l = this.st.read(cx).l();
-    this.areas.swarm.draft.template = template;
+    this.areas.swarm.draft_mut().template = template;
     this.areas.swarm.copied_feedback = false;
     this.areas.swarm.notice = None;
     this.areas.swarm.slices.clone().update(cx, |i, cx| {
@@ -354,7 +400,7 @@ pub(super) fn copy_prompt(
     cx: &mut Context<PromptLens>,
 ) {
     let lang = this.st.read(cx).l().0;
-    let prompt = logic::preview_prompt(&this.areas.swarm.draft, lang);
+    let prompt = this.areas.swarm.preview_prompt(lang).to_string();
     copy_text(this, prompt, "ui.swarm_copied_notice", cx);
 }
 
@@ -376,7 +422,7 @@ pub(super) fn open_in_improve(
     cx: &mut Context<PromptLens>,
 ) {
     let lang = this.st.read(cx).l().0;
-    let prompt = logic::preview_prompt(&this.areas.swarm.draft, lang);
+    let prompt = this.areas.swarm.preview_prompt(lang);
     this.set_composer(&prompt, window, cx);
     this.set_tab(Tab::Improve, window, cx);
 }
@@ -387,13 +433,13 @@ pub(super) fn save_to_quick(
     cx: &mut Context<PromptLens>,
 ) {
     let l = this.st.read(cx).l();
-    let prompt = logic::preview_prompt(&this.areas.swarm.draft, l.0);
+    let prompt = this.areas.swarm.preview_prompt(l.0).to_string();
     if prompt.chars().count() > MAX_QUICK_TEXT_CHARS {
         this.areas.swarm.notice = Some("ui.swarm_too_long");
         cx.notify();
         return;
     }
-    let title = logic::quick_prompt_title(l, &this.areas.swarm.draft);
+    let title = logic::quick_prompt_title(l, this.areas.swarm.draft());
     this.set_tab(Tab::Quick, window, cx);
     if this.edit_quick(None, None, Some(prompt), window, cx) {
         this.inp
@@ -407,8 +453,8 @@ pub(super) fn clear_fields(
     window: &mut Window,
     cx: &mut Context<PromptLens>,
 ) {
-    let template = this.areas.swarm.draft.template;
-    this.areas.swarm.draft = SwarmPromptDraft::for_template(template);
+    let template = this.areas.swarm.draft().template;
+    *this.areas.swarm.draft_mut() = SwarmPromptDraft::for_template(template);
     this.areas.swarm.copied_feedback = false;
     this.areas.swarm.notice = None;
     this.areas.swarm.quiz = assist::Quiz::default();

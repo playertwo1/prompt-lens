@@ -21,11 +21,9 @@ import kotlinx.serialization.json.long
 
 // Leitura tipada de campos da fixture.
 internal fun JsonObject.str(key: String): String = getValue(key).jsonPrimitive.content
-internal fun JsonObject.strOrNull(key: String): String? =
-    this[key]?.takeIf { it !is JsonNull }?.jsonPrimitive?.content
+internal fun JsonObject.strOrNull(key: String): String? = this[key]?.takeIf { it !is JsonNull }?.jsonPrimitive?.content
 internal fun JsonObject.int(key: String): Int = getValue(key).jsonPrimitive.int
-internal fun JsonObject.intOrNull(key: String): Int? =
-    this[key]?.takeIf { it !is JsonNull }?.jsonPrimitive?.int
+internal fun JsonObject.intOrNull(key: String): Int? = this[key]?.takeIf { it !is JsonNull }?.jsonPrimitive?.int
 internal fun JsonObject.bool(key: String): Boolean = getValue(key).jsonPrimitive.boolean
 internal fun JsonObject.arr(key: String): JsonArray = getValue(key).jsonArray
 internal fun JsonObject.obj(key: String): JsonObject = getValue(key).let { it as JsonObject }
@@ -38,14 +36,17 @@ internal fun jBool(b: Boolean): JsonElement = JsonPrimitive(b)
 internal fun jStrList(l: List<String?>): JsonArray = JsonArray(l.map { jStr(it) })
 internal fun jObj(vararg pairs: Pair<String, JsonElement>): JsonObject = JsonObject(mapOf(*pairs))
 
-internal fun structureJson(s: Structure?): JsonElement = if (s == null) JsonNull else jObj(
-    "id" to jStr(s.id),
-    "label" to jStr(s.label),
-    "sections" to jStrList(s.sections),
-)
+internal fun structureJson(s: Structure?): JsonElement = if (s == null) {
+    JsonNull
+} else {
+    jObj(
+        "id" to jStr(s.id),
+        "label" to jStr(s.label),
+        "sections" to jStrList(s.sections),
+    )
+}
 
-internal fun structureFromJson(o: JsonObject): Structure =
-    Structure(o.str("id"), o.str("label"), o.arr("sections").map { it.jsonPrimitive.content })
+internal fun structureFromJson(o: JsonObject): Structure = Structure(o.str("id"), o.str("label"), o.arr("sections").map { it.jsonPrimitive.content })
 
 internal fun ruleFromJson(o: JsonObject): Rule = Rule(
     id = o.str("id"),
