@@ -43,10 +43,10 @@ internal class RemoteHttp(
     ): RemoteResult<T> = try {
         fetch(url, headers + extraHeaders, onSuccess)
     } catch (error: IOException) {
-        when (error) {
-            is TokenOfflineException, is UnknownHostException, is ConnectException, is NoRouteToHostException ->
-                RemoteResult.Failure(SourceState.Offline(copiaDe = null))
-            else -> failed(reason = NETWORK)
+        if (isOfflineOnly(error)) {
+            RemoteResult.Failure(SourceState.Offline(copiaDe = null))
+        } else {
+            failed(reason = NETWORK)
         }
     }
 
@@ -101,6 +101,26 @@ internal class RemoteHttp(
         }
         return failed(reason = "too_many_redirects")
     }
+
+    private fun isOfflineOnly(error: Throwable): Boolean =
+        isOfflineException(error) && !hasNonOfflineSuppressed(error)
+
+    private fun hasNonOfflineSuppressed(
+        error: Throwable,
+        visited: MutableSet<Throwable> = mutableSetOf(),
+    ): Boolean {
+        if (!visited.add(error)) return false
+        if (error.suppressed.any { !isOfflineException(it) || hasNonOfflineSuppressed(it, visited) }) {
+            return true
+        }
+        return error.cause?.let { hasNonOfflineSuppressed(it, visited) } ?: false
+    }
+
+    private fun isOfflineException(error: Throwable): Boolean =
+        error is TokenOfflineException ||
+            error is UnknownHostException ||
+            error is ConnectException ||
+            error is NoRouteToHostException
 
     private fun failed(code: Int? = null, reason: String) = RemoteResult.Failure(SourceState.Failed(code, reason))
 
