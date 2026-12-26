@@ -19,7 +19,6 @@ import io.github.playertwo1.promptlens.PromptLensApp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.TestAttachmentProvider
 import io.github.playertwo1.promptlens.resetSimulatedAgentState
-import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -28,6 +27,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 
 /**
  * Balão sobre outro app, em emulador. A permissão é concedida por appops no próprio teste.
@@ -91,11 +91,10 @@ class OverlayBubbleTest {
     }
 
     /** Linha `topResumedActivity` do dumpsys de atividades: qual Activity está em primeiro plano. */
-    private fun topResumedActivity(): String =
-        shell("dumpsys activity activities").lineSequence()
-            .firstOrNull { it.contains("topResumedActivity") }
-            ?.trim()
-            ?: "topResumedActivity ausente no dumpsys"
+    private fun topResumedActivity(): String = shell("dumpsys activity activities").lineSequence()
+        .firstOrNull { it.contains("topResumedActivity") }
+        ?.trim()
+        ?: "topResumedActivity ausente no dumpsys"
 
     /**
      * A janela muda de tamanho no dumpsys antes de o Compose recompor o conteúdo (primeira composição ou
@@ -424,10 +423,9 @@ class OverlayBubbleTest {
 
     // ---- utilitários ----------------------------------------------------------------------
 
-    private fun balaoAccessibilityRoot(): AccessibilityNodeInfo? =
-        uiAutomation.windows.firstNotNullOfOrNull { win ->
-            win.root?.takeIf { it.packageName?.toString() == pkg }
-        }
+    private fun balaoAccessibilityRoot(): AccessibilityNodeInfo? = uiAutomation.windows.firstNotNullOfOrNull { win ->
+        win.root?.takeIf { it.packageName?.toString() == pkg }
+    }
 
     private fun findNodeBounds(textOrDesc: String): android.graphics.Rect? {
         val root = balaoAccessibilityRoot() ?: return null
@@ -473,17 +471,15 @@ class OverlayBubbleTest {
     }
 
     /** Verdadeiro quando a janela do balão é a janela com foco (`mCurrentFocus`) no dumpsys. */
-    private fun balaoFocused(): Boolean =
-        shell("dumpsys window").lineSequence().any { line ->
-            line.contains("mCurrentFocus=Window{") && line.contains(" ${OverlayWindowController.WINDOW_TITLE}}")
-        }
+    private fun balaoFocused(): Boolean = shell("dumpsys window").lineSequence().any { line ->
+        line.contains("mCurrentFocus=Window{") && line.contains(" ${OverlayWindowController.WINDOW_TITLE}}")
+    }
 
     /** Teclado visível segundo o serviço de métodos de entrada (`mInputShown=true`, confirmado na API 36). */
     private fun keyboardShown(): Boolean = shell("dumpsys input_method").contains("mInputShown=true")
 
-    private fun shell(command: String): String =
-        ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(command))
-            .bufferedReader().use { it.readText() }
+    private fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(command))
+        .bufferedReader().use { it.readText() }
 
     /**
      * Retângulos das janelas do balão. Cada bloco do dumpsys começa em
@@ -531,6 +527,7 @@ class OverlayBubbleTest {
         const val MARGIN_DP = 12
         const val EDITOR_TEXT_OFFSET_DP = 180
         const val BUBBLE_SETTLE_MS = 300L
+
         /** Tolerância para o encaixe depois da animação de 180 ms. */
         const val SNAP_TOLERANCE_PX = 4
 

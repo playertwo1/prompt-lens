@@ -34,9 +34,20 @@ internal fun NavGraphBuilder.swarmRoutes(
     onOpenSettings: () -> Unit,
     onOpenEditor: () -> Unit,
 ) {
-    val hub = graph.swarm
     val back: () -> Unit = { navController.popBackStack() }
+    swarmTemplateRoute(navController, graph, back, onOpenSettings)
+    swarmPlanRoute(navController, graph, back, onOpenSettings, onOpenEditor)
+    swarmRunRoute(navController, graph, back, onOpenSettings, onOpenEditor)
+    swarmArtifactRoute(navController, graph, back, onOpenSettings, onOpenEditor)
+}
 
+private fun NavGraphBuilder.swarmTemplateRoute(
+    navController: NavHostController,
+    graph: AppGraph,
+    back: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val hub = graph.swarm
     composable(LensRoutes.ENXAME_MODO) {
         val draft by hub.draft.collectAsStateWithLifecycle()
         val storedPrompt by hub.promptDraft.collectAsStateWithLifecycle()
@@ -76,7 +87,16 @@ internal fun NavGraphBuilder.swarmRoutes(
             }
         }
     }
+}
 
+private fun NavGraphBuilder.swarmPlanRoute(
+    navController: NavHostController,
+    graph: AppGraph,
+    back: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenEditor: () -> Unit,
+) {
+    val hub = graph.swarm
     composable(LensRoutes.ENXAME_PLANO) {
         val draft by hub.draft.collectAsStateWithLifecycle()
         val storedPrompt by hub.promptDraft.collectAsStateWithLifecycle()
@@ -123,7 +143,16 @@ internal fun NavGraphBuilder.swarmRoutes(
             )
         }
     }
+}
 
+private fun NavGraphBuilder.swarmRunRoute(
+    navController: NavHostController,
+    graph: AppGraph,
+    back: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenEditor: () -> Unit,
+) {
+    val hub = graph.swarm
     composable(LensRoutes.ENXAME) { entry ->
         val id = entry.arguments?.getString("id").orEmpty()
         RunScreen(navController, graph, id, onOpenSettings, onOpenEditor) { run, onInsert, onContinue, save ->
@@ -150,7 +179,15 @@ internal fun NavGraphBuilder.swarmRoutes(
             )
         }
     }
+}
 
+private fun NavGraphBuilder.swarmArtifactRoute(
+    navController: NavHostController,
+    graph: AppGraph,
+    back: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenEditor: () -> Unit,
+) {
     composable(LensRoutes.ENXAME_ARTEFATO) { entry ->
         val id = entry.arguments?.getString("id").orEmpty()
         val ref = ArtifactRef(
@@ -172,8 +209,7 @@ internal fun NavGraphBuilder.swarmRoutes(
     }
 }
 
-private fun NavHostController.openArtifact(runId: String, ref: ArtifactRef) =
-    navigate(LensRoutes.swarmArtifactRoute(runId, ref.artifactId, ref.version)) { launchSingleTop = true }
+private fun NavHostController.openArtifact(runId: String, ref: ArtifactRef) = navigate(LensRoutes.swarmArtifactRoute(runId, ref.artifactId, ref.version)) { launchSingleTop = true }
 
 /** O que as telas de execução e de entrega têm em comum: achar a execução, inserir e continuar. */
 @Composable

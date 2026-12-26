@@ -7,8 +7,6 @@ import io.github.playertwo1.promptlens.core.SwarmPromptDraft
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,7 +17,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** Plano em montagem. Vive só na memória até a pessoa iniciar. */
 data class SwarmDraft(
@@ -57,7 +59,7 @@ enum class SwarmStart {
 
 /**
  * Execuções do enxame: uma por [SwarmEngine], guardadas no aparelho, menos as privadas. Nada volta a rodar
- * sozinho depois que o processo morre. [scope] precisa ser de uma thread só (na aplicação, `Main.immediate`).
+ * sozinho depois que o processo morre. Seguro para uso com [scope] em dispatcher de fundo e comandos da UI.
  */
 class SwarmHub(
     private val scope: CoroutineScope,
@@ -73,8 +75,11 @@ class SwarmHub(
 ) {
     private class Entry(val engine: SwarmEngine, val watcher: Job)
 
+    private val hubLock = Any()
     private val entries = HashMap<String, Entry>()
     private val privateIds = HashSet<String>()
+
+    @Volatile
     private var baseRoutineLookup: (String) -> RoutineSpec? = { id -> if (id == PILOT_ROUTINE_ID) pilotRoutine() else null }
 
     /** Define o resolvedor da rotina base atual (padrão: piloto embutido). */
@@ -83,6 +88,7 @@ class SwarmHub(
     }
 
     /** Projeto aberto agora. Vale para retomar, repetir, responder, pedir outra rodada e atualizar o rascunho. */
+    @Volatile
     var project: SwarmProject? = null
         set(value) {
             val changed = field != value
@@ -121,6 +127,7 @@ class SwarmHub(
     val promptDraft: StateFlow<Pair<String, SwarmPromptDraft>?> = _promptDraft.asStateFlow()
 
     private val _unreadable = MutableStateFlow(0)
+
     /** Execuções guardadas que esta versão não conseguiu ler. Continuam no aparelho. */
     val unreadable: StateFlow<Int> = _unreadable.asStateFlow()
 
@@ -128,12 +135,35 @@ class SwarmHub(
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
 
     private val _variants = MutableStateFlow<List<RoutineVariant>>(emptyList())
+
     /** Variantes locais de rotina por projeto (S18), guardadas separadas das rotinas. */
     val variants: StateFlow<List<RoutineVariant>> = _variants.asStateFlow()
 
     private val _variantsUnreadable = MutableStateFlow(false)
+
     /** Verdadeiro quando o arquivo de variantes está corrompido ou é de versão mais nova. */
     val variantsUnreadable: StateFlow<Boolean> = _variantsUnreadable.asStateFlow()
+
+    /** Serializa leituras iniciais e gravações do arquivo de variantes entre corrotinas. */
+    private val variantLock = Mutex()
+
+    @Volatile
+    private var variantsLoaded = false
+
+    private suspend fun ensureVariantsLoadedLocked() {
+        if (variantsLoaded) return
+        when (val loaded = withContext(io) { store.loadVariantsResult() }) {
+            is VariantLoadResult.Loaded -> {
+                _variants.value = loaded.variants
+                _variantsUnreadable.value = false
+            }
+            VariantLoadResult.Unreadable -> {
+                _variants.value = emptyList()
+                _variantsUnreadable.value = true
+            }
+        }
+        variantsLoaded = true
+    }
 
     fun routineVariant(routineId: String, projectId: String?): RoutineVariant? {
         if (projectId.isNullOrBlank()) return null
@@ -150,42 +180,56 @@ class SwarmHub(
         subroutines: Map<String, RoutineSpec> = emptyMap(),
         maxCallsBudget: Int? = null,
     ): RoutineVariantApplication {
-        if (!isPrivate && _variantsUnreadable.value) {
-            return RoutineVariantApplication.Rejected(listOf(RoutineVariantError.VariantsUnreadable))
+        if (isPrivate) {
+            return applyRoutineVariant(base, variant, subroutines, maxCallsBudget)
         }
-        val applied = applyRoutineVariant(base, variant, subroutines, maxCallsBudget)
-        if (applied !is RoutineVariantApplication.Applied) return applied
-        if (isPrivate) return applied
-        val stored = variant.copy(
-            version = base.version,
-            digest = routineDigest(base),
-            lastValid = applied.spec,
-        )
-        val next = _variants.value.filterNot { it.routine == stored.routine && it.project == stored.project } + stored
+        return variantLock.withLock {
+            ensureVariantsLoadedLocked()
+            if (_variantsUnreadable.value) {
+                return@withLock RoutineVariantApplication.Rejected(listOf(RoutineVariantError.VariantsUnreadable))
+            }
+            val applied = applyRoutineVariant(base, variant, subroutines, maxCallsBudget)
+            if (applied !is RoutineVariantApplication.Applied) return@withLock applied
+            val stored = variant.copy(
+                version = base.version,
+                digest = routineDigest(base),
+                lastValid = applied.spec,
+            )
+            val next = _variants.value.filterNot { it.routine == stored.routine && it.project == stored.project } + stored
+            val ok = withContext(io) { store.saveVariants(next) }
+            if (ok) {
+                _variants.value = next
+                return@withLock applied
+            }
+            val unreadable = withContext(io) { store.loadVariantsResult() } is VariantLoadResult.Unreadable
+            if (unreadable) {
+                _variantsUnreadable.value = true
+                return@withLock RoutineVariantApplication.Rejected(listOf(RoutineVariantError.VariantsUnreadable))
+            }
+            RoutineVariantApplication.Rejected(listOf(RoutineVariantError.StorageFailed))
+        }
+    }
+
+    /** Desfaz a variante do projeto. Execuções em curso mantêm seu próprio plano gravado. */
+    suspend fun deleteRoutineVariant(routineId: String, projectId: String): Boolean = variantLock.withLock {
+        ensureVariantsLoadedLocked()
+        if (_variantsUnreadable.value) return@withLock false
+        val current = _variants.value
+        val next = current.filterNot { it.routine == routineId && it.project == projectId }
+        if (next.size == current.size) return@withLock true
         val ok = withContext(io) { store.saveVariants(next) }
         if (ok) {
             _variants.value = next
-            return applied
+            return@withLock true
         }
         val unreadable = withContext(io) { store.loadVariantsResult() } is VariantLoadResult.Unreadable
         if (unreadable) {
             _variantsUnreadable.value = true
-            return RoutineVariantApplication.Rejected(listOf(RoutineVariantError.VariantsUnreadable))
         }
-        return RoutineVariantApplication.Rejected(listOf(RoutineVariantError.StorageFailed))
+        false
     }
 
-    /** Desfaz a variante do projeto. Execuções em curso mantêm seu próprio plano gravado. */
-    suspend fun deleteRoutineVariant(routineId: String, projectId: String): Boolean {
-        if (_variantsUnreadable.value) return false
-        val next = _variants.value.filterNot { it.routine == routineId && it.project == projectId }
-        if (next.size == _variants.value.size) return true
-        val ok = withContext(io) { store.saveVariants(next) }
-        if (ok) _variants.value = next
-        return ok
-    }
-
-    fun isPrivate(id: String): Boolean = id in privateIds
+    fun isPrivate(id: String): Boolean = synchronized(hubLock) { id in privateIds }
 
     fun newId(): String = ids()
 
@@ -223,29 +267,37 @@ class SwarmHub(
     /** Traz as execuções guardadas. As vencidas pelo prazo de [retentionDays] são apagadas. */
     suspend fun restore(retentionDays: Int) {
         val (stored, unreadable) = withContext(io) { store.load() }
-        val variantsLoad = withContext(io) { store.loadVariantsResult() }
-        withContext(scope.coroutineContext.minusKey(Job)) {
-            stored.filter { it.id !in entries && it.id !in deleted }.forEach { run ->
-                val engine = open(run.id)
-                engine.restore(run)
-                engine.dropContext { from(it, droppedEarly) }
-                // A retenção logo abaixo precisa enxergar a execução antes de o observador rodar.
-                _runs.update { it + (run.id to checkNotNull(engine.state.value)) }
-            }
-            droppedEarly.clear()
-            _unreadable.value = unreadable
-            when (variantsLoad) {
-                is VariantLoadResult.Loaded -> {
-                    _variants.value = variantsLoad.variants
-                    _variantsUnreadable.value = false
+        variantLock.withLock {
+            val variantsLoad = withContext(io) { store.loadVariantsResult() }
+            withContext(scope.coroutineContext.minusKey(Job)) {
+                val toRestore = synchronized(hubLock) {
+                    val early = droppedEarly.toSet()
+                    droppedEarly.clear()
+                    stored.filter { it.id !in entries && it.id !in deleted } to early
                 }
-                VariantLoadResult.Unreadable -> {
-                    _variants.value = emptyList()
-                    _variantsUnreadable.value = true
+                val (runsToOpen, early) = toRestore
+                runsToOpen.forEach { run ->
+                    val engine = open(run.id)
+                    engine.restore(run)
+                    engine.dropContext { from(it, early) }
+                    // A retenção logo abaixo precisa enxergar a execução antes de o observador rodar.
+                    _runs.update { it + (run.id to checkNotNull(engine.state.value)) }
                 }
+                _unreadable.value = unreadable
+                when (variantsLoad) {
+                    is VariantLoadResult.Loaded -> {
+                        _variants.value = variantsLoad.variants
+                        _variantsUnreadable.value = false
+                    }
+                    VariantLoadResult.Unreadable -> {
+                        _variants.value = emptyList()
+                        _variantsUnreadable.value = true
+                    }
+                }
+                variantsLoaded = true
+                applyRetention(retentionDays)
+                _loaded.value = true
             }
-            applyRetention(retentionDays)
-            _loaded.value = true
         }
     }
 
@@ -256,8 +308,9 @@ class SwarmHub(
     private fun expired(retentionDays: Int): List<String> {
         if (retentionDays <= 0) return emptyList()
         val limit = clock() - retentionDays * DAY_MS
+        val privates = synchronized(hubLock) { privateIds.toSet() }
         return _runs.value.values
-            .filter { it.updatedAt < limit && it.status != SwarmTaskStatus.Running && it.id !in privateIds }
+            .filter { it.updatedAt < limit && it.status != SwarmTaskStatus.Running && it.id !in privates }
             .map { it.id }
     }
 
@@ -271,16 +324,19 @@ class SwarmHub(
             return Result.Refused(SwarmStart.MaskFailed)
         }
 
-        var reappliedVariant: RoutineVariant? = null
+        var reappliedVariant: Pair<RoutineVariant, RoutineVariant>? = null
         val routine = plan.routine
         if (routine != null && routine.isolatedStepId == null) {
+            val variantsSnapshot = _variants.value
             val base = baseRoutineLookup(routine.spec.id) ?: routine.spec
-            when (val resolved = resolveProjectRoutine(
-                base = base,
-                variants = _variants.value,
-                projectId = routineVariantProjectId(plan),
-                subroutines = routine.subroutines,
-            )) {
+            when (
+                val resolved = resolveProjectRoutine(
+                    base = base,
+                    variants = variantsSnapshot,
+                    projectId = routineVariantProjectId(plan),
+                    subroutines = routine.subroutines,
+                )
+            ) {
                 is ResolvedProjectRoutine.Conflict -> return Result.Refused(SwarmStart.VariantConflict)
                 is ResolvedProjectRoutine.WithVariant -> {
                     if (routine.variantConflict) return Result.Refused(SwarmStart.VariantConflict)
@@ -288,7 +344,12 @@ class SwarmHub(
                         return Result.Refused(SwarmStart.VariantOutdated)
                     }
                     if (resolved.reapplied && !draft.isPrivate && !_variantsUnreadable.value) {
-                        reappliedVariant = resolved.variant
+                        val previous = variantsSnapshot.firstOrNull {
+                            it.routine == resolved.variant.routine && it.project == resolved.variant.project
+                        }
+                        if (previous != null) {
+                            reappliedVariant = previous to resolved.variant
+                        }
                     }
                 }
                 is ResolvedProjectRoutine.Base -> {
@@ -308,13 +369,20 @@ class SwarmHub(
         val engine = engine(pending, draft.isPrivate)
         engine.start(plan)
         val id = checkNotNull(engine.state.value).id
-        if (draft.isPrivate) privateIds += id
+        if (draft.isPrivate) synchronized(hubLock) { privateIds += id }
         register(id, engine)
 
-        reappliedVariant?.let { updated ->
-            val next = _variants.value.filterNot { it.routine == updated.routine && it.project == updated.project } + updated
-            val ok = withContext(io) { store.saveVariants(next) }
-            if (ok) _variants.value = next
+        reappliedVariant?.let { (previous, updated) ->
+            variantLock.withLock {
+                val current = _variants.value
+                val stillUnchanged = !_variantsUnreadable.value &&
+                    current.firstOrNull { it.routine == updated.routine && it.project == updated.project } == previous
+                if (stillUnchanged) {
+                    val next = current.filterNot { it.routine == updated.routine && it.project == updated.project } + updated
+                    val ok = withContext(io) { store.saveVariants(next) }
+                    if (ok) _variants.value = next
+                }
+            }
         }
 
         return Result.Started(id)
@@ -327,22 +395,25 @@ class SwarmHub(
 
     fun pause(id: String) = withEngine(id) { it.pause() }
 
-    fun resume(id: String): Boolean = entries[id]?.engine?.resume() ?: false
+    fun resume(id: String): Boolean = engineOf(id)?.resume() ?: false
 
     fun cancel(id: String) = withEngine(id) { it.cancel() }
 
-    fun retry(id: String, taskId: String): Boolean = entries[id]?.engine?.retry(taskId) ?: false
+    fun retry(id: String, taskId: String): Boolean = engineOf(id)?.retry(taskId) ?: false
 
-    fun answer(id: String, text: String): Boolean = entries[id]?.engine?.answer(text) ?: false
+    fun answer(id: String, text: String): Boolean = engineOf(id)?.answer(text) ?: false
 
-    fun addRound(id: String): Boolean = entries[id]?.engine?.addRound() ?: false
+    fun addRound(id: String): Boolean = engineOf(id)?.addRound() ?: false
 
     fun delete(id: String) {
-        val entry = entries.remove(id) ?: return
+        val entry = synchronized(hubLock) {
+            val removed = entries.remove(id) ?: return
+            privateIds -= id
+            removed
+        }
         deleted += id
         entry.engine.cancel()
         entry.watcher.cancel()
-        privateIds -= id
         _runs.update { it - id }
         scope.launch(io) { store.delete(id) }
     }
@@ -351,8 +422,11 @@ class SwarmHub(
     fun dropSources(sourceIds: Set<String>) {
         val matches = { id: String -> from(id, sourceIds) }
         scope.launch {
-            if (!_loaded.value) droppedEarly += sourceIds
-            entries.values.forEach { it.engine.dropContext(matches) }
+            val snapshotEngines = synchronized(hubLock) {
+                if (!_loaded.value) droppedEarly += sourceIds
+                entries.values.map { it.engine }
+            }
+            snapshotEngines.forEach { it.dropContext(matches) }
             editDraft { draft -> draft.copy(plan = draft.plan.copy(context = draft.plan.context.filterNot { matches(it.id) })) }
             val currentDraft = _draft.value
             _promptDraft.update { current ->
@@ -367,11 +441,12 @@ class SwarmHub(
         }
     }
 
-    private fun from(contextId: String, sourceIds: Set<String>): Boolean =
-        SourceAttachmentId.parse(contextId)?.sourceId in sourceIds
+    private fun from(contextId: String, sourceIds: Set<String>): Boolean = SourceAttachmentId.parse(contextId)?.sourceId in sourceIds
+
+    private fun engineOf(id: String): SwarmEngine? = synchronized(hubLock) { entries[id]?.engine }
 
     private fun withEngine(id: String, action: (SwarmEngine) -> Unit) {
-        entries[id]?.engine?.let(action)
+        engineOf(id)?.let(action)
     }
 
     private fun masked(plan: SwarmPlan): SwarmPlan = plan.copy(
@@ -384,15 +459,14 @@ class SwarmHub(
         },
     )
 
-    private fun maskRoutineValue(element: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement =
-        when (element) {
-            is kotlinx.serialization.json.JsonPrimitive ->
-                if (element.isString) kotlinx.serialization.json.JsonPrimitive(redact(element.content)) else element
-            is kotlinx.serialization.json.JsonArray ->
-                kotlinx.serialization.json.JsonArray(element.map(::maskRoutineValue))
-            is kotlinx.serialization.json.JsonObject ->
-                kotlinx.serialization.json.JsonObject(element.mapValues { (_, v) -> maskRoutineValue(v) })
-        }
+    private fun maskRoutineValue(element: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement = when (element) {
+        is kotlinx.serialization.json.JsonPrimitive ->
+            if (element.isString) kotlinx.serialization.json.JsonPrimitive(redact(element.content)) else element
+        is kotlinx.serialization.json.JsonArray ->
+            kotlinx.serialization.json.JsonArray(element.map(::maskRoutineValue))
+        is kotlinx.serialization.json.JsonObject ->
+            kotlinx.serialization.json.JsonObject(element.mapValues { (_, v) -> maskRoutineValue(v) })
+    }
 
     private fun open(id: String): SwarmEngine = engine(id, isPrivate = false).also { register(id, it) }
 
@@ -400,7 +474,9 @@ class SwarmHub(
         val watcher = scope.launch {
             engine.state.collect { run -> if (run != null && run.id !in deleted) _runs.update { it + (run.id to run) } }
         }
-        entries[id] = Entry(engine, watcher)
+        synchronized(hubLock) {
+            entries[id] = Entry(engine, watcher)
+        }
     }
 
     private fun engine(id: String, isPrivate: Boolean) = SwarmEngine(

@@ -1,7 +1,6 @@
 package io.github.playertwo1.promptlens.ui.components
 
 import android.graphics.Bitmap
-import android.graphics.Canvas as AndroidCanvas
 import android.graphics.drawable.AdaptiveIconDrawable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Row
@@ -31,6 +30,7 @@ import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
+import android.graphics.Canvas as AndroidCanvas
 
 /**
  * Carrega o ícone compartilhado [R.mipmap.ic_launcher] como [Painter], suportando

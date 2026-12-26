@@ -7,11 +7,11 @@ import io.github.playertwo1.promptlens.agent.VaultKeys
 import io.github.playertwo1.promptlens.agent.decodeVaultAccounts
 import io.github.playertwo1.promptlens.agent.encodeVaultAccounts
 import io.github.playertwo1.promptlens.agent.str
-import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
 
 /** Conta Google que autorizou documentos. O e-mail só sai do cofre para renovar o acesso. */
 data class DriveAccount(val id: String, val name: String, val email: String) {
@@ -55,12 +55,12 @@ class KeystoreDriveAccounts internal constructor(
         },
         decode = { text -> decodeVaultAccounts(text) { DriveAccount(it.str("id"), it.str("name"), it.str("email")) } },
         dispatcher = dispatcher,
+        cacheInMemory = true,
     )
 
     override suspend fun all(): List<DriveAccount> = blob.read().orEmpty()
 
-    override suspend fun save(account: DriveAccount) =
-        blob.update { current -> current.orEmpty().filterNot { it.id == account.id } + account }
+    override suspend fun save(account: DriveAccount) = blob.update { current -> current.orEmpty().filterNot { it.id == account.id } + account }
 
     override suspend fun remove(id: String) = blob.updateIfPresent { current -> current.filterNot { it.id == id } }
 }

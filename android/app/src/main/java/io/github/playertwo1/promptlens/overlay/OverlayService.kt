@@ -1,10 +1,5 @@
 package io.github.playertwo1.promptlens.overlay
 
-import io.github.playertwo1.promptlens.ui.skills.SkillHost
-import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
-import io.github.playertwo1.promptlens.navigation.LensRoutes
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.CompositionLocalProvider
 import android.Manifest
 import android.app.Activity
 import android.app.AppOpsManager
@@ -12,27 +7,33 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.Intent.ACTION_SCREEN_OFF
 import android.content.IntentFilter
-import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.MainActivity
 import io.github.playertwo1.promptlens.PromptLensApp
+import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.navigation.LensDestination
+import io.github.playertwo1.promptlens.navigation.LensRoutes
 import io.github.playertwo1.promptlens.ui.overlay.OverlayScreen
+import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
+import io.github.playertwo1.promptlens.ui.skills.SkillHost
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
-import android.content.Intent.ACTION_SCREEN_OFF
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,7 +46,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import io.github.playertwo1.promptlens.R
 
 /**
  * Serviço em primeiro plano do balão (specialUse). Só é iniciado por [start], a partir de uma
@@ -306,7 +306,6 @@ class OverlayService : Service() {
             }
         }
 
-        fun turnOffIntent(context: Context): Intent =
-            Intent(context, OverlayService::class.java).setAction(ACTION_STOP)
+        fun turnOffIntent(context: Context): Intent = Intent(context, OverlayService::class.java).setAction(ACTION_STOP)
     }
 }

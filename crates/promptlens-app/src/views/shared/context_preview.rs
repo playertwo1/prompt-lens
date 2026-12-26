@@ -1097,6 +1097,7 @@ pub fn packed_context_preview_panel(
     }
     let format = s.context_export_format;
     let line_numbers = s.context_export_line_numbers;
+    let compress_code = s.context_compress_code;
     let total_lines = cached.preview.total_lines;
     let token_est = format_compact_count(cached.xml.chars().count().div_ceil(4));
     let meta_key = match format {
@@ -1114,6 +1115,7 @@ pub fn packed_context_preview_panel(
     let xml_id = format!("{id}-fmt-xml");
     let md_id = format!("{id}-fmt-md");
     let lines_id = format!("{id}-line-numbers");
+    let compress_id = format!("{id}-compress-code");
     let copy_id = format!("{id}-copy-xml");
     let is_xml = format == ContextFormat::Xml;
     let is_md = format == ContextFormat::Markdown;
@@ -1242,6 +1244,38 @@ pub fn packed_context_preview_panel(
                                         s.context_export_line_numbers =
                                             !s.context_export_line_numbers;
                                         cx.notify();
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(compress_id.clone()))
+                                .px(px(7.))
+                                .py(px(2.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .cursor_pointer()
+                                .when(compress_code, |d| {
+                                    d.border_color(p.primary()).bg(p.primary_tint())
+                                })
+                                .when(!compress_code, |d| {
+                                    d.border_color(p.border_control())
+                                        .bg(p.surface())
+                                        .hover(move |s| s.bg(p.card()))
+                                })
+                                .focusable_ring(this.focus.get(compress_id, cx), p)
+                                .child(ui.micro(ui.l.t("ui.payload_compress_code")).text_color(
+                                    if compress_code {
+                                        p.primary()
+                                    } else {
+                                        p.text2()
+                                    },
+                                ))
+                                .on_activate(cx, |this, _window, cx| {
+                                    let prompt = this.composer_text(cx);
+                                    this.st.update(cx, |s, cx| {
+                                        let next = !s.context_compress_code;
+                                        s.set_context_compress_code(next, prompt, cx);
                                     });
                                 }),
                         )

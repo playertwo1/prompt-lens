@@ -1,10 +1,5 @@
 package io.github.playertwo1.promptlens.ui.editor
 
-import io.github.playertwo1.promptlens.ui.components.LensCaption
-import androidx.compose.material3.TextButton
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Row
-import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,13 +7,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -55,6 +54,7 @@ import io.github.playertwo1.promptlens.editor.MAX_ATTACHMENT_BYTES
 import io.github.playertwo1.promptlens.editor.ReadOutcome
 import io.github.playertwo1.promptlens.editor.RejectReason
 import io.github.playertwo1.promptlens.editor.unresolvedVariables
+import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
 import io.github.playertwo1.promptlens.ui.components.LensEditorField
@@ -62,10 +62,11 @@ import io.github.playertwo1.promptlens.ui.components.LensIconButton
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
+import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import kotlinx.coroutines.launch
 import java.time.LocalDateTime
 import java.util.UUID
-import kotlinx.coroutines.launch
 
 /** Limite de exibição do contador (caracteres). Não limita o envio: é só a referência visual do campo. */
 const val DRAFT_COUNTER_LIMIT = 8_000
@@ -100,7 +101,7 @@ fun EditorPanel(
     var clarifyQuestions by remember { mutableStateOf<List<ClarifyQuestion>>(emptyList()) }
     var clarifyAnswers by remember { mutableStateOf<List<String>>(emptyList()) }
     var clarifyDismissedFor by remember { mutableStateOf<String?>(null) }
-    val localeTag = context.resources.configuration.locales[0]?.toLanguageTag() ?: "pt-BR"
+    val localeTag = LocalConfiguration.current.locales[0]?.toLanguageTag() ?: "pt-BR"
 
     LaunchedEffect(draft.text) {
         if (clarifyQuestions.isNotEmpty() && clarifyText != draft.text) {

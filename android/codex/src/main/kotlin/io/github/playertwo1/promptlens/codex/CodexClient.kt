@@ -1,14 +1,10 @@
 package io.github.playertwo1.promptlens.codex
 
-import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.isActive
@@ -29,6 +25,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Chamadas autenticadas: modelos, resposta em streaming e revogação.
@@ -366,12 +366,14 @@ internal fun requestBody(request: CodexRequest): String = buildJsonObject {
     if (request.tools.isNotEmpty()) {
         // Documentado em "Defining namespaces": namespace de nível superior com as funções aninhadas.
         putJsonArray("tools") {
-            add(buildJsonObject {
-                put("type", CodexContract.TOOL_TYPE_NAMESPACE)
-                put("name", request.toolNamespace)
-                put("description", CodexContract.NAMESPACE_DESCRIPTION)
-                putJsonArray("tools") { request.tools.forEach { add(toolJson(it)) } }
-            })
+            add(
+                buildJsonObject {
+                    put("type", CodexContract.TOOL_TYPE_NAMESPACE)
+                    put("name", request.toolNamespace)
+                    put("description", CodexContract.NAMESPACE_DESCRIPTION)
+                    putJsonArray("tools") { request.tools.forEach { add(toolJson(it)) } }
+                },
+            )
         }
     }
     request.reasoningEffort?.let { effort ->

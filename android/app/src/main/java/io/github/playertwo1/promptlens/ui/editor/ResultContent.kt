@@ -21,15 +21,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -41,14 +41,13 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.delay
 import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.editor.EditorSession
 import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.editor.ResultSource
-import io.github.playertwo1.promptlens.ui.components.LensCaption
-import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.ui.agent.SendToAgentConfirm
+import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
@@ -57,6 +56,7 @@ import io.github.playertwo1.promptlens.ui.components.MdBlock
 import io.github.playertwo1.promptlens.ui.components.inlineMarkdown
 import io.github.playertwo1.promptlens.ui.components.parseMarkdown
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import kotlinx.coroutines.delay
 
 /** Seção de resultado. [title] é o título do documento inteiro, que não recebe número. */
 internal data class ResultSection(val heading: String?, val blocks: List<MdBlock>, val title: Boolean = false)

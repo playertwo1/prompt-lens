@@ -1,11 +1,11 @@
 package io.github.playertwo1.promptlens.agent.autonomy
 
 import io.github.playertwo1.promptlens.agent.AccountRef
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import org.junit.Assert
+import java.util.concurrent.atomic.AtomicInteger
 
 val ACCOUNT_A = AccountRef("simulado", "conta-a")
 val ACCOUNT_B = AccountRef("simulado", "conta-b")

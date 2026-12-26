@@ -9,8 +9,6 @@ import io.github.playertwo1.promptlens.agent.MessageAttachment
 import io.github.playertwo1.promptlens.agent.MessageState
 import io.github.playertwo1.promptlens.skills.InstructionOriginCodec
 import io.github.playertwo1.promptlens.skills.InterviewCodec
-import java.text.Normalizer
-import java.util.Locale
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -21,6 +19,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.text.Normalizer
+import java.util.Locale
 
 /** Versão do contrato JSON de sessão, compartilhado com o desktop por docs/qa/evolucao-v1/fixtures. */
 const val SESSION_SCHEMA_VERSION = 1
@@ -112,9 +112,19 @@ object SessionCodec {
         put("truncated", message.truncated)
         put("createdAt", message.createdAt)
         if (message.attachments.isNotEmpty()) {
-            put("attachments", buildJsonArray {
-                message.attachments.forEach { add(buildJsonObject { put("name", it.name); put("bytes", it.bytes) }) }
-            })
+            put(
+                "attachments",
+                buildJsonArray {
+                    message.attachments.forEach {
+                        add(
+                            buildJsonObject {
+                                put("name", it.name)
+                                put("bytes", it.bytes)
+                            },
+                        )
+                    }
+                },
+            )
         }
     }.toString()
 
@@ -204,8 +214,7 @@ object SessionCodec {
         put("organization", ref.organizationId)
     }
 
-    fun decodeAccount(obj: JsonObject): AccountRef =
-        AccountRef(obj.str("provider"), obj.str("account"), obj.strOrNull("organization"))
+    fun decodeAccount(obj: JsonObject): AccountRef = AccountRef(obj.str("provider"), obj.str("account"), obj.strOrNull("organization"))
 
     fun parse(text: String): JsonObject? = try {
         json.parseToJsonElement(text) as? JsonObject
@@ -226,18 +235,15 @@ internal fun <T> versioned(root: JsonObject, supported: Int, read: (JsonObject) 
     }
 }
 
-internal fun JsonObject.str(key: String): String =
-    (getValue(key) as JsonPrimitive).also { require(it.isString) { "campo $key não é texto" } }.content
+internal fun JsonObject.str(key: String): String = (getValue(key) as JsonPrimitive).also { require(it.isString) { "campo $key não é texto" } }.content
 
 internal fun JsonObject.strOrNull(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
 
-internal fun JsonObject.long(key: String): Long =
-    requireNotNull((getValue(key) as JsonPrimitive).longOrNull) { "campo $key não é número" }
+internal fun JsonObject.long(key: String): Long = requireNotNull((getValue(key) as JsonPrimitive).longOrNull) { "campo $key não é número" }
 
 internal fun JsonObject.flag(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull ?: false
 
 private val DIACRITICS = Regex("\\p{Mn}+")
 
 /** Texto de busca: minúsculo e sem acento, para "orcamento" achar "Orçamento". */
-internal fun foldForSearch(text: String): String =
-    Normalizer.normalize(text, Normalizer.Form.NFD).replace(DIACRITICS, "").lowercase(Locale.ROOT)
+internal fun foldForSearch(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFD).replace(DIACRITICS, "").lowercase(Locale.ROOT)

@@ -38,16 +38,14 @@ import io.github.playertwo1.promptlens.agent.MessageState
 import io.github.playertwo1.promptlens.agent.SessionStore
 import io.github.playertwo1.promptlens.agent.anthropic.AnthropicApiAdapter
 import io.github.playertwo1.promptlens.agent.anthropic.KeystoreAnthropicKeyVault
-import io.github.playertwo1.promptlens.ui.agent.ClaudeCatalogContent
 import io.github.playertwo1.promptlens.ui.agent.ContasContent
 import io.github.playertwo1.promptlens.ui.agent.ConversaContent
+import io.github.playertwo1.promptlens.ui.agent.ProviderCatalogContent
 import io.github.playertwo1.promptlens.ui.navigation.ConversaFrame
 import io.github.playertwo1.promptlens.ui.navigation.DetailFrame
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
-import java.io.File
-import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -66,6 +64,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Da chave à conversa (A13) no aparelho, com Keystore, HTTP e arquivos reais. Só o servidor é local, com
@@ -81,7 +81,9 @@ class ClaudeCatalogFlowTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val server = MockWebServer()
     private val sent = CopyOnWriteArrayList<JSONObject>()
+
     @Volatile private var catalog = listOf("teste-a" to "Modelo A", "teste-b" to "Modelo B")
+
     @Volatile private var accepted = true
     private var now = System.currentTimeMillis()
     private var theme by mutableStateOf(ThemeMode.Dark)
@@ -127,8 +129,7 @@ class ClaudeCatalogFlowTest {
 
     private fun str(id: Int, vararg args: Any): String = context.getString(id, *args)
 
-    private fun waitText(text: String) =
-        rule.waitUntil(10_000) { rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
+    private fun waitText(text: String) = rule.waitUntil(10_000) { rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
 
     private fun shot(name: String) {
         val out = File(context.getExternalFilesDir(null), "qa").apply { mkdirs() }
@@ -157,7 +158,7 @@ class ClaudeCatalogFlowTest {
                             if (ref == null) {
                                 ContasContent(useCases, login, emptyList(), onOpenCatalog = { account = it })
                             } else {
-                                ClaudeCatalogContent(useCases, ref.accountId, { account = null }, { conversation = it })
+                                ProviderCatalogContent(useCases, ref.providerId, ref.accountId, { account = null }, { conversation = it })
                             }
                         }
                     }
@@ -258,8 +259,7 @@ class ClaudeCatalogFlowTest {
         rule.onNode(hasText("Modelo A") and hasText(str(R.string.claude_unconfirmed))).assertIsNotEnabled()
     }
 
-    private fun state(id: String): MessageState? =
-        useCases.store.sessions.value.first { it.id == id }.messages.lastOrNull()?.state
+    private fun state(id: String): MessageState? = useCases.store.sessions.value.first { it.id == id }.messages.lastOrNull()?.state
 
     private class IsolatedPrefs(base: Context) : ContextWrapper(base) {
         override fun getApplicationContext(): Context = this

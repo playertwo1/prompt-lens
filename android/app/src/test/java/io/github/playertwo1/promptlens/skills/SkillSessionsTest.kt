@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.skills
 
 import io.github.playertwo1.promptlens.agent.AccountRef
+import io.github.playertwo1.promptlens.agent.ChatMessage
 import io.github.playertwo1.promptlens.agent.ChatSession
 import io.github.playertwo1.promptlens.agent.FakeAgent
 import io.github.playertwo1.promptlens.agent.FakeAgent.Script
@@ -13,7 +14,6 @@ import io.github.playertwo1.promptlens.agent.history.HistoryStatus
 import io.github.playertwo1.promptlens.agent.history.SessionCodec
 import io.github.playertwo1.promptlens.agent.history.SessionHistory
 import io.github.playertwo1.promptlens.agent.history.SessionRepository
-import io.github.playertwo1.promptlens.agent.ChatMessage
 import io.github.playertwo1.promptlens.library.LibraryFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -45,7 +45,10 @@ class SkillSessionsTest {
             meta[session.id] = SessionCodec.encodeMeta(session)
             changed.forEach { (i, m) -> rows.getOrPut(session.id) { java.util.TreeMap() }[i] = SessionCodec.encodeMessage(m) }
         }
-        override fun delete(sessionId: String) { meta.remove(sessionId); rows.remove(sessionId) }
+        override fun delete(sessionId: String) {
+            meta.remove(sessionId)
+            rows.remove(sessionId)
+        }
         override fun deleteOlderThan(cutoff: Long) = Unit
         override fun search(query: String) = emptySet<String>()
     }
@@ -53,7 +56,9 @@ class SkillSessionsTest {
     private class SkillFile : LibraryFile {
         var bytes: ByteArray? = null
         override fun read() = bytes
-        override fun write(bytes: ByteArray) { this.bytes = bytes }
+        override fun write(bytes: ByteArray) {
+            this.bytes = bytes
+        }
         override fun quarantine() = true
     }
 
@@ -72,7 +77,10 @@ class SkillSessionsTest {
             skills = SkillRuntime(catalog, mask) { "m" },
         )
         val skills = SkillSessions(store, catalog)
-        suspend fun boot() { catalog.load(); store.restoreHistory(0) }
+        suspend fun boot() {
+            catalog.load()
+            store.restoreHistory(0)
+        }
         fun open(private: Boolean = false) = store.createSession(ref, "simulado-padrao", "Simulado", isPrivate = private)!!
         fun session(id: String) = store.sessions.value.first { it.id == id }
         fun interview(id: String) = session(id).interview!!
@@ -81,8 +89,7 @@ class SkillSessionsTest {
         fun kill() = scope.cancel()
     }
 
-    private fun ask(id: String, options: String = "", depends: String = "", gaps: String = "") =
-        """{"gaps":[$gaps],"next":{"id":"$id","question":"$id?","recommendation":"R","options":[$options],"dependsOn":[$depends]},"done":false}"""
+    private fun ask(id: String, options: String = "", depends: String = "", gaps: String = "") = """{"gaps":[$gaps],"next":{"id":"$id","question":"$id?","recommendation":"R","options":[$options],"dependsOn":[$depends]},"done":false}"""
 
     /** A jornada do CPE2: Brainstorm → opção B → Grill Me → fechar na segunda pergunta → retomar → plano. */
     @Test

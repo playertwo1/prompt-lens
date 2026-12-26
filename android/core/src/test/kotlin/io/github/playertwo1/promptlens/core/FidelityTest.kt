@@ -1,6 +1,5 @@
 package io.github.playertwo1.promptlens.core
 
-import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -9,6 +8,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class FidelityTest {
     // O Gradle roda os testes com o diretório do módulo (android/core) como diretório atual.

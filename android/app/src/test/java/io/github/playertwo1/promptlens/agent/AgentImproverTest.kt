@@ -39,7 +39,10 @@ class AgentImproverTest {
 
     @Test
     fun improvesThroughTheChosenAccountWithTheSystemAndUserPrompt() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(FakeAgent.Script.success("[Simulado] Melhorado.", delayMs = 0)) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(FakeAgent.Script.success("[Simulado] Melhorado.", delayMs = 0))
+        }
         val improver = AgentImprover(listOf(fake), choice = { FunctionChoice(ref, "simulado-padrao") })
 
         val result = improver.improve(payload("melhore isto"))
@@ -54,7 +57,10 @@ class AgentImproverTest {
 
     @Test
     fun withoutSavedChoiceUsesTheFirstReadyAccount() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(FakeAgent.Script.success("[Simulado] Ok.", delayMs = 0)) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(FakeAgent.Script.success("[Simulado] Ok.", delayMs = 0))
+        }
         val improver = AgentImprover(listOf(fake), choice = { FunctionChoice(null, null) })
 
         assertEquals("[Simulado] Ok.", improver.improve(payload()).text)
@@ -109,8 +115,7 @@ class AgentImproverTest {
     fun modelsNetworkErrorIsAFailureNotARemovedModel() = runTest {
         val fake = FakeAgent().apply { clearScripts() }
         val offline = object : AgentAdapter by fake {
-            override suspend fun models(ref: AccountRef): List<AgentModel> =
-                throw ModelsUnavailableException(AgentFailure.Offline)
+            override suspend fun models(ref: AccountRef): List<AgentModel> = throw ModelsUnavailableException(AgentFailure.Offline)
         }
         val improver = AgentImprover(listOf(offline), choice = { FunctionChoice(ref, "simulado-padrao") })
 
@@ -122,7 +127,10 @@ class AgentImproverTest {
 
     @Test
     fun providerFailuresMapToEditorReasons() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(FakeAgent.Script.usageLimit()) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(FakeAgent.Script.usageLimit())
+        }
         val improver = AgentImprover(listOf(fake), choice = { FunctionChoice(ref, null) })
 
         val error = assertFailsWith<ImproveFailedException> { improver.improve(payload()) }
@@ -131,7 +139,10 @@ class AgentImproverTest {
 
     @Test
     fun reauthFailureMapsToReauthReason() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(FakeAgent.Script.reauth()) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(FakeAgent.Script.reauth())
+        }
         val improver = AgentImprover(listOf(fake), choice = { FunctionChoice(ref, null) })
 
         val error = assertFailsWith<ImproveFailedException> { improver.improve(payload()) }
@@ -158,8 +169,7 @@ class AgentImproverTest {
             listOf(AgentAccount(codexRef, "Conta", null, setOf(Capability.Conversation), AccountStatus.Ready)),
         )
         override val accounts: StateFlow<List<AgentAccount>> = _accounts.asStateFlow()
-        override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult =
-            ConnectResult.Cancelled
+        override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult = ConnectResult.Cancelled
         override suspend fun disconnect(ref: AccountRef): DisconnectResult = DisconnectResult.NotConnected
         override suspend fun models(ref: AccountRef): List<AgentModel> = listOf(AgentModel("gpt-teste", "GPT de teste"))
         override fun send(request: AgentRequest): Flow<AgentEvent> = flow {
@@ -170,7 +180,10 @@ class AgentImproverTest {
 
     @Test
     fun simulatedWithoutSavedChoiceIsLabelledSynthetic() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(FakeAgent.Script.success("[Simulado] Ok.", delayMs = 0)) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(FakeAgent.Script.success("[Simulado] Ok.", delayMs = 0))
+        }
         val improver = AgentImprover(listOf(fake), choice = { FunctionChoice(null, null) })
 
         assertEquals(ResultSource.Synthetic, improver.source)
@@ -192,7 +205,10 @@ class AgentImproverTest {
     fun changingTheChoiceDuringASendDoesNotChangeTheOrigin() = runTest {
         val codexRef = AccountRef("codex", "conta-1")
         var choice = FunctionChoice(ref, null)
-        val fake = FakeAgent().apply { clearScripts(); enqueue(FakeAgent.Script.success("[Simulado] Ok.", delayMs = 0)) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(FakeAgent.Script.success("[Simulado] Ok.", delayMs = 0))
+        }
         // Enquanto o envio roda, a escolha salva muda para o Codex. O resultado deve continuar Simulado.
         val switching = object : AgentAdapter by fake {
             override fun send(request: AgentRequest): Flow<AgentEvent> = flow {
@@ -216,7 +232,9 @@ class AgentImproverTest {
     ) : AgentAdapter {
         private val _accounts = MutableStateFlow(initial)
         override val accounts: StateFlow<List<AgentAccount>> = _accounts.asStateFlow()
-        fun setAccounts(next: List<AgentAccount>) { _accounts.value = next }
+        fun setAccounts(next: List<AgentAccount>) {
+            _accounts.value = next
+        }
         override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult = ConnectResult.Cancelled
         override suspend fun disconnect(ref: AccountRef): DisconnectResult = DisconnectResult.NotConnected
         override suspend fun models(ref: AccountRef): List<AgentModel> = emptyList()

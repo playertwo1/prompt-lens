@@ -85,10 +85,10 @@ use promptlens_core::prompts::{Style, stitch_continuation};
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
     QuickFolder, QuickImportReport, QuickImportWarning, QuickImportWarningKind, QuickLibrary,
-    QuickMergeReport, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT, assign_slot,
-    export_espanso_yaml, export_quick_library_json, merge_imported_library_with_report,
-    merge_starter_pack, parse_imported_snippets_with_report, resolve_slots, sanitize_library,
-    starter_pack,
+    QuickMergeReport, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT,
+    apply_quick_prompt_update, assign_slot, export_espanso_yaml, export_quick_library_json,
+    merge_imported_library_with_report, merge_starter_pack, parse_imported_snippets_with_report,
+    resolve_slots, restore_quick_revision, sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{
     Rule, Structure, applicable_rules, built_in_structures, find_structure, project_scope,
@@ -275,6 +275,7 @@ pub struct PendingHistoryClear {
     pub prev_pinned_only: bool,
 }
 
+#[derive(Default)]
 pub struct ClarifyState {
     pub text: String,
     pub questions: Vec<promptlens_core::clarify::ClarifyQuestion>,
@@ -291,18 +292,6 @@ impl ClarifyState {
         }
         if self.dismissed_for.as_deref() != Some(current) {
             self.dismissed_for = None;
-        }
-    }
-}
-
-impl Default for ClarifyState {
-    fn default() -> Self {
-        Self {
-            text: String::new(),
-            questions: Vec::new(),
-            dismissed_for: None,
-            clarify_offered: 0,
-            clarify_dismissed: 0,
         }
     }
 }
@@ -362,6 +351,7 @@ pub struct AppState {
     pub excluded: HashSet<String>,
     pub context_export_format: ContextFormat,
     pub context_export_line_numbers: bool,
+    pub context_compress_code: bool,
     pub capabilities: Vec<Capability>,
     pub ignore_files: IgnoreFilesInfo,
     pub project_files: Vec<String>,
@@ -760,6 +750,7 @@ impl AppState {
             excluded: HashSet::new(),
             context_export_format: ContextFormat::Xml,
             context_export_line_numbers: false,
+            context_compress_code: false,
             capabilities: Vec::new(),
             ignore_files: IgnoreFilesInfo::default(),
             project_files: Vec::new(),

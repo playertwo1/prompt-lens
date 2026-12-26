@@ -1,15 +1,5 @@
 package io.github.playertwo1.promptlens.ui.agent
 
-import io.github.playertwo1.promptlens.ui.components.announces
-import io.github.playertwo1.promptlens.ui.skills.SkillView
-import io.github.playertwo1.promptlens.ui.skills.SkillPicker
-import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
-import io.github.playertwo1.promptlens.ui.skills.InterviewPanel
-import io.github.playertwo1.promptlens.ui.skills.ActiveSkillBar
-import io.github.playertwo1.promptlens.ui.skills.InstructionOriginsSection
-import io.github.playertwo1.promptlens.ui.skills.SectionConflictBanner
-import io.github.playertwo1.promptlens.ui.skills.SkillSectionCustomizationPanel
-import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,8 +13,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -41,11 +31,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -64,26 +54,23 @@ import io.github.playertwo1.promptlens.agent.AccountStatus
 import io.github.playertwo1.promptlens.agent.AgentAccount
 import io.github.playertwo1.promptlens.agent.AgentAdapter
 import io.github.playertwo1.promptlens.agent.AgentFailure
-import io.github.playertwo1.promptlens.agent.MessageState
 import io.github.playertwo1.promptlens.agent.AgentUseCases
-import io.github.playertwo1.promptlens.agent.canResend
-import io.github.playertwo1.promptlens.agent.history.HistoryStatus
+import io.github.playertwo1.promptlens.agent.Capability
 import io.github.playertwo1.promptlens.agent.ChatSession
 import io.github.playertwo1.promptlens.agent.ChatTarget
-import io.github.playertwo1.promptlens.agent.LoginCoordinator
-import io.github.playertwo1.promptlens.agent.LoginState
-import io.github.playertwo1.promptlens.agent.ModelsResult
-import io.github.playertwo1.promptlens.agent.Capability
-import io.github.playertwo1.promptlens.agent.PrepareOutcome
-import io.github.playertwo1.promptlens.agent.PreparedChatSend
-import io.github.playertwo1.promptlens.agent.anthropic.AnthropicApiAdapter
-import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
-import io.github.playertwo1.promptlens.agent.gemini.GeminiApiAdapter
 import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.FunctionChoice
+import io.github.playertwo1.promptlens.agent.LoginCoordinator
+import io.github.playertwo1.promptlens.agent.LoginState
+import io.github.playertwo1.promptlens.agent.MessageState
+import io.github.playertwo1.promptlens.agent.ModelsResult
 import io.github.playertwo1.promptlens.agent.SendOutcome
 import io.github.playertwo1.promptlens.agent.UnavailableProvider
-import io.github.playertwo1.promptlens.ui.project.RowArrow
+import io.github.playertwo1.promptlens.agent.anthropic.AnthropicApiAdapter
+import io.github.playertwo1.promptlens.agent.catalog.CatalogCapableAdapter
+import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
+import io.github.playertwo1.promptlens.agent.gemini.GeminiApiAdapter
+import io.github.playertwo1.promptlens.agent.history.HistoryStatus
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
@@ -95,10 +82,20 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.components.announces
 import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
 import io.github.playertwo1.promptlens.ui.keyboardFillsWindow
+import io.github.playertwo1.promptlens.ui.project.RowArrow
+import io.github.playertwo1.promptlens.ui.skills.ActiveSkillBar
+import io.github.playertwo1.promptlens.ui.skills.InstructionOriginsSection
+import io.github.playertwo1.promptlens.ui.skills.InterviewPanel
+import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
+import io.github.playertwo1.promptlens.ui.skills.SectionConflictBanner
+import io.github.playertwo1.promptlens.ui.skills.SkillPicker
+import io.github.playertwo1.promptlens.ui.skills.SkillSectionCustomizationPanel
+import io.github.playertwo1.promptlens.ui.skills.SkillView
+import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -194,8 +191,11 @@ fun ConversaContent(
     val skillHost = LocalSkillHost.current
     val canCustomizeSection = skillHost != null && skillHost.skills.canCustomizeSection(session) && !retired
     val sectionEditorOpen = showSectionEditor && canCustomizeSection
-    val interviewOpen = skillHost != null && session.loaded && session.interview != null &&
-        skillView != SkillView.Messages && !retired
+    val interviewOpen = skillHost != null &&
+        session.loaded &&
+        session.interview != null &&
+        skillView != SkillView.Messages &&
+        !retired
 
     val swarmHost = LocalSwarmHost.current
     // Só o que muda com a conversa aberta é anunciado; a entrevista tem o próprio aviso.
@@ -209,50 +209,54 @@ fun ConversaContent(
     }
     val cramped = keyboardFillsWindow()
     Column(modifier = Modifier.fillMaxSize().announces(progress)) {
-        if (!cramped) ConversationHeader(
-            session = session,
-            onSwarm = swarmHost?.takeIf { session.loaded }?.let { host -> { host.openFromConversation(session) } },
-            onFavorite = { store.setFavorite(sessionId, !session.favorite) },
-            onDelete = {
-                onClosed()
-                store.deleteSession(sessionId)
-            },
-        )
-        // Na entrevista a pergunta e a ação principal têm prioridade; conta e autonomia ficam na conversa.
-        if ((!interviewOpen && !cramped) || showAutonomy || showSwitch) Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-        ) {
-            Box(
-                contentAlignment = Alignment.CenterStart,
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clickable(
-                        enabled = !busy && session.loaded,
-                        role = Role.Button,
-                        onClickLabel = stringResource(R.string.switch_open),
-                    ) {
-                        showSwitch = !showSwitch
-                        showAutonomy = false
-                    }
-                    .padding(end = 8.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.conversa_model_chip, session.accountName, session.modelName),
-                    style = LensTheme.type.caption,
-                    color = LensTheme.colors.accent,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            AutonomyChip(
-                mode = session.autonomy,
-                onClick = {
-                    showAutonomy = !showAutonomy
-                    showSwitch = false
+        if (!cramped) {
+            ConversationHeader(
+                session = session,
+                onSwarm = swarmHost?.takeIf { session.loaded }?.let { host -> { host.openFromConversation(session) } },
+                onFavorite = { store.setFavorite(sessionId, !session.favorite) },
+                onDelete = {
+                    onClosed()
+                    store.deleteSession(sessionId)
                 },
             )
+        }
+        // Na entrevista a pergunta e a ação principal têm prioridade; conta e autonomia ficam na conversa.
+        if ((!interviewOpen && !cramped) || showAutonomy || showSwitch) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            ) {
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clickable(
+                            enabled = !busy && session.loaded,
+                            role = Role.Button,
+                            onClickLabel = stringResource(R.string.switch_open),
+                        ) {
+                            showSwitch = !showSwitch
+                            showAutonomy = false
+                        }
+                        .padding(end = 8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.conversa_model_chip, session.accountName, session.modelName),
+                        style = LensTheme.type.caption,
+                        color = LensTheme.colors.accent,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                AutonomyChip(
+                    mode = session.autonomy,
+                    onClick = {
+                        showAutonomy = !showAutonomy
+                        showSwitch = false
+                    },
+                )
+            }
         }
         val activePreview = chatController.pendingPreview.takeUnless { retired }
         if (showAutonomy) {
@@ -544,6 +548,7 @@ private fun ProviderSection(
     // APIs da Anthropic e do Gemini conectam por chave, sem navegador nem LoginCoordinator.
     val keyAdapter = adapter as? AnthropicApiAdapter
     val geminiKeyAdapter = adapter as? GeminiApiAdapter
+    val catalogCapable = adapter is CatalogCapableAdapter
     val usesApiKey = keyAdapter != null || geminiKeyAdapter != null
     var enteringKey by rememberSaveable(adapter.providerId) { mutableStateOf(false) }
     val connect: (AccountRef?) -> Unit = if (usesApiKey) ({ enteringKey = true }) else onConnect
@@ -577,8 +582,9 @@ private fun ProviderSection(
     if (geminiKeyAdapter != null && enteringKey) {
         GeminiKeyCard(
             adapter = geminiKeyAdapter,
-            onConnected = {
+            onConnected = { ref ->
                 enteringKey = false
+                onOpenCatalog(ref)
             },
             onCancel = { enteringKey = false },
         )
@@ -609,8 +615,8 @@ private fun ProviderSection(
                 stringResource(R.string.contas_capabilities, capabilities),
             ).joinToString("\n"),
             leading = { LensTile(icon = R.drawable.ic_user) },
-            trailing = if (keyAdapter != null) ({ RowArrow() }) else null,
-            onClick = if (keyAdapter != null) ({ onOpenCatalog(account.ref) }) else null,
+            trailing = if (catalogCapable) ({ RowArrow() }) else null,
+            onClick = if (catalogCapable) ({ onOpenCatalog(account.ref) }) else null,
         )
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -637,28 +643,16 @@ private fun ProviderSection(
  * Retorna a nova escolha ao tocar em uma conta, ou `null` quando a conta já está selecionada
  * (evita apagar o modelo salvo em toques repetidos).
  */
-internal fun selectAccountChoice(current: FunctionChoice, tapped: AccountRef): FunctionChoice? =
-    if (current.account == tapped) null else FunctionChoice(tapped, modelId = null)
+internal fun selectAccountChoice(current: FunctionChoice, tapped: AccountRef): FunctionChoice? = if (current.account == tapped) null else FunctionChoice(tapped, modelId = null)
 
 /** Escolha de conta e modelo de uma função. Persiste só IDs; nunca copia o destino para a outra função. */
 @Composable
 private fun FunctionChoiceSection(useCases: AgentUseCases) {
     var function by rememberSaveable { mutableIntStateOf(0) }
     val improve = function == 1
-    val swarm = function == 2
-    val title = stringResource(
-        when {
-            improve -> R.string.contas_function_improve
-            swarm -> R.string.shortcut_swarm
-            else -> R.string.contas_function_agent
-        },
-    )
+    val title = stringResource(if (improve) R.string.contas_function_improve else R.string.contas_function_agent)
     val ready by useCases.readyAccounts().collectAsStateWithLifecycle(initialValue = emptyList())
-    val choiceFlow = when {
-        improve -> useCases.improveChoiceFlow()
-        swarm -> useCases.swarmChoiceFlow()
-        else -> useCases.conversationChoiceFlow()
-    }
+    val choiceFlow = if (improve) useCases.improveChoiceFlow() else useCases.conversationChoiceFlow()
     val choice by choiceFlow.collectAsStateWithLifecycle()
     var attempt by remember { mutableIntStateOf(0) }
     var models by remember { mutableStateOf<ModelsResult?>(null) }
@@ -669,20 +663,15 @@ private fun FunctionChoiceSection(useCases: AgentUseCases) {
     }
     // Valor, e não função local: o Compose guardava o toque com a aba antiga e gravava na função errada.
     val save: (FunctionChoice) -> Unit = { next ->
-        when {
-            improve -> useCases.setImproveChoice(next)
-            swarm -> useCases.setSwarmChoice(next)
-            else -> useCases.setConversationChoice(next)
-        }
+        if (improve) useCases.setImproveChoice(next) else useCases.setConversationChoice(next)
     }
 
     LensSegmented(
         options = listOf(
             stringResource(R.string.contas_segment_agent),
             stringResource(R.string.contas_segment_improve),
-            stringResource(R.string.shortcut_swarm),
         ),
-        selectedIndex = function,
+        selectedIndex = if (improve) 1 else 0,
         onSelect = { function = it },
     )
     LensSectionTitle(text = stringResource(R.string.contas_choose_account, title))

@@ -3,18 +3,17 @@ package io.github.playertwo1.promptlens.ui.agent
 import io.github.playertwo1.promptlens.agent.AgentRole
 import io.github.playertwo1.promptlens.agent.ChatMessage
 import io.github.playertwo1.promptlens.agent.MessageState
-import java.time.LocalDateTime
-import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 class ConversationDatesTest {
     private val zone = ZoneId.of("America/Sao_Paulo")
 
-    private fun at(day: Int, hour: Int, minute: Int = 0) =
-        LocalDateTime.of(2026, 12, day, hour, minute).atZone(zone).toInstant().toEpochMilli()
+    private fun at(day: Int, hour: Int, minute: Int = 0) = LocalDateTime.of(2026, 12, day, hour, minute).atZone(zone).toInstant().toEpochMilli()
 
     private fun message(at: Long) = ChatMessage("m$at", AgentRole.User, "x", MessageState.Completed, null, createdAt = at)
 

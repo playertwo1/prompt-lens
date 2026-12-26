@@ -1,0 +1,536 @@
+//! Motor puro em memória para expansão automática de gatilhos de Quick Prompts fora do app.
+//!
+//! Mantém um buffer deslizante limitado (`MAX_ROLLING_BUFFER_CHARS`) somente em RAM, nunca
+//! grava nem imprime caracteres digitados, e limpa o buffer em trocas de janela, teclas de
+//! navegação, atalhos com modificadores ou inatividade.
+
+use crate::quick::{QuickPrompt, has_form_fields, run_quick};
+use crate::variables::{Variables, cursor_rewind_steps, extract_cursor, mentions_clipboard};
+use std::collections::HashMap;
+use std::fmt;
+use std::time::{Duration, Instant};
+use unicode_segmentation::UnicodeSegmentation;
+
+/// Tamanho máximo em caracteres do buffer deslizante em memória.
+pub const MAX_ROLLING_BUFFER_CHARS: usize = 64;
+
+/// Tempo de inatividade após o qual o buffer deslizante é limpo automaticamente.
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Evento de teclado já traduzido enviado ao buffer deslizante.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HookKeyInput {
+    /// Caractere digitado (incluindo delimitadores como espaço ou tabulação).
+    Char(char),
+    /// Retrocesso (`Backspace`): remove o último caractere do buffer.
+    Backspace,
+    /// Limpa o buffer (navegação, Enter, Esc, atalhos com Ctrl/Alt/Win, etc.).
+    Clear,
+    /// Tecla neutra (ex.: modificador isolado como Shift) que não altera o buffer.
+    Ignore,
+}
+
+impl fmt::Debug for HookKeyInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Char(_) => f.write_str("HookKeyInput::Char(<redacted>)"),
+            Self::Backspace => f.write_str("HookKeyInput::Backspace"),
+            Self::Clear => f.write_str("HookKeyInput::Clear"),
+            Self::Ignore => f.write_str("HookKeyInput::Ignore"),
+        }
+    }
+}
+
+/// Buffer deslizante limitado em memória para detecção de gatilhos digitados.
+///
+/// Nunca expõe caracteres crus em `Debug` nem persiste conteúdo em disco.
+pub struct TriggerRollingBuffer {
+    buffer: String,
+    last_window_id: Option<isize>,
+    last_event_at: Option<Instant>,
+    idle_timeout: Duration,
+}
+
+impl Default for TriggerRollingBuffer {
+    fn default() -> Self {
+        Self::new(DEFAULT_IDLE_TIMEOUT)
+    }
+}
+
+impl fmt::Debug for TriggerRollingBuffer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TriggerRollingBuffer")
+            .field("char_len", &self.buffer.chars().count())
+            .field("has_window", &self.last_window_id.is_some())
+            .field("idle_timeout", &self.idle_timeout)
+            .finish()
+    }
+}
+
+impl TriggerRollingBuffer {
+    pub fn new(idle_timeout: Duration) -> Self {
+        Self {
+            buffer: String::with_capacity(MAX_ROLLING_BUFFER_CHARS),
+            last_window_id: None,
+            last_event_at: None,
+            idle_timeout,
+        }
+    }
+
+    /// Processa um evento de teclado para a janela em foco `window_id` no instante `now`.
+    ///
+    /// Limpa o buffer automaticamente quando:
+    /// - a janela em foco muda;
+    /// - o tempo desde o último evento atinge ou excede `idle_timeout`;
+    /// - `input` é [`HookKeyInput::Clear`].
+    pub fn push(&mut self, window_id: isize, input: HookKeyInput, now: Instant) {
+        if matches!(input, HookKeyInput::Ignore) {
+            return;
+        }
+        if self.last_window_id != Some(window_id) {
+            self.buffer.clear();
+            self.last_window_id = Some(window_id);
+        } else if self
+            .last_event_at
+            .is_some_and(|prev| now.saturating_duration_since(prev) >= self.idle_timeout)
+        {
+            self.buffer.clear();
+        }
+        self.last_event_at = Some(now);
+
+        match input {
+            HookKeyInput::Char(ch) => {
+                self.buffer.push(ch);
+                self.enforce_bound();
+            }
+            HookKeyInput::Backspace => {
+                self.buffer.pop();
+            }
+            HookKeyInput::Clear => {
+                self.buffer.clear();
+            }
+            HookKeyInput::Ignore => {}
+        }
+    }
+
+    /// Limpa o buffer mantendo apenas a referência de janela/tempo zerada.
+    pub fn clear(&mut self) {
+        self.buffer.clear();
+        self.last_event_at = None;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buffer.is_empty()
+    }
+
+    pub fn char_len(&self) -> usize {
+        self.buffer.chars().count()
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.buffer
+    }
+
+    fn enforce_bound(&mut self) {
+        let count = self.buffer.chars().count();
+        if count <= MAX_ROLLING_BUFFER_CHARS {
+            return;
+        }
+        let drop_chars = count - MAX_ROLLING_BUFFER_CHARS;
+        if let Some((byte_idx, _)) = self.buffer.char_indices().nth(drop_chars) {
+            self.buffer.drain(..byte_idx);
+        }
+    }
+}
+
+/// Entrada pré-computada de um gatilho ativo no snapshot sincronizado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerEntry {
+    pub prompt: QuickPrompt,
+    pub trigger: String,
+    pub trigger_lower: String,
+    pub trigger_graphemes: usize,
+    pub has_longer_prefix_sibling: bool,
+    pub requires_overlay: bool,
+}
+
+/// Correspondência exata de gatilho detectada no buffer deslizante.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerExpansionMatch {
+    pub prompt: QuickPrompt,
+    pub trigger: String,
+    /// Quantidade de `VK_BACK` necessária para apagar o gatilho (e eventual delimitador).
+    pub backspace_count: usize,
+    /// Delimitador final digitado após o gatilho (ex.: `' '` ou `'\t'`), quando usado para
+    /// desambiguar prefixos.
+    pub trailing_delimiter: Option<char>,
+    /// `true` quando o snippet tem campos de formulário ou `confirm_2_clicks` ativo.
+    pub requires_overlay: bool,
+}
+
+/// Snapshot imutável dos gatilhos aplicáveis ao escopo ativo (global + projeto atual).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TriggerSnapshot {
+    entries: HashMap<String, TriggerEntry>,
+}
+
+impl TriggerSnapshot {
+    /// Constrói um snapshot respeitando o escopo global e `project_key`.
+    ///
+    /// Segue exatamente a mesma precedência de [`crate::quick::match_inline_triggers_at`]:
+    /// gatilhos do projeto ativo prevalecem sobre globais, seguidos por `updated_at` mais
+    /// recente e desempate determinístico por `id`.
+    pub fn from_library(prompts: &[QuickPrompt], project_key: Option<&str>) -> Self {
+        let mut selected: HashMap<String, &QuickPrompt> = HashMap::new();
+        for prompt in prompts {
+            if !prompt.scope.applies_to(project_key) {
+                continue;
+            }
+            let Some(trigger) = prompt.trigger.as_deref() else {
+                continue;
+            };
+            let trimmed = trigger.trim();
+            if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+                continue;
+            }
+            let key = trimmed.to_lowercase();
+            match selected.get(&key) {
+                Some(existing) => {
+                    let candidate_is_project = !prompt.scope.is_global();
+                    let existing_is_project = !existing.scope.is_global();
+                    let better = (
+                        candidate_is_project,
+                        prompt.updated_at,
+                        std::cmp::Reverse(prompt.id.as_str()),
+                    ) > (
+                        existing_is_project,
+                        existing.updated_at,
+                        std::cmp::Reverse(existing.id.as_str()),
+                    );
+                    if better {
+                        selected.insert(key, prompt);
+                    }
+                }
+                None => {
+                    selected.insert(key, prompt);
+                }
+            }
+        }
+
+        let all_keys: Vec<String> = selected.keys().cloned().collect();
+        let mut entries = HashMap::with_capacity(selected.len());
+        for (key, prompt) in selected {
+            let trigger = prompt.trigger.as_deref().unwrap_or_default().trim();
+            let has_longer_prefix_sibling = all_keys
+                .iter()
+                .any(|other| other.len() > key.len() && other.starts_with(&key));
+            let requires_overlay = prompt.confirm_2_clicks || has_form_fields(&prompt.text);
+            entries.insert(
+                key.clone(),
+                TriggerEntry {
+                    prompt: prompt.clone(),
+                    trigger: trigger.to_string(),
+                    trigger_lower: key,
+                    trigger_graphemes: trigger.graphemes(true).count(),
+                    has_longer_prefix_sibling,
+                    requires_overlay,
+                },
+            );
+        }
+        Self { entries }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Avalia o conteúdo atual do buffer deslizante e retorna uma correspondência exata quando:
+    /// 1. O buffer termina com um delimitador (`' '` ou `'\t'`) imediatamente após um gatilho
+    ///    exato delimitado no início; ou
+    /// 2. O buffer termina diretamente com um gatilho exato delimitado no início e nenhum outro
+    ///    gatilho ativo tem esse texto como prefixo estrito.
+    pub fn match_buffer(&self, buffer: &TriggerRollingBuffer) -> Option<TriggerExpansionMatch> {
+        self.match_str(buffer.as_str())
+    }
+
+    pub fn match_str(&self, raw: &str) -> Option<TriggerExpansionMatch> {
+        if self.entries.is_empty() || raw.is_empty() {
+            return None;
+        }
+
+        // Caso 1: gatilho seguido de delimitador (' ' ou '\t').
+        if let Some(last) = raw.chars().last()
+            && matches!(last, ' ' | '\t')
+        {
+            let before_delim = &raw[..raw.len() - last.len_utf8()];
+            if let Some(token) = trailing_boundary_token(before_delim) {
+                let key = token.to_lowercase();
+                if let Some(entry) = self.entries.get(&key) {
+                    return Some(TriggerExpansionMatch {
+                        prompt: entry.prompt.clone(),
+                        trigger: entry.trigger.clone(),
+                        backspace_count: entry.trigger_graphemes.saturating_add(1),
+                        trailing_delimiter: Some(last),
+                        requires_overlay: entry.requires_overlay,
+                    });
+                }
+            }
+            return None;
+        }
+
+        // Caso 2: correspondência exata imediata quando não há outro gatilho mais longo com o
+        // mesmo prefixo.
+        let token = trailing_boundary_token(raw)?;
+        let key = token.to_lowercase();
+        let entry = self.entries.get(&key)?;
+        if entry.has_longer_prefix_sibling {
+            return None;
+        }
+        Some(TriggerExpansionMatch {
+            prompt: entry.prompt.clone(),
+            trigger: entry.trigger.clone(),
+            backspace_count: entry.trigger_graphemes,
+            trailing_delimiter: None,
+            requires_overlay: entry.requires_overlay,
+        })
+    }
+}
+
+/// Extrai o token final de `text` quando ele começa no início da string ou logo após espaço em
+/// branco. Retorna `None` se `text` estiver vazio ou terminar com espaço em branco.
+fn trailing_boundary_token(text: &str) -> Option<&str> {
+    if text.is_empty() || text.chars().last().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    let start = text.rfind(char::is_whitespace).map_or(0, |idx| {
+        idx + text[idx..].chars().next().map_or(1, char::len_utf8)
+    });
+    let token = &text[start..];
+    (!token.is_empty()).then_some(token)
+}
+
+/// Resultado pronto para colagem in-place após expandir variáveis e remover `{{cursor}}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectExpansionPlan {
+    pub text: String,
+    pub backspace_count: usize,
+    pub cursor_rewind: usize,
+    pub mentions_clipboard: bool,
+}
+
+/// Expande variáveis vivas/estáticas do snippet e calcula o texto final e o recuo de `{{cursor}}`.
+pub fn plan_direct_expansion(
+    matched: &TriggerExpansionMatch,
+    base_vars: &Variables,
+) -> DirectExpansionPlan {
+    let uses_clipboard = mentions_clipboard(&matched.prompt.text);
+    let vars = base_vars.clone().with_now();
+    let run = run_quick(&matched.prompt, &vars);
+    let (mut clean, cursor_offset) = extract_cursor(&run.text);
+    let mut cursor_rewind = cursor_rewind_steps(&clean, cursor_offset);
+    if let Some(delim) = matched.trailing_delimiter {
+        clean.push(delim);
+        if cursor_rewind > 0 {
+            cursor_rewind = cursor_rewind.saturating_add(1);
+        }
+    }
+    DirectExpansionPlan {
+        text: clean,
+        backspace_count: matched.backspace_count,
+        cursor_rewind,
+        mentions_clipboard: uses_clipboard,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::quick::{DeliveryMode, QuickScope};
+
+    fn prompt(id: &str, trigger: &str, text: &str) -> QuickPrompt {
+        let mut p = QuickPrompt::new(id, id, text, 100);
+        p.trigger = Some(trigger.to_string());
+        p
+    }
+
+    fn type_text(buf: &mut TriggerRollingBuffer, hwnd: isize, text: &str, t: Instant) {
+        for ch in text.chars() {
+            buf.push(hwnd, HookKeyInput::Char(ch), t);
+        }
+    }
+
+    #[test]
+    fn rolling_buffer_is_bounded_and_redacts_debug() {
+        let mut buf = TriggerRollingBuffer::default();
+        let now = Instant::now();
+        let long = "a".repeat(MAX_ROLLING_BUFFER_CHARS + 25);
+        type_text(&mut buf, 1, &long, now);
+        assert_eq!(buf.char_len(), MAX_ROLLING_BUFFER_CHARS);
+
+        buf.clear();
+        type_text(&mut buf, 1, "secret-password", now);
+        let debug = format!("{buf:?}");
+        assert!(
+            !debug.contains("secret-password"),
+            "Debug must never expose raw keystrokes: {debug}"
+        );
+        let key_debug = format!("{:?}", HookKeyInput::Char('x'));
+        assert!(!key_debug.contains("'x'"));
+    }
+
+    #[test]
+    fn rolling_buffer_clears_on_window_change_idle_timeout_and_clear_key() {
+        let mut buf = TriggerRollingBuffer::new(Duration::from_secs(2));
+        let t0 = Instant::now();
+        type_text(&mut buf, 10, ":rev", t0);
+        assert_eq!(buf.as_str(), ":rev");
+
+        // Modifier-only Ignore does not clear.
+        buf.push(10, HookKeyInput::Ignore, t0 + Duration::from_millis(100));
+        assert_eq!(buf.as_str(), ":rev");
+
+        // Backspace removes one character.
+        buf.push(10, HookKeyInput::Backspace, t0 + Duration::from_millis(200));
+        assert_eq!(buf.as_str(), ":re");
+
+        // Foreground window change clears previous text before recording new char.
+        buf.push(20, HookKeyInput::Char('x'), t0 + Duration::from_millis(300));
+        assert_eq!(buf.as_str(), "x");
+
+        // Clear key (navigation / chord) empties buffer.
+        buf.push(20, HookKeyInput::Clear, t0 + Duration::from_millis(400));
+        assert!(buf.is_empty());
+
+        // Idle timeout clears buffer before recording next char.
+        type_text(&mut buf, 20, ":sig", t0 + Duration::from_millis(500));
+        buf.push(20, HookKeyInput::Char('z'), t0 + Duration::from_secs(3));
+        assert_eq!(buf.as_str(), "z");
+    }
+
+    #[test]
+    fn snapshot_matches_exact_trigger_and_disambiguates_prefix_siblings() {
+        let prompts = vec![
+            prompt("p1", ":rev", "Short review"),
+            prompt("p2", ":review", "Full review"),
+            prompt("p3", ":sig", "Best regards"),
+        ];
+        let snap = TriggerSnapshot::from_library(&prompts, None);
+        let t0 = Instant::now();
+
+        // Unambiguous trigger expands immediately on final char.
+        let mut buf = TriggerRollingBuffer::default();
+        type_text(&mut buf, 1, "hello :sig", t0);
+        let m = snap.match_buffer(&buf).expect("should match :sig");
+        assert_eq!(m.prompt.id, "p3");
+        assert_eq!(m.backspace_count, 4);
+        assert_eq!(m.trailing_delimiter, None);
+        assert!(!m.requires_overlay);
+
+        // Trigger that is a strict prefix of another waits for delimiter.
+        let mut buf = TriggerRollingBuffer::default();
+        type_text(&mut buf, 1, ":rev", t0);
+        assert!(
+            snap.match_buffer(&buf).is_none(),
+            ":rev must wait for delimiter because :review exists"
+        );
+        buf.push(1, HookKeyInput::Char(' '), t0);
+        let m = snap
+            .match_buffer(&buf)
+            .expect(":rev + space should disambiguate");
+        assert_eq!(m.prompt.id, "p1");
+        assert_eq!(m.backspace_count, 5);
+        assert_eq!(m.trailing_delimiter, Some(' '));
+
+        // Typing full :review expands immediately without needing delimiter.
+        let mut buf = TriggerRollingBuffer::default();
+        type_text(&mut buf, 1, ":review", t0);
+        let m = snap.match_buffer(&buf).expect(":review should match");
+        assert_eq!(m.prompt.id, "p2");
+        assert_eq!(m.backspace_count, 7);
+        assert_eq!(m.trailing_delimiter, None);
+    }
+
+    #[test]
+    fn snapshot_requires_word_boundary_before_trigger() {
+        let prompts = vec![prompt("p1", ":sig", "Signature")];
+        let snap = TriggerSnapshot::from_library(&prompts, None);
+        let mut buf = TriggerRollingBuffer::default();
+        type_text(&mut buf, 1, "abc:sig", Instant::now());
+        assert!(
+            snap.match_buffer(&buf).is_none(),
+            "mid-word trigger must not fire"
+        );
+    }
+
+    #[test]
+    fn snapshot_respects_project_scope_over_global() {
+        let mut global = prompt("global", ":review", "Global review");
+        global.scope = QuickScope::Global;
+        let mut project = prompt("proj", ":review", "Project review");
+        project.scope = QuickScope::project("c:/work/repo");
+        let mut other = prompt("other", ":only", "Other project");
+        other.scope = QuickScope::project("c:/work/other");
+
+        let prompts = vec![global, project, other];
+        let snap_proj = TriggerSnapshot::from_library(&prompts, Some("c:/work/repo"));
+        let mut buf = TriggerRollingBuffer::default();
+        type_text(&mut buf, 1, ":review", Instant::now());
+        let m = snap_proj.match_buffer(&buf).unwrap();
+        assert_eq!(m.prompt.id, "proj");
+
+        let mut buf_other = TriggerRollingBuffer::default();
+        type_text(&mut buf_other, 1, ":only", Instant::now());
+        assert!(snap_proj.match_buffer(&buf_other).is_none());
+
+        let snap_global = TriggerSnapshot::from_library(&prompts, None);
+        let m_global = snap_global.match_buffer(&buf).unwrap();
+        assert_eq!(m_global.prompt.id, "global");
+    }
+
+    #[test]
+    fn snapshot_marks_form_fields_and_confirm_2_clicks_as_overlay() {
+        let mut confirm = prompt("c1", ":deploy", "Deploy to prod");
+        confirm.confirm_2_clicks = true;
+        let form = prompt(
+            "f1",
+            ":bug",
+            "Fix {{input:title}} with priority {{select:High,Low}}",
+        );
+        let plain = prompt("p1", ":hi", "Hello {{branch}}");
+
+        let snap = TriggerSnapshot::from_library(&[confirm, form, plain], None);
+        assert!(snap.match_str(":deploy").unwrap().requires_overlay);
+        assert!(snap.match_str(":bug").unwrap().requires_overlay);
+        assert!(!snap.match_str(":hi").unwrap().requires_overlay);
+    }
+
+    #[test]
+    fn plan_direct_expansion_expands_live_vars_and_cursor_rewind() {
+        let mut p = prompt(
+            "p1",
+            ":note",
+            "[{{date}} {{branch}} {{workspace}}] {{clipboard}} -> {{cursor}}end",
+        );
+        p.delivery_mode = DeliveryMode::Send;
+        let snap = TriggerSnapshot::from_library(&[p], None);
+        let matched = snap.match_str(":note ").unwrap();
+        let vars = Variables {
+            branch: Some("main".into()),
+            workspace: Some("prompt-lens".into()),
+            clipboard: Some("CLIP".into()),
+            ..Variables::default()
+        };
+        let plan = plan_direct_expansion(&matched, &vars);
+        assert!(plan.mentions_clipboard);
+        assert_eq!(plan.backspace_count, 6);
+        assert!(plan.text.contains("main prompt-lens] CLIP -> end "));
+        assert!(!plan.text.contains("{{date}}"));
+        assert!(!plan.text.contains("{{cursor}}"));
+        // "end" (3) + trailing ' ' (1) = 4 rewind steps to land at {{cursor}}.
+        assert_eq!(plan.cursor_rewind, 4);
+    }
+}

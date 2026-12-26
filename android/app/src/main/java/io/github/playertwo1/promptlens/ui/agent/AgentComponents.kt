@@ -45,21 +45,20 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.agent.AgentFailure
 import io.github.playertwo1.promptlens.agent.AgentRole
 import io.github.playertwo1.promptlens.agent.ChatMessage
 import io.github.playertwo1.promptlens.agent.ChatSession
-import io.github.playertwo1.promptlens.agent.AgentFailure
 import io.github.playertwo1.promptlens.agent.MessageState
 import io.github.playertwo1.promptlens.agent.PrepareOutcome
 import io.github.playertwo1.promptlens.agent.PreparedChatSend
 import io.github.playertwo1.promptlens.agent.SendOutcome
-import io.github.playertwo1.promptlens.agent.canResend
 import io.github.playertwo1.promptlens.agent.SessionStore.AttachmentFeedbackReason
+import io.github.playertwo1.promptlens.agent.canResend
 import io.github.playertwo1.promptlens.agent.formatAttachmentBytes
 import io.github.playertwo1.promptlens.agent.toFailureReason
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.skills.SkillProtocol
-import io.github.playertwo1.promptlens.ui.skills.InstructionOriginsSection
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
@@ -72,8 +71,9 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.clipFor
-import io.github.playertwo1.promptlens.ui.screens.failureMessage
 import io.github.playertwo1.promptlens.ui.keyboardFillsWindow
+import io.github.playertwo1.promptlens.ui.screens.failureMessage
+import io.github.playertwo1.promptlens.ui.skills.InstructionOriginsSection
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.delay
 
@@ -307,10 +307,9 @@ fun isPreparedSendStale(
     prepared.modelId != session.modelId
 
 /** Retorna true quando a última mensagem da sessão pode ser reenviada. */
-fun canRetryMessage(session: ChatSession, message: ChatMessage): Boolean =
-    session.activeRequestId == null &&
-        message.id == session.messages.lastOrNull()?.id &&
-        message.state.canResend()
+fun canRetryMessage(session: ChatSession, message: ChatMessage): Boolean = session.activeRequestId == null &&
+    message.id == session.messages.lastOrNull()?.id &&
+    message.state.canResend()
 
 private const val COPY_CONFIRM_MS = 2_000L
 
@@ -587,7 +586,11 @@ fun AgentComposer(
                             attachment.name,
                             formatAttachmentBytes(attachment.bytes),
                         ),
-                        onRemove = if (busy || preparing) null else { { onRemoveAttachment?.invoke(attachment.id) } },
+                        onRemove = if (busy || preparing) {
+                            null
+                        } else {
+                            { onRemoveAttachment?.invoke(attachment.id) }
+                        },
                         removeContentDescription = stringResource(R.string.remove_attachment_cd, attachment.name),
                     )
                 }

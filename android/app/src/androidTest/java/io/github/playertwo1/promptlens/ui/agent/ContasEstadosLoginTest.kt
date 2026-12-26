@@ -5,8 +5,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onRoot
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.playertwo1.promptlens.PromptLensApp
@@ -28,22 +28,22 @@ import io.github.playertwo1.promptlens.agent.ModelsUnavailableException
 import io.github.playertwo1.promptlens.ui.navigation.DetailFrame
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
-import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 
 /**
  * Estados de login da tela Contas (A5-26 "aguardando" e "erro"). O login é injetado: um adaptador de teste
@@ -70,11 +70,9 @@ class ContasEstadosLoginTest {
         override val providerId: String = "codex"
         override val displayName: String = "Codex"
         override val accounts: StateFlow<List<AgentAccount>> = MutableStateFlow(emptyList())
-        override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult =
-            connect(openBrowser)
+        override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult = connect(openBrowser)
         override suspend fun disconnect(ref: AccountRef): DisconnectResult = DisconnectResult.NotConnected
-        override suspend fun models(ref: AccountRef): List<AgentModel> =
-            throw ModelsUnavailableException(AgentFailure.Offline)
+        override suspend fun models(ref: AccountRef): List<AgentModel> = throw ModelsUnavailableException(AgentFailure.Offline)
         override fun send(request: AgentRequest): Flow<AgentEvent> = emptyFlow()
     }
 
@@ -103,8 +101,7 @@ class ContasEstadosLoginTest {
         }
     }
 
-    private fun shownText(text: String): Boolean =
-        rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+    private fun shownText(text: String): Boolean = rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
 
     /**
      * Captura da própria composição (não do display): o screenshot do sistema pode misturar quadros antigos

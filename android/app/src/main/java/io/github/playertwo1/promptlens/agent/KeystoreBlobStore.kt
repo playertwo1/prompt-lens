@@ -2,18 +2,6 @@ package io.github.playertwo1.promptlens.agent
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
-import java.security.GeneralSecurityException
-import java.security.KeyStore
-import java.security.ProviderException
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -29,6 +17,18 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.GeneralSecurityException
+import java.security.KeyStore
+import java.security.ProviderException
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /** Chave do cofre no AndroidKeyStore. Não exportável, sem biometria. */
 internal interface VaultKeys {
@@ -75,26 +75,42 @@ internal class KeystoreBlobStore<T : Any>(
     private val encode: (T) -> String,
     private val decode: (String) -> T,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val cacheInMemory: Boolean = false,
 ) {
     private val mutex = Mutex()
     private val aadBytes = aad.toByteArray(Charsets.UTF_8)
+    private var cached: State<T>? = null
 
     suspend fun read(): T? = mutex.withLock {
-        withContext(dispatcher) { (readState() as? State.Ok)?.value }
+        if (cacheInMemory) cached?.let { return@withLock (it as? State.Ok)?.value }
+        withContext(dispatcher) {
+            val state = readState()
+            if (cacheInMemory) cached = state
+            (state as? State.Ok)?.value
+        }
     }
 
     suspend fun update(transform: (T?) -> T) = mutex.withLock {
         withContext(dispatcher) {
-            val current = (readState() as? State.Ok)?.value
-            writeFileAtomically(file, encrypt(transform(current)))
+            val current = (currentState() as? State.Ok)?.value
+            val updated = transform(current)
+            writeFileAtomically(file, encrypt(updated))
+            if (cacheInMemory) cached = State.Ok(updated)
         }
     }
 
     suspend fun updateIfPresent(transform: (T) -> T) = mutex.withLock {
         withContext(dispatcher) {
-            val state = readState() as? State.Ok ?: return@withContext
-            writeFileAtomically(file, encrypt(transform(state.value)))
+            val state = currentState() as? State.Ok ?: return@withContext
+            val updated = transform(state.value)
+            writeFileAtomically(file, encrypt(updated))
+            if (cacheInMemory) cached = State.Ok(updated)
         }
+    }
+
+    private fun currentState(): State<T> {
+        if (cacheInMemory) cached?.let { return it }
+        return readState().also { if (cacheInMemory) cached = it }
     }
 
     private sealed interface State<out T> {
@@ -162,26 +178,36 @@ internal class KeystoreBlobStore<T : Any>(
     }
 }
 
-/** Temporário no mesmo diretório, fsync e rename: o arquivo antigo fica íntegro até a troca. */
+/** Temporário único no mesmo diretório, fsync e rename: o arquivo antigo fica íntegro até a troca. */
 internal fun writeFileAtomically(target: File, bytes: ByteArray) {
     val parent = target.parentFile ?: error("arquivo alvo precisa de diretório pai")
     parent.mkdirs()
-    val temp = File(parent, "${target.name}.tmp")
-    FileOutputStream(temp).use { out ->
-        out.write(bytes)
-        out.flush()
-        out.fd.sync()
+    val temp = Files.createTempFile(parent.toPath(), "${target.name}.", ".tmp").toFile()
+    var moved = false
+    try {
+        FileOutputStream(temp).use { out ->
+            out.write(bytes)
+            out.flush()
+            out.fd.sync()
+        }
+        Files.move(
+            temp.toPath(),
+            target.toPath(),
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING,
+        )
+        moved = true
+    } finally {
+        if (!moved) temp.delete()
     }
-    Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
 }
 
 private val VaultJson = Json { ignoreUnknownKeys = true }
 
-internal fun <T> encodeVaultAccounts(entries: List<T>, encodeEntry: (T) -> JsonObject): String =
-    buildJsonObject {
-        put("v", 1)
-        put("accounts", buildJsonArray { entries.forEach { add(encodeEntry(it)) } })
-    }.toString()
+internal fun <T> encodeVaultAccounts(entries: List<T>, encodeEntry: (T) -> JsonObject): String = buildJsonObject {
+    put("v", 1)
+    put("accounts", buildJsonArray { entries.forEach { add(encodeEntry(it)) } })
+}.toString()
 
 internal fun <T> decodeVaultAccounts(text: String, decodeEntry: (JsonObject) -> T): List<T> {
     val root = VaultJson.parseToJsonElement(text).jsonObject

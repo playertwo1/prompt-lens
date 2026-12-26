@@ -89,8 +89,7 @@ object OverlayGeometry {
     }
 
     /** Arrasto só começa depois do touchSlop; abaixo disso é toque. */
-    fun isDrag(totalDx: Float, totalDy: Float, touchSlopPx: Float): Boolean =
-        hypot(totalDx, totalDy) > touchSlopPx
+    fun isDrag(totalDx: Float, totalDy: Float, touchSlopPx: Float): Boolean = hypot(totalDx, totalDy) > touchSlopPx
 
     /** Largura do painel: até 420 dp e dentro da área útil com margem dos dois lados. */
     fun panelWidthPx(usable: Area, maxWidthPx: Int, marginPx: Int): Int {

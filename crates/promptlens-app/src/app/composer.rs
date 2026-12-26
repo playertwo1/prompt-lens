@@ -98,7 +98,11 @@ impl PromptLens {
                 crate::i18n::Lang::PtBr => "pt-BR",
                 crate::i18n::Lang::En => "en",
             };
-            (s.clarify.text.clone(), s.clarify.questions.clone(), lang_code)
+            (
+                s.clarify.text.clone(),
+                s.clarify.questions.clone(),
+                lang_code,
+            )
         };
         if questions.is_empty() {
             return;
@@ -423,7 +427,7 @@ impl PromptLens {
 
     /// Mostra nos campos de texto das Configurações os valores salvos.
     pub fn fill_settings_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (terminal, editor, sync, template, paste_apps, timeout) = {
+        let (terminal, editor, sync, template, paste_apps, blocked_apps, timeout) = {
             let s = self.st.read(cx);
             (
                 s.prefs.external_terminal.clone(),
@@ -431,6 +435,7 @@ impl PromptLens {
                 s.settings.sync_file_path.clone().unwrap_or_default(),
                 s.prefs.cli_template.clone(),
                 format_paste_override_apps(&s.prefs.paste_ctrl_shift_apps),
+                format_paste_override_apps(&s.prefs.trigger_blocked_apps),
                 s.settings.timeout_seconds.to_string(),
             )
         };
@@ -440,6 +445,7 @@ impl PromptLens {
             (&self.inp.sync_path, sync),
             (&self.inp.cli_template, template),
             (&self.inp.paste_ctrl_shift_apps, paste_apps),
+            (&self.inp.trigger_blocked_apps, blocked_apps),
             (&self.inp.timeout_secs, timeout),
         ] {
             input.update(cx, |i, cx| i.set_value(value, window, cx));

@@ -1,11 +1,11 @@
 package io.github.playertwo1.promptlens.codex
 
-import java.io.IOException
-import java.net.ConnectException
-import java.net.UnknownHostException
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import java.io.IOException
+import java.net.ConnectException
+import java.net.UnknownHostException
 
 /**
  * Login "Sign in with ChatGPT" (token sharing para apps open source) com PKCE S256,
@@ -179,8 +179,7 @@ class CodexLogin(
         return builder.build().toString()
     }
 
-    private fun accountIdFor(issuer: String, subject: String): String =
-        Crypto.sha256Hex("$issuer\n$subject\n${CodexContract.WORKSPACE_CLAIM_VALUE}")
+    private fun accountIdFor(issuer: String, subject: String): String = Crypto.sha256Hex("$issuer\n$subject\n${CodexContract.WORKSPACE_CLAIM_VALUE}")
 }
 
 /** Indica se a exceção é de rede antes do envio (seguro de repetir) ou de envio desconhecido. */

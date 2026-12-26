@@ -23,8 +23,7 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 /** Achados a mostrar: só com algo encontrado e enquanto o texto ainda é o que foi conferido. */
-internal fun visibleFidelity(result: ImproveResult, current: String): FidelityReport? =
-    result.fidelity?.takeIf { current == result.text && (it.missing.isNotEmpty() || it.added.isNotEmpty()) }
+internal fun visibleFidelity(result: ImproveResult, current: String): FidelityReport? = result.fidelity?.takeIf { current == result.text && (it.missing.isNotEmpty() || it.added.isNotEmpty()) }
 
 /** Pedido de correção para a pessoa revisar e enviar. */
 internal fun correctionText(

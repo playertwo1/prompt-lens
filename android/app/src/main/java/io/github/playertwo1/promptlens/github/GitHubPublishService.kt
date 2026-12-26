@@ -2,13 +2,13 @@ package io.github.playertwo1.promptlens.github
 
 import io.github.playertwo1.promptlens.project.ProjectChangeset
 import io.github.playertwo1.promptlens.project.sha256Hex
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.util.UUID
 
 /**
  * Proposta local de commit para o GitHub (A8b.3), reutilizando [ProjectChangeset] de A8a.
@@ -243,6 +243,11 @@ class GitHubPublishService(
         proposal: GitHubCommitProposal,
         targetSha: String,
     ) {
+        if (proposal.workingBranch == proposal.baseBranch) {
+            updateBranchRefWithTimeoutRecovery(operationEpoch, proposal, targetSha)
+            return
+        }
+
         val token = requireValidToken(operationEpoch)
         try {
             api.createBranch(
@@ -252,7 +257,9 @@ class GitHubPublishService(
                 branchName = proposal.workingBranch,
                 fromSha = targetSha,
             )
-        } catch (e: GitHubError.NetworkTimeout) {
+        } catch (_: GitHubError.Divergence) {
+            updateBranchRefWithTimeoutRecovery(operationEpoch, proposal, targetSha)
+        } catch (_: GitHubError.NetworkTimeout) {
             val recoveryToken = requireValidToken(operationEpoch)
             val existingSha = try {
                 api.fetchBranchHeadSha(recoveryToken, proposal.owner, proposal.repo, proposal.workingBranch)
@@ -265,25 +272,56 @@ class GitHubPublishService(
                 targetSha -> Unit
                 null -> {
                     val retryToken = requireValidToken(operationEpoch)
-                    api.createBranch(
-                        token = retryToken,
-                        owner = proposal.owner,
-                        repo = proposal.repo,
-                        branchName = proposal.workingBranch,
-                        fromSha = targetSha,
-                    )
+                    try {
+                        api.createBranch(
+                            token = retryToken,
+                            owner = proposal.owner,
+                            repo = proposal.repo,
+                            branchName = proposal.workingBranch,
+                            fromSha = targetSha,
+                        )
+                    } catch (_: GitHubError.Divergence) {
+                        updateBranchRefWithTimeoutRecovery(operationEpoch, proposal, targetSha)
+                    }
                 }
-                else -> {
-                    val updateToken = requireValidToken(operationEpoch)
-                    api.updateBranchRef(
-                        token = updateToken,
-                        owner = proposal.owner,
-                        repo = proposal.repo,
-                        branchName = proposal.workingBranch,
-                        sha = targetSha,
-                        force = false,
-                    )
-                }
+                else -> updateBranchRefWithTimeoutRecovery(operationEpoch, proposal, targetSha)
+            }
+        }
+    }
+
+    private suspend fun updateBranchRefWithTimeoutRecovery(
+        operationEpoch: Long,
+        proposal: GitHubCommitProposal,
+        targetSha: String,
+    ) {
+        val token = requireValidToken(operationEpoch)
+        try {
+            api.updateBranchRef(
+                token = token,
+                owner = proposal.owner,
+                repo = proposal.repo,
+                branchName = proposal.workingBranch,
+                sha = targetSha,
+                force = false,
+            )
+        } catch (_: GitHubError.NetworkTimeout) {
+            val recoveryToken = requireValidToken(operationEpoch)
+            val existingSha = api.fetchBranchHeadSha(
+                token = recoveryToken,
+                owner = proposal.owner,
+                repo = proposal.repo,
+                branch = proposal.workingBranch,
+            )
+            if (existingSha != targetSha) {
+                val retryToken = requireValidToken(operationEpoch)
+                api.updateBranchRef(
+                    token = retryToken,
+                    owner = proposal.owner,
+                    repo = proposal.repo,
+                    branchName = proposal.workingBranch,
+                    sha = targetSha,
+                    force = false,
+                )
             }
         }
     }

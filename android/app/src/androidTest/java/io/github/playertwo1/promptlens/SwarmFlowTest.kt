@@ -42,7 +42,6 @@ import io.github.playertwo1.promptlens.swarm.routinePlan
 import io.github.playertwo1.promptlens.ui.navigation.LensApp
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -52,6 +51,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 
 /**
  * Enxame ligado ao app (A14 a A18): a navegação real, o grafo real e arquivos próprios, com o provedor
@@ -107,11 +107,9 @@ class SwarmFlowTest {
 
     private fun str(id: Int, vararg args: Any): String = base.getString(id, *args)
 
-    private fun waitText(text: String) =
-        rule.waitUntil(WAIT) { rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
+    private fun waitText(text: String) = rule.waitUntil(WAIT) { rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
 
-    private fun waitTag(tag: String) =
-        rule.waitUntil(WAIT) { rule.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty() }
+    private fun waitTag(tag: String) = rule.waitUntil(WAIT) { rule.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty() }
 
     private fun click(text: String) {
         waitText(text)
@@ -151,6 +149,39 @@ class SwarmFlowTest {
     private val approve = """{"verdict":"approve","summary":"Cobre o pedido."}"""
 
     @Test
+    fun emptyHomeOpensStandaloneSwarmCreatorAndReturnsOnBack() {
+        val app = open()
+        click(str(R.string.start_swarm_creator))
+        waitTag("swarm_mode_swarm_parallel_impl")
+        assertEquals("", app.swarm.draft.value?.plan?.goal)
+        rule.onNode(hasContentDescription(str(R.string.action_back))).performClick()
+        waitText(str(R.string.start_swarm_creator))
+    }
+
+    @Test
+    fun agentsTabUnauthenticatedAndAuthenticatedOfferStandaloneSwarmCreator() {
+        val app = open()
+        area(R.string.area_agentes)
+        waitText(str(R.string.agents_connect_first))
+        click(str(R.string.agents_create_swarm_prompt))
+        waitTag("swarm_mode_swarm_parallel_impl")
+        assertEquals("", app.swarm.draft.value?.plan?.goal)
+        rule.onNode(hasContentDescription(str(R.string.action_back))).performClick()
+        waitText(str(R.string.agents_connect_first))
+
+        val connected = open(agent)
+        runBlocking { agent.connect { } }
+        area(R.string.area_agentes)
+        waitText(str(R.string.agents_new_conversation))
+        waitText(str(R.string.agents_new_private))
+        click(str(R.string.agents_create_swarm_prompt))
+        waitTag("swarm_mode_swarm_parallel_impl")
+        assertEquals("", connected.swarm.draft.value?.plan?.goal)
+        rule.onNode(hasContentDescription(str(R.string.action_back))).performClick()
+        waitText(str(R.string.agents_new_conversation))
+    }
+
+    @Test
     fun editorGoalReachesTheBuilderAndReturnsToTheEditor() {
         val app = open(agent)
         rule.onNode(hasSetTextAction()).performTextInput("Plano de busca")
@@ -182,8 +213,10 @@ class SwarmFlowTest {
 
         // O Criador só gera texto; o consentimento continua valendo para quem inicia uma execução.
         val crew = crewPlan(
-            draft.plan.copy(goal = "Revisar a resposta"), SwarmMode.Parallel,
-            SwarmSeat(Other.REF, "simulado-padrao", "Outra", "Simulado padrão"), app.swarm::newId,
+            draft.plan.copy(goal = "Revisar a resposta"),
+            SwarmMode.Parallel,
+            SwarmSeat(Other.REF, "simulado-padrao", "Outra", "Simulado padrão"),
+            app.swarm::newId,
         ) { role, number -> "${role.wireName} $number" }
         val refused = runBlocking(Dispatchers.Main) {
             app.swarm.setDraft(draft.copy(plan = crew))
@@ -282,10 +315,13 @@ class SwarmFlowTest {
         start(
             app,
             routinePlan(
-                plan(app, SwarmMode.Parallel, "Busca salva"), pilotRoutine(),
+                plan(app, SwarmMode.Parallel, "Busca salva"),
+                pilotRoutine(),
                 SwarmSeat(
                     AccountRef(ProviderRegistry.SIMULATED_PROVIDER_ID, FakeAgent.ACCOUNT_ID),
-                    "simulado-rapido", "Simulado", "Simulado rápido",
+                    "simulado-rapido",
+                    "Simulado",
+                    "Simulado rápido",
                 ),
             ),
         )
@@ -318,8 +354,7 @@ class SwarmFlowTest {
         rule.waitUntil(WAIT) { app.editor.state.value.draft.text == expected }
     }
 
-    private fun assertNoText(text: String) =
-        assertTrue(text, rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isEmpty())
+    private fun assertNoText(text: String) = assertTrue(text, rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isEmpty())
 
     private fun audit() = rule.auditControls()
 
@@ -362,7 +397,9 @@ class SwarmFlowTest {
             named.copy(budget = named.budget.copy(maxCalls = 6, maxConcurrency = 4))
         }
         scene(
-            "A16", SwarmMode.Boost, "Restaurar os filtros",
+            "A16",
+            SwarmMode.Boost,
+            "Restaurar os filtros",
             listOf(
                 reply("Salvar estado da tela"),
                 reply("""{"verdict":"reject","objections":["Processo encerrado em segundo plano"]}"""),
@@ -373,12 +410,16 @@ class SwarmFlowTest {
         ) { it.copy(criteria = listOf("Restaurar sem duplicar.")) }
         val reject = """{"verdict":"reject","objections":["O plano não cobre o retorno quando o produto saiu do catálogo."]}"""
         scene(
-            "A17", SwarmMode.Teamwork, "Revisão do plano",
+            "A17",
+            SwarmMode.Teamwork,
+            "Revisão do plano",
             listOf(reply("Plano, primeira versão"), reply(reject), reply("Plano, segunda versão"), reply(reject)),
             4,
         ) { it.copy(projectName = "Atlas").titled("Plano", "Casos de teste", "Revisão").withModels(listOf("Ana", "Ana", "Bruno")) }
         scene(
-            "A18", SwarmMode.Debate, "Onde salvar o estado?",
+            "A18",
+            SwarmMode.Debate,
+            "Onde salvar o estado?",
             listOf(
                 reply("Em memória. Menos gravações, adequado para uma visita curta ao produto."),
                 reply("Estado salvo. Recupera os filtros mesmo quando o Android recria a tela."),
@@ -390,11 +431,9 @@ class SwarmFlowTest {
         ) { it.titled("Ana", "Bruno", "Clara").withModels(listOf("em memória", "estado salvo", "árbitro")) }
     }
 
-    private fun SwarmPlan.titled(vararg titles: String) =
-        copy(tasks = tasks.mapIndexed { i, task -> task.copy(title = titles.getOrElse(i) { task.title }) })
+    private fun SwarmPlan.titled(vararg titles: String) = copy(tasks = tasks.mapIndexed { i, task -> task.copy(title = titles.getOrElse(i) { task.title }) })
 
-    private fun SwarmPlan.withModels(names: List<String>) =
-        copy(tasks = tasks.mapIndexed { i, task -> task.copy(modelName = names.getOrElse(i) { task.modelName }) })
+    private fun SwarmPlan.withModels(names: List<String>) = copy(tasks = tasks.mapIndexed { i, task -> task.copy(modelName = names.getOrElse(i) { task.modelName }) })
 
     /** Quatro entregas nomeadas, mais integrador e verificador. */
     private fun SwarmPlan.withNames(names: List<Pair<String, String>>): SwarmPlan {
@@ -408,11 +447,17 @@ class SwarmFlowTest {
     private fun plan(graph: AppGraph, mode: SwarmMode, goal: String): SwarmPlan {
         val seat = SwarmSeat(
             AccountRef(ProviderRegistry.SIMULATED_PROVIDER_ID, FakeAgent.ACCOUNT_ID),
-            "simulado-rapido", "Simulado", "Simulado rápido",
+            "simulado-rapido",
+            "Simulado",
+            "Simulado rápido",
         )
         val empty = SwarmPlan(
-            id = graph.swarm.newId(), version = 1, mode = mode, goal = goal,
-            budget = io.github.playertwo1.promptlens.swarm.SwarmBudget(1, 2, 2), tasks = emptyList(),
+            id = graph.swarm.newId(),
+            version = 1,
+            mode = mode,
+            goal = goal,
+            budget = io.github.playertwo1.promptlens.swarm.SwarmBudget(1, 2, 2),
+            tasks = emptyList(),
         )
         return crewPlan(empty, mode, seat, graph.swarm::newId) { role, number -> "${role.wireName} $number" }
     }
