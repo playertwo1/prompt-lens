@@ -91,7 +91,20 @@ O `base.txt` pede as duas frases de "terminar tudo" no idioma do prompt, mas as 
 | Enxuta | 4 de 54 |
 | v3 | 0 de 54 |
 
-A v3 diz de forma explícita para nunca deixar frase em inglês num prompt em outro idioma. Depois desta rodada, a versão atual recebeu uma instrução equivalente, no `base.txt` e no Android. O efeito dela ainda não foi medido: NOT_RUN.
+A v3 diz de forma explícita para nunca deixar frase em inglês num prompt em outro idioma. Depois desta rodada, a versão atual recebeu uma instrução equivalente, no `base.txt` e no Android (`4af4b50`).
+
+#### Confirmação da correção (`fd71daede0ec` vs `bf744a5a0621` / `4af4b50`)
+
+- **Escopo:** os 6 casos em português em que o erro apareceu (`feature-exportar`, `revisao`, `pedido-grande`, `refatoracao`, `vago`, `comando-terminal`), 3 repetições cada (18 execuções válidas, 54 chamadas efetivas: 2 execuções iniciais antes do limite de 5h + 16 execuções às 21:45 somando 48 chamadas e ~103.889 tokens nos 3 lotes faltantes), mesmo gerador (`claude-opus-5-5`) e juiz (`claude-sonnet-5-6`).
+
+| Medida | Antes (`fd71daede0ec`) | Depois (`bf744a5a0621` · `4af4b50`) |
+|---|---|---|
+| Respostas com frases em inglês | 8 de 18 | **0 de 18** |
+| Comparações vencidas no juiz cego (de 18) | 8 (2 empates) | 8 (2 empates) |
+| Verificações automáticas | 39 de 42 | 39 de 42 |
+| Tamanho médio da resposta | 2.268,6 caracteres | 2.268,7 caracteres |
+
+- **Resultado:** a correção eliminou as frases em inglês na amostra (**8/18 → 0/18**: `feature-exportar` 3/3 → 0/3, `refatoracao` 2/3 → 0/3, `revisao` 2/3 → 0/3, `pedido-grande` 1/3 → 0/3), sem perda de qualidade no juiz cego (8–2–8), sem regressão nas asserções (39/42) e com o mesmo tamanho médio. **Correção confirmada e mantida.**
 
 ### Fidelidade em textos novos
 
