@@ -1,6 +1,7 @@
 //! Uma chamada do plano: cota, gravação antes da rede, conferências, máscara e desfecho.
 
 use super::review::invalidate_dependents;
+use super::stream_redact::StreamingRedactor;
 use super::*;
 use crate::runtime::race_cancel;
 use crate::swarm::agent::{SwarmCall, SwarmCallError};
@@ -11,6 +12,8 @@ use tokio::task::JoinSet;
 
 /// Trecho novo, em bytes, antes de mascarar e mostrar a parcial outra vez.
 const PARTIAL_STEP: usize = 80;
+/// Intervalo mínimo, em milissegundos, entre atualizações parciais após a primeira.
+const PARTIAL_INTERVAL_MS: i64 = 100;
 /// Tempo para a chamada cancelada se encerrar (matar o processo do CLI) antes de ser derrubada.
 const CANCEL_GRACE: Duration = Duration::from_millis(1500);
 
@@ -106,7 +109,7 @@ impl Session {
     fn reserve(&self, task_id: &str) -> Reservation {
         use SwarmTaskStatus as S;
         let now = self.inner.now();
-        self.change(|run, unsent| {
+        self.change_with_partials(|run, unsent, partials| {
             let spent = run.calls_spent >= run.plan.budget.max_calls;
             let run_id = run.id.clone();
             let Some(task) = run.task_mut(task_id) else {
@@ -126,6 +129,9 @@ impl Session {
             };
             task.status = S::Running;
             task.partial_text.clear();
+            if partials.contains_key(task_id) {
+                Arc::make_mut(partials).remove(task_id);
+            }
             task.last_failure = None;
             task.attempts.push(SwarmAttempt {
                 attempt_id: reserved.attempt_id.clone(),
@@ -287,15 +293,24 @@ impl Session {
             tokio::time::sleep(CANCEL_GRACE).await;
         };
         tokio::pin!(stopped);
-        let (mut buffer, mut shown) = (String::new(), 0);
+        let mut redactor = StreamingRedactor::new();
+        let mut shown = 0usize;
+        let mut last_shown_at: Option<i64> = None;
         let answer = loop {
             tokio::select! {
                 biased;
                 Some(piece) = pieces.recv() => {
-                    buffer.push_str(&piece);
-                    if shown == 0 || buffer.len() - shown >= PARTIAL_STEP {
-                        shown = buffer.len();
-                        self.show_partial(task_id, attempt_id, &buffer);
+                    redactor.push(&piece);
+                    let now = self.inner.now();
+                    let ready_by_time = last_shown_at.is_none_or(|prev| {
+                        now < prev || now.saturating_sub(prev) >= PARTIAL_INTERVAL_MS
+                    });
+                    if shown == 0
+                        || (redactor.total_len() - shown >= PARTIAL_STEP && ready_by_time)
+                    {
+                        shown = redactor.total_len();
+                        last_shown_at = Some(now);
+                        self.show_partial(task_id, attempt_id, &mut redactor);
                     }
                 }
                 joined = task.join_next() => break match joined {
@@ -307,34 +322,25 @@ impl Session {
         };
         // O que sobrou do fluxo continua visível se a resposta não se completar.
         while let Ok(piece) = pieces.try_recv() {
-            buffer.push_str(&piece);
+            redactor.push(&piece);
         }
-        if answer.is_err() && buffer.len() > shown {
-            self.show_partial(task_id, attempt_id, &buffer);
+        if answer.is_err() && redactor.total_len() > shown {
+            self.show_partial(task_id, attempt_id, &mut redactor);
         }
         (!self.cancel.is_cancelled()).then_some(answer)
     }
 
-    fn show_partial(&self, task_id: &str, attempt_id: &str, text: &str) {
-        let Some(text) = (self.inner.services.redact)(text) else {
+    fn show_partial(&self, task_id: &str, attempt_id: &str, redactor: &mut StreamingRedactor) {
+        let Some(text) = redactor.redact_preview(&self.inner.services.redact) else {
             return;
         };
-        self.change(|run, _| {
-            if let Some(task) = run.task_mut(task_id)
-                && task
-                    .attempts
-                    .last()
-                    .is_some_and(|a| a.attempt_id == attempt_id)
-            {
-                task.partial_text = text;
-            }
-        });
+        self.update_partial(task_id, attempt_id, text);
     }
 
     async fn complete(&self, order: Order, attempt_id: &str, content: String) -> CallResult {
         let now = self.inner.now();
         let artifact = self
-            .change_and_save(|run| {
+            .change_with_partials_and_save(|run, partials| {
                 let id = order.artifact_id.unwrap_or_else(|| order.spec.id.clone());
                 let previous = run.artifacts.iter().filter(|a| a.id == id);
                 let version = previous.map(|a| a.version).max().unwrap_or(0) + 1;
@@ -351,6 +357,9 @@ impl Session {
                     invalidated: false,
                     step: order.step,
                 };
+                if partials.contains_key(&order.spec.id) {
+                    Arc::make_mut(partials).remove(&order.spec.id);
+                }
                 if let Some(task) = run.task_mut(&order.spec.id) {
                     task.status = SwarmTaskStatus::Completed;
                     task.latest_artifact_id = Some(artifact.id.clone());
@@ -394,16 +403,24 @@ impl Session {
         } else {
             SwarmTaskStatus::Failed
         };
-        let changed = self.change(|run, unsent| {
+        let changed = self.change_with_partials(|run, unsent, partials| {
             unsent.remove(attempt_id);
             if refund {
                 run.calls_spent -= 1;
             }
+            let live_partial = if partials.contains_key(task_id) {
+                Arc::make_mut(partials).remove(task_id)
+            } else {
+                None
+            };
             let branch = descendants(&run.plan, task_id);
             for task in &mut run.tasks {
                 if task.task_id == task_id {
                     task.status = status;
                     task.last_failure = Some(reason.into());
+                    if let Some(partial) = live_partial.as_ref() {
+                        task.partial_text = partial.clone();
+                    }
                     for a in task
                         .attempts
                         .iter_mut()

@@ -2,7 +2,6 @@ package io.github.playertwo1.promptlens.editor
 
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
 import io.github.playertwo1.promptlens.sources.SourceCheck
-import java.time.LocalDateTime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -18,6 +17,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDateTime
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class EditorSessionTest {
@@ -455,8 +455,7 @@ class EditorSessionTest {
         val improver = object : PromptImprover {
             override val source: ResultSource get() = backing.value
             override val sourceFlow: Flow<ResultSource> = backing
-            override suspend fun improve(payload: PreparedPayload): ImprovedText =
-                ImprovedText("ok", backing.value)
+            override suspend fun improve(payload: PreparedPayload): ImprovedText = ImprovedText("ok", backing.value)
         }
         val session = EditorSession(
             scope = backgroundScope,

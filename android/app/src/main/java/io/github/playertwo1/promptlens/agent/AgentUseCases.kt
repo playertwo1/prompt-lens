@@ -110,12 +110,6 @@ class AgentUseCases(
 
     fun setImproveChoice(choice: FunctionChoice) = prefs.setImprove(choice)
 
-    fun swarmChoice(): FunctionChoice = prefs.swarm.value
-
-    fun swarmChoiceFlow(): StateFlow<FunctionChoice> = prefs.swarm
-
-    fun setSwarmChoice(choice: FunctionChoice) = prefs.setSwarm(choice)
-
     /** Lista de modelos de uma conta, para a tela de Contas. Falha vira estado, não exceção. */
     suspend fun modelsOf(ref: AccountRef): ModelsResult {
         val adapter = store.adapterFor(ref.providerId) ?: return ModelsResult.Failed(AgentFailure.Unexpected)

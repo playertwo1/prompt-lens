@@ -1,15 +1,17 @@
 package io.github.playertwo1.promptlens.sources
 
-import java.io.IOException
-import java.net.ConnectException
-import java.net.NoRouteToHostException
-import java.net.UnknownHostException
 import kotlinx.coroutines.runInterruptible
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /** Não houve token porque o aparelho está sem rede. */
 class TokenOfflineException : IOException("sem rede para confirmar o acesso")
@@ -43,10 +45,10 @@ internal class RemoteHttp(
     ): RemoteResult<T> = try {
         fetch(url, headers + extraHeaders, onSuccess)
     } catch (error: IOException) {
-        when (error) {
-            is TokenOfflineException, is UnknownHostException, is ConnectException, is NoRouteToHostException ->
-                RemoteResult.Failure(SourceState.Offline(copiaDe = null))
-            else -> failed(reason = NETWORK)
+        if (isOfflineFailure(error)) {
+            RemoteResult.Failure(SourceState.Offline(copiaDe = null))
+        } else {
+            failed(reason = NETWORK)
         }
     }
 
@@ -102,10 +104,35 @@ internal class RemoteHttp(
         return failed(reason = "too_many_redirects")
     }
 
+    /**
+     * Só considera falta de rede quando a falha final e todas as tentativas suprimidas pelo OkHttp
+     * são de conexão/DNS. Se uma tentativa anterior chegou a falar com o servidor (ex.: queda ou
+     * timeout) antes de o OkHttp tentar outro endereço IP, não é offline.
+     */
+    private fun isOfflineFailure(
+        error: Throwable,
+        seen: MutableSet<Throwable> = Collections.newSetFromMap(IdentityHashMap()),
+    ): Boolean {
+        if (!seen.add(error)) return true
+        if (!isOfflineException(error)) return false
+        var current: Throwable? = error
+        while (current != null) {
+            for (suppressed in current.suppressed) {
+                if (!isOfflineFailure(suppressed, seen)) return false
+            }
+            current = current.cause?.takeIf { seen.add(it) }
+        }
+        return true
+    }
+
+    private fun isOfflineException(error: Throwable): Boolean = error is TokenOfflineException ||
+        error is UnknownHostException ||
+        error is ConnectException ||
+        error is NoRouteToHostException
+
     private fun failed(code: Int? = null, reason: String) = RemoteResult.Failure(SourceState.Failed(code, reason))
 
-    private fun isSameOrigin(a: HttpUrl, b: HttpUrl): Boolean =
-        a.scheme == b.scheme && a.host == b.host && a.port == b.port
+    private fun isSameOrigin(a: HttpUrl, b: HttpUrl): Boolean = a.scheme == b.scheme && a.host == b.host && a.port == b.port
 
     companion object {
         const val NETWORK = "network"

@@ -72,6 +72,7 @@ enum class FailureReason {
     Refused,
     OutputLimit,
     RequestTooLarge,
+
     /** A conta escolhida está pausada ou desconectada: pede nova escolha, sem trocar em silêncio. */
     ChosenUnavailable,
 
@@ -157,9 +158,7 @@ interface PromptImprover {
      * Executa o teste opcional do leitor novo (R13) enviando apenas [candidate],
      * sem o pedido original, contexto ou histórico.
      */
-    suspend fun runFreshReader(candidate: String): String {
-        throw NoProviderException()
-    }
+    suspend fun runFreshReader(candidate: String): String = throw NoProviderException()
 }
 
 /** Resultado de um envio: o texto e a origem fixada no momento do envio, nunca a escolha de depois. */

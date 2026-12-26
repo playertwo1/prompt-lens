@@ -137,8 +137,11 @@ object SkillProtocol {
         }
         if (relevantFindings.isNotEmpty()) {
             append(
-                if (interview.reevaluateIds.isNotEmpty()) "\nAchados afetados para reavaliação:\n"
-                else "\nAchados de qualidade pendentes:\n",
+                if (interview.reevaluateIds.isNotEmpty()) {
+                    "\nAchados afetados para reavaliação:\n"
+                } else {
+                    "\nAchados de qualidade pendentes:\n"
+                },
             )
             relevantFindings.forEach { f ->
                 append("- [").append(f.id).append("] (").append(f.kind.wire)
@@ -403,8 +406,7 @@ object SkillProtocol {
         )
     }
 
-    private fun decisionId(raw: String): String =
-        raw.trim().lowercase().replace(Regex("[^a-z0-9_-]+"), "-").trim('-').take(40)
+    private fun decisionId(raw: String): String = raw.trim().lowercase().replace(Regex("[^a-z0-9_-]+"), "-").trim('-').take(40)
 
     private fun JsonObject.clean(key: String): String? = strOrNull(key)?.trim()?.take(MAX_TEXT)?.ifEmpty { null }
 

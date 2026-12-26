@@ -7,8 +7,8 @@ import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
 import io.github.playertwo1.promptlens.agent.codex.KeystoreCodexVault
 import io.github.playertwo1.promptlens.agent.gemini.GeminiApiAdapter
 import io.github.playertwo1.promptlens.agent.gemini.KeystoreGeminiKeyVault
-import java.io.File
 import okhttp3.OkHttpClient
+import java.io.File
 
 /**
  * Ponto único de registro de provedores. Para ligar um adaptador real (A6, A7), acrescente-o em
@@ -26,8 +26,7 @@ object ProviderRegistry {
 
     private val sharedHttpClient: OkHttpClient by lazy { OkHttpClient() }
 
-    fun adapters(context: Context): List<AgentAdapter> =
-        simulatedAdapters() + realAdapters(context.applicationContext.noBackupFilesDir)
+    fun adapters(context: Context): List<AgentAdapter> = simulatedAdapters() + realAdapters(context.applicationContext.noBackupFilesDir)
 
     /** Provedores listados em Contas sem adaptador nesta versão. O motivo vem de docs/qa/android/compatibilidade.md. */
     val unavailable: List<UnavailableProvider> = listOf(
@@ -44,8 +43,7 @@ object ProviderRegistry {
     )
 
     /**
-     * Adaptadores reais, em debug e em release. O Codex entra direto pelo fluxo documentado da OpenAI: ela recusa
-     * o pedido montado pelo `oauth-kmp` ("Invalid authorize request"), e o login ficava preso nele até o tempo acabar.
+     * Adaptadores reais, em debug e em release. O Codex usa diretamente o fluxo de login loopback documentado da OpenAI.
      */
     internal fun realAdapters(noBackupFilesDir: File): List<AgentAdapter> {
         // Credencial da assinatura Claude, de versões anteriores: não serve mais e não deve ficar no aparelho.
@@ -59,6 +57,7 @@ object ProviderRegistry {
             ),
             GeminiApiAdapter(
                 vault = KeystoreGeminiKeyVault(noBackupFilesDir),
+                catalogDir = File(noBackupFilesDir, "gemini_catalog"),
                 http = sharedHttpClient,
             ),
         )

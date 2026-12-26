@@ -1,5 +1,9 @@
 package io.github.playertwo1.promptlens.editor
 
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -10,10 +14,6 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.util.Locale
 import kotlin.coroutines.coroutineContext
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 
 /** Teto real por arquivo, contado em bytes lidos (não no tamanho declarado). */
 const val MAX_ATTACHMENT_BYTES: Int = 1 * 1024 * 1024

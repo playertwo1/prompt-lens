@@ -31,7 +31,8 @@ enum class DimensionId(val wire: String) {
     Dados("dados"),
     Permissoes("permissoes"),
     Falhas("falhas"),
-    Sucesso("sucesso");
+    Sucesso("sucesso"),
+    ;
 
     companion object {
         fun fromWire(raw: String): DimensionId? = entries.firstOrNull { it.wire == raw.trim().lowercase() }
@@ -41,7 +42,8 @@ enum class DimensionId(val wire: String) {
 enum class DimensionState(val wire: String) {
     Clara("clara"),
     Parcial("parcial"),
-    Ausente("ausente");
+    Ausente("ausente"),
+    ;
 
     companion object {
         fun fromWire(raw: String): DimensionState? = entries.firstOrNull { it.wire == raw.trim().lowercase() }
@@ -68,7 +70,8 @@ enum class AssessmentVerdict(val wire: String) {
     Avancar("avancar"),
     Experimentar("experimentar"),
     Adiar("adiar"),
-    Encerrar("encerrar");
+    Encerrar("encerrar"),
+    ;
 
     companion object {
         fun fromWire(raw: String): AssessmentVerdict? = entries.firstOrNull { it.wire == raw.trim().lowercase() }
@@ -117,15 +120,22 @@ data class IdeaAssessment(
         )
     }
 
-    fun isEmpty(): Boolean = facts.isEmpty() && assumptions.isEmpty() && gaps.isEmpty() &&
-        experiment == null && recommendation == null && verdict == null && reason == null && specSessionId == null
+    fun isEmpty(): Boolean = facts.isEmpty() &&
+        assumptions.isEmpty() &&
+        gaps.isEmpty() &&
+        experiment == null &&
+        recommendation == null &&
+        verdict == null &&
+        reason == null &&
+        specSessionId == null
 }
 
 /** Tipo de achado na revisão de qualidade do pedido (S13). */
 enum class FindingKind(val wire: String) {
     Ausencia("ausencia"),
     Ambiguidade("ambiguidade"),
-    Contradicao("contradicao");
+    Contradicao("contradicao"),
+    ;
 
     companion object {
         fun fromWire(raw: String): FindingKind? = entries.firstOrNull { it.wire == raw.trim().lowercase() }
@@ -136,7 +146,8 @@ enum class FindingKind(val wire: String) {
 enum class FindingStatus(val wire: String) {
     Pendente("pendente"),
     Corrigido("corrigido"),
-    Inaplicavel("inaplicavel");
+    Inaplicavel("inaplicavel"),
+    ;
 
     companion object {
         fun fromWire(raw: String): FindingStatus? = entries.firstOrNull { it.wire == raw.trim().lowercase() }
@@ -256,8 +267,16 @@ data class BugInvestigation(
         )
     }
 
-    fun isEmpty(): Boolean = version == null && environment == null && steps == null && expected == null &&
-        observed == null && frequency == null && diagnosis == null && !approved && before == null && after == null
+    fun isEmpty(): Boolean = version == null &&
+        environment == null &&
+        steps == null &&
+        expected == null &&
+        observed == null &&
+        frequency == null &&
+        diagnosis == null &&
+        !approved &&
+        before == null &&
+        after == null
 }
 
 data class DecisionOption(val title: String, val detail: String = "")
@@ -745,102 +764,141 @@ object InterviewCodec {
         put("revision", interview.revision)
         if (interview.scriptRevision > 0) put("scriptRevision", interview.scriptRevision)
         interview.proposal?.let { p ->
-            put("proposal", buildJsonObject {
-                put("messageId", p.messageId)
-                put("skillId", p.skillId)
-                put("basedOn", p.basedOn)
-                put("edited", p.edited)
-            })
+            put(
+                "proposal",
+                buildJsonObject {
+                    put("messageId", p.messageId)
+                    put("skillId", p.skillId)
+                    put("basedOn", p.basedOn)
+                    put("edited", p.edited)
+                },
+            )
         }
         if (interview.dimensions.isNotEmpty()) {
-            put("dimensions", buildJsonArray {
-                interview.dimensions.forEach { dim ->
-                    add(buildJsonObject {
-                        put("id", dim.id.wire)
-                        put("state", dim.state.wire)
-                        dim.quote?.let { put("quote", it) }
-                    })
-                }
-            })
+            put(
+                "dimensions",
+                buildJsonArray {
+                    interview.dimensions.forEach { dim ->
+                        add(
+                            buildJsonObject {
+                                put("id", dim.id.wire)
+                                put("state", dim.state.wire)
+                                dim.quote?.let { put("quote", it) }
+                            },
+                        )
+                    }
+                },
+            )
         }
         interview.cycle?.let { c ->
-            put("cycle", buildJsonObject {
-                put("asked", c.asked)
-                put("limit", c.limit)
-            })
+            put(
+                "cycle",
+                buildJsonObject {
+                    put("asked", c.asked)
+                    put("limit", c.limit)
+                },
+            )
         }
         interview.assessment?.normalized()?.takeIf { !it.isEmpty() }?.let { a ->
-            put("assessment", buildJsonObject {
-                put("facts", buildJsonArray {
-                    a.facts.forEach { f ->
-                        add(buildJsonObject {
-                            put("text", f.text)
-                            put("source", f.source)
-                        })
+            put(
+                "assessment",
+                buildJsonObject {
+                    put(
+                        "facts",
+                        buildJsonArray {
+                            a.facts.forEach { f ->
+                                add(
+                                    buildJsonObject {
+                                        put("text", f.text)
+                                        put("source", f.source)
+                                    },
+                                )
+                            }
+                        },
+                    )
+                    put("assumptions", buildJsonArray { a.assumptions.forEach { add(it) } })
+                    put("gaps", buildJsonArray { a.gaps.forEach { add(it) } })
+                    a.experiment?.let { e ->
+                        put(
+                            "experiment",
+                            buildJsonObject {
+                                put("action", e.action)
+                                put("abandon", e.abandon)
+                            },
+                        )
                     }
-                })
-                put("assumptions", buildJsonArray { a.assumptions.forEach { add(it) } })
-                put("gaps", buildJsonArray { a.gaps.forEach { add(it) } })
-                a.experiment?.let { e ->
-                    put("experiment", buildJsonObject {
-                        put("action", e.action)
-                        put("abandon", e.abandon)
-                    })
-                }
-                a.recommendation?.let { put("recommendation", it.wire) }
-                a.verdict?.let { put("verdict", it.wire) }
-                a.reason?.let { put("reason", it) }
-                put("basedOn", a.basedOn)
-                a.specSessionId?.let { put("specSessionId", it) }
-            })
+                    a.recommendation?.let { put("recommendation", it.wire) }
+                    a.verdict?.let { put("verdict", it.wire) }
+                    a.reason?.let { put("reason", it) }
+                    put("basedOn", a.basedOn)
+                    a.specSessionId?.let { put("specSessionId", it) }
+                },
+            )
         }
         if (interview.findings.isNotEmpty()) {
-            put("findings", buildJsonArray {
-                interview.findings.forEach { f ->
-                    add(buildJsonObject {
-                        put("id", f.id)
-                        put("kind", f.kind.wire)
-                        put("domain", f.domain)
-                        f.quote?.let { put("quote", it) }
-                        put("why", f.why)
-                        put("question", f.question)
-                        put("status", f.status.wire)
-                        f.note?.let { put("note", it) }
-                    })
-                }
-            })
+            put(
+                "findings",
+                buildJsonArray {
+                    interview.findings.forEach { f ->
+                        add(
+                            buildJsonObject {
+                                put("id", f.id)
+                                put("kind", f.kind.wire)
+                                put("domain", f.domain)
+                                f.quote?.let { put("quote", it) }
+                                put("why", f.why)
+                                put("question", f.question)
+                                put("status", f.status.wire)
+                                f.note?.let { put("note", it) }
+                            },
+                        )
+                    }
+                },
+            )
         }
         interview.bug?.normalized()?.takeIf { !it.isEmpty() }?.let { b ->
-            put("bug", buildJsonObject {
-                b.version?.let { put("version", it) }
-                b.environment?.let { put("environment", it) }
-                b.steps?.let { put("steps", it) }
-                b.expected?.let { put("expected", it) }
-                b.observed?.let { put("observed", it) }
-                b.frequency?.let { put("frequency", it) }
-                b.diagnosis?.let { d ->
-                    put("diagnosis", buildJsonObject {
-                        put("evidence", buildJsonArray { d.evidence.forEach { add(it) } })
-                        d.hypothesis?.let { put("hypothesis", it) }
-                        d.rival?.let { put("rival", it) }
-                        put("certain", d.certain)
-                        put("collect", buildJsonArray { d.collect.forEach { add(it) } })
-                    })
-                }
-                put("approved", b.approved)
-                b.before?.let { p ->
-                    put("before", buildJsonObject {
-                        put("config", p.config)
-                        put("result", p.result)
-                    })
-                }
-                b.after?.let { p ->
-                    put("after", buildJsonObject {
-                        put("config", p.config)
-                        put("result", p.result)
-                    })
-                }
-            })
+            put(
+                "bug",
+                buildJsonObject {
+                    b.version?.let { put("version", it) }
+                    b.environment?.let { put("environment", it) }
+                    b.steps?.let { put("steps", it) }
+                    b.expected?.let { put("expected", it) }
+                    b.observed?.let { put("observed", it) }
+                    b.frequency?.let { put("frequency", it) }
+                    b.diagnosis?.let { d ->
+                        put(
+                            "diagnosis",
+                            buildJsonObject {
+                                put("evidence", buildJsonArray { d.evidence.forEach { add(it) } })
+                                d.hypothesis?.let { put("hypothesis", it) }
+                                d.rival?.let { put("rival", it) }
+                                put("certain", d.certain)
+                                put("collect", buildJsonArray { d.collect.forEach { add(it) } })
+                            },
+                        )
+                    }
+                    put("approved", b.approved)
+                    b.before?.let { p ->
+                        put(
+                            "before",
+                            buildJsonObject {
+                                put("config", p.config)
+                                put("result", p.result)
+                            },
+                        )
+                    }
+                    b.after?.let { p ->
+                        put(
+                            "after",
+                            buildJsonObject {
+                                put("config", p.config)
+                                put("result", p.result)
+                            },
+                        )
+                    }
+                },
+            )
         }
         put("decisions", buildJsonArray { interview.decisions.forEach { add(encodeDecision(it)) } })
     }
@@ -1008,5 +1066,4 @@ object InterviewCodec {
     )
 }
 
-internal fun JsonObject.strings(key: String): List<String> =
-    (this[key] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+internal fun JsonObject.strings(key: String): List<String> = (this[key] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }

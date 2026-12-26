@@ -9,8 +9,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.playertwo1.promptlens.agent.oauth.AndroidOAuthKmpSessionHost
-import io.github.playertwo1.promptlens.agent.oauth.OAuthKmpProviderConfig
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.editor.DEFAULT_CONTEXT_LEVEL
 import io.github.playertwo1.promptlens.editor.DraftSnapshot
@@ -26,9 +24,6 @@ class MainActivity : ComponentActivity() {
     private val graph: AppGraph
         get() = (application as PromptLensApp).graph
 
-    private val oauthHost: AndroidOAuthKmpSessionHost
-        get() = AndroidOAuthKmpSessionHost.shared(this)
-
     /** Rota pedida por Intent extra (id de área ou rota interna); consumida por [LensApp] uma única vez. */
     private var pendingRoute by mutableStateOf<String?>(null)
 
@@ -36,9 +31,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         restoreDraft(savedInstanceState)
-        // Rotação e recriação repetem o mesmo Intent: o texto compartilhado e o deep link OAuth só entram na primeira vez.
+        // Rotação e recriação repetem o mesmo Intent: o texto compartilhado só entra na primeira vez.
         if (savedInstanceState == null) {
-            handleOAuthRedirect(intent)
             offerSharedText(intent)
         }
         pendingRoute = routeFrom(intent)
@@ -60,7 +54,6 @@ class MainActivity : ComponentActivity() {
      */
     override fun onStart() {
         super.onStart()
-        oauthHost.attachActivity(this)
         OverlayGate.setAppVisible(true)
         if (OverlayGate.pickerVisible.value || OverlayPickerCleanup.hasPickerTask(this)) {
             OverlayPickerCleanup.abandonPicker(this, (application as PromptLensApp).graph.sessions)
@@ -68,31 +61,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        oauthHost.detachActivity(this)
         if (!isChangingConfigurations) OverlayGate.setAppVisible(false)
         super.onStop()
-    }
-
-    override fun onDestroy() {
-        oauthHost.detachActivity(this)
-        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleOAuthRedirect(intent)
         offerSharedText(intent)
         routeFrom(intent)?.let { pendingRoute = it }
-    }
-
-    /**
-     * Encaminha redirects OAuth (`promptlens://oauth/...`) para o host compartilhado de `oauth-kmp`.
-     */
-    private fun handleOAuthRedirect(intent: Intent?): Boolean {
-        val data = intent?.data ?: return false
-        if (data.scheme != OAuthKmpProviderConfig.REDIRECT_SCHEME || data.host != "oauth") return false
-        return oauthHost.handleRedirectCallback(data.toString())
     }
 
     /**
@@ -138,8 +115,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun routeFrom(intent: Intent?): String? =
-        intent?.getStringExtra(LensDestination.EXTRA_ROUTE)?.takeIf { it.isNotBlank() }
+    private fun routeFrom(intent: Intent?): String? = intent?.getStringExtra(LensDestination.EXTRA_ROUTE)?.takeIf { it.isNotBlank() }
 
     private companion object {
         /** Limite do texto no SavedState. Acima disso o texto não é salvo (a sessão do processo continua).. */

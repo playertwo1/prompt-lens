@@ -1,6 +1,5 @@
 package io.github.playertwo1.promptlens.core
 
-import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
@@ -10,6 +9,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class SwarmAdvisorTest {
     private val fixture: JsonObject = run {
@@ -25,8 +25,7 @@ class SwarmAdvisorTest {
     private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
     private fun JsonObject.number(key: String) = getValue(key).jsonPrimitive.int
     private fun JsonObject.objects(key: String) = getValue(key).jsonArray.map { it.jsonObject }
-    private fun JsonObject.strings(key: String) =
-        getValue(key).jsonArray.map { it.jsonPrimitive.content }
+    private fun JsonObject.strings(key: String) = getValue(key).jsonArray.map { it.jsonPrimitive.content }
 
     private fun answers(case: JsonObject) = ModeAnswers(
         split = ModeSplit.entries.single { it.wireName == case.text("split") },

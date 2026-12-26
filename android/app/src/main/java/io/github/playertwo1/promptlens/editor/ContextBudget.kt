@@ -8,8 +8,7 @@ const val MAX_CONTEXT_LEVEL = 5
 const val DEFAULT_CONTEXT_LEVEL = 3
 
 /** Nível do core para o número da UI. Fora da faixa é ajustado para a faixa válida. */
-fun contextLevelOf(uiLevel: Int): ContextLevel =
-    ContextLevel.entries[uiLevel.coerceIn(MIN_CONTEXT_LEVEL, MAX_CONTEXT_LEVEL) - 1]
+fun contextLevelOf(uiLevel: Int): ContextLevel = ContextLevel.entries[uiLevel.coerceIn(MIN_CONTEXT_LEVEL, MAX_CONTEXT_LEVEL) - 1]
 
 /** Orçamento de caracteres do nível (o core conta caracteres, não tokens). Off = 0. */
 fun budgetForLevel(uiLevel: Int): Int = contextLevelOf(uiLevel).budget

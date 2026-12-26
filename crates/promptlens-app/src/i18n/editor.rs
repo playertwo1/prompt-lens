@@ -42,9 +42,14 @@ pub const TABLE: &[super::Entry] = &[
         "Unavailable on this account. Choose another below.",
     ),
     (
+        "ui.models_search_placeholder",
+        "Buscar modelos desta conta…",
+        "Search this account's models…",
+    ),
+    (
         "ui.models_remaining",
-        "Mais {n} modelos. Para buscar, edite a conta.",
-        "{n} more models. To search, edit the account.",
+        "Mostrar mais ({n} restantes)",
+        "Show more ({n} remaining)",
     ),
     ("ui.sdd_goal_specify", "Especificação", "Specification"),
     ("ui.sdd_goal_clarify", "Clarificação", "Clarification"),

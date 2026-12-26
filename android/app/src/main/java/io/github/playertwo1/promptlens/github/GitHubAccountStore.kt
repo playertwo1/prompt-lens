@@ -1,11 +1,11 @@
 package io.github.playertwo1.promptlens.github
 
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicLong
 
 data class GitHubAccountState(
     val account: GitHubAccount? = null,
@@ -35,84 +35,102 @@ class GitHubAccountStore(
     private val _state = MutableStateFlow(restoreInitialState(tokenStorage))
     val state: StateFlow<GitHubAccountState> = _state.asStateFlow()
 
+    private val stateLock = Any()
     private val epochCounter = AtomicLong(0L)
     private val pendingJobs = mutableListOf<Job>()
 
     fun currentEpoch(): Long = epochCounter.get()
 
-    fun currentToken(): String? {
-        return tokenStorage.loadToken((_state.value.account ?: return null).vaultKey)
+    fun currentToken(): String? = synchronized(stateLock) {
+        tokenStorage.loadToken((_state.value.account ?: return null).vaultKey)
     }
 
     /** Token de uma conta conectada antes, ativa ou não. [key] é o [vaultKey] dela. */
-    fun tokenFor(key: String): String? = tokenStorage.loadToken(key)
+    fun tokenFor(key: String): String? = synchronized(stateLock) {
+        tokenStorage.loadToken(key)
+    }
 
     /** Apaga o token de uma conta. As outras seguem conectadas. */
     fun forget(key: String) {
-        if (_state.value.account?.vaultKey == key) {
-            endPending { GitHubAccountState(operationEpoch = it) }
-            tokenStorage.clearAccount()
+        synchronized(stateLock) {
+            if (_state.value.account?.vaultKey == key) {
+                val epoch = epochCounter.incrementAndGet()
+                cancelPendingJobsLocked()
+                tokenStorage.clearAccount()
+                _state.value = GitHubAccountState(operationEpoch = epoch)
+            }
+            tokenStorage.clearToken(key)
         }
-        tokenStorage.clearToken(key)
     }
 
     /** Desiste do login em andamento e ignora a resposta tardia dele, sem tocar nas contas conectadas. */
-    fun cancelPending() = endPending { epoch ->
-        _state.value.copy(
-            deviceCodePrompt = null,
-            deviceFlowError = null,
-            isConnecting = false,
-            lastError = null,
-            operationEpoch = epoch,
-        )
+    fun cancelPending() {
+        synchronized(stateLock) {
+            val epoch = epochCounter.incrementAndGet()
+            cancelPendingJobsLocked()
+            _state.value = _state.value.copy(
+                deviceCodePrompt = null,
+                deviceFlowError = null,
+                isConnecting = false,
+                lastError = null,
+                operationEpoch = epoch,
+            )
+        }
     }
 
-    private fun endPending(next: (Long) -> GitHubAccountState) {
-        val epoch = epochCounter.incrementAndGet()
-        synchronized(pendingJobs) {
-            pendingJobs.forEach { it.cancel() }
-            pendingJobs.clear()
-        }
-        _state.value = next(epoch)
+    private fun cancelPendingJobsLocked() {
+        pendingJobs.forEach { it.cancel() }
+        pendingJobs.clear()
     }
 
-    fun registerPendingJob(job: Job) {
-        synchronized(pendingJobs) {
-            pendingJobs.removeAll { !it.isActive }
-            pendingJobs.add(job)
+    fun registerPendingJob(job: Job, expectedEpoch: Long? = null): Boolean = synchronized(stateLock) {
+        if (expectedEpoch != null && expectedEpoch != epochCounter.get()) {
+            job.cancel()
+            return false
         }
+        pendingJobs.removeAll { !it.isActive }
+        pendingJobs.add(job)
+        true
     }
 
     fun unregisterPendingJob(job: Job) {
-        synchronized(pendingJobs) {
+        synchronized(stateLock) {
             pendingJobs.remove(job)
         }
     }
 
-    internal fun pendingJobCount(): Int = synchronized(pendingJobs) { pendingJobs.size }
+    internal fun pendingJobCount(): Int = synchronized(stateLock) { pendingJobs.size }
 
-    fun setConnecting(connecting: Boolean) {
+    fun setConnecting(connecting: Boolean, expectedEpoch: Long? = null): Boolean = synchronized(stateLock) {
+        if (expectedEpoch != null && expectedEpoch != epochCounter.get()) return false
         _state.update { it.copy(isConnecting = connecting, lastError = null, deviceFlowError = null) }
+        true
     }
 
-    fun setDeviceCodePrompt(prompt: GitHubDeviceCodePrompt?) {
+    fun setDeviceCodePrompt(prompt: GitHubDeviceCodePrompt?, expectedEpoch: Long? = null): Boolean = synchronized(stateLock) {
+        if (expectedEpoch != null && expectedEpoch != epochCounter.get()) return false
         _state.update { it.copy(deviceCodePrompt = prompt) }
+        true
     }
 
-    fun setRefreshingRepos(refreshing: Boolean) {
+    fun setRefreshingRepos(refreshing: Boolean, expectedEpoch: Long? = null): Boolean = synchronized(stateLock) {
+        if (expectedEpoch != null && expectedEpoch != epochCounter.get()) return false
         _state.update {
             it.copy(
                 isRefreshingRepos = refreshing,
                 lastError = if (refreshing) null else it.lastError,
             )
         }
+        true
     }
 
     fun setConnected(
         account: GitHubAccount,
         token: String,
         repos: List<GitHubRepoSummary> = emptyList(),
-    ) {
+        expectedEpoch: Long? = null,
+    ): Boolean = synchronized(stateLock) {
+        if (expectedEpoch != null && expectedEpoch != epochCounter.get()) return false
         tokenStorage.saveToken(account.vaultKey, token)
         tokenStorage.saveAccount(account)
         _state.update {
@@ -126,13 +144,20 @@ class GitHubAccountStore(
                 lastError = null,
             )
         }
+        true
     }
 
-    fun updateAuthorizedRepos(repos: List<GitHubRepoSummary>) {
+    fun updateAuthorizedRepos(
+        repos: List<GitHubRepoSummary>,
+        expectedEpoch: Long? = null,
+    ): Boolean = synchronized(stateLock) {
+        if (expectedEpoch != null && expectedEpoch != epochCounter.get()) return false
         _state.update { it.copy(authorizedRepos = repos, isRefreshingRepos = false, lastError = null) }
+        true
     }
 
-    fun setError(message: String?) {
+    fun setError(message: String?, expectedEpoch: Long? = null): Boolean = synchronized(stateLock) {
+        if (expectedEpoch != null && expectedEpoch != epochCounter.get()) return false
         _state.update {
             it.copy(
                 isConnecting = false,
@@ -141,9 +166,15 @@ class GitHubAccountStore(
                 deviceFlowError = null,
             )
         }
+        true
     }
 
-    fun setDeviceFlowError(error: GitHubDeviceFlowError, message: String) {
+    fun setDeviceFlowError(
+        error: GitHubDeviceFlowError,
+        message: String,
+        expectedEpoch: Long? = null,
+    ): Boolean = synchronized(stateLock) {
+        if (expectedEpoch != null && expectedEpoch != epochCounter.get()) return false
         _state.update {
             it.copy(
                 deviceCodePrompt = null,
@@ -153,22 +184,37 @@ class GitHubAccountStore(
                 lastError = message,
             )
         }
+        true
     }
 
     /**
      * Desconecta a conta ativa, limpa o token dela e invalida todas as operações pendentes.
      * Os tokens das outras contas, ligadas a fontes de projetos, ficam.
      */
-    fun disconnect() {
-        _state.value.account?.let { tokenStorage.clearToken(it.vaultKey) }
-        tokenStorage.clearAccount()
-
-        endPending { GitHubAccountState(operationEpoch = it) }
+    fun disconnect(onDisconnected: () -> Unit = {}) {
+        synchronized(stateLock) {
+            val epoch = epochCounter.incrementAndGet()
+            cancelPendingJobsLocked()
+            _state.value.account?.let { tokenStorage.clearToken(it.vaultKey) }
+            tokenStorage.clearAccount()
+            _state.value = GitHubAccountState(operationEpoch = epoch)
+            onDisconnected()
+        }
     }
 
-    fun isOperationEpochCurrent(epoch: Long): Boolean = epoch == epochCounter.get()
+    fun isOperationEpochCurrent(epoch: Long): Boolean = synchronized(stateLock) {
+        epoch == epochCounter.get()
+    }
 
-    fun isEpochValid(epoch: Long): Boolean = epoch == epochCounter.get() && _state.value.isConnected
+    fun isEpochValid(epoch: Long): Boolean = synchronized(stateLock) {
+        epoch == epochCounter.get() && _state.value.isConnected
+    }
+
+    fun runIfEpochValid(epoch: Long, block: () -> Unit): Boolean = synchronized(stateLock) {
+        if (epoch != epochCounter.get() || !_state.value.isConnected) return false
+        block()
+        true
+    }
 
     private companion object {
         fun restoreInitialState(tokenStorage: GitHubTokenStorage): GitHubAccountState {

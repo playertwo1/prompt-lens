@@ -1,12 +1,12 @@
 package io.github.playertwo1.promptlens.codex
 
-import kotlin.concurrent.thread
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Test
+import kotlin.concurrent.thread
 
 /**
  * Varre todas as mensagens, exceções, toString e stack traces produzidos pelos fluxos de falha

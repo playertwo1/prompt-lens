@@ -16,9 +16,10 @@ use crate::selection::{
 };
 use crate::terminal::{LaunchRequest, plan_launch};
 use crate::traits::{
-    ClipboardError, FileOpenError, FileOpener, HotkeyError, HotkeyOutcome, HotkeySpec, Notifier,
-    PasteError, PasteMode, TerminalLaunchError, TerminalLauncher, TrayError, WindowError,
-    normalize_executable_basename, register_with_fallback, swap_registration, uipi_blocks,
+    ClipboardError, FileOpenError, FileOpener, HotkeyError, HotkeyOutcome, HotkeySpec,
+    KeyboardHookError, Notifier, PasteError, PasteMode, TerminalLaunchError, TerminalLauncher,
+    TrayError, WindowError, normalize_executable_basename, register_with_fallback,
+    swap_registration, uipi_blocks,
 };
 use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
@@ -76,9 +77,12 @@ use windows::{
             },
             HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_C, VK_CONTROL,
-                VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT, VK_V,
+                GetAsyncKeyState, GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_BACK, VK_C,
+                VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
+                VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_NUMLOCK,
+                VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN,
+                VK_SCROLL, VK_SHIFT, VK_UP, VK_V,
             },
             Shell::{
                 DefSubclassProc, NIF_INFO, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE,
@@ -86,13 +90,17 @@ use windows::{
                 ShellExecuteW,
             },
             WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, GetClientRect, GetCursorPos, GetForegroundWindow,
-                GetWindowRect, GetWindowThreadProcessId, HWND_MESSAGE, HWND_NOTOPMOST,
-                HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, IsZoomed, MINMAXINFO,
+                CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetClientRect,
+                GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowRect,
+                GetWindowThreadProcessId, HC_ACTION, HHOOK, HWND_MESSAGE, HWND_NOTOPMOST,
+                HWND_TOPMOST, IsHungAppWindow, IsIconic, IsWindow, IsZoomed, KBDLLHOOKSTRUCT,
+                LLKHF_INJECTED, MINMAXINFO, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
                 SIZE_MINIMIZED, SPI_GETWORKAREA, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE,
-                SWP_NOSENDCHANGING, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync,
-                SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_EXITSIZEMOVE,
-                WM_GETMINMAXINFO, WM_NCDESTROY, WM_SIZE,
+                SWP_NOSENDCHANGING, SetForegroundWindow, SetWindowPos, SetWindowsHookExW,
+                ShowWindow, ShowWindowAsync, SystemParametersInfoW, TranslateMessage,
+                UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOW_EX_STYLE, WINDOW_STYLE,
+                WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_NCDESTROY, WM_QUIT, WM_SIZE,
+                WM_SYSKEYDOWN,
             },
         },
     },
@@ -110,6 +118,7 @@ const TRAY_ID: &str = "promptlens";
 const TRAY_OPEN_ID: &str = "open-promptlens";
 const TRAY_TOGGLE_ID: &str = "toggle-mode";
 const TRAY_MINI_ID: &str = "mini-mode";
+const TRAY_TOGGLE_EXPANDER_ID: &str = "toggle-expander";
 const TRAY_EXIT_ID: &str = "exit-promptlens";
 
 #[derive(Clone, Copy)]
@@ -118,6 +127,8 @@ pub enum DesktopEvent {
     ToggleMode(WindowsPasteBack),
     /// Item "Modo Mini" da bandeja.
     Mini(WindowsPasteBack),
+    /// Item de pausar/retomar expansão automática de gatilhos na bandeja.
+    ToggleExpanderPause,
     Exit,
 }
 
@@ -228,6 +239,8 @@ pub struct TrayLabels {
     pub open: String,
     pub toggle: String,
     pub mini: String,
+    pub toggle_expander: String,
+    pub expander_enabled: bool,
     pub exit: String,
 }
 
@@ -285,6 +298,7 @@ pub struct WindowsTray {
     open: MenuItem,
     toggle: MenuItem,
     mini: MenuItem,
+    toggle_expander: MenuItem,
     exit: MenuItem,
 }
 
@@ -294,8 +308,14 @@ impl WindowsTray {
         let open = MenuItem::with_id(TRAY_OPEN_ID, &labels.open, true, None);
         let toggle = MenuItem::with_id(TRAY_TOGGLE_ID, &labels.toggle, true, None);
         let mini = MenuItem::with_id(TRAY_MINI_ID, &labels.mini, true, None);
+        let toggle_expander = MenuItem::with_id(
+            TRAY_TOGGLE_EXPANDER_ID,
+            &labels.toggle_expander,
+            labels.expander_enabled,
+            None,
+        );
         let exit = MenuItem::with_id(TRAY_EXIT_ID, &labels.exit, true, None);
-        menu.append_items(&[&open, &toggle, &mini, &exit])
+        menu.append_items(&[&open, &toggle, &mini, &toggle_expander, &exit])
             .map_err(|e| TrayError::MenuBuildFailed {
                 detail: Some(e.to_string()),
             })?;
@@ -316,6 +336,7 @@ impl WindowsTray {
             open,
             toggle,
             mini,
+            toggle_expander,
             exit,
         })
     }
@@ -324,6 +345,8 @@ impl WindowsTray {
         self.open.set_text(&labels.open);
         self.toggle.set_text(&labels.toggle);
         self.mini.set_text(&labels.mini);
+        self.toggle_expander.set_text(&labels.toggle_expander);
+        self.toggle_expander.set_enabled(labels.expander_enabled);
         self.exit.set_text(&labels.exit);
     }
 
@@ -358,6 +381,7 @@ impl WindowsTray {
                 TRAY_OPEN_ID => emit(DesktopEvent::Open(target())),
                 TRAY_TOGGLE_ID => emit(DesktopEvent::ToggleMode(target())),
                 TRAY_MINI_ID => emit(DesktopEvent::Mini(target())),
+                TRAY_TOGGLE_EXPANDER_ID => emit(DesktopEvent::ToggleExpanderPause),
                 TRAY_EXIT_ID => emit(DesktopEvent::Exit),
                 _ => {}
             }
@@ -436,6 +460,34 @@ impl WindowsPasteBack {
             return None;
         }
         window_executable_name(self.previous())
+    }
+
+    /// Apaga `count` caracteres digitados na janela de destino enviando pares de `VK_BACK` via
+    /// `SendInput`. Respeita UIPI e verifica o foco antes de cada lote. Nunca envia `Enter`.
+    pub fn erase_typed_chars(&self, count: usize) -> Result<(), PasteError> {
+        if count == 0 {
+            return Ok(());
+        }
+        self.validate_target()?;
+        if self.is_target_elevated() {
+            return Err(PasteError::ElevatedTarget);
+        }
+        let mut remaining = count;
+        while remaining > 0 {
+            if unsafe { GetForegroundWindow() != self.previous() } {
+                return Err(PasteError::FocusLostBeforePaste);
+            }
+            let batch = remaining.min(CURSOR_REWIND_BATCH_STEPS);
+            let inputs = backspace_inputs(batch);
+            let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+            if sent != inputs.len() as u32 {
+                return Err(PasteError::SendInputIncomplete {
+                    mode: PasteMode::CtrlV,
+                });
+            }
+            remaining -= batch;
+        }
+        Ok(())
     }
 
     /// Envia `Ctrl+V` ou `Ctrl+Shift+V` (terminais). Nunca envia `Enter`.
@@ -1651,6 +1703,342 @@ fn cursor_rewind_inputs(steps: usize) -> Vec<INPUT> {
     inputs
 }
 
+fn backspace_inputs(steps: usize) -> Vec<INPUT> {
+    let mut inputs = Vec::with_capacity(steps.saturating_mul(2));
+    for _ in 0..steps {
+        inputs.push(key(VK_BACK, false));
+        inputs.push(key(VK_BACK, true));
+    }
+    inputs
+}
+
+// -------------------------------------------------------------------------------------------
+// Hook de teclado de baixo nível (WH_KEYBOARD_LL) para expansão automática de gatilhos
+// -------------------------------------------------------------------------------------------
+
+const LLKHF_LOWER_IL_INJECTED_BIT: u32 = 0x0000_0002;
+const KEY_HOOK_CHANNEL_CAPACITY: usize = 128;
+
+/// Evento bruto capturado no callback de `WH_KEYBOARD_LL` (sem I/O nem tradução pesada).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RawKeyboardEvent {
+    pub vk_code: u32,
+    pub scan_code: u32,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    pub caps_lock: bool,
+}
+
+/// Resultado da tradução de um [`RawKeyboardEvent`] na thread de trabalho (fora do callback do hook).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TranslatedKeyKind {
+    Char(char),
+    Backspace,
+    Clear,
+    Ignore,
+}
+
+/// Evento de teclado traduzido com a janela externa em foco.
+#[derive(Clone, Copy)]
+pub struct TranslatedKeyEvent {
+    pub target: WindowsPasteBack,
+    pub kind: TranslatedKeyKind,
+}
+
+static HOOK_EVENT_TX: Mutex<Option<std::sync::mpsc::SyncSender<RawKeyboardEvent>>> =
+    Mutex::new(None);
+
+fn is_key_down_async(vk: VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(i32::from(vk.0)) < 0 }
+}
+
+unsafe extern "system" fn low_level_keyboard_proc(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        let msg = wparam.0 as u32;
+        if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+            // SAFETY: When `code == HC_ACTION`, Windows guarantees `lparam` points to a valid
+            // `KBDLLHOOKSTRUCT` for the duration of this callback.
+            let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+            let injected_mask = LLKHF_INJECTED.0 | LLKHF_LOWER_IL_INJECTED_BIT;
+            if (kb.flags.0 & injected_mask) == 0 {
+                let event = RawKeyboardEvent {
+                    vk_code: kb.vkCode,
+                    scan_code: kb.scanCode,
+                    ctrl: is_key_down_async(VK_CONTROL),
+                    alt: is_key_down_async(VK_MENU),
+                    shift: is_key_down_async(VK_SHIFT),
+                    win: is_key_down_async(VK_LWIN) || is_key_down_async(VK_RWIN),
+                    caps_lock: unsafe { (GetKeyState(i32::from(VK_CAPITAL.0)) & 0x0001) != 0 },
+                };
+                if let Ok(guard) = HOOK_EVENT_TX.try_lock()
+                    && let Some(tx) = guard.as_ref()
+                {
+                    let _ = tx.try_send(event);
+                }
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Gerencia uma thread dedicada com loop de mensagens Win32 para instalar e remover
+/// `WH_KEYBOARD_LL` sob demanda (nunca instala o hook quando desativado ou pausado).
+pub struct WindowsKeyboardHook {
+    thread_id: u32,
+    join_handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WindowsKeyboardHook {
+    /// Instala o hook `WH_KEYBOARD_LL` em uma thread dedicada e devolve o canal de eventos brutos.
+    pub fn start() -> Result<(Self, std::sync::mpsc::Receiver<RawKeyboardEvent>), KeyboardHookError>
+    {
+        let (event_tx, event_rx) = std::sync::mpsc::sync_channel(KEY_HOOK_CHANNEL_CAPACITY);
+        {
+            let mut slot = HOOK_EVENT_TX.lock().unwrap();
+            *slot = Some(event_tx);
+        }
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<u32, String>>(1);
+        let join_handle = std::thread::Builder::new()
+            .name("promptlens-kbd-hook".into())
+            .spawn(move || {
+                let thread_id = unsafe { GetCurrentThreadId() };
+                let mut msg = MSG::default();
+                // Garante que a fila de mensagens da thread exista antes de sinalizar prontidão
+                // para que `PostThreadMessageW(WM_QUIT)` nunca falhe por corrida na inicialização.
+                unsafe {
+                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                }
+                let hook = unsafe {
+                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), None, 0)
+                };
+                let hook: HHOOK = match hook {
+                    Ok(h) => {
+                        let _ = ready_tx.send(Ok(thread_id));
+                        h
+                    }
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err.to_string()));
+                        return;
+                    }
+                };
+                loop {
+                    let status = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+                    if status.0 <= 0 {
+                        break;
+                    }
+                    unsafe {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                let _ = unsafe { UnhookWindowsHookEx(hook) };
+            })
+            .map_err(|err| {
+                if let Ok(mut slot) = HOOK_EVENT_TX.lock() {
+                    *slot = None;
+                }
+                KeyboardHookError::ThreadSpawnFailed {
+                    detail: Some(err.to_string()),
+                }
+            })?;
+
+        match ready_rx.recv() {
+            Ok(Ok(thread_id)) => Ok((
+                Self {
+                    thread_id,
+                    join_handle: Some(join_handle),
+                },
+                event_rx,
+            )),
+            Ok(Err(detail)) => {
+                if let Ok(mut slot) = HOOK_EVENT_TX.lock() {
+                    *slot = None;
+                }
+                let _ = join_handle.join();
+                Err(KeyboardHookError::InstallFailed {
+                    detail: Some(detail),
+                })
+            }
+            Err(_) => {
+                if let Ok(mut slot) = HOOK_EVENT_TX.lock() {
+                    *slot = None;
+                }
+                let _ = join_handle.join();
+                Err(KeyboardHookError::InstallFailed { detail: None })
+            }
+        }
+    }
+
+    /// Remove imediatamente o hook `WH_KEYBOARD_LL` e encerra a thread dedicada.
+    pub fn stop(mut self) {
+        self.stop_inner();
+    }
+
+    fn stop_inner(&mut self) {
+        if let Ok(mut slot) = HOOK_EVENT_TX.lock() {
+            *slot = None;
+        }
+        if self.thread_id != 0 {
+            let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            self.thread_id = 0;
+        }
+        if let Some(handle) = self.join_handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for WindowsKeyboardHook {
+    fn drop(&mut self) {
+        self.stop_inner();
+    }
+}
+
+/// Traduz um [`RawKeyboardEvent`] na thread consumidora usando o layout de teclado da janela em
+/// foco (`ToUnicodeEx` com flag `0x04` para nunca corromper teclas mortas).
+///
+/// Retorna `None` quando a janela em foco pertence ao próprio processo do PromptLens ou é nula.
+pub fn translate_raw_key_event(event: RawKeyboardEvent) -> Option<TranslatedKeyEvent> {
+    let target = WindowsPasteBack::capture();
+    if target.previous == 0 {
+        return None;
+    }
+
+    let vk = VIRTUAL_KEY(event.vk_code as u16);
+
+    // Modificadores isolados não alteram nem limpam o buffer.
+    if matches!(
+        vk,
+        VK_SHIFT
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_CONTROL
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_MENU
+            | VK_LMENU
+            | VK_RMENU
+            | VK_LWIN
+            | VK_RWIN
+            | VK_CAPITAL
+            | VK_NUMLOCK
+            | VK_SCROLL
+    ) {
+        return Some(TranslatedKeyEvent {
+            target,
+            kind: TranslatedKeyKind::Ignore,
+        });
+    }
+
+    // Atalhos com Win, Ctrl (sem AltGr) ou Alt (sem AltGr) limpam o buffer.
+    let is_alt_gr = event.ctrl && event.alt;
+    if event.win || ((event.ctrl || event.alt) && !is_alt_gr) {
+        return Some(TranslatedKeyEvent {
+            target,
+            kind: TranslatedKeyKind::Clear,
+        });
+    }
+
+    if vk == VK_BACK {
+        return Some(TranslatedKeyEvent {
+            target,
+            kind: TranslatedKeyKind::Backspace,
+        });
+    }
+
+    // Teclas de navegação / submissão limpam o buffer.
+    if matches!(
+        vk,
+        VK_LEFT
+            | VK_RIGHT
+            | VK_UP
+            | VK_DOWN
+            | VK_HOME
+            | VK_END
+            | VK_PRIOR
+            | VK_NEXT
+            | VK_DELETE
+            | VK_ESCAPE
+            | VK_RETURN
+    ) {
+        return Some(TranslatedKeyEvent {
+            target,
+            kind: TranslatedKeyKind::Clear,
+        });
+    }
+
+    let mut key_state = [0u8; 256];
+    if event.shift {
+        key_state[usize::from(VK_SHIFT.0)] = 0x80;
+    }
+    if event.ctrl {
+        key_state[usize::from(VK_CONTROL.0)] = 0x80;
+    }
+    if event.alt {
+        key_state[usize::from(VK_MENU.0)] = 0x80;
+    }
+    if event.caps_lock {
+        key_state[usize::from(VK_CAPITAL.0)] = 0x01;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetKeyboardLayout(id_thread: u32) -> isize;
+        fn ToUnicodeEx(
+            w_virt_key: u32,
+            w_scan_code: u32,
+            lp_key_state: *const u8,
+            pwsz_buff: *mut u16,
+            cch_buff: i32,
+            w_flags: u32,
+            dwhkl: isize,
+        ) -> i32;
+    }
+
+    let fg_thread = unsafe { GetWindowThreadProcessId(target.previous(), None) };
+    let hkl = unsafe { GetKeyboardLayout(fg_thread) };
+    let mut utf16 = [0u16; 8];
+    // Flag `0x04` (Windows 10 1607+) evita alterar o estado de teclas mortas da janela ativa.
+    const TO_UNICODE_PRESERVE_DEAD_KEYS: u32 = 0x04;
+    let count = unsafe {
+        ToUnicodeEx(
+            event.vk_code,
+            event.scan_code,
+            key_state.as_ptr(),
+            utf16.as_mut_ptr(),
+            utf16.len() as i32,
+            TO_UNICODE_PRESERVE_DEAD_KEYS,
+            hkl,
+        )
+    };
+    if count <= 0 {
+        return Some(TranslatedKeyEvent {
+            target,
+            kind: TranslatedKeyKind::Ignore,
+        });
+    }
+    let decoded = String::from_utf16_lossy(&utf16[..count as usize]);
+    let ch = decoded.chars().next()?;
+    if ch == '\t' || ch == ' ' || !ch.is_control() {
+        Some(TranslatedKeyEvent {
+            target,
+            kind: TranslatedKeyKind::Char(ch),
+        })
+    } else {
+        Some(TranslatedKeyEvent {
+            target,
+            kind: TranslatedKeyKind::Clear,
+        })
+    }
+}
+
 // -------------------------------------------------------------------------------------------
 // Terminal externo, abrir arquivo e iniciar com o Windows
 // -------------------------------------------------------------------------------------------
@@ -2596,6 +2984,20 @@ mod tests {
     #[test]
     fn fallback_tray_icon_builds_valid_icon() {
         assert!(build_fallback_tray_icon().is_ok());
+    }
+
+    #[test]
+    fn backspace_inputs_emits_vk_back_down_up_pairs_without_enter() {
+        let inputs = backspace_inputs(3);
+        assert_eq!(inputs.len(), 6);
+        for pair in inputs.as_chunks::<2>().0 {
+            let down = unsafe { pair[0].Anonymous.ki };
+            let up = unsafe { pair[1].Anonymous.ki };
+            assert_eq!(down.wVk, VK_BACK);
+            assert_eq!(down.dwFlags, Default::default());
+            assert_eq!(up.wVk, VK_BACK);
+            assert_eq!(up.dwFlags, KEYEVENTF_KEYUP);
+        }
     }
 
     #[test]

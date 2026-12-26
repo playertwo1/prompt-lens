@@ -49,6 +49,20 @@ fn startup_warnings_and_tray_labels_localize_in_both_languages() {
     assert_eq!(pt_tray.exit, "Sair");
     assert_eq!(en_tray.exit, "Exit");
     assert_ne!(pt_tray.open, en_tray.open);
+
+    let pt_off = tray_labels_for(Lang::PtBr, false, false);
+    let pt_active = tray_labels_for(Lang::PtBr, true, false);
+    let pt_paused = tray_labels_for(Lang::PtBr, true, true);
+    assert!(!pt_off.expander_enabled);
+    assert!(pt_active.expander_enabled);
+    assert!(pt_paused.expander_enabled);
+    assert_ne!(pt_active.toggle_expander, pt_paused.toggle_expander);
+    assert_ne!(pt_active.toggle_expander, pt_off.toggle_expander);
+
+    let en_active = tray_labels_for(Lang::En, true, false);
+    let en_paused = tray_labels_for(Lang::En, true, true);
+    assert_ne!(en_active.toggle_expander, en_paused.toggle_expander);
+    assert_ne!(pt_active.toggle_expander, en_active.toggle_expander);
 }
 
 #[test]
@@ -1650,6 +1664,8 @@ fn quick_and_folder_edit_dirty_checks() {
         send: quick_initial.send,
         error: None,
         trigger_error: None,
+        history_open: false,
+        selected_revision: None,
         initial: quick_initial,
     };
     assert!(!quick.is_dirty("Review", ":rev", "Review {{file}}"));
@@ -2800,6 +2816,8 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         send: quick_snapshot.send,
         error: None,
         trigger_error: None,
+        history_open: false,
+        selected_revision: None,
         initial: quick_snapshot.clone(),
     });
     assert!(!invalidate_quick_edit(&mut quick_edit, "q2"));
@@ -2818,6 +2836,8 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         send: false,
         error: None,
         trigger_error: None,
+        history_open: false,
+        selected_revision: None,
         initial: quick_snapshot,
     });
     assert!(!invalidate_quick_edit(&mut new_quick, "q1"));
@@ -2922,6 +2942,8 @@ fn invalidate_folder_edit_clears_matching_quick_edit_folder_id_without_closing_e
                 send: initial.send,
                 error: None,
                 trigger_error: None,
+                history_open: false,
+                selected_revision: None,
                 initial,
             }
         };

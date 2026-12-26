@@ -3,7 +3,6 @@ package io.github.playertwo1.promptlens.agent
 import io.github.playertwo1.promptlens.agent.autonomy.AccountStanding
 import io.github.playertwo1.promptlens.agent.autonomy.ActionRequest
 import io.github.playertwo1.promptlens.agent.autonomy.ApprovalOutcome
-import io.github.playertwo1.promptlens.agent.autonomy.ScopeGrant
 import io.github.playertwo1.promptlens.agent.autonomy.AutonomyMode
 import io.github.playertwo1.promptlens.agent.autonomy.BarrierSnapshot
 import io.github.playertwo1.promptlens.agent.autonomy.BarrierState
@@ -12,23 +11,21 @@ import io.github.playertwo1.promptlens.agent.autonomy.EffectBarrier
 import io.github.playertwo1.promptlens.agent.autonomy.EffectExecutor
 import io.github.playertwo1.promptlens.agent.autonomy.EffectResult
 import io.github.playertwo1.promptlens.agent.autonomy.EffectView
+import io.github.playertwo1.promptlens.agent.autonomy.ScopeGrant
 import io.github.playertwo1.promptlens.agent.history.HistoryStatus
 import io.github.playertwo1.promptlens.agent.history.SessionHistory
 import io.github.playertwo1.promptlens.core.redactAttachmentDetailed
 import io.github.playertwo1.promptlens.core.redactSecretsDetailed
 import io.github.playertwo1.promptlens.editor.Attachment
-import io.github.playertwo1.promptlens.sources.SourceAttachmentId
-import io.github.playertwo1.promptlens.sources.SourceCheck
-import io.github.playertwo1.promptlens.sources.SourceGate
 import io.github.playertwo1.promptlens.editor.MAX_TOTAL_ATTACHMENT_BYTES
 import io.github.playertwo1.promptlens.editor.sanitizeFileName
 import io.github.playertwo1.promptlens.skills.InstructionOrigin
 import io.github.playertwo1.promptlens.skills.Interview
 import io.github.playertwo1.promptlens.skills.ResolvedPrompt
 import io.github.playertwo1.promptlens.skills.SkillRef
-import java.io.IOException
-import java.util.UUID
-import kotlin.coroutines.cancellation.CancellationException
+import io.github.playertwo1.promptlens.sources.SourceAttachmentId
+import io.github.playertwo1.promptlens.sources.SourceCheck
+import io.github.playertwo1.promptlens.sources.SourceGate
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +38,9 @@ import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 
 /** Estado de uma mensagem. Os nomes da tela: Enviando, Transmitindo, Concluída, Falhou, Cancelada, Incerta. */
 sealed interface MessageState {
@@ -63,11 +63,9 @@ sealed interface MessageState {
 }
 
 /** Terminou sem resposta completa e aceita repetição explícita. */
-fun MessageState.canResend(): Boolean =
-    this == MessageState.Uncertain || this == MessageState.Interrupted || this is MessageState.Failed
+fun MessageState.canResend(): Boolean = this == MessageState.Uncertain || this == MessageState.Interrupted || this is MessageState.Failed
 
-fun MessageState.isActive(): Boolean =
-    this == MessageState.Sending || this == MessageState.Streaming || this == MessageState.Cancelling
+fun MessageState.isActive(): Boolean = this == MessageState.Sending || this == MessageState.Streaming || this == MessageState.Cancelling
 
 /** Metadados de anexo já enviado no histórico (sem conteúdo nem URI). */
 data class MessageAttachment(
@@ -91,8 +89,7 @@ data class ChatMessage(
     val createdAt: Long = 0L,
 ) {
     /** Nunca expõe texto nem nomes de anexos em log ou snapshot. */
-    override fun toString(): String =
-        "ChatMessage(id=$id, role=$role, state=$state, attachments=${attachments.size})"
+    override fun toString(): String = "ChatMessage(id=$id, role=$role, state=$state, attachments=${attachments.size})"
 }
 
 data class ChatSession(
@@ -180,8 +177,7 @@ data class PreparedChatSend(
     val origins: List<InstructionOrigin> = emptyList(),
 ) {
     /** Nunca expõe texto, payload ou nomes de anexos em log ou snapshot. */
-    override fun toString(): String =
-        "PreparedChatSend(sessionId=$sessionId, draftRevision=$draftRevision, attachments=${attachments.size}, origins=${origins.size})"
+    override fun toString(): String = "PreparedChatSend(sessionId=$sessionId, draftRevision=$draftRevision, attachments=${attachments.size}, origins=${origins.size})"
 }
 
 sealed interface PrepareOutcome {
@@ -297,6 +293,7 @@ class SessionStore(
     private val lock = Any()
     private val sessionsById = LinkedHashMap<String, ChatSession>()
     private val active = HashMap<String, ActiveRequest>()
+
     /** Payload exato enviado por mensagem de usuário (só em memória, para reenvio de resposta Incerta). */
     private val sentPayloads = HashMap<String, String>()
 
@@ -355,8 +352,7 @@ class SessionStore(
 
     fun adapterFor(providerId: String): AgentAdapter? = adapters.firstOrNull { it.providerId == providerId }
 
-    fun accountName(ref: AccountRef): String? =
-        adapterFor(ref.providerId)?.accounts?.value?.firstOrNull { it.ref == ref }?.displayName
+    fun accountName(ref: AccountRef): String? = adapterFor(ref.providerId)?.accounts?.value?.firstOrNull { it.ref == ref }?.displayName
 
     /** Conta conectada, com status Ready e sem pausa local. */
     fun isUsable(ref: AccountRef): Boolean {
@@ -368,8 +364,7 @@ class SessionStore(
     private val retiredModels = MutableStateFlow<Set<Pair<AccountRef, String>>>(emptySet())
 
     /** Guarda o que a lista do provedor disse. Vale para todo envio, seja qual for a tela. */
-    fun setModelRetired(ref: AccountRef, modelId: String, retired: Boolean) =
-        retiredModels.update { if (retired) it + (ref to modelId) else it - (ref to modelId) }
+    fun setModelRetired(ref: AccountRef, modelId: String, retired: Boolean) = retiredModels.update { if (retired) it + (ref to modelId) else it - (ref to modelId) }
 
     fun isModelRetired(ref: AccountRef, modelId: String): Boolean = ref to modelId in retiredModels.value
 
@@ -417,18 +412,17 @@ class SessionStore(
         }
     }
 
-    private fun newBarrier(sessionId: String, account: AccountRef, mode: AutonomyMode): EffectBarrier =
-        EffectBarrier(
-            sessionId = sessionId,
-            account = account,
-            executor = effectExecutor,
-            scope = scope,
-            dispatcher = effectDispatcher,
-            initialMode = mode,
-            grant = ScopeGrant(account, grantedProjects(account)),
-            standing = { standingOf(account) },
-            newId = newId,
-        ).also { barrier -> barrier.listener = { state -> onBarrierState(sessionId, state) } }
+    private fun newBarrier(sessionId: String, account: AccountRef, mode: AutonomyMode): EffectBarrier = EffectBarrier(
+        sessionId = sessionId,
+        account = account,
+        executor = effectExecutor,
+        scope = scope,
+        dispatcher = effectDispatcher,
+        initialMode = mode,
+        grant = ScopeGrant(account, grantedProjects(account)),
+        standing = { standingOf(account) },
+        newId = newId,
+    ).also { barrier -> barrier.listener = { state -> onBarrierState(sessionId, state) } }
 
     // ---- histórico no aparelho -------------------------------------------------------------------
 
@@ -471,14 +465,13 @@ class SessionStore(
     fun setFavorite(sessionId: String, favorite: Boolean) = editMeta(sessionId) { it.copy(favorite = favorite) }
 
     /** Escolhe ou remove a skill. Falso com pedido em andamento ou conversa ainda não lida. */
-    fun setSkill(sessionId: String, skill: SkillRef?, once: Boolean = false, pinned: Boolean = false): Boolean =
-        editIdle(sessionId) {
-            it.copy(
-                skill = skill,
-                skillOnce = skill != null && once,
-                skillPinned = skill != null && pinned,
-            )
-        }
+    fun setSkill(sessionId: String, skill: SkillRef?, once: Boolean = false, pinned: Boolean = false): Boolean = editIdle(sessionId) {
+        it.copy(
+            skill = skill,
+            skillOnce = skill != null && once,
+            skillPinned = skill != null && pinned,
+        )
+    }
 
     /** Resolve as origens atuais da conversa pela mesma função que monta o prompt enviado (S15). */
     fun previewOrigins(sessionId: String): List<InstructionOrigin> = synchronized(lock) {
@@ -507,8 +500,7 @@ class SessionStore(
     }
 
     /** Muda o registro de decisões. Fica gravado antes de qualquer envio seguinte. */
-    fun updateInterview(sessionId: String, transform: (Interview?) -> Interview?): Boolean =
-        editIdle(sessionId) { it.copy(interview = transform(it.interview)) }
+    fun updateInterview(sessionId: String, transform: (Interview?) -> Interview?): Boolean = editIdle(sessionId) { it.copy(interview = transform(it.interview)) }
 
     private fun editIdle(sessionId: String, transform: (ChatSession) -> ChatSession): Boolean = synchronized(lock) {
         val session = sessionsById[sessionId] ?: return false
@@ -814,12 +806,11 @@ class SessionStore(
      * Confirma e envia exatamente o que foi mostrado na prévia [prepared]. A prévia pode ter ficado aberta por
      * muito tempo, então o acesso às fontes é conferido de novo aqui.
      */
-    suspend fun confirmPreparedSend(prepared: PreparedChatSend): SendOutcome =
-        when (sourceGate.check(prepared.attachments.map { it.id })) {
-            SourceCheck.Ok -> sendPrepared(prepared)
-            SourceCheck.Blocked -> SendOutcome.SourceBlocked
-            SourceCheck.Unconfirmed -> SendOutcome.SourceUnconfirmed
-        }
+    suspend fun confirmPreparedSend(prepared: PreparedChatSend): SendOutcome = when (sourceGate.check(prepared.attachments.map { it.id })) {
+        SourceCheck.Ok -> sendPrepared(prepared)
+        SourceCheck.Blocked -> SendOutcome.SourceBlocked
+        SourceCheck.Unconfirmed -> SendOutcome.SourceUnconfirmed
+    }
 
     private fun sendPrepared(prepared: PreparedChatSend): SendOutcome {
         return synchronized(lock) {
@@ -1052,13 +1043,11 @@ class SessionStore(
     /** Única porta de efeitos da sessão. Nenhuma ferramenta a usa ainda; a política já vale para quando usarem. */
     fun submitEffect(sessionId: String, request: ActionRequest): String? = barrierOf(sessionId)?.submit(request)
 
-    fun approveEffect(sessionId: String, effectId: String, fingerprint: String): ApprovalOutcome =
-        barrierOf(sessionId)?.approve(effectId, fingerprint) ?: ApprovalOutcome.Unknown
+    fun approveEffect(sessionId: String, effectId: String, fingerprint: String): ApprovalOutcome = barrierOf(sessionId)?.approve(effectId, fingerprint) ?: ApprovalOutcome.Unknown
 
     fun rejectEffect(sessionId: String, effectId: String): Boolean = barrierOf(sessionId)?.reject(effectId) ?: false
 
-    fun cancelEffect(sessionId: String, effectId: String): CancelOutcome =
-        barrierOf(sessionId)?.cancel(effectId) ?: CancelOutcome.NotCancellable
+    fun cancelEffect(sessionId: String, effectId: String): CancelOutcome = barrierOf(sessionId)?.cancel(effectId) ?: CancelOutcome.NotCancellable
 
     fun barrierState(sessionId: String): BarrierState? = barrierOf(sessionId)?.state?.value
 
@@ -1086,8 +1075,10 @@ class SessionStore(
             val current = sessionsById[sessionId] ?: return
             val approval = state.pendingApproval
             val operations = state.operations
-            if (current.autonomy == state.mode && current.autonomyVersion == state.policyVersion &&
-                current.approval == approval && current.operations == operations
+            if (current.autonomy == state.mode &&
+                current.autonomyVersion == state.policyVersion &&
+                current.approval == approval &&
+                current.operations == operations
             ) {
                 return
             }
@@ -1135,7 +1126,8 @@ class SessionStore(
         synchronized(lock) { active[requestId]?.started = true }
         try {
             // O turno e a intenção ficam gravados antes da rede: se o app morrer aqui, a tela mostra o pedido.
-            val stored = history == null || synchronized(lock) { sessionsById[request.sessionId]?.isPrivate == true } ||
+            val stored = history == null ||
+                synchronized(lock) { sessionsById[request.sessionId]?.isPrivate == true } ||
                 history.drain()
             if (!stored) {
                 synchronized(lock) {
@@ -1278,12 +1270,10 @@ class SessionStore(
      * [MAX_HISTORY_CHARS] (descarta mensagens inteiras mais antigas, sem corte silencioso).
      * Conteúdo de anexo não segue nos turnos seguintes: entra só a referência de nome e tamanho.
      */
-    private fun historyBefore(session: ChatSession, end: Int): List<AgentMessage> =
-        selectHistory(session, end).first
+    private fun historyBefore(session: ChatSession, end: Int): List<AgentMessage> = selectHistory(session, end).first
 
     /** Quantas mensagens concluídas ficaram fora do contexto por limite de quantidade ou caracteres. */
-    fun omittedHistoryCount(session: ChatSession): Int =
-        selectHistory(session, session.messages.size).second
+    fun omittedHistoryCount(session: ChatSession): Int = selectHistory(session, session.messages.size).second
 
     private fun selectHistory(session: ChatSession, end: Int): Pair<List<AgentMessage>, Int> {
         val completed = session.messages.take(end)
@@ -1361,7 +1351,7 @@ class SessionStore(
         ): String {
             if (attachments.isEmpty()) return maskedUserText
             val openTag = "<<<ANEXO_DADOS_$nonce"
-            val closeTag = "ANEXO_DADOS_${nonce}>>>"
+            val closeTag = "ANEXO_DADOS_$nonce>>>"
             val blocks = attachments.joinToString("\n\n") { attachment ->
                 buildString {
                     append("[Anexo: ").append(attachment.name).append(" (").append(formatAttachmentBytes(attachment.bytes)).append(")]\n")
@@ -1382,8 +1372,7 @@ class SessionStore(
 
 /** Executor padrão: nesta versão não há ferramentas. Qualquer efeito que chegasse aqui falha sem acontecer. */
 object NoToolsExecutor : EffectExecutor {
-    override suspend fun execute(effectId: String, request: ActionRequest): EffectResult =
-        EffectResult.Failed("sem ferramentas")
+    override suspend fun execute(effectId: String, request: ActionRequest): EffectResult = EffectResult.Failed("sem ferramentas")
 }
 
 /** Formatação curta de tamanho em bytes/KiB/MiB para exibição em chips e prévia. */

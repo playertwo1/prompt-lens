@@ -26,8 +26,6 @@ import io.github.playertwo1.promptlens.core.projectScope
 import io.github.playertwo1.promptlens.core.redactSecretsDetailed
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.editor.AttachmentKind
-import io.github.playertwo1.promptlens.editor.Draft
-import io.github.playertwo1.promptlens.editor.EditorMode
 import io.github.playertwo1.promptlens.editor.EditorSession
 import io.github.playertwo1.promptlens.editor.FailureReason
 import io.github.playertwo1.promptlens.editor.ImproveState
@@ -38,7 +36,6 @@ import io.github.playertwo1.promptlens.editor.PreparedPayload
 import io.github.playertwo1.promptlens.editor.PromptImprover
 import io.github.playertwo1.promptlens.editor.ResultSource
 import io.github.playertwo1.promptlens.library.LibraryFile
-import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +53,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /**
  * Testes da S15 (CPS15): registro único de origens para editor e conversa, projetos distintos,
@@ -68,8 +66,13 @@ class InstructionOriginsTest {
     private class MemoryLibraryFile(initial: ByteArray? = null) : LibraryFile {
         var bytes: ByteArray? = initial
         override fun read(): ByteArray? = bytes
-        override fun write(bytes: ByteArray) { this.bytes = bytes }
-        override fun quarantine(): Boolean { bytes = null; return true }
+        override fun write(bytes: ByteArray) {
+            this.bytes = bytes
+        }
+        override fun quarantine(): Boolean {
+            bytes = null
+            return true
+        }
     }
 
     private class CapturingAdapter : AgentAdapter {
@@ -89,8 +92,7 @@ class InstructionOriginsTest {
         )
         val captured: MutableList<AgentRequest> = mutableListOf()
 
-        override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult =
-            ConnectResult.Connected(accounts.value.first())
+        override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult = ConnectResult.Connected(accounts.value.first())
 
         override suspend fun disconnect(ref: AccountRef): DisconnectResult = DisconnectResult.Disconnected
 
@@ -108,7 +110,9 @@ class InstructionOriginsTest {
         override fun open(): HistoryStatus = HistoryStatus.Ready
         override fun index(): List<ChatSession> = emptyList()
         override fun messages(sessionId: String): List<ChatMessage> = emptyList()
-        override fun save(session: ChatSession, changed: List<IndexedValue<ChatMessage>>) { saved += session }
+        override fun save(session: ChatSession, changed: List<IndexedValue<ChatMessage>>) {
+            saved += session
+        }
         override fun delete(sessionId: String) {}
         override fun deleteOlderThan(cutoff: Long) {}
         override fun search(query: String): Set<String> = emptySet()

@@ -9,6 +9,7 @@ const val MAX_QUICK_TEXT_CHARS = 20_000
 const val MAX_QUICK_TRIGGER_CHARS = 32
 const val MAX_INLINE_TRIGGER_MATCHES = 6
 const val MAX_PROJECT_PATH_CHARS = 400
+const val MAX_QUICK_REVISIONS = 20
 
 /** Onde o item vale: em todo lugar ou só num projeto (caminho canônico). */
 sealed interface QuickScope {
@@ -48,6 +49,12 @@ data class QuickFolder(
     val updatedAt: Long = 0,
 )
 
+data class QuickPromptRevision(
+    val savedAt: Long = 0,
+    val title: String = "",
+    val text: String = "",
+)
+
 data class QuickPrompt(
     val id: String,
     val title: String,
@@ -64,6 +71,8 @@ data class QuickPrompt(
     val confirm2Clicks: Boolean = false,
     val deliveryMode: DeliveryMode = DeliveryMode.INSERT,
     val updatedAt: Long = 0,
+    /** Histórico limitado de revisões anteriores (mais antiga primeiro, mais nova no fim). */
+    val revisions: List<QuickPromptRevision> = emptyList(),
 )
 
 /** Pastas + snippets, como ficam salvos. */
@@ -73,6 +82,89 @@ data class QuickLibrary(
 )
 
 private fun clip(text: String, max: Int): String = text.rustTrim().takeChars(max)
+
+private fun resolveSnippetTitle(title: String, text: String): String {
+    val clipped = clip(title, MAX_QUICK_TITLE_CHARS)
+    if (clipped.isNotEmpty()) return clipped
+    val firstLine = if (text.isEmpty()) "" else text.substringBefore('\n').removeSuffix("\r")
+    return clip(firstLine, 40)
+}
+
+private fun sanitizeRevisions(revisions: List<QuickPromptRevision>): List<QuickPromptRevision> {
+    val cleaned = revisions.mapNotNull { rev ->
+        val text = rev.text.takeChars(MAX_QUICK_TEXT_CHARS)
+        if (text.rustTrim().isEmpty()) return@mapNotNull null
+        QuickPromptRevision(
+            savedAt = rev.savedAt,
+            title = resolveSnippetTitle(rev.title, text),
+            text = text,
+        )
+    }.sortedBy { it.savedAt }
+    return if (cleaned.size > MAX_QUICK_REVISIONS) {
+        cleaned.takeLast(MAX_QUICK_REVISIONS)
+    } else {
+        cleaned
+    }
+}
+
+/**
+ * Atualiza um [QuickPrompt] existente preservando seu histórico de revisões e registrando a versão
+ * anterior quando [title] ou [text] mudarem. Alterações sem mudança de título nem texto não criam revisão.
+ */
+fun updateQuickPrompt(
+    existing: QuickPrompt,
+    title: String,
+    text: String,
+    now: Long,
+): QuickPrompt {
+    val prevTitle = resolveSnippetTitle(existing.title, existing.text)
+    val nextTitle = resolveSnippetTitle(title, text)
+    val nextRevisions = if (
+        (prevTitle != nextTitle || existing.text != text) &&
+        existing.text.rustTrim().isNotEmpty()
+    ) {
+        existing.revisions + QuickPromptRevision(
+            savedAt = existing.updatedAt,
+            title = existing.title,
+            text = existing.text,
+        )
+    } else {
+        existing.revisions
+    }
+    return existing.copy(
+        title = title,
+        text = text,
+        updatedAt = now,
+        revisions = sanitizeRevisions(nextRevisions),
+    )
+}
+
+/**
+ * Restaura uma revisão anterior de forma não destrutiva: anexa o estado atual ao histórico antes
+ * de aplicar o título e o texto da revisão selecionada.
+ */
+fun restoreQuickRevision(
+    existing: QuickPrompt,
+    revisionIndex: Int,
+    now: Long,
+): QuickPrompt? {
+    val target = existing.revisions.getOrNull(revisionIndex) ?: return null
+    val nextRevisions = if (existing.text.rustTrim().isNotEmpty()) {
+        existing.revisions + QuickPromptRevision(
+            savedAt = existing.updatedAt,
+            title = existing.title,
+            text = existing.text,
+        )
+    } else {
+        existing.revisions
+    }
+    return existing.copy(
+        title = target.title,
+        text = target.text,
+        updatedAt = now,
+        revisions = sanitizeRevisions(nextRevisions),
+    )
+}
 
 private fun cleanScope(scope: QuickScope): QuickScope = when (scope) {
     is QuickScope.Project -> if (scope.path.rustTrim().isNotEmpty()) {
@@ -123,11 +215,7 @@ fun sanitizeLibrary(lib: QuickLibrary): QuickLibrary {
         val id = p0.id.rustTrim()
         val text = p0.text.takeChars(MAX_QUICK_TEXT_CHARS)
         if (id.isEmpty() || text.rustTrim().isEmpty() || !seenPrompts.add(id)) continue
-        var title = clip(p0.title, MAX_QUICK_TITLE_CHARS)
-        if (title.isEmpty()) {
-            val firstLine = if (text.isEmpty()) "" else text.substringBefore('\n').removeSuffix("\r")
-            title = clip(firstLine, 40)
-        }
+        val title = resolveSnippetTitle(p0.title, text)
         val scope = cleanScope(p0.scope)
         var pin = p0.pinSlot?.takeIf { it in 1..SLOT_COUNT }
         if (pin != null && !takenSlots.add(Pair(scope, pin))) pin = null
@@ -143,6 +231,7 @@ fun sanitizeLibrary(lib: QuickLibrary): QuickLibrary {
             scope = scope,
             pinSlot = pin,
             trigger = trigger,
+            revisions = sanitizeRevisions(p0.revisions),
         )
         if (prompts.size >= MAX_QUICK_PROMPTS) break
     }
@@ -154,19 +243,18 @@ fun sanitizeLibrary(lib: QuickLibrary): QuickLibrary {
  * Dentro do slot, o snippet do projeto vence o global; empate no mesmo escopo: o mais novo e,
  * persistindo o empate, o de menor id (mesma escolha do `max_by` do Rust).
  */
-fun resolveSlots(prompts: List<QuickPrompt>, projectKey: String?): List<QuickPrompt?> =
-    (1..SLOT_COUNT).map { n ->
-        fun best(projectScoped: Boolean): QuickPrompt? {
-            var best: QuickPrompt? = null
-            for (p in prompts) {
-                if (p.pinSlot != n || !p.scope.appliesTo(projectKey)) continue
-                if (!p.scope.isGlobal != projectScoped) continue
-                best = if (best == null || compareForSlot(best, p) > 0) best ?: p else p
-            }
-            return best
+fun resolveSlots(prompts: List<QuickPrompt>, projectKey: String?): List<QuickPrompt?> = (1..SLOT_COUNT).map { n ->
+    fun best(projectScoped: Boolean): QuickPrompt? {
+        var best: QuickPrompt? = null
+        for (p in prompts) {
+            if (p.pinSlot != n || !p.scope.appliesTo(projectKey)) continue
+            if (!p.scope.isGlobal != projectScoped) continue
+            best = if (best == null || compareForSlot(best, p) > 0) best ?: p else p
         }
-        best(true) ?: best(false)
+        return best
     }
+    best(true) ?: best(false)
+}
 
 /** Ordem do `max_by` de [resolveSlots]: mais novo primeiro; empate, menor id. */
 private fun compareForSlot(a: QuickPrompt, b: QuickPrompt): Int {
@@ -198,8 +286,7 @@ fun assignSlot(prompts: MutableList<QuickPrompt>, id: String, slot: Int?, now: L
 data class QuickRun(val text: String, val mode: DeliveryMode)
 
 /** Expande as variáveis vivas e devolve o que entregar. Sem I/O. */
-fun runQuick(prompt: QuickPrompt, vars: Variables): QuickRun =
-    QuickRun(expand(prompt.text, vars), prompt.deliveryMode)
+fun runQuick(prompt: QuickPrompt, vars: Variables): QuickRun = QuickRun(expand(prompt.text, vars), prompt.deliveryMode)
 
 /**
  * Token final do rascunho, quando começa no início ou logo após espaço em branco. A faixa é em
@@ -324,22 +411,26 @@ private class StarterItem(val id: String, val title: String, val text: String, v
 
 private val STARTER_PT_BR = listOf(
     StarterItem(
-        "starter-fix-bug", "Corrigir Bug",
+        "starter-fix-bug",
+        "Corrigir Bug",
         "Analise o problema na branch {{branch}} em {{workspace}} e proponha uma correção mínima com testes para:\n\n{{clipboard}}",
         1,
     ),
     StarterItem(
-        "starter-review-diff", "Revisar Diff",
+        "starter-review-diff",
+        "Revisar Diff",
         "Revise as alterações na branch {{branch}} em {{workspace}} buscando bugs, casos de borda e regressões:\n\n{{clipboard}}",
         2,
     ),
     StarterItem(
-        "starter-explain-code", "Explicar Código",
+        "starter-explain-code",
+        "Explicar Código",
         "Explique o fluxo de controle, responsabilidades e efeitos colaterais deste código em {{workspace}}:\n\n{{clipboard}}",
         3,
     ),
     StarterItem(
-        "starter-refactor", "Refatorar",
+        "starter-refactor",
+        "Refatorar",
         "Refatore o trecho abaixo em {{workspace}} para melhorar clareza e manutenção mantendo o comportamento:\n\n{{clipboard}}",
         4,
     ),
@@ -347,22 +438,26 @@ private val STARTER_PT_BR = listOf(
 
 private val STARTER_EN = listOf(
     StarterItem(
-        "starter-fix-bug", "Fix Bug",
+        "starter-fix-bug",
+        "Fix Bug",
         "Analyze the issue on branch {{branch}} in {{workspace}} and propose a minimal fix with tests for:\n\n{{clipboard}}",
         1,
     ),
     StarterItem(
-        "starter-review-diff", "Review Diff",
+        "starter-review-diff",
+        "Review Diff",
         "Review the changes on branch {{branch}} in {{workspace}} for bugs, edge cases, and regressions:\n\n{{clipboard}}",
         2,
     ),
     StarterItem(
-        "starter-explain-code", "Explain Code",
+        "starter-explain-code",
+        "Explain Code",
         "Explain the control flow, responsibilities, and side effects of this code from {{workspace}}:\n\n{{clipboard}}",
         3,
     ),
     StarterItem(
-        "starter-refactor", "Refactor",
+        "starter-refactor",
+        "Refactor",
         "Refactor the snippet below from {{workspace}} for clarity and maintainability while preserving behavior:\n\n{{clipboard}}",
         4,
     ),
@@ -389,8 +484,7 @@ fun starterPack(lang: StarterLanguage, now: Long): QuickLibrary {
 }
 
 /** Restaura o pacote inicial que falta, sem duplicar ids nem sobrescrever o que o usuário tem. */
-fun mergeStarterPack(existing: QuickLibrary, lang: StarterLanguage, now: Long): QuickLibrary =
-    mergeImportedLibrary(existing, starterPack(lang, now)).first
+fun mergeStarterPack(existing: QuickLibrary, lang: StarterLanguage, now: Long): QuickLibrary = mergeImportedLibrary(existing, starterPack(lang, now)).first
 
 /** Junta [imported] em [existing] pulando ids repetidos e preservando slots já ocupados. Devolve (biblioteca, adicionados). */
 fun mergeImportedLibrary(existing: QuickLibrary, imported: QuickLibrary): Pair<QuickLibrary, Int> {

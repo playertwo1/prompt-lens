@@ -1,6 +1,5 @@
 package io.github.playertwo1.promptlens.agent
 
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -9,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlin.coroutines.cancellation.CancellationException
 
 /** Estado do login pelo navegador, observado pela tela de Contas. Nunca carrega URL, token ou e-mail. */
 sealed interface LoginState {

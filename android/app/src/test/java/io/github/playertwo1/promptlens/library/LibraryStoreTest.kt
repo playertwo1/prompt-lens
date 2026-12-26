@@ -3,9 +3,9 @@ package io.github.playertwo1.promptlens.library
 import io.github.playertwo1.promptlens.core.DeliveryMode
 import io.github.playertwo1.promptlens.core.QuickLibrary
 import io.github.playertwo1.promptlens.core.QuickPrompt
+import io.github.playertwo1.promptlens.core.QuickPromptRevision
 import io.github.playertwo1.promptlens.core.QuickScope
 import io.github.playertwo1.promptlens.core.Rule
-import java.io.IOException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -13,6 +13,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryStoreTest {
@@ -166,6 +167,58 @@ class LibraryStoreTest {
         val repo = LibraryRepository(LibraryStore(MemoryFile()), scope = this, ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined)
         repo.load()
         assertFalse(repo.saveRule(null, "   "))
+    }
+
+    @Test
+    fun revisionsRoundTripAndOmitWhenEmpty() {
+        val emptyPrompt = prompt("a", slot = null)
+        val file = MemoryFile()
+        val store = LibraryStore(file)
+        assertTrue(store.save(QuickLibrary(prompts = listOf(emptyPrompt)), emptyList()))
+        assertFalse(String(file.bytes!!, Charsets.UTF_8).contains("\"revisions\""))
+
+        val withRev = emptyPrompt.copy(
+            revisions = listOf(
+                QuickPromptRevision(savedAt = 10L, title = "Antigo", text = "Texto antigo"),
+            ),
+        )
+        assertTrue(store.save(QuickLibrary(prompts = listOf(withRev)), emptyList()))
+        assertTrue(String(file.bytes!!, Charsets.UTF_8).contains("\"revisions\""))
+        val loaded = store.load() as LoadResult.Loaded
+        assertEquals(listOf(withRev), loaded.quick.prompts)
+    }
+
+    @Test
+    fun repositoryRecordsRevisionsSkipsPinOnlyAndRestoresNonDestructively() = runTest {
+        var clock = 100L
+        val file = MemoryFile()
+        val repo = LibraryRepository(
+            LibraryStore(file),
+            scope = this,
+            ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            now = { clock },
+            newId = { "rev-${++counter}" },
+        )
+        repo.load()
+
+        val id = repo.savePrompt(null, "V1", "First text")!!
+        clock = 200L
+        assertTrue(repo.pinPrompt(id, 2))
+        assertTrue(repo.state.value.quick.prompts.single().revisions.isEmpty())
+
+        clock = 300L
+        assertEquals(id, repo.savePrompt(id, "V2", "Second text"))
+        val afterEdit = repo.state.value.quick.prompts.single()
+        assertEquals(1, afterEdit.revisions.size)
+        assertEquals(QuickPromptRevision(savedAt = 200L, title = "V1", text = "First text"), afterEdit.revisions.single())
+
+        clock = 400L
+        val restored = repo.restorePromptRevision(id, 0)
+        assertNotNull(restored)
+        assertEquals("V1", restored!!.title)
+        assertEquals("First text", restored.text)
+        assertEquals(2, restored.revisions.size)
+        assertEquals(QuickPromptRevision(savedAt = 300L, title = "V2", text = "Second text"), restored.revisions[1])
     }
 
     private var counter = 0

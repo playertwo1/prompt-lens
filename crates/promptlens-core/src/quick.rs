@@ -22,6 +22,7 @@ pub const MAX_QUICK_TEXT_CHARS: usize = 20_000;
 pub const MAX_QUICK_TRIGGER_CHARS: usize = 32;
 pub const MAX_INLINE_TRIGGER_MATCHES: usize = 6;
 pub const MAX_PROJECT_PATH_CHARS: usize = 400;
+pub const MAX_QUICK_REVISIONS: usize = 20;
 
 /// Onde o item vale: em todo lugar ou só num projeto (caminho canônico, ver
 /// `storage::canonical_project_key`).
@@ -81,6 +82,17 @@ pub struct QuickFolder {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct QuickPromptRevision {
+    #[serde(default)]
+    pub saved_at: i64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct QuickPrompt {
     pub id: String,
     pub title: String,
@@ -106,6 +118,9 @@ pub struct QuickPrompt {
     pub delivery_mode: DeliveryMode,
     #[serde(default)]
     pub updated_at: i64,
+    /// Histórico limitado de revisões anteriores (mais antiga primeiro, mais nova no fim).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<QuickPromptRevision>,
 }
 
 impl QuickPrompt {
@@ -128,6 +143,7 @@ impl QuickPrompt {
             confirm_2_clicks: false,
             delivery_mode: DeliveryMode::Insert,
             updated_at: now,
+            revisions: Vec::new(),
         }
     }
 }
@@ -196,6 +212,72 @@ fn clean_scope(scope: QuickScope) -> QuickScope {
         QuickScope::Project(_) => QuickScope::Global,
         global => global,
     }
+}
+
+fn sanitize_revisions(revisions: Vec<QuickPromptRevision>) -> Vec<QuickPromptRevision> {
+    let mut cleaned: Vec<QuickPromptRevision> = revisions
+        .into_iter()
+        .filter_map(|rev| {
+            let text: String = rev.text.chars().take(MAX_QUICK_TEXT_CHARS).collect();
+            if text.trim().is_empty() {
+                return None;
+            }
+            let title = resolve_snippet_title(&rev.title, &text);
+            Some(QuickPromptRevision {
+                saved_at: rev.saved_at,
+                title,
+                text,
+            })
+        })
+        .collect();
+    cleaned.sort_by_key(|rev| rev.saved_at);
+    if cleaned.len() > MAX_QUICK_REVISIONS {
+        let excess = cleaned.len() - MAX_QUICK_REVISIONS;
+        cleaned.drain(0..excess);
+    }
+    cleaned
+}
+
+/// Atualiza um `QuickPrompt` existente preservando seu histórico de revisões e registrando a
+/// versão anterior quando `title` ou `text` mudarem. Alterações só de metadados não criam revisão.
+pub fn apply_quick_prompt_update(existing: &QuickPrompt, mut updated: QuickPrompt) -> QuickPrompt {
+    let mut revisions = existing.revisions.clone();
+    let prev_title = resolve_snippet_title(&existing.title, &existing.text);
+    let next_title = resolve_snippet_title(&updated.title, &updated.text);
+    if (prev_title != next_title || existing.text != updated.text)
+        && !existing.text.trim().is_empty()
+    {
+        revisions.push(QuickPromptRevision {
+            saved_at: existing.updated_at,
+            title: existing.title.clone(),
+            text: existing.text.clone(),
+        });
+    }
+    updated.revisions = sanitize_revisions(revisions);
+    updated
+}
+
+/// Restaura uma revisão anterior de forma não destrutiva: anexa o estado atual ao histórico antes
+/// de aplicar o `title` e `text` da revisão selecionada.
+pub fn restore_quick_revision(
+    existing: &QuickPrompt,
+    revision_index: usize,
+    now: i64,
+) -> Option<QuickPrompt> {
+    let target = existing.revisions.get(revision_index)?.clone();
+    let mut restored = existing.clone();
+    if !existing.text.trim().is_empty() {
+        restored.revisions.push(QuickPromptRevision {
+            saved_at: existing.updated_at,
+            title: existing.title.clone(),
+            text: existing.text.clone(),
+        });
+    }
+    restored.title = target.title;
+    restored.text = target.text;
+    restored.updated_at = now;
+    restored.revisions = sanitize_revisions(restored.revisions);
+    Some(restored)
 }
 
 /// Normaliza um gatilho de Quick Prompt: remove espaços nas pontas, recusa espaços internos
@@ -293,6 +375,7 @@ fn sanitize_library_with_trigger_warnings(
                 }
             }
         }
+        p.revisions = sanitize_revisions(p.revisions);
         prompts.push(p);
         if prompts.len() >= MAX_QUICK_PROMPTS {
             break;
@@ -1256,6 +1339,24 @@ struct EspansoTranslatedBody {
     text: String,
     is_form: bool,
     fields: Vec<(String, EspansoFormField)>,
+}
+
+/// Retorna `true` se o template contiver pelo menos um campo interativo de formulário
+/// (`{{input:...}}`, `{{input?:...}}`, `{{textarea:...}}`, `{{textarea?:...}}` ou `{{select:...}}`).
+pub fn has_form_fields(template: &str) -> bool {
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        rest = &rest[start + 2..];
+        let Some(end) = rest.find("}}") else { break };
+        let token = rest[..end].trim();
+        if parse_promptlens_input_token(token).is_some()
+            || parse_promptlens_select_token(token).is_some()
+        {
+            return true;
+        }
+        rest = &rest[end + 2..];
+    }
+    false
 }
 
 fn parse_promptlens_input_token(token: &str) -> Option<(&str, Option<&str>, bool)> {
@@ -4087,5 +4188,151 @@ matches:
                 },
             ]
         );
+    }
+
+    #[test]
+    fn quick_prompt_revisions_record_on_text_or_title_change_only() {
+        let mut v1 = QuickPrompt::new("p1", "Review", "Check diff", 100);
+        v1.pin_slot = Some(1);
+
+        // Metadata-only edit should not record a revision.
+        let mut meta_only = v1.clone();
+        meta_only.pin_slot = Some(2);
+        meta_only.color = "success".into();
+        meta_only.updated_at = 200;
+        let after_meta = apply_quick_prompt_update(&v1, meta_only);
+        assert!(after_meta.revisions.is_empty());
+        assert_eq!(after_meta.pin_slot, Some(2));
+
+        // Text edit records prior title/text/updated_at.
+        let mut v2 = after_meta.clone();
+        v2.text = "Check diff and tests".into();
+        v2.updated_at = 300;
+        let after_text = apply_quick_prompt_update(&after_meta, v2);
+        assert_eq!(
+            after_text.revisions,
+            vec![QuickPromptRevision {
+                saved_at: 200,
+                title: "Review".into(),
+                text: "Check diff".into(),
+            }]
+        );
+
+        // Title edit also records prior version.
+        let mut v3 = after_text.clone();
+        v3.title = "PR Review".into();
+        v3.updated_at = 400;
+        let after_title = apply_quick_prompt_update(&after_text, v3);
+        assert_eq!(after_title.revisions.len(), 2);
+        assert_eq!(after_title.revisions[1].saved_at, 300);
+        assert_eq!(after_title.revisions[1].title, "Review");
+        assert_eq!(after_title.revisions[1].text, "Check diff and tests");
+    }
+
+    #[test]
+    fn sanitize_library_caps_revisions_and_clips_fields() {
+        let mut prompt = QuickPrompt::new("p1", "Current", "Current body", 999);
+        prompt.revisions = (1..=25)
+            .map(|i| QuickPromptRevision {
+                saved_at: i * 10,
+                title: if i == 25 {
+                    "T".repeat(MAX_QUICK_TITLE_CHARS + 15)
+                } else {
+                    format!("Rev {i}")
+                },
+                text: if i == 25 {
+                    "X".repeat(MAX_QUICK_TEXT_CHARS + 25)
+                } else {
+                    format!("Body {i}")
+                },
+            })
+            .collect();
+
+        let clean = sanitize_library(QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![prompt],
+        });
+        let revs = &clean.prompts[0].revisions;
+        assert_eq!(revs.len(), MAX_QUICK_REVISIONS);
+        assert_eq!(revs.first().unwrap().saved_at, 60);
+        assert_eq!(revs.last().unwrap().saved_at, 250);
+        assert_eq!(
+            revs.last().unwrap().title.chars().count(),
+            MAX_QUICK_TITLE_CHARS
+        );
+        assert_eq!(
+            revs.last().unwrap().text.chars().count(),
+            MAX_QUICK_TEXT_CHARS
+        );
+    }
+
+    #[test]
+    fn quick_prompt_revisions_json_round_trip_and_backward_compat() {
+        // Legacy JSON without revisions decodes cleanly.
+        let legacy = r#"{"id":"p1","title":"Legacy","text":"Hello","updatedAt":42}"#;
+        let decoded: QuickPrompt = serde_json::from_str(legacy).unwrap();
+        assert!(decoded.revisions.is_empty());
+
+        // Empty revisions are omitted from serialized JSON.
+        let serialized_empty = serde_json::to_string(&decoded).unwrap();
+        assert!(!serialized_empty.contains("revisions"));
+
+        // Non-empty revisions round-trip cleanly.
+        let mut with_rev = decoded.clone();
+        with_rev.revisions.push(QuickPromptRevision {
+            saved_at: 10,
+            title: "Old".into(),
+            text: "Old text".into(),
+        });
+        let json = serde_json::to_string(&with_rev).unwrap();
+        assert!(json.contains("\"revisions\""));
+        let back: QuickPrompt = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, with_rev);
+    }
+
+    #[test]
+    fn restore_quick_revision_is_non_destructive_and_reversible() {
+        let v1 = QuickPrompt::new("p1", "V1", "First version", 100);
+        let mut v2_in = v1.clone();
+        v2_in.title = "V2".into();
+        v2_in.text = "Second version".into();
+        v2_in.updated_at = 200;
+        let v2 = apply_quick_prompt_update(&v1, v2_in);
+
+        // Restore V1 (index 0): V2 is preserved at the end of revisions.
+        let restored = restore_quick_revision(&v2, 0, 300).unwrap();
+        assert_eq!(restored.title, "V1");
+        assert_eq!(restored.text, "First version");
+        assert_eq!(restored.updated_at, 300);
+        assert_eq!(restored.revisions.len(), 2);
+        assert_eq!(restored.revisions[1].title, "V2");
+        assert_eq!(restored.revisions[1].text, "Second version");
+        assert_eq!(restored.revisions[1].saved_at, 200);
+
+        // Undo the restore by restoring the newly appended pre-restore revision (index 1).
+        let undone = restore_quick_revision(&restored, 1, 400).unwrap();
+        assert_eq!(undone.title, "V2");
+        assert_eq!(undone.text, "Second version");
+        assert_eq!(undone.revisions.len(), 3);
+        assert_eq!(undone.revisions[2].title, "V1");
+    }
+
+    #[test]
+    fn export_quick_library_json_skips_prompt_with_secret_in_revision() {
+        let secret = concat!("sk", "-proj-", "abcdefghijklmnopqrstuvwxyz0123456789ABCD");
+        let mut p = QuickPrompt::new("p1", "Clean now", "No secret in current text", 200);
+        p.revisions.push(QuickPromptRevision {
+            saved_at: 100,
+            title: "Earlier".into(),
+            text: format!("leaked={secret}"),
+        });
+        let lib = QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![p],
+        };
+        let exported = export_quick_library_json(&lib);
+        assert_eq!(exported.exported, 0);
+        assert_eq!(exported.skipped_secrets, 1);
+        assert!(exported.content.is_empty());
     }
 }

@@ -9,13 +9,13 @@ import io.github.playertwo1.promptlens.editor.NoProviderException
 import io.github.playertwo1.promptlens.editor.PreparedPayload
 import io.github.playertwo1.promptlens.editor.PromptImprover
 import io.github.playertwo1.promptlens.editor.ResultSource
-import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.transformWhile
+import java.util.UUID
 
 /** Escolha de conta e modelo para Melhorar. Persiste só IDs; a conversa tem a sua própria escolha. */
 data class FunctionChoice(
@@ -69,26 +69,23 @@ class AgentImprover(
 
     private fun accounts(): List<AgentAccount> = adapters.flatMap { it.accounts.value }
 
-    private fun originOf(ref: AccountRef): ResultSource =
-        if (ref.providerId == ProviderRegistry.SIMULATED_PROVIDER_ID) {
-            ResultSource.Synthetic
-        } else {
-            ResultSource.Provider(name = adapters.firstOrNull { it.providerId == ref.providerId }?.displayName.orEmpty())
-        }
+    private fun originOf(ref: AccountRef): ResultSource = if (ref.providerId == ProviderRegistry.SIMULATED_PROVIDER_ID) {
+        ResultSource.Synthetic
+    } else {
+        ResultSource.Provider(name = adapters.firstOrNull { it.providerId == ref.providerId }?.displayName.orEmpty())
+    }
 
-    override suspend fun improve(payload: PreparedPayload): ImprovedText =
-        sendSingleTurn(
-            sessionId = IMPROVE_SESSION_ID,
-            system = payload.system,
-            user = payload.user,
-        )
+    override suspend fun improve(payload: PreparedPayload): ImprovedText = sendSingleTurn(
+        sessionId = IMPROVE_SESSION_ID,
+        system = payload.system,
+        user = payload.user,
+    )
 
-    override suspend fun runFreshReader(candidate: String): String =
-        sendSingleTurn(
-            sessionId = FRESH_READER_SESSION_ID,
-            system = freshReaderSystem(),
-            user = freshReaderUser(candidate),
-        ).text
+    override suspend fun runFreshReader(candidate: String): String = sendSingleTurn(
+        sessionId = FRESH_READER_SESSION_ID,
+        system = freshReaderSystem(),
+        user = freshReaderUser(candidate),
+    ).text
 
     private suspend fun sendSingleTurn(
         sessionId: String,
@@ -97,30 +94,11 @@ class AgentImprover(
     ): ImprovedText {
         awaitRestored()
         val selected = choice()
-        val ref = when (val resolved = resolveAccount(selected, accounts(), paused())) {
-            is AccountResolution.Ready -> resolved.account.ref
-            is AccountResolution.Unavailable -> throw ImproveFailedException(
-                if (resolved.reason == ChosenUnavailableReason.ReauthRequired) {
-                    FailureReason.ReauthRequired
-                } else {
-                    FailureReason.ChosenUnavailable
-                },
-            )
-            AccountResolution.None -> throw NoProviderException()
-        }
+        val ref = resolveAccountRef(selected)
         // Origem fixada aqui, na conta que este envio usa. Trocar a escolha depois não altera o resultado.
         val origin = originOf(ref)
         val adapter = adapters.firstOrNull { it.providerId == ref.providerId } ?: throw NoProviderException()
-        val models = when (val result = loadModels(adapter, ref)) {
-            is ModelsResult.Failed -> throw ImproveFailedException(result.failure.toFailureReason())
-            is ModelsResult.Loaded -> result.models
-        }
-        // Modelo salvo que sumiu do provedor: pede nova escolha, sem substituto silencioso.
-        val model = if (selected.account == ref && selected.modelId != null) {
-            models.firstOrNull { it.id == selected.modelId }?.id ?: throw ImproveFailedException(FailureReason.ModelRemoved)
-        } else {
-            models.firstOrNull()?.id ?: throw NoProviderException()
-        }
+        val model = resolveModel(adapter, ref, selected)
         val request = AgentRequest(
             requestId = newId(),
             sessionId = sessionId,
@@ -130,7 +108,47 @@ class AgentImprover(
             history = listOf(AgentMessage(AgentRole.User, user)),
             effort = null,
         )
+        return ImprovedText(collectAnswer(adapter, request), origin)
+    }
+
+    private fun resolveAccountRef(selected: FunctionChoice): AccountRef = when (val resolved = resolveAccount(selected, accounts(), paused())) {
+        is AccountResolution.Ready -> resolved.account.ref
+        is AccountResolution.Unavailable -> throw ImproveFailedException(
+            if (resolved.reason == ChosenUnavailableReason.ReauthRequired) {
+                FailureReason.ReauthRequired
+            } else {
+                FailureReason.ChosenUnavailable
+            },
+        )
+        AccountResolution.None -> throw NoProviderException()
+    }
+
+    private suspend fun resolveModel(
+        adapter: AgentAdapter,
+        ref: AccountRef,
+        selected: FunctionChoice,
+    ): String {
+        val models = when (val result = loadModels(adapter, ref)) {
+            is ModelsResult.Failed -> throw ImproveFailedException(result.failure.toFailureReason())
+            is ModelsResult.Loaded -> result.models
+        }
+        // Modelo salvo que sumiu do provedor: pede nova escolha, sem substituto silencioso.
+        val wantsSpecific = selected.account == ref && selected.modelId != null
+        val model = if (wantsSpecific) {
+            models.firstOrNull { it.id == selected.modelId }?.id
+        } else {
+            models.firstOrNull()?.id
+        }
+        return model ?: throw if (wantsSpecific) {
+            ImproveFailedException(FailureReason.ModelRemoved)
+        } else {
+            NoProviderException()
+        }
+    }
+
+    private suspend fun collectAnswer(adapter: AgentAdapter, request: AgentRequest): String {
         var completed: String? = null
+        var failure: FailureReason? = null
         val text = StringBuilder()
         adapter.send(request)
             .transformWhile { event ->
@@ -141,13 +159,13 @@ class AgentImprover(
                 when (event) {
                     is AgentEvent.Delta -> text.append(event.text)
                     is AgentEvent.Completed -> completed = event.text.ifEmpty { text.toString() }
-                    is AgentEvent.Failed -> throw ImproveFailedException(event.failure.toFailureReason())
-                    is AgentEvent.ApprovalRequired -> throw ImproveFailedException(FailureReason.Unexpected)
+                    is AgentEvent.Failed -> failure = event.failure.toFailureReason()
+                    is AgentEvent.ApprovalRequired -> failure = FailureReason.Unexpected
                     AgentEvent.Started -> Unit
                 }
             }
-        val answer = completed?.takeIf { it.isNotBlank() } ?: throw ImproveFailedException(FailureReason.Unexpected)
-        return ImprovedText(answer, origin)
+        failure?.let { throw ImproveFailedException(it) }
+        return completed?.takeIf { it.isNotBlank() } ?: throw ImproveFailedException(FailureReason.Unexpected)
     }
 
     companion object {
@@ -167,6 +185,7 @@ internal fun AgentFailure.toFailureReason(): FailureReason = when (this) {
     AgentFailure.OutputLimit -> FailureReason.OutputLimit
     AgentFailure.RequestTooLarge -> FailureReason.RequestTooLarge
     AgentFailure.OutcomeUnknown, AgentFailure.Unexpected, AgentFailure.BrowserUnavailable, AgentFailure.LoginTimedOut,
-    AgentFailure.StorageUnavailable ->
+    AgentFailure.StorageUnavailable,
+    ->
         FailureReason.Unexpected
 }
