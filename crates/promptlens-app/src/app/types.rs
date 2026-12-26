@@ -601,6 +601,9 @@ impl PromptLens {
             if s.omitted_context.is_empty() {
                 this.show_omitted_context = false;
             }
+            if let Some(hub) = s.agents() {
+                this.areas.swarm.sync_dropped_sources(hub);
+            }
             let mention_index_changed = this.inline_triggers.kind == InlineTriggerKind::Mention
                 && this.inline_triggers.token.is_some()
                 && this.inline_triggers.cached_mention_index_version

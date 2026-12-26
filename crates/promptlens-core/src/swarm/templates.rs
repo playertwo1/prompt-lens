@@ -4,6 +4,9 @@
 //! (sem `Debate`). Tudo aqui é puro: apenas monta texto pronto para colar/usar,
 //! sem executar agentes nem chamar modelos.
 
+use crate::remote::SourceAttachmentId;
+use std::collections::HashSet;
+
 /// Agrupamento exibido na lista lateral de modelos.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SwarmTemplateGroup {
@@ -325,6 +328,14 @@ impl From<&str> for WorkerSlice {
     }
 }
 
+/// Nota de contexto anexada ao rascunho do Criador de Prompts de Enxame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwarmContextNote {
+    pub label: String,
+    pub text: String,
+    pub source: Option<SourceAttachmentId>,
+}
+
 /// Rascunho editável do Criador de Prompts de Enxame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwarmPromptDraft {
@@ -341,7 +352,7 @@ pub struct SwarmPromptDraft {
     pub teamwork_keep: String,
     pub teamwork_check: String,
     pub subagent_target: String,
-    pub context_notes: Vec<(String, String)>,
+    pub context_notes: Vec<SwarmContextNote>,
     pub lean_mode: bool,
 }
 
@@ -373,6 +384,21 @@ impl SwarmPromptDraft {
             template,
             ..Default::default()
         }
+    }
+
+    /// Remove notas de contexto vinculadas às fontes revogadas. Retorna `true` se alguma saiu.
+    pub fn drop_sources(&mut self, source_ids: &HashSet<String>) -> bool {
+        if source_ids.is_empty() {
+            return false;
+        }
+        let before = self.context_notes.len();
+        self.context_notes.retain(|note| {
+            !note
+                .source
+                .as_ref()
+                .is_some_and(|src| source_ids.contains(&src.source_id))
+        });
+        self.context_notes.len() != before
     }
 }
 
@@ -680,7 +706,12 @@ fn external_slice_lines(slices: &[WorkerSlice], pt: bool) -> Vec<String> {
 }
 
 fn subagent_return_body(subagent_target: &str, pt: bool) -> &'static str {
-    match (sanitize_subagent_target(subagent_target).to_ascii_lowercase().as_str(), pt) {
+    match (
+        sanitize_subagent_target(subagent_target)
+            .to_ascii_lowercase()
+            .as_str(),
+        pt,
+    ) {
         ("research", true) => {
             "Execute esta pesquisa em contexto isolado (somente leitura) e retorne: o que foi lido (arquivos/fontes), evidências com caminhos e linhas, conclusões objetivas e o que faltou investigar."
         }
@@ -783,71 +814,71 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
             );
         }
     } else {
-    match draft.template {
-        SwarmTemplateId::SwarmParallelImpl => {
-            let mut workers_body = if slices.is_empty() {
-                if pt {
+        match draft.template {
+            SwarmTemplateId::SwarmParallelImpl => {
+                let mut workers_body = if slices.is_empty() {
+                    if pt {
                     "Crie 1 worker nomeado por arquivo/módulo independente, sem edições concorrentes no mesmo arquivo. Cada worker escreve os testes ao lado do próprio código e avisa o verificador ao concluir. Use um verificador para cada 2 a 4 workers."
                 } else {
                     "Spawn 1 named worker per independent file/module with no concurrent edits to the same file. Each worker adds tests alongside its code and pings the verifier when done. Use one verifier for every 2 to 4 workers."
                 }
                 .to_string()
-            } else {
-                let mut lines = worker_lines(&contracts, &names, draft.template, pt);
-                lines.extend(verifier_lines(
-                    &names,
-                    if pt {
-                        "revisa diffs, confere regressões e executa os testes integrados."
-                    } else {
-                        "reviews diffs, checks for regressions, and runs the integrated tests."
-                    },
-                    pt,
-                ));
-                lines.join("\n")
-            };
-            if let Some(note) = brief_gap_note(&contracts, pt) {
-                workers_body.push_str("\n\n");
-                workers_body.push_str(note);
-            }
-            push_section(
-                &mut out,
-                if pt {
-                    "Workers e donos"
                 } else {
-                    "Workers and ownership"
-                },
-                &workers_body,
-            );
-        }
-        SwarmTemplateId::SwarmCrossModel => {
-            let mut modules_body = if slices.is_empty() {
-                if pt {
+                    let mut lines = worker_lines(&contracts, &names, draft.template, pt);
+                    lines.extend(verifier_lines(
+                        &names,
+                        if pt {
+                            "revisa diffs, confere regressões e executa os testes integrados."
+                        } else {
+                            "reviews diffs, checks for regressions, and runs the integrated tests."
+                        },
+                        pt,
+                    ));
+                    lines.join("\n")
+                };
+                if let Some(note) = brief_gap_note(&contracts, pt) {
+                    workers_body.push_str("\n\n");
+                    workers_body.push_str(note);
+                }
+                push_section(
+                    &mut out,
+                    if pt {
+                        "Workers e donos"
+                    } else {
+                        "Workers and ownership"
+                    },
+                    &workers_body,
+                );
+            }
+            SwarmTemplateId::SwarmCrossModel => {
+                let mut modules_body = if slices.is_empty() {
+                    if pt {
                     "Divida o trabalho em módulos separados com um worker nomeado por módulo, sem edições concorrentes no mesmo arquivo."
                 } else {
                     "Split the work into separate modules with one named worker per module and no concurrent edits to the same file."
                 }
                 .to_string()
-            } else {
-                worker_lines(&contracts, &names, draft.template, pt).join("\n")
-            };
-            if let Some(note) = brief_gap_note(&contracts, pt) {
-                modules_body.push_str("\n\n");
-                modules_body.push_str(note);
-            }
-            push_section(
-                &mut out,
-                if pt { "Módulos" } else { "Modules" },
-                &modules_body,
-            );
+                } else {
+                    worker_lines(&contracts, &names, draft.template, pt).join("\n")
+                };
+                if let Some(note) = brief_gap_note(&contracts, pt) {
+                    modules_body.push_str("\n\n");
+                    modules_body.push_str(note);
+                }
+                push_section(
+                    &mut out,
+                    if pt { "Módulos" } else { "Modules" },
+                    &modules_body,
+                );
 
-            let groups = verifier_groups(&names);
-            let handles = groups
-                .iter()
-                .map(|(handle, _)| format!("`{handle}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let model = draft.verifier_model.trim();
-            let who = match (slices.is_empty(), model.is_empty(), pt) {
+                let groups = verifier_groups(&names);
+                let handles = groups
+                    .iter()
+                    .map(|(handle, _)| format!("`{handle}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let model = draft.verifier_model.trim();
+                let who = match (slices.is_empty(), model.is_empty(), pt) {
                 (true, true, true) => "Use um verificador para cada 2 a 4 workers, em um modelo diferente dos workers,".to_string(),
                 (true, true, false) => "Use one verifier for every 2 to 4 workers, on a different model than the workers,".to_string(),
                 (true, false, true) => format!("Use um verificador para cada 2 a 4 workers, no modelo `{model}`,"),
@@ -857,76 +888,76 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
                 (false, false, true) => format!("Use {handles} no modelo `{model}`"),
                 (false, false, false) => format!("Run {handles} on model `{model}`"),
             };
-            let mut verifier_body = if pt {
-                format!(
-                    "{who} para auditar diffs, race conditions, regressões e integridade dos testes antes de concluir."
-                )
-            } else {
-                format!(
-                    "{who} to audit diffs, race conditions, regressions, and test integrity before finishing."
-                )
-            };
-            if groups.len() > 1 {
-                let checks = if pt { "confere" } else { "checks" };
-                for (handle, workers) in &groups {
-                    verifier_body.push_str(&format!("\n- `{handle}`: {checks} {workers}."));
-                }
-            }
-            push_section(
-                &mut out,
-                if pt {
-                    "Verificação entre modelos"
+                let mut verifier_body = if pt {
+                    format!(
+                        "{who} para auditar diffs, race conditions, regressões e integridade dos testes antes de concluir."
+                    )
                 } else {
-                    "Cross-model verification"
-                },
-                &verifier_body,
-            );
-        }
-        SwarmTemplateId::SwarmInvestigation => {
-            let mut hyp_body = if pt {
+                    format!(
+                        "{who} to audit diffs, race conditions, regressions, and test integrity before finishing."
+                    )
+                };
+                if groups.len() > 1 {
+                    let checks = if pt { "confere" } else { "checks" };
+                    for (handle, workers) in &groups {
+                        verifier_body.push_str(&format!("\n- `{handle}`: {checks} {workers}."));
+                    }
+                }
+                push_section(
+                    &mut out,
+                    if pt {
+                        "Verificação entre modelos"
+                    } else {
+                        "Cross-model verification"
+                    },
+                    &verifier_body,
+                );
+            }
+            SwarmTemplateId::SwarmInvestigation => {
+                let mut hyp_body = if pt {
                 "Crie workers somente leitura investigando hipóteses ou áreas separadas em paralelo. Cada worker posta evidências (arquivo:linha, logs, reproduções) no board compartilhado.\nPor hipótese, entregue evidência a favor, evidência contra, o teste que a refutaria e confiança (alta/média/baixa); separe fato de inferência."
             } else {
                 "Spawn read-only workers investigating separate hypotheses or areas in parallel. Each worker posts evidence (file:line, logs, reproductions) to the shared board.\nFor each hypothesis, give evidence for, evidence against, the test that would refute it, and confidence (high/medium/low); separate fact from inference."
             }
             .to_string();
-            if !slices.is_empty() {
-                hyp_body.push_str("\n\n");
-                hyp_body.push_str(&format_bullets(&slices));
+                if !slices.is_empty() {
+                    hyp_body.push_str("\n\n");
+                    hyp_body.push_str(&format_bullets(&slices));
+                }
+                push_section(
+                    &mut out,
+                    if pt {
+                        "Hipóteses e áreas"
+                    } else {
+                        "Hypotheses and areas"
+                    },
+                    &hyp_body,
+                );
+                push_section(
+                    &mut out,
+                    if pt {
+                        "Board compartilhado e síntese"
+                    } else {
+                        "Shared board and synthesis"
+                    },
+                    if pt {
+                        "Cruze as descobertas no board compartilhado, descarte hipóteses refutadas e consolide um ranking de causas raiz com evidências e correções recomendadas."
+                    } else {
+                        "Cross-check findings on the shared board, eliminate disproven hypotheses, and consolidate a ranked list of root causes with evidence and recommended fixes."
+                    },
+                );
             }
-            push_section(
-                &mut out,
-                if pt {
-                    "Hipóteses e áreas"
-                } else {
-                    "Hypotheses and areas"
-                },
-                &hyp_body,
-            );
-            push_section(
-                &mut out,
-                if pt {
-                    "Board compartilhado e síntese"
-                } else {
-                    "Shared board and synthesis"
-                },
-                if pt {
-                    "Cruze as descobertas no board compartilhado, descarte hipóteses refutadas e consolide um ranking de causas raiz com evidências e correções recomendadas."
-                } else {
-                    "Cross-check findings on the shared board, eliminate disproven hypotheses, and consolidate a ranked list of root causes with evidence and recommended fixes."
-                },
-            );
-        }
-        SwarmTemplateId::SwarmTestRepair => {
-            let mut pkg_body = if slices.is_empty() {
-                if pt {
+            SwarmTemplateId::SwarmTestRepair => {
+                let mut pkg_body = if slices.is_empty() {
+                    if pt {
                     "Execute a suíte completa, agrupe as falhas por pacote e atribua 1 worker nomeado por pacote quebrado. Use um verificador para cada 2 a 4 workers; ao terminar, acorde os verificadores para reexecutar a suíte inteira."
                 } else {
                     "Run the full test suite, group failures by package, and assign 1 named worker per failing package. Use one verifier for every 2 to 4 workers; once done, wake the verifiers to re-run the entire suite."
                 }
                 .to_string()
-            } else {
-                let mut lines = worker_lines(&contracts, &names, draft.template, pt);
-                lines.extend(verifier_lines(
+                } else {
+                    let mut lines = worker_lines(&contracts, &names, draft.template, pt);
+                    lines.extend(verifier_lines(
                     &names,
                     if pt {
                         "reexecuta a suíte completa e confirma que nenhuma asserção foi enfraquecida."
@@ -935,231 +966,231 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
                     },
                     pt,
                 ));
-                lines.join("\n")
-            };
-            if let Some(note) = brief_gap_note(&contracts, pt) {
-                pkg_body.push_str("\n\n");
-                pkg_body.push_str(note);
-            }
-            push_section(
-                &mut out,
-                if pt {
-                    "Pacotes com falha"
-                } else {
-                    "Failing packages"
-                },
-                &pkg_body,
-            );
-        }
-        SwarmTemplateId::Boost => {
-            if !slices.is_empty() {
+                    lines.join("\n")
+                };
+                if let Some(note) = brief_gap_note(&contracts, pt) {
+                    pkg_body.push_str("\n\n");
+                    pkg_body.push_str(note);
+                }
                 push_section(
                     &mut out,
                     if pt {
-                        "Áreas críticas / hipóteses"
+                        "Pacotes com falha"
                     } else {
-                        "Focus areas / hypotheses"
+                        "Failing packages"
                     },
-                    &format_bullets(&slices),
+                    &pkg_body,
                 );
             }
-            if !draft.lean_mode {
-                push_section(
-                    &mut out,
-                    if pt {
-                        "Pipeline iterativo"
-                    } else {
-                        "Iterative pipeline"
-                    },
-                    if pt {
-                        "1. Implementação ou investigação inicial com análise de causa raiz.\n2. Rodadas de desafio e melhoria tentando quebrar a tentativa anterior (casos de borda, race conditions, invariantes).\n3. Verificação independente pelo orquestrador antes de encerrar."
-                    } else {
-                        "1. Initial implementation or investigation grounded in root-cause analysis.\n2. Challenge and refinement rounds actively trying to break the prior attempt (edge cases, race conditions, invariants).\n3. Independent verification by the orchestrator before finishing."
-                    },
-                );
+            SwarmTemplateId::Boost => {
+                if !slices.is_empty() {
+                    push_section(
+                        &mut out,
+                        if pt {
+                            "Áreas críticas / hipóteses"
+                        } else {
+                            "Focus areas / hypotheses"
+                        },
+                        &format_bullets(&slices),
+                    );
+                }
+                if !draft.lean_mode {
+                    push_section(
+                        &mut out,
+                        if pt {
+                            "Pipeline iterativo"
+                        } else {
+                            "Iterative pipeline"
+                        },
+                        if pt {
+                            "1. Implementação ou investigação inicial com análise de causa raiz.\n2. Rodadas de desafio e melhoria tentando quebrar a tentativa anterior (casos de borda, race conditions, invariantes).\n3. Verificação independente pelo orquestrador antes de encerrar."
+                        } else {
+                            "1. Initial implementation or investigation grounded in root-cause analysis.\n2. Challenge and refinement rounds actively trying to break the prior attempt (edge cases, race conditions, invariants).\n3. Independent verification by the orchestrator before finishing."
+                        },
+                    );
+                }
             }
-        }
-        SwarmTemplateId::Teamwork => {
-            let path_desc = match draft.teamwork_path {
-                TeamworkPath::DistributedCoding => {
-                    if pt {
-                        "Distributed coding — projeto multi-marco com workers paralelos coordenados."
-                    } else {
-                        "Distributed coding — multi-milestone project with coordinated parallel workers."
+            SwarmTemplateId::Teamwork => {
+                let path_desc = match draft.teamwork_path {
+                    TeamworkPath::DistributedCoding => {
+                        if pt {
+                            "Distributed coding — projeto multi-marco com workers paralelos coordenados."
+                        } else {
+                            "Distributed coding — multi-milestone project with coordinated parallel workers."
+                        }
                     }
-                }
-                TeamworkPath::IterativeCoding => {
-                    if pt {
-                        "Iterative coding (\"keep it small\") — entregas curtas e iterativas em escopo enxuto."
-                    } else {
-                        "Iterative coding (\"keep it small\") — short iterative deliveries within a tight scope."
-                    }
-                }
-                TeamworkPath::DocumentReview => {
-                    if pt {
-                        "Document review — revisão estruturada de documentos/especificações com auditoria."
-                    } else {
-                        "Document review — structured document/spec review with independent auditing."
-                    }
-                }
-                TeamworkPath::MathProof => {
-                    if pt {
-                        "Math proof — desenvolvimento e verificação rigorosa de prova matemática."
-                    } else {
-                        "Math proof — rigorous derivation and verification of a mathematical proof."
-                    }
-                }
-            };
-            push_section(
-                &mut out,
-                if pt {
-                    "Caminho do Teamwork"
-                } else {
-                    "Teamwork path"
-                },
-                path_desc,
-            );
-            if !draft.lean_mode {
-                let roles_body = match draft.teamwork_path {
                     TeamworkPath::IterativeCoding => {
                         if pt {
-                            "Sem decomposição em múltiplos marcos: avance em ciclos curtos e iterativos mantendo o escopo enxuto, com revisão adversarial antes de encerrar."
+                            "Iterative coding (\"keep it small\") — entregas curtas e iterativas em escopo enxuto."
                         } else {
-                            "No upfront multi-milestone decomposition: work in short iterative cycles within a tight scope, with adversarial review before finishing."
+                            "Iterative coding (\"keep it small\") — short iterative deliveries within a tight scope."
                         }
                     }
                     TeamworkPath::DocumentReview => {
                         if pt {
-                            "Sentinel, Explorers e revisores analisam o documento/especificação; Critic, Challenger, Auditor e Success Auditor validam rigor, lacunas e consistência antes da aprovação."
+                            "Document review — revisão estruturada de documentos/especificações com auditoria."
                         } else {
-                            "Sentinel, Explorers, and reviewers analyze the document/spec; Critic, Challenger, Auditor, and Success Auditor validate rigor, gaps, and consistency before approval."
+                            "Document review — structured document/spec review with independent auditing."
                         }
                     }
                     TeamworkPath::MathProof => {
                         if pt {
-                            "Sentinel e provadores desenvolvem os lemas e passos da demonstração; Critic, Challenger, Auditor e Success Auditor verificam cada passo de forma adversarial."
+                            "Math proof — desenvolvimento e verificação rigorosa de prova matemática."
                         } else {
-                            "Sentinel and provers develop the lemmas and proof steps; Critic, Challenger, Auditor, and Success Auditor verify each step adversarially."
-                        }
-                    }
-                    TeamworkPath::DistributedCoding => {
-                        if pt {
-                            "Sentinel, Project Orchestrator, Explorers e Workers executam os marcos; Critic, Challenger, Auditor e Success Auditor revisam de forma adversarial antes de cada avanço."
-                        } else {
-                            "Sentinel, Project Orchestrator, Explorers, and Workers execute milestones; Critic, Challenger, Auditor, and Success Auditor run adversarial gates before each advance."
+                            "Math proof — rigorous derivation and verification of a mathematical proof."
                         }
                     }
                 };
                 push_section(
                     &mut out,
                     if pt {
-                        "Papéis e portões adversariais"
+                        "Caminho do Teamwork"
                     } else {
-                        "Roles and adversarial gates"
+                        "Teamwork path"
                     },
-                    roles_body,
+                    path_desc,
                 );
-            }
+                if !draft.lean_mode {
+                    let roles_body = match draft.teamwork_path {
+                        TeamworkPath::IterativeCoding => {
+                            if pt {
+                                "Sem decomposição em múltiplos marcos: avance em ciclos curtos e iterativos mantendo o escopo enxuto, com revisão adversarial antes de encerrar."
+                            } else {
+                                "No upfront multi-milestone decomposition: work in short iterative cycles within a tight scope, with adversarial review before finishing."
+                            }
+                        }
+                        TeamworkPath::DocumentReview => {
+                            if pt {
+                                "Sentinel, Explorers e revisores analisam o documento/especificação; Critic, Challenger, Auditor e Success Auditor validam rigor, lacunas e consistência antes da aprovação."
+                            } else {
+                                "Sentinel, Explorers, and reviewers analyze the document/spec; Critic, Challenger, Auditor, and Success Auditor validate rigor, gaps, and consistency before approval."
+                            }
+                        }
+                        TeamworkPath::MathProof => {
+                            if pt {
+                                "Sentinel e provadores desenvolvem os lemas e passos da demonstração; Critic, Challenger, Auditor e Success Auditor verificam cada passo de forma adversarial."
+                            } else {
+                                "Sentinel and provers develop the lemmas and proof steps; Critic, Challenger, Auditor, and Success Auditor verify each step adversarially."
+                            }
+                        }
+                        TeamworkPath::DistributedCoding => {
+                            if pt {
+                                "Sentinel, Project Orchestrator, Explorers e Workers executam os marcos; Critic, Challenger, Auditor e Success Auditor revisam de forma adversarial antes de cada avanço."
+                            } else {
+                                "Sentinel, Project Orchestrator, Explorers, and Workers execute milestones; Critic, Challenger, Auditor, and Success Auditor run adversarial gates before each advance."
+                            }
+                        }
+                    };
+                    push_section(
+                        &mut out,
+                        if pt {
+                            "Papéis e portões adversariais"
+                        } else {
+                            "Roles and adversarial gates"
+                        },
+                        roles_body,
+                    );
+                }
 
-            let done = draft.teamwork_done.trim();
-            let keep = draft.teamwork_keep.trim();
-            let check = draft.teamwork_check.trim();
-            let mut scope_lines = Vec::new();
-            if !done.is_empty() {
-                scope_lines.push(if pt {
-                    format!("- Pronto quando: {done}")
-                } else {
-                    format!("- Done when: {done}")
-                });
-            }
-            if !keep.is_empty() {
-                scope_lines.push(if pt {
-                    format!("- Manter / não mudar: {keep}")
-                } else {
-                    format!("- Keep / do not change: {keep}")
-                });
-            }
-            if !check.is_empty() {
-                scope_lines.push(if pt {
-                    format!("- Como verificar: {check}")
-                } else {
-                    format!("- How to check: {check}")
-                });
-            }
-            if scope_lines.is_empty() {
-                scope_lines.push(if pt {
+                let done = draft.teamwork_done.trim();
+                let keep = draft.teamwork_keep.trim();
+                let check = draft.teamwork_check.trim();
+                let mut scope_lines = Vec::new();
+                if !done.is_empty() {
+                    scope_lines.push(if pt {
+                        format!("- Pronto quando: {done}")
+                    } else {
+                        format!("- Done when: {done}")
+                    });
+                }
+                if !keep.is_empty() {
+                    scope_lines.push(if pt {
+                        format!("- Manter / não mudar: {keep}")
+                    } else {
+                        format!("- Keep / do not change: {keep}")
+                    });
+                }
+                if !check.is_empty() {
+                    scope_lines.push(if pt {
+                        format!("- Como verificar: {check}")
+                    } else {
+                        format!("- How to check: {check}")
+                    });
+                }
+                if scope_lines.is_empty() {
+                    scope_lines.push(if pt {
                     "Defina o quê entregar (não prescreva o como): pergunte apenas decisões bloqueantes antes de iniciar os marcos.".to_string()
                 } else {
                     "Specify what to deliver (not how to implement it): interview only for blocking decisions before starting milestones.".to_string()
                 });
-            }
-            push_section(
-                &mut out,
-                if pt {
-                    "Escopo (o quê, não o como)"
-                } else {
-                    "Scope (what, not how)"
-                },
-                &scope_lines.join("\n"),
-            );
-            if !slices.is_empty() {
-                let slices_heading = if draft.teamwork_path == TeamworkPath::IterativeCoding {
-                    if pt {
-                        "Passos iterativos"
-                    } else {
-                        "Iterative steps"
-                    }
-                } else if pt {
-                    "Marcos"
-                } else {
-                    "Milestones"
-                };
-                push_section(&mut out, slices_heading, &format_bullets(&slices));
-            }
-        }
-        SwarmTemplateId::Subagents => {
-            if !slices.is_empty() {
+                }
                 push_section(
                     &mut out,
                     if pt {
-                        "Escopo da delegação"
+                        "Escopo (o quê, não o como)"
                     } else {
-                        "Delegation scope"
+                        "Scope (what, not how)"
                     },
-                    &format_bullets(&slices),
+                    &scope_lines.join("\n"),
+                );
+                if !slices.is_empty() {
+                    let slices_heading = if draft.teamwork_path == TeamworkPath::IterativeCoding {
+                        if pt {
+                            "Passos iterativos"
+                        } else {
+                            "Iterative steps"
+                        }
+                    } else if pt {
+                        "Marcos"
+                    } else {
+                        "Milestones"
+                    };
+                    push_section(&mut out, slices_heading, &format_bullets(&slices));
+                }
+            }
+            SwarmTemplateId::Subagents => {
+                if !slices.is_empty() {
+                    push_section(
+                        &mut out,
+                        if pt {
+                            "Escopo da delegação"
+                        } else {
+                            "Delegation scope"
+                        },
+                        &format_bullets(&slices),
+                    );
+                }
+                push_section(
+                    &mut out,
+                    if pt {
+                        "Contexto isolado e retorno"
+                    } else {
+                        "Isolated context and return format"
+                    },
+                    subagent_return_body(&draft.subagent_target, pt),
                 );
             }
-            push_section(
-                &mut out,
-                if pt {
-                    "Contexto isolado e retorno"
-                } else {
-                    "Isolated context and return format"
-                },
-                subagent_return_body(&draft.subagent_target, pt),
-            );
         }
-    }
 
-    if spec.supports_workspace_isolation {
-        let ws = match draft.workspace_isolation {
-            WorkspaceIsolation::Shared => {
-                if pt {
-                    "Workspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição."
-                } else {
-                    "Shared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap."
+        if spec.supports_workspace_isolation {
+            let ws = match draft.workspace_isolation {
+                WorkspaceIsolation::Shared => {
+                    if pt {
+                        "Workspace compartilhado (padrão do `/swarm`): cada worker edita apenas os arquivos atribuídos, sem sobreposição."
+                    } else {
+                        "Shared workspace (default for `/swarm`): each worker edits only its assigned files with no overlap."
+                    }
                 }
-            }
-            WorkspaceIsolation::PerWorkerCopy => {
-                if pt {
-                    "Cópias de trabalho isoladas por worker (worktree/branch separada). Integre os diffs apenas após verificação."
-                } else {
-                    "Isolated per-worker working copies (separate worktree/branch). Integrate diffs only after verification."
+                WorkspaceIsolation::PerWorkerCopy => {
+                    if pt {
+                        "Cópias de trabalho isoladas por worker (worktree/branch separada). Integre os diffs apenas após verificação."
+                    } else {
+                        "Isolated per-worker working copies (separate worktree/branch). Integrate diffs only after verification."
+                    }
                 }
-            }
-        };
-        push_section(&mut out, "Workspace", ws);
-    }
+            };
+            push_section(&mut out, "Workspace", ws);
+        }
     }
 
     let mut constraint_lines: Vec<String> = constraints.iter().map(|s| format!("- {s}")).collect();
@@ -1260,12 +1291,12 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
         let notes = draft
             .context_notes
             .iter()
-            .filter_map(|(label, body)| {
-                let b = body.trim();
+            .filter_map(|note| {
+                let b = note.text.trim();
                 if b.is_empty() {
                     return None;
                 }
-                let l = label.trim();
+                let l = note.label.trim();
                 if l.is_empty() {
                     Some(format!("- {b}"))
                 } else {
@@ -1474,6 +1505,73 @@ mod tests {
     }
 
     #[test]
+    fn drop_sources_purges_revoked_remote_notes_and_preserves_local_edits() {
+        let remote_revoked = SourceAttachmentId {
+            source_id: "fonte-drive".to_string(),
+            stale_accepted: false,
+            nonce: "n1".to_string(),
+        };
+        let remote_other = SourceAttachmentId {
+            source_id: "fonte-notion".to_string(),
+            stale_accepted: true,
+            nonce: "n2".to_string(),
+        };
+        let mut draft = SwarmPromptDraft::for_template(SwarmTemplateId::SwarmCrossModel);
+        draft.goal = "Objetivo editado".to_string();
+        draft.slices = vec![WorkerSlice::from("modulo-a")];
+        draft.context_notes = vec![
+            SwarmContextNote {
+                label: "spec.md".to_string(),
+                text: "texto secreto do drive".to_string(),
+                source: Some(remote_revoked),
+            },
+            SwarmContextNote {
+                label: "notes.md".to_string(),
+                text: "texto de outra fonte".to_string(),
+                source: Some(remote_other.clone()),
+            },
+            SwarmContextNote {
+                label: "spec.md".to_string(),
+                text: "texto local permitido".to_string(),
+                source: None,
+            },
+        ];
+
+        let before = render_swarm_prompt(&draft, "pt-BR");
+        assert!(before.contains("texto secreto do drive"));
+        assert!(before.contains("texto de outra fonte"));
+        assert!(before.contains("texto local permitido"));
+
+        assert!(!draft.drop_sources(&HashSet::new()));
+        assert!(draft.drop_sources(&HashSet::from(["fonte-drive".to_string()])));
+        assert!(!draft.drop_sources(&HashSet::from(["fonte-drive".to_string()])));
+
+        assert_eq!(draft.template, SwarmTemplateId::SwarmCrossModel);
+        assert_eq!(draft.goal, "Objetivo editado");
+        assert_eq!(draft.slices, vec![WorkerSlice::from("modulo-a")]);
+        assert_eq!(
+            draft.context_notes,
+            vec![
+                SwarmContextNote {
+                    label: "notes.md".to_string(),
+                    text: "texto de outra fonte".to_string(),
+                    source: Some(remote_other),
+                },
+                SwarmContextNote {
+                    label: "spec.md".to_string(),
+                    text: "texto local permitido".to_string(),
+                    source: None,
+                },
+            ]
+        );
+
+        let after = render_swarm_prompt(&draft, "pt-BR");
+        assert!(!after.contains("texto secreto do drive"));
+        assert!(after.contains("texto de outra fonte"));
+        assert!(after.contains("texto local permitido"));
+    }
+
+    #[test]
     fn lean_mode_for_boost_and_teamwork_and_leaves_others_unchanged() {
         let mut boost = SwarmPromptDraft::for_template(SwarmTemplateId::Boost);
         boost.goal = "Resolver deadlock".to_string();
@@ -1533,26 +1631,58 @@ mod tests {
             normal.goal = "Obj".to_string();
             let mut lean = normal.clone();
             lean.lean_mode = true;
-            assert_eq!(render_swarm_prompt(&normal, "pt-BR"), render_swarm_prompt(&lean, "pt-BR"));
-            assert_eq!(render_swarm_prompt(&normal, "en"), render_swarm_prompt(&lean, "en"));
+            assert_eq!(
+                render_swarm_prompt(&normal, "pt-BR"),
+                render_swarm_prompt(&lean, "pt-BR")
+            );
+            assert_eq!(
+                render_swarm_prompt(&normal, "en"),
+                render_swarm_prompt(&lean, "en")
+            );
         }
     }
 
     #[test]
     fn adapts_antigravity_subagent_returns_and_external_targets() {
         for (target, needle_pt, needle_en) in [
-            ("research", "o que foi lido (arquivos/fontes)", "what was read (files/sources)"),
+            (
+                "research",
+                "o que foi lido (arquivos/fontes)",
+                "what was read (files/sources)",
+            ),
             ("browser", "URLs/telas visitadas", "URLs/screens visited"),
-            ("REVIEW", "achados agrupados por severidade", "findings grouped by severity"),
-            ("@@test", "contagem de passou/falhou/não executado", "passed/failed/not-run counts"),
-            ("subagent", "Execute esta tarefa autocontida em segundo plano", "Execute this self-contained task in the background"),
-            ("custom-agent", "Execute esta tarefa autocontida em segundo plano", "Execute this self-contained task in the background"),
+            (
+                "REVIEW",
+                "achados agrupados por severidade",
+                "findings grouped by severity",
+            ),
+            (
+                "@@test",
+                "contagem de passou/falhou/não executado",
+                "passed/failed/not-run counts",
+            ),
+            (
+                "subagent",
+                "Execute esta tarefa autocontida em segundo plano",
+                "Execute this self-contained task in the background",
+            ),
+            (
+                "custom-agent",
+                "Execute esta tarefa autocontida em segundo plano",
+                "Execute this self-contained task in the background",
+            ),
         ] {
             let mut draft = SwarmPromptDraft::for_template(SwarmTemplateId::Subagents);
             draft.goal = "Tarefa".to_string();
             draft.subagent_target = target.to_string();
-            assert!(render_swarm_prompt(&draft, "pt-BR").contains(needle_pt), "pt {target}");
-            assert!(render_swarm_prompt(&draft, "en").contains(needle_en), "en {target}");
+            assert!(
+                render_swarm_prompt(&draft, "pt-BR").contains(needle_pt),
+                "pt {target}"
+            );
+            assert!(
+                render_swarm_prompt(&draft, "en").contains(needle_en),
+                "en {target}"
+            );
         }
 
         for target in [
@@ -1560,7 +1690,10 @@ mod tests {
             SwarmTarget::ClaudeSubagents,
             SwarmTarget::ClaudeAgentTeams,
         ] {
-            assert_eq!(SwarmTarget::from_wire_name(target.wire_name()), Some(target));
+            assert_eq!(
+                SwarmTarget::from_wire_name(target.wire_name()),
+                Some(target)
+            );
             let mut draft = SwarmPromptDraft::for_template(SwarmTemplateId::SwarmParallelImpl);
             draft.target = target;
             draft.goal = "Entregar feature".to_string();

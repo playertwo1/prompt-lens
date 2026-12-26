@@ -14,7 +14,7 @@ use super::variant::{
 };
 use crate::remote::SourceAttachmentId;
 use crate::storage::StorageError;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 
@@ -95,6 +95,10 @@ struct State {
     variants_unreadable: bool,
     /// Fontes perdidas antes de as execuções guardadas serem lidas; o texto delas sai na leitura.
     dropped_early: HashSet<String>,
+    /// Sequência monotônica de revogações de fontes (`drop_sources`).
+    drop_seq: u64,
+    /// Última sequência em que cada fonte foi revogada.
+    dropped_at: HashMap<String, u64>,
     unreadable: usize,
     loaded: bool,
 }
@@ -588,6 +592,13 @@ impl SwarmHub {
         if !state.loaded {
             state.dropped_early.extend(source_ids.iter().cloned());
         }
+        if !source_ids.is_empty() {
+            state.drop_seq = state.drop_seq.saturating_add(1);
+            let seq = state.drop_seq;
+            for id in source_ids {
+                state.dropped_at.insert(id.clone(), seq);
+            }
+        }
         for entry in state.entries.values() {
             entry.engine.drop_context(|c| from_any(c, source_ids));
         }
@@ -596,6 +607,26 @@ impl SwarmHub {
         }
         drop(state);
         self.ring();
+    }
+
+    /// Sequência atual de revogações de fontes.
+    pub fn drop_seq(&self) -> u64 {
+        self.state().drop_seq
+    }
+
+    /// Sequência atual e fontes revogadas após `cursor`.
+    pub fn dropped_sources_since(&self, cursor: u64) -> (u64, HashSet<String>) {
+        let state = self.state();
+        if state.drop_seq <= cursor {
+            return (state.drop_seq, HashSet::new());
+        }
+        let ids = state
+            .dropped_at
+            .iter()
+            .filter(|&(_, &seq)| seq > cursor)
+            .map(|(id, _)| id.clone())
+            .collect();
+        (state.drop_seq, ids)
     }
 
     fn persist(&self, is_private: bool) -> Persist {

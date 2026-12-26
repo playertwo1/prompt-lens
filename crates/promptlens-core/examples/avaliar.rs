@@ -107,8 +107,11 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
                 judge_profile = Some(next_flag_value(args, &mut i, "--judge-profile <id>")?);
             }
             "--fresh-reader" => {
-                fresh_reader_file =
-                    Some(next_flag_value(args, &mut i, "--fresh-reader <arquivo.json>")?);
+                fresh_reader_file = Some(next_flag_value(
+                    args,
+                    &mut i,
+                    "--fresh-reader <arquivo.json>",
+                )?);
             }
             flag if flag.starts_with("--fresh-reader=") => {
                 let path = flag.trim_start_matches("--fresh-reader=").trim();
@@ -1049,7 +1052,18 @@ fn parses_comparison_flags_and_limits_repeat() {
         Some("docs/qa/refinamento/leitor-novo-casos.json")
     );
     assert!(args(&["--fresh-reader", "x.json"]).is_err());
-    assert!(args(&["--live", "--profile", "x", "--base-b", "b.txt", "--fresh-reader", "x.json"]).is_err());
+    assert!(
+        args(&[
+            "--live",
+            "--profile",
+            "x",
+            "--base-b",
+            "b.txt",
+            "--fresh-reader",
+            "x.json"
+        ])
+        .is_err()
+    );
 }
 
 #[test]
