@@ -156,6 +156,80 @@ impl AppState {
         self.fidelity.as_ref().filter(|f| f.text == result.text)
     }
 
+    /// Estado do leitor novo válido para o resultado visível atual.
+    pub fn current_fresh_reader(&self) -> Option<&FreshReaderUiState> {
+        let result = self.visible_result()?;
+        self.fresh_reader
+            .has_content()
+            .then_some(&self.fresh_reader)
+            .filter(|fr| fr.for_text == result.text)
+    }
+
+    /// Executa o teste opcional do leitor novo (R13) apenas com o prompt final melhorado.
+    pub fn run_fresh_reader(&mut self, candidate: String, cx: &mut Context<Self>) {
+        if self.fresh_reader.busy || candidate.trim().is_empty() {
+            return;
+        }
+        let Some(backend) = self.backend.clone() else {
+            return;
+        };
+        if !self.guard_provider_setup(cx) {
+            return;
+        }
+        let next_gen = self.fresh_reader.generation.wrapping_add(1);
+        self.fresh_reader = FreshReaderUiState {
+            busy: true,
+            output: None,
+            error: None,
+            for_text: candidate.clone(),
+            generation: next_gen,
+        };
+        let preferred = self
+            .active_profile_override
+            .clone()
+            .or_else(|| self.settings.preferred_profile_id.clone());
+        let job = crate::engine::FreshReaderJob {
+            backend,
+            candidate,
+            profiles: self.profiles.clone(),
+            clis: self.clis.clone(),
+            preferred,
+            fallback: self.settings.fallback_enabled,
+            fallback_on: self.settings.fallback_on,
+            timeout_s: self.settings.timeout_seconds,
+            allow_env: self.settings.allow_env_keys,
+        };
+        let cancel = CancellationToken::new();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome = promptlens_core::runtime::shared()
+                .spawn(crate::engine::run_fresh_reader_job(job, cancel))
+                .await;
+            let _ = this.update(cx, |state, cx| {
+                if state.fresh_reader.generation != next_gen {
+                    return;
+                }
+                state.fresh_reader.busy = false;
+                match outcome {
+                    Ok(Ok(text)) => {
+                        state.fresh_reader.output = Some(text);
+                        state.fresh_reader.error = None;
+                    }
+                    Ok(Err(err)) => {
+                        state.fresh_reader.output = None;
+                        state.fresh_reader.error = Some(err);
+                    }
+                    Err(join_err) => {
+                        state.fresh_reader.output = None;
+                        state.fresh_reader.error = Some(join_err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn cancel_enhance(&mut self, cx: &mut Context<Self>) {
         self.begin_cancel_enhance();
         cx.emit(StateEvent::EnhanceFinished);
@@ -431,6 +505,7 @@ impl AppState {
         }
         self.enhance_gen = self.enhance_gen.wrapping_add(1);
         self.fidelity = None;
+        self.fresh_reader.clear();
         let generation = self.enhance_gen;
         self.enhance_active_turn = self.agent.begin_assistant_turn("");
         let cancel = CancellationToken::new();
@@ -1105,6 +1180,7 @@ impl AppState {
 
     pub(super) fn undo_state(&mut self) -> Option<String> {
         let entry = self.undo.pop_back()?;
+        self.fresh_reader.clear();
         self.result = entry.result;
         self.phase = if self.result.is_some() {
             Phase::Done

@@ -275,6 +275,31 @@ pub struct PendingHistoryClear {
     pub prev_pinned_only: bool,
 }
 
+/// Estado em memória do cartão opcional "Leitor novo" (R13). Nunca é persistido.
+#[derive(Debug, Clone, Default)]
+pub struct FreshReaderUiState {
+    pub busy: bool,
+    pub output: Option<String>,
+    pub error: Option<String>,
+    pub for_text: String,
+    pub(crate) generation: u64,
+}
+
+impl FreshReaderUiState {
+    pub fn clear(&mut self) {
+        self.busy = false;
+        self.output = None;
+        self.error = None;
+        self.for_text.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub fn has_content(&self) -> bool {
+        self.busy || self.output.is_some() || self.error.is_some()
+    }
+}
+
+#[derive(Default)]
 pub struct ClarifyState {
     pub text: String,
     pub questions: Vec<promptlens_core::clarify::ClarifyQuestion>,
@@ -291,18 +316,6 @@ impl ClarifyState {
         }
         if self.dismissed_for.as_deref() != Some(current) {
             self.dismissed_for = None;
-        }
-    }
-}
-
-impl Default for ClarifyState {
-    fn default() -> Self {
-        Self {
-            text: String::new(),
-            questions: Vec::new(),
-            dismissed_for: None,
-            clarify_offered: 0,
-            clarify_dismissed: 0,
         }
     }
 }
@@ -382,6 +395,7 @@ pub struct AppState {
     stream_continuation: Option<(String, String)>,
     pub result: Option<Enhanced>,
     pub fidelity: Option<Fidelity>,
+    pub fresh_reader: FreshReaderUiState,
     pub clarify: ClarifyState,
     pub undo: VecDeque<UndoEntry>,
     pub(crate) enhance_gen: u64,
@@ -779,6 +793,7 @@ impl AppState {
             stream_continuation: None,
             result: None,
             fidelity: None,
+            fresh_reader: FreshReaderUiState::default(),
             clarify: ClarifyState::default(),
             undo: VecDeque::new(),
             enhance_gen: 0,

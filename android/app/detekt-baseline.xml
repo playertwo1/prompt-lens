@@ -21,7 +21,7 @@
     <ID>ComplexCondition:SourceStore.kt$SourceStore$parent != null &amp;&amp; !(parent.isDirectory || parent.mkdirs() || parent.isDirectory)</ID>
     <ID>ComplexCondition:SwarmRoutineVariants.kt$routine.spec.id != resolvedSpec.id || routine.spec.version != resolvedSpec.version || routine.spec.steps != resolvedSpec.steps || routine.spec.inputs != resolvedSpec.inputs</ID>
     <ID>ComplexCondition:SwarmRoutines.kt$isolatedStepId == null &amp;&amp; maxCallsLimit != null &amp;&amp; maxCallsLimit &gt;= 1 &amp;&amp; totalCalls &gt; maxCallsLimit &amp;&amp; maxCallsLimit != spec.budget.maxCalls</ID>
-    <ID>CyclomaticComplexMethod:AgentImprover.kt$AgentImprover$override suspend fun improve(payload: PreparedPayload): ImprovedText</ID>
+    <ID>CyclomaticComplexMethod:AgentImprover.kt$AgentImprover$private suspend fun sendSingleTurn( sessionId: String, system: String, user: String, ): ImprovedText</ID>
     <ID>CyclomaticComplexMethod:AnthropicApiAdapter.kt$AnthropicApiAdapter$private suspend fun FlowCollector&lt;AgentEvent&gt;.readEvents(source: BufferedSource): AgentFailure?</ID>
     <ID>CyclomaticComplexMethod:GeminiApiAdapter.kt$GeminiApiAdapter$private suspend fun FlowCollector&lt;AgentEvent&gt;.streamSse(source: BufferedSource): Boolean</ID>
     <ID>CyclomaticComplexMethod:GitHubApiClient.kt$OkHttpGitHubApiClient$private suspend fun executeWithHeaders(request: Request, branch: String?): Pair&lt;String, String?&gt;</ID>
@@ -205,6 +205,7 @@
     <ID>SwallowedException:SqliteSessionRepository.kt$SqliteSessionRepository$failure: SQLiteException</ID>
     <ID>SwallowedException:SwarmRunStore.kt$SwarmRunStore$failure: IOException</ID>
     <ID>SwallowedException:SwarmRunStore.kt$SwarmRunStore$unreadable: IOException</ID>
+    <ID>ThrowsCount:AgentImprover.kt$AgentImprover$private suspend fun sendSingleTurn( sessionId: String, system: String, user: String, ): ImprovedText</ID>
     <ID>ThrowsCount:GeminiApiAdapter.kt$GeminiApiAdapter$private fun fetchModels(key: String): List&lt;AgentModel&gt;</ID>
     <ID>ThrowsCount:GitHubApiClient.kt$OkHttpGitHubApiClient$private suspend fun executeWithHeaders(request: Request, branch: String?): Pair&lt;String, String?&gt;</ID>
     <ID>ThrowsCount:GitHubPublishService.kt$GitHubPublishService$fun prepareProposal( context: GitHubProjectContext, changeset: ProjectChangeset, workingBranch: String, commitMessage: String, ): GitHubCommitProposal</ID>

@@ -1,5 +1,7 @@
 package io.github.playertwo1.promptlens.agent
 
+import io.github.playertwo1.promptlens.core.freshReaderSystem
+import io.github.playertwo1.promptlens.core.freshReaderUser
 import io.github.playertwo1.promptlens.editor.FailureReason
 import io.github.playertwo1.promptlens.editor.ImproveFailedException
 import io.github.playertwo1.promptlens.editor.ImprovedText
@@ -73,7 +75,23 @@ class AgentImprover(
         ResultSource.Provider(name = adapters.firstOrNull { it.providerId == ref.providerId }?.displayName.orEmpty())
     }
 
-    override suspend fun improve(payload: PreparedPayload): ImprovedText {
+    override suspend fun improve(payload: PreparedPayload): ImprovedText = sendSingleTurn(
+        sessionId = IMPROVE_SESSION_ID,
+        system = payload.system,
+        user = payload.user,
+    )
+
+    override suspend fun runFreshReader(candidate: String): String = sendSingleTurn(
+        sessionId = FRESH_READER_SESSION_ID,
+        system = freshReaderSystem(),
+        user = freshReaderUser(candidate),
+    ).text
+
+    private suspend fun sendSingleTurn(
+        sessionId: String,
+        system: String,
+        user: String,
+    ): ImprovedText {
         awaitRestored()
         val selected = choice()
         val ref = when (val resolved = resolveAccount(selected, accounts(), paused())) {
@@ -102,11 +120,11 @@ class AgentImprover(
         }
         val request = AgentRequest(
             requestId = newId(),
-            sessionId = IMPROVE_SESSION_ID,
+            sessionId = sessionId,
             account = ref,
             model = model,
-            system = payload.system,
-            history = listOf(AgentMessage(AgentRole.User, payload.user)),
+            system = system,
+            history = listOf(AgentMessage(AgentRole.User, user)),
             effort = null,
         )
         var completed: String? = null
@@ -131,6 +149,7 @@ class AgentImprover(
 
     companion object {
         const val IMPROVE_SESSION_ID = "melhorar"
+        const val FRESH_READER_SESSION_ID = "leitor_novo"
     }
 }
 

@@ -611,9 +611,20 @@ pub struct FreshReaderReport {
     pub cases: Vec<FreshReaderCaseReport>,
 }
 
-fn fresh_reader_user(candidate: &str) -> String {
+/// Prompt de sistema do leitor novo (R13): pede paráfrase objetiva e pontos ambíguos sem ver o original.
+pub fn fresh_reader_system() -> &'static str {
+    FRESH_READER_RUBRIC
+}
+
+/// Prompt de usuário do leitor novo (R13): contém apenas o prompt candidato delimitado por hash.
+pub fn fresh_reader_user(candidate: &str) -> String {
     let tag = &hex(&digest(candidate.as_bytes()))[..12];
     format!("<<<PROMPT {tag}\n{candidate}\nPROMPT {tag}>>>")
+}
+
+/// Par `(system, user)` para o botão opcional "Leitor novo" (R13).
+pub fn fresh_reader_prompt(candidate: &str) -> (&'static str, String) {
+    (fresh_reader_system(), fresh_reader_user(candidate))
 }
 
 fn fresh_reader_judge_user(original: &str, reader_output: &str) -> String {
