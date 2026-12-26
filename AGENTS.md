@@ -27,8 +27,9 @@ pre-commit run --all-files
 - `cargo-fmt` runs `cargo fmt --all -- --check` when commits touch `.rs` files, `Cargo.toml` (root or crate manifests), `rustfmt.toml`, or `rust-toolchain.toml`.
 - `cargo-clippy` runs via `scripts/precommit_clippy.py` (`language: python`), so it works in native Windows PowerShell without requiring `sh` or `uname`. On Windows (`win32`, `msys`, `cygwin`) it checks `--workspace`; on Linux, macOS, and WSL Linux shells it checks `-p promptlens-core -p promptlens-platform`. It triggers when commits touch `.rs` files, `Cargo.toml` (root or crate manifests), `Cargo.lock`, or `rust-toolchain.toml`.
 - `no-crate-wide-allow` blocks crate-wide `#![allow(...)]` and `#![cfg_attr(..., allow(...))]` attributes in `.rs` files.
+- `android-lint` runs via `scripts/precommit_android_lint.py` (`language: python`), invoking `gradlew.bat` on Windows (`win32`, `msys`, `cygwin`) and `./gradlew` on Unix to execute `spotlessCheck detekt --console=plain` in `android/` without requiring `sh`. It triggers when commits touch `android/` Kotlin (`.kt`), Gradle (`.kts`, `libs.versions.toml`, `gradle.properties`), `.editorconfig`, or Detekt config/baseline files.
 
-All three hooks run in strict mode (`cargo-fmt`, `cargo-clippy`, and `no-crate-wide-allow`) and fail with a non-zero exit code on any formatting, lint, or crate-wide `#![allow(...)]` violation. Do not bypass hooks with `--no-verify`.
+All four hooks run in strict mode (`cargo-fmt`, `cargo-clippy`, `no-crate-wide-allow`, and `android-lint`) and fail with a non-zero exit code on any formatting, lint, static analysis, or crate-wide `#![allow(...)]` violation. Do not bypass hooks with `--no-verify`.
 
 ## Local Verification Commands (CI Parity)
 
@@ -88,7 +89,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-windows.ps
 
 Tagging `windows-vX.Y.Z` runs `.github/workflows/release.yml`, which verifies `[workspace.package] version` parity in `Cargo.toml`, normalizes the tag to `vX.Y.Z` for `scripts/package-windows.ps1` artifact filenames, builds and packages the Windows release binary, and gates publication on the reusable `ci.yml` (skipping the duplicate `windows-release-build`), `lint.yml`, and `hygiene.yml` workflows. Publishing is idempotent: if a GitHub Release already exists for the tag (for example, a draft release or a re-run), it updates assets via `gh release upload --clobber`; otherwise it creates a new release with `gh release create --generate-notes`. Run the local verification commands in [Local Verification Commands (CI Parity)](#local-verification-commands-ci-parity) before tagging a release.
 
-### Android — Gradle Checks (`android-check`)
+### Android — Gradle Checks (`android-check` & `android-lint`)
+
+Check Kotlin formatting (Spotless + ktlint) and static analysis (Detekt) across `:app`, `:core`, and `:codex` with JDK 21 from `android/`:
+
+```bash
+cd android
+./gradlew spotlessCheck detekt --console=plain
+```
+
+Auto-format Kotlin sources and Gradle scripts with Spotless:
+
+```bash
+cd android
+./gradlew spotlessApply
+```
 
 Run the Android unit tests across all three Gradle modules (`:core`, `:codex`, `:app`), Android lint, debug APK, and minified release APK build with JDK 21 from `android/`:
 
@@ -101,10 +116,11 @@ On Windows PowerShell, invoke the batch wrapper instead:
 
 ```powershell
 cd android
+.\gradlew.bat spotlessCheck detekt --console=plain
 .\gradlew.bat :core:test :codex:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --console=plain
 ```
 
-Tagging `android-vX.Y.Z` runs `.github/workflows/android-release.yml`, which verifies `versionName` parity in `android/app/build.gradle.kts`, runs Android unit tests, `:app:lintDebug`, `:app:lintRelease`, and the reusable `hygiene.yml` workflow, decodes the release keystore from GitHub Actions secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), signs the release APK, generates and verifies `SHA256SUMS.txt`, attests build provenance, and publishes the GitHub Release idempotently. Local `:app:assembleRelease` builds produce an unsigned APK when `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` are not provided.
+Tagging `android-vX.Y.Z` runs `.github/workflows/android-release.yml`, which verifies `versionName` parity in `android/app/build.gradle.kts`, runs `spotlessCheck`, `detekt`, Android unit tests, `:app:lintDebug`, `:app:lintRelease`, and the reusable `hygiene.yml` workflow, decodes the release keystore from GitHub Actions secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), signs the release APK, generates and verifies `SHA256SUMS.txt`, attests build provenance, and publishes the GitHub Release idempotently. Local `:app:assembleRelease` builds produce an unsigned APK when `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` are not provided.
 
 ## Lint Hygiene Rules
 
@@ -121,4 +137,4 @@ Tagging `android-vX.Y.Z` runs `.github/workflows/android-release.yml`, which ver
 ## Notes
 
 - The `avaliar` example (`crates/promptlens-core/examples/avaliar.rs`) runs completely offline with synthetic test cases and requires no network access or API keys.
-- CI runs `linux-core-check`, `windows-test`, `windows-release-build`, and `android-check` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress pull request runs for the same ref. `lint.yml` (fmt + Clippy) and `hygiene.yml` (no tracked binaries, files over 500 KB, or crate-wide `#![allow(...)]` suppressions) run alongside it. All three workflows also expose `workflow_call` so `release.yml` runs the same CI, lint, and hygiene gates on `windows-vX.Y.Z` tags before attesting and publishing a GitHub Release.
+- CI runs `linux-core-check`, `windows-test`, `windows-release-build`, and `android-check` in parallel on pushes to `main` and pull requests targeting `main`, cancelling superseded in-progress pull request runs for the same ref. `lint.yml` (Rust fmt + Clippy and Android Spotless + Detekt) and `hygiene.yml` (no tracked binaries, files over 500 KB, or crate-wide `#![allow(...)]` suppressions) run alongside it. All three workflows also expose `workflow_call` so `release.yml` runs the same CI, lint, and hygiene gates on `windows-vX.Y.Z` tags before attesting and publishing a GitHub Release.

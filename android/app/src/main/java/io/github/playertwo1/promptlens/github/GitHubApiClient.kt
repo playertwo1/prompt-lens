@@ -1,10 +1,5 @@
 package io.github.playertwo1.promptlens.github
 
-import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.net.SocketTimeoutException
-import java.net.URLEncoder
-import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -12,7 +7,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -35,6 +29,12 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.URLEncoder
+import java.util.Base64
+import kotlin.coroutines.resumeWithException
 
 /**
  * Cliente da API REST do GitHub (sem segredo embarcado).
@@ -197,63 +197,61 @@ class OkHttpGitHubApiClient(
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val jsonParser = Json { ignoreUnknownKeys = true }
 
-    override suspend fun requestDeviceCode(clientId: String, scopes: List<String>): GitHubDeviceCodePrompt =
-        withContext(Dispatchers.IO) {
-            val payload = buildJsonObject {
-                put("client_id", clientId)
-                put("scope", scopes.joinToString(" "))
-            }
-            val req = Request.Builder()
-                .url("${oauthBaseUrl.trimEnd('/')}/login/device/code")
-                .header("Accept", "application/json")
-                .post(payload.toString().toRequestBody(jsonMedia))
-                .build()
-            val obj = jsonParser.parseToJsonElement(executeForBody(req, branch = null)).jsonObject
-            GitHubDeviceCodePrompt(
-                deviceCode = obj.str("device_code"),
-                userCode = obj.str("user_code"),
-                verificationUri = obj.str("verification_uri"),
-                expiresInSeconds = obj["expires_in"]?.jsonPrimitive?.intOrNull ?: 900,
-                intervalSeconds = obj["interval"]?.jsonPrimitive?.intOrNull ?: 5,
-            )
+    override suspend fun requestDeviceCode(clientId: String, scopes: List<String>): GitHubDeviceCodePrompt = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("client_id", clientId)
+            put("scope", scopes.joinToString(" "))
         }
+        val req = Request.Builder()
+            .url("${oauthBaseUrl.trimEnd('/')}/login/device/code")
+            .header("Accept", "application/json")
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .build()
+        val obj = jsonParser.parseToJsonElement(executeForBody(req, branch = null)).jsonObject
+        GitHubDeviceCodePrompt(
+            deviceCode = obj.str("device_code"),
+            userCode = obj.str("user_code"),
+            verificationUri = obj.str("verification_uri"),
+            expiresInSeconds = obj["expires_in"]?.jsonPrimitive?.intOrNull ?: 900,
+            intervalSeconds = obj["interval"]?.jsonPrimitive?.intOrNull ?: 5,
+        )
+    }
 
-    override suspend fun pollDeviceAccessToken(clientId: String, deviceCode: String): DeviceTokenPollResult =
-        withContext(Dispatchers.IO) {
-            val payload = buildJsonObject {
-                put("client_id", clientId)
-                put("device_code", deviceCode)
-                put("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
-            }
-            val req = Request.Builder()
-                .url("${oauthBaseUrl.trimEnd('/')}/login/oauth/access_token")
-                .header("Accept", "application/json")
-                .post(payload.toString().toRequestBody(jsonMedia))
-                .build()
-            val obj = jsonParser.parseToJsonElement(executeForBody(req, branch = null)).jsonObject
-            val token = obj.optStr("access_token")
-            if (token != null) {
-                DeviceTokenPollResult.Authorized(token)
-            } else {
-                when (val error = obj.optStr("error").orEmpty()) {
-                    "authorization_pending" -> DeviceTokenPollResult.Pending
-                    "slow_down" -> DeviceTokenPollResult.SlowDown(
-                        newIntervalSeconds = obj["interval"]?.jsonPrimitive?.intOrNull,
-                    )
-                    "expired_token" -> DeviceTokenPollResult.Expired
-                    "access_denied" -> DeviceTokenPollResult.Denied
-                    else -> {
-                        val rawDetail = obj.optStr("error_description") ?: error.ifBlank { "unknown_error" }
-                        val maskedDetail = if (deviceCode.isNotEmpty()) {
-                            rawDetail.replace(deviceCode, "***")
-                        } else {
-                            rawDetail
-                        }
-                        throw GitHubError.AccessRevoked(maskedDetail)
+    override suspend fun pollDeviceAccessToken(clientId: String, deviceCode: String): DeviceTokenPollResult = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("client_id", clientId)
+            put("device_code", deviceCode)
+            put("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
+        }
+        val req = Request.Builder()
+            .url("${oauthBaseUrl.trimEnd('/')}/login/oauth/access_token")
+            .header("Accept", "application/json")
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .build()
+        val obj = jsonParser.parseToJsonElement(executeForBody(req, branch = null)).jsonObject
+        val token = obj.optStr("access_token")
+        if (token != null) {
+            DeviceTokenPollResult.Authorized(token)
+        } else {
+            when (val error = obj.optStr("error").orEmpty()) {
+                "authorization_pending" -> DeviceTokenPollResult.Pending
+                "slow_down" -> DeviceTokenPollResult.SlowDown(
+                    newIntervalSeconds = obj["interval"]?.jsonPrimitive?.intOrNull,
+                )
+                "expired_token" -> DeviceTokenPollResult.Expired
+                "access_denied" -> DeviceTokenPollResult.Denied
+                else -> {
+                    val rawDetail = obj.optStr("error_description") ?: error.ifBlank { "unknown_error" }
+                    val maskedDetail = if (deviceCode.isNotEmpty()) {
+                        rawDetail.replace(deviceCode, "***")
+                    } else {
+                        rawDetail
                     }
+                    throw GitHubError.AccessRevoked(maskedDetail)
                 }
             }
         }
+    }
 
     override suspend fun fetchUser(token: String): GitHubAccount = withContext(Dispatchers.IO) {
         val req = apiRequest("/user", token).get().build()
@@ -293,28 +291,26 @@ class OkHttpGitHubApiClient(
         }
     }
 
-    override suspend fun fetchBranches(token: String, owner: String, repo: String): List<GitHubBranch> =
-        withContext(Dispatchers.IO) {
-            val req = apiRequest("/repos/$owner/$repo/branches?per_page=50", token).get().build()
-            val arr = jsonParser.parseToJsonElement(executeForBody(req, branch = null)).jsonArray
-            arr.map { element ->
-                val obj = element.jsonObject
-                val commit = obj["commit"]!!.jsonObject
-                GitHubBranch(
-                    name = obj.str("name"),
-                    headSha = commit.str("sha"),
-                    isProtected = obj["protected"]?.jsonPrimitive?.booleanOrNull ?: false,
-                )
-            }
+    override suspend fun fetchBranches(token: String, owner: String, repo: String): List<GitHubBranch> = withContext(Dispatchers.IO) {
+        val req = apiRequest("/repos/$owner/$repo/branches?per_page=50", token).get().build()
+        val arr = jsonParser.parseToJsonElement(executeForBody(req, branch = null)).jsonArray
+        arr.map { element ->
+            val obj = element.jsonObject
+            val commit = obj["commit"]!!.jsonObject
+            GitHubBranch(
+                name = obj.str("name"),
+                headSha = commit.str("sha"),
+                isProtected = obj["protected"]?.jsonPrimitive?.booleanOrNull ?: false,
+            )
         }
+    }
 
-    override suspend fun fetchBranchHeadSha(token: String, owner: String, repo: String, branch: String): String =
-        withContext(Dispatchers.IO) {
-            val encodedBranch = encodePath(branch)
-            val req = apiRequest("/repos/$owner/$repo/git/ref/heads/$encodedBranch", token).get().build()
-            val obj = jsonParser.parseToJsonElement(executeForBody(req, branch = branch)).jsonObject
-            obj["object"]!!.jsonObject.str("sha")
-        }
+    override suspend fun fetchBranchHeadSha(token: String, owner: String, repo: String, branch: String): String = withContext(Dispatchers.IO) {
+        val encodedBranch = encodePath(branch)
+        val req = apiRequest("/repos/$owner/$repo/git/ref/heads/$encodedBranch", token).get().build()
+        val obj = jsonParser.parseToJsonElement(executeForBody(req, branch = branch)).jsonObject
+        obj["object"]!!.jsonObject.str("sha")
+    }
 
     override suspend fun fetchTree(
         token: String,
@@ -1010,11 +1006,9 @@ class OkHttpGitHubApiClient(
         )
     }
 
-    private fun JsonObject.str(key: String): String =
-        this[key]?.jsonPrimitive?.content ?: throw IllegalStateException("Missing JSON field: $key")
+    private fun JsonObject.str(key: String): String = this[key]?.jsonPrimitive?.content ?: throw IllegalStateException("Missing JSON field: $key")
 
-    private fun JsonObject.optStr(key: String): String? =
-        this[key]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
+    private fun JsonObject.optStr(key: String): String? = this[key]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }
 
     private fun apiRequest(path: String, token: String): Request.Builder = Request.Builder()
         .url("${apiBaseUrl.trimEnd('/')}$path")
@@ -1022,11 +1016,9 @@ class OkHttpGitHubApiClient(
         .header("Authorization", "Bearer $token")
         .header("X-GitHub-Api-Version", "2022-11-28")
 
-    private fun encodePath(segment: String): String =
-        URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
+    private fun encodePath(segment: String): String = URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
 
-    private suspend fun executeForBody(request: Request, branch: String?): String =
-        executeWithHeaders(request, branch).first
+    private suspend fun executeForBody(request: Request, branch: String?): String = executeWithHeaders(request, branch).first
 
     private suspend fun executeWithHeaders(request: Request, branch: String?): Pair<String, String?> {
         val response = client.newCall(request).awaitResponse()
@@ -1066,10 +1058,7 @@ class OkHttpGitHubApiClient(
                     if (message.contains("protected", ignoreCase = true)) {
                         throw GitHubError.ProtectedBranch(branch ?: "unknown")
                     }
-                    if (message.contains("already exists", ignoreCase = true) ||
-                        message.contains("conflict", ignoreCase = true) ||
-                        message.contains("does not match", ignoreCase = true)
-                    ) {
+                    if (isDivergenceMessage(message)) {
                         throw GitHubError.Divergence("expected", message)
                     }
                     throw GitHubError.ApiFailure(res.code, message)
@@ -1115,8 +1104,17 @@ class OkHttpGitHubApiClient(
         )
     }
 
+    private fun isDivergenceMessage(message: String): Boolean = DIVERGENCE_HINTS.any { message.contains(it, ignoreCase = true) }
+
     companion object {
         const val DEFAULT_MAX_DOWNLOAD_BYTES: Long = 10L * 1024L * 1024L
         private const val DOWNLOAD_BUFFER_BYTES: Int = 8 * 1024
+        private val DIVERGENCE_HINTS = listOf(
+            "already exists",
+            "conflict",
+            "does not match",
+            "fast forward",
+            "fast-forward",
+        )
     }
 }

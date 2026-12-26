@@ -96,6 +96,8 @@
     <string name="start_balloon_detail">Shows the lens over other apps to open the editor</string>
     <string name="start_select_project">Select project</string>
     <string name="start_select_project_detail">Pick a local folder to use as context</string>
+    <string name="start_swarm_creator">Swarm Prompt Creator</string>
+    <string name="start_swarm_creator_detail">Build multi-agent prompts locally with no account required</string>
     <string name="theme_dark">Dark</string>
     <string name="theme_dark_desc">Always dark</string>
     <string name="theme_light">Light</string>
@@ -191,6 +193,12 @@
     <string name="prompt_delete_title">Delete prompt?</string>
     <string name="prompt_delete_body">The prompt leaves the library. This cannot be undone.</string>
     <string name="prompt_delete_confirm">Delete</string>
+    <string name="prompt_history_title">History (%1$d)</string>
+    <string name="prompt_history_empty">No previous revisions saved yet.</string>
+    <string name="prompt_history_dialog_title">Revision from %1$s</string>
+    <string name="prompt_history_title_changed">Revision title: %1$s</string>
+    <string name="prompt_history_restore">Restore</string>
+    <string name="prompt_history_no_date">Unknown date</string>
     <string name="rules_caption">Active rules apply to every improvement request.</string>
     <string name="rules_new">New rule</string>
     <string name="rules_on">Active</string>
@@ -217,6 +225,7 @@
     <string name="agents_new_conversation">New conversation</string>
     <string name="agents_untitled">New conversation</string>
     <string name="agents_connect_first">Connect an account</string>
+    <string name="agents_create_swarm_prompt">Create Swarm prompt</string>
     <string name="agents_state_running">Reply in progress</string>
     <string name="agents_state_failed">Last reply failed</string>
     <string name="agents_state_uncertain">Reply uncertain</string>
@@ -327,11 +336,6 @@
     <string name="project_recents">Recent</string>
     <string name="project_forget">Forget folder</string>
     <string name="project_active_label">Active project</string>
-    <string name="project_diff_title">Review changes (%1$d)</string>
-    <string name="project_diff_reject">Reject</string>
-    <string name="project_diff_rejected">Rejected</string>
-    <string name="project_diff_expand">Fullscreen</string>
-    <string name="project_diff_apply">Apply selected</string>
 
     <!-- Marco 4: Android Integration (A2a, A2b, A3b) -->
     <string name="cap_attach_image">Attach image</string>
@@ -754,13 +758,14 @@
     <string name="claude_key_label">API key</string>
     <string name="claude_key_use">Connect with the key</string>
     <string name="claude_key_rejected">Anthropic did not accept this key. Check it and paste it again.</string>
+    <string name="gemini_title">Gemini</string>
+    <string name="gemini_provider">Gemini API</string>
+    <string name="gemini_empty">Google AI Studio listed no models for this account.</string>
     <string name="gemini_key_body">Create a Gemini API key in Google AI Studio and paste it here. The key is stored encrypted on this device.</string>
     <string name="gemini_key_open">Open Google AI Studio</string>
     <string name="gemini_key_rejected">Google AI Studio did not accept this key. Check it and paste it again.</string>
     <string name="conversa_swarm">Open a swarm with this chat</string>
     <string name="agents_filter_swarms">Swarms</string>
-    <string name="claude_selected_swarm">Selected for swarms</string>
-    <string name="claude_available_swarm">Available for swarms</string>
     <string name="swarm_context_chat">Chat</string>
     <plurals name="agents_swarms_unreadable">
         <item quantity="one">%1$d saved swarm could not be read. It stays on the device.</item>
@@ -798,10 +803,14 @@
     <string name="fidelity_added">Added (%1$d)</string>
     <string name="fidelity_note">Automatic check; it can be wrong.</string>
     <string name="fidelity_prepare">Prepare correction</string>
-    <string name="fidelity_copied">Correction copied. Review it before sending.</string>
+    <string name="fidelity_prepared">Correction ready below. Review and tap Refine.</string>
     <string name="fidelity_correction_intro">Fix the improved prompt.</string>
     <string name="fidelity_correction_restore">Restore what is missing from my request:</string>
     <string name="fidelity_correction_remove">Remove or justify what was added:</string>
+    <string name="result_refine_label">Refine result</string>
+    <string name="result_refine_hint">Ask for an adjustment on this result…</string>
+    <string name="result_refine_action">Refine</string>
+    <string name="result_refining">Refining…</string>
     <string name="clarify_title">Before improving</string>
     <string name="clarify_answer_ph">Optional answer…</string>
     <string name="clarify_submit">Improve with answers</string>

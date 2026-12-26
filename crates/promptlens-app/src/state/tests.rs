@@ -183,6 +183,7 @@ fn stale_enhance_events_are_ignored_across_generations() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -219,6 +220,7 @@ fn stale_enhance_events_are_ignored_across_generations() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     let out = state.apply_enhance_outcome(
         3,
@@ -889,6 +891,7 @@ fn truncated_outcome_preserves_visible_result_with_flag() {
         redactions: Vec::new(),
         redacted_files: Vec::new(),
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
         telemetry: None,
     };
     let out = state.apply_enhance_outcome(
@@ -955,6 +958,7 @@ fn redacted_files_follow_result_undo_and_stale_generation_lifecycle() {
         redacted_files: vec![stale_guard],
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -993,6 +997,7 @@ fn redacted_files_follow_result_undo_and_stale_generation_lifecycle() {
         redacted_files: vec![live_guard],
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -1452,6 +1457,153 @@ fn revalidation_applies_external_updates_and_respects_user_generations() {
 }
 
 #[test]
+fn revalidation_disconnects_removed_global_and_disabled_workspace_mcp_servers() {
+    use promptlens_core::tools_mcp::{
+        McpConfigStore, McpServerConfig, McpServerScope, McpServerState, McpTransport,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut state = AppState::new();
+    let global_removed = McpServerConfig::new(
+        "global:old",
+        "Old Global",
+        McpTransport::LocalRestricted,
+        "npx -y @example/old",
+    );
+    let global_kept = McpServerConfig::new(
+        "global:kept",
+        "Kept Global",
+        McpTransport::HttpsRemote,
+        "https://kept.example.com/mcp",
+    );
+    state.agent.hydrate_mcp_config(McpConfigStore {
+        global_servers: vec![global_removed, global_kept.clone()],
+        disabled_workspace_servers: BTreeMap::new(),
+    });
+    let mut ws_disabled = McpServerConfig::new(
+        "ws:disable-me",
+        "Workspace Disable",
+        McpTransport::LocalRestricted,
+        "npx -y @example/ws",
+    );
+    ws_disabled.scope = McpServerScope::Project("proj-a".into());
+    let mut ws_enabled = McpServerConfig::new(
+        "ws:stay-on",
+        "Workspace Stay",
+        McpTransport::HttpsRemote,
+        "https://ws.example.com/stay",
+    );
+    ws_enabled.scope = McpServerScope::Project("proj-a".into());
+    state
+        .agent
+        .apply_workspace_mcp(promptlens_core::context::WorkspaceMcpDiscovery {
+            servers: vec![ws_disabled, ws_enabled],
+            warnings: Vec::new(),
+        });
+    assert!(state.mcp_connect_gens.is_empty());
+
+    // 1) Unchanged mcp_config skips hydration and does not bump mcp_connect_gens.
+    let gens = state.revalidation_gens();
+    let unchanged_store = state.agent.export_mcp_config_store();
+    let (effects, _, _) = state.apply_revalidation_delta(
+        gens,
+        RevalidationDelta {
+            mcp_config: Some(unchanged_store),
+            ..Default::default()
+        },
+    );
+    assert!(!effects.changed);
+    assert!(state.mcp_connect_gens.is_empty());
+
+    // 2) Stale mcp_config_gen skips hydration and does not bump mcp_connect_gens.
+    let stale_gens = state.revalidation_gens();
+    state.mcp_config_gen = state.mcp_config_gen.wrapping_add(1);
+    let (effects, _, _) = state.apply_revalidation_delta(
+        stale_gens,
+        RevalidationDelta {
+            mcp_config: Some(McpConfigStore::default()),
+            ..Default::default()
+        },
+    );
+    assert!(!effects.changed);
+    assert!(state.mcp_connect_gens.is_empty());
+
+    // 3) Matching mcp_config_gen with changed config bumps mcp_connect_gens for removed/replaced
+    //    global servers and newly disabled workspace servers, leaving enabled workspace untouched.
+    let current_gens = state.revalidation_gens();
+    let mut disabled_map = BTreeMap::new();
+    disabled_map.insert(
+        "proj-a".to_owned(),
+        BTreeSet::from(["ws:disable-me".to_owned()]),
+    );
+    let (effects, _, _) = state.apply_revalidation_delta(
+        current_gens,
+        RevalidationDelta {
+            mcp_config: Some(McpConfigStore {
+                global_servers: vec![global_kept],
+                disabled_workspace_servers: disabled_map,
+            }),
+            ..Default::default()
+        },
+    );
+    assert!(effects.changed);
+    assert_eq!(state.mcp_connect_gens.get("global:old"), Some(&1));
+    assert_eq!(state.mcp_connect_gens.get("global:kept"), Some(&1));
+    assert_eq!(state.mcp_connect_gens.get("ws:disable-me"), Some(&1));
+    assert_eq!(state.mcp_connect_gens.get("ws:stay-on"), None);
+    assert_eq!(
+        state.agent.mcp_catalog().state("ws:disable-me"),
+        Some(McpServerState::Disabled)
+    );
+}
+
+#[test]
+fn apply_snapshot_fields_skips_disconnect_on_cold_start_and_disconnects_on_rehydration() {
+    use promptlens_core::tools_mcp::{McpConfigStore, McpServerConfig, McpTransport};
+    use std::collections::BTreeMap;
+
+    let empty_snapshot = |mcp_config: McpConfigStore| Snapshot {
+        settings: Settings::default(),
+        prefs: Prefs::default(),
+        projects: Vec::new(),
+        project_filters: BTreeMap::new(),
+        profiles: Vec::new(),
+        rules: Vec::new(),
+        structures: Vec::new(),
+        eval_cases: Vec::new(),
+        quick: QuickLibrary::default(),
+        clis: Vec::new(),
+        telemetry: Telemetry::default(),
+        mcp_config,
+        key_sources: HashMap::new(),
+        detected_env_vars: Vec::new(),
+        history_count: 0,
+        warnings: Vec::new(),
+    };
+
+    let mut state = AppState::new();
+    let server = McpServerConfig::new(
+        "global:snap",
+        "Snap Server",
+        McpTransport::HttpsRemote,
+        "https://snap.example.com/mcp",
+    );
+    let cold_snap = empty_snapshot(McpConfigStore {
+        global_servers: vec![server],
+        disabled_workspace_servers: BTreeMap::new(),
+    });
+    let _ = state.apply_snapshot_fields(cold_snap);
+    assert!(
+        state.mcp_connect_gens.is_empty(),
+        "cold start with empty catalog should not bump mcp_connect_gens"
+    );
+
+    // Re-hydrating a snapshot clears previous global servers and disconnects them.
+    let _ = state.apply_snapshot_fields(empty_snapshot(McpConfigStore::default()));
+    assert_eq!(state.mcp_connect_gens.get("global:snap"), Some(&1));
+}
+
+#[test]
 fn mini_review_pending_sets_on_done_or_failed_and_clears_on_dismiss() {
     use promptlens_core::error::{ErrorCode, LlmError};
     use promptlens_core::pipeline::EnhanceError;
@@ -1474,6 +1626,7 @@ fn mini_review_pending_sets_on_done_or_failed_and_clears_on_dismiss() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -1510,6 +1663,7 @@ fn mini_review_pending_sets_on_done_or_failed_and_clears_on_dismiss() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -2894,6 +3048,7 @@ fn refine_pushes_undo_preserves_original_and_restores_on_error_or_cancel() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
 
     let mut state = AppState::new();
@@ -2960,6 +3115,7 @@ fn refine_pushes_undo_preserves_original_and_restores_on_error_or_cancel() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     state.phase = Phase::Calling;
     assert!(
@@ -3091,6 +3247,7 @@ fn apply_enhance_outcome_preserves_error_class_and_failed_profile() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
 
     assert!(
@@ -3138,6 +3295,7 @@ fn apply_enhance_outcome_preserves_error_class_and_failed_profile() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -3220,6 +3378,7 @@ fn build_enhanced_records_sequential_fallback_hops() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
 
     let enhanced = state.build_enhanced(
@@ -3805,6 +3964,7 @@ fn late_enhance_outcome_after_project_switch_routes_reply_to_originating_session
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     let out = state.apply_enhance_outcome(
         generation,
@@ -3993,6 +4153,7 @@ fn enhance_lifecycle_opens_streams_and_completes_active_agent_turn() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -4057,6 +4218,7 @@ fn stream_reset_clears_aborted_chunks_before_failure_and_cancellation() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -4148,6 +4310,7 @@ fn begin_cancel_enhance_cancels_active_turn_and_ignores_late_events() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -4194,6 +4357,7 @@ fn enhance_error_and_join_error_fail_active_turn() {
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments: Vec::new(),
+        fidelity_context: None,
     };
     assert!(
         state
@@ -4555,6 +4719,7 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
             redactions: vec![],
             redacted_files: vec![],
             dropped_attachments: vec![],
+            fidelity_context: None,
             telemetry: None,
         };
         let outcome_b = RunOutcome {
@@ -4573,6 +4738,7 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
             redactions: vec![],
             redacted_files: vec![],
             dropped_attachments: vec![],
+            fidelity_context: None,
             telemetry: None,
         };
 
@@ -6464,6 +6630,7 @@ fn ab_compare_evaluates_deterministic_output_assertions_on_slot_completion() {
             redactions: vec![],
             redacted_files: vec![],
             dropped_attachments: vec![],
+            fidelity_context: None,
             telemetry: None,
         };
         let fail_out = RunOutcome {
@@ -6482,6 +6649,7 @@ fn ab_compare_evaluates_deterministic_output_assertions_on_slot_completion() {
             redactions: vec![],
             redacted_files: vec![],
             dropped_attachments: vec![],
+            fidelity_context: None,
             telemetry: None,
         };
 
@@ -6616,4 +6784,238 @@ fn live_eval_mode_cancel_and_ab_assertion_case_selection() {
             });
         });
     });
+}
+
+#[test]
+fn background_fidelity_check_applies_report_and_respects_generation_and_text_guards() {
+    run_headless_gpui_test(move |mut cx| async move {
+        let entity = cx.update(|cx| cx.new(|_| AppState::new()));
+
+        // 1. Completed non-truncated, non-bypassed result runs fidelity off UI thread and stores findings.
+        let (gen1, pending) = cx.update(|cx| {
+            entity.update(cx, |s, _| {
+                let (generation, _) = s.begin_enhance_state("Fix login flow".into());
+                assert!(s.advance_gathered_for_gen(generation, &ContextBlock::default()));
+                let outcome = RunOutcome {
+                    result: Ok(EnhanceOutput {
+                        text: "Update src/invented_auth.rs to fix login flow".into(),
+                        truncated: false,
+                        profile_id: Some("p1".into()),
+                        model: Some("m1".into()),
+                        ms: 25,
+                        bypassed: false,
+                        attempts: Vec::new(),
+                    }),
+                    labels: HashMap::new(),
+                    prompt_secrets: 0,
+                    sent_prompt: "Fix login flow".into(),
+                    redactions: Vec::new(),
+                    redacted_files: Vec::new(),
+                    telemetry: None,
+                    dropped_attachments: Vec::new(),
+                    fidelity_context: Some("src/real_file.rs\n".into()),
+                };
+                assert!(
+                    s.apply_enhance_outcome(
+                        generation,
+                        &outcome,
+                        &ContextBlock::default(),
+                        "Fix login flow".into(),
+                        QuickSel::Auto,
+                        Lang::En,
+                    )
+                    .is_some()
+                );
+                let pending = s.pending_fidelity_check(
+                    generation,
+                    outcome.sent_prompt,
+                    outcome.fidelity_context,
+                );
+                (generation, pending)
+            })
+        });
+
+        let (sent, context, result_text) = pending.expect("expected pending fidelity check");
+        let weak = entity.downgrade();
+        super::enhance::run_background_fidelity_check(
+            weak,
+            &mut cx,
+            gen1,
+            sent.clone(),
+            context.clone(),
+            result_text.clone(),
+        )
+        .await;
+
+        cx.update(|cx| {
+            let s = entity.read(cx);
+            let fidelity = s.current_fidelity().expect("expected fidelity report");
+            assert!(
+                fidelity
+                    .report
+                    .added
+                    .iter()
+                    .any(|f| f.text.contains("src/invented_auth.rs"))
+            );
+        });
+
+        // 2. Stale generation (cancelled or superseded run) must not overwrite state.fidelity.
+        cx.update(|cx| {
+            entity.update(cx, |s, _| {
+                s.fidelity = None;
+                s.begin_cancel_enhance();
+            });
+        });
+        let weak = entity.downgrade();
+        super::enhance::run_background_fidelity_check(
+            weak,
+            &mut cx,
+            gen1,
+            sent.clone(),
+            context.clone(),
+            result_text.clone(),
+        )
+        .await;
+        cx.update(|cx| {
+            let s = entity.read(cx);
+            assert!(s.fidelity.is_none());
+        });
+
+        // 3. Result text edited while background check was in flight must discard stale report.
+        let gen2 = cx.update(|cx| {
+            entity.update(cx, |s, _| {
+                let (generation, _) = s.begin_enhance_state("Fix login flow".into());
+                assert!(s.advance_gathered_for_gen(generation, &ContextBlock::default()));
+                let outcome = RunOutcome {
+                    result: Ok(EnhanceOutput {
+                        text: "Update src/invented_auth.rs".into(),
+                        truncated: false,
+                        profile_id: Some("p1".into()),
+                        model: Some("m1".into()),
+                        ms: 25,
+                        bypassed: false,
+                        attempts: Vec::new(),
+                    }),
+                    labels: HashMap::new(),
+                    prompt_secrets: 0,
+                    sent_prompt: "Fix login flow".into(),
+                    redactions: Vec::new(),
+                    redacted_files: Vec::new(),
+                    telemetry: None,
+                    dropped_attachments: Vec::new(),
+                    fidelity_context: Some(String::new()),
+                };
+                assert!(
+                    s.apply_enhance_outcome(
+                        generation,
+                        &outcome,
+                        &ContextBlock::default(),
+                        "Fix login flow".into(),
+                        QuickSel::Auto,
+                        Lang::En,
+                    )
+                    .is_some()
+                );
+                // User edits the result text before the background check finishes.
+                s.result.as_mut().unwrap().text = "Edited by user".into();
+                generation
+            })
+        });
+        let weak = entity.downgrade();
+        super::enhance::run_background_fidelity_check(
+            weak,
+            &mut cx,
+            gen2,
+            "Fix login flow".into(),
+            String::new(),
+            "Update src/invented_auth.rs".into(),
+        )
+        .await;
+        cx.update(|cx| {
+            let s = entity.read(cx);
+            assert!(s.fidelity.is_none());
+        });
+    });
+}
+
+#[test]
+fn pending_fidelity_check_skips_truncated_bypassed_and_stale_states() {
+    let mut s = AppState::new();
+    let (gen_trunc, _) = s.begin_enhance_state("prompt".into());
+    assert!(s.advance_gathered_for_gen(gen_trunc, &ContextBlock::default()));
+    let truncated_outcome = RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: "partial src/invented.rs".into(),
+            truncated: true,
+            profile_id: Some("p1".into()),
+            model: Some("m1".into()),
+            ms: 10,
+            bypassed: false,
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: "prompt".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+        fidelity_context: Some(String::new()),
+    };
+    assert!(
+        s.apply_enhance_outcome(
+            gen_trunc,
+            &truncated_outcome,
+            &ContextBlock::default(),
+            "prompt".into(),
+            QuickSel::Auto,
+            Lang::En,
+        )
+        .is_some()
+    );
+    assert!(
+        s.pending_fidelity_check(gen_trunc, "prompt".into(), Some(String::new()))
+            .is_none()
+    );
+
+    let (gen_bypass, _) = s.begin_enhance_state("prompt".into());
+    assert!(s.advance_gathered_for_gen(gen_bypass, &ContextBlock::default()));
+    let bypassed_outcome = RunOutcome {
+        result: Ok(EnhanceOutput {
+            text: "bypassed src/invented.rs".into(),
+            truncated: false,
+            profile_id: None,
+            model: None,
+            ms: 1,
+            bypassed: true,
+            attempts: Vec::new(),
+        }),
+        labels: HashMap::new(),
+        prompt_secrets: 0,
+        sent_prompt: "prompt".into(),
+        redactions: Vec::new(),
+        redacted_files: Vec::new(),
+        telemetry: None,
+        dropped_attachments: Vec::new(),
+        fidelity_context: Some(String::new()),
+    };
+    assert!(
+        s.apply_enhance_outcome(
+            gen_bypass,
+            &bypassed_outcome,
+            &ContextBlock::default(),
+            "prompt".into(),
+            QuickSel::Auto,
+            Lang::En,
+        )
+        .is_some()
+    );
+    assert!(
+        s.pending_fidelity_check(gen_bypass, "prompt".into(), Some(String::new()))
+            .is_none()
+    );
+    assert!(
+        s.pending_fidelity_check(gen_bypass + 1, "prompt".into(), Some(String::new()))
+            .is_none()
+    );
 }

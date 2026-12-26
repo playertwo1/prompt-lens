@@ -6,6 +6,7 @@ mod engine;
 mod hub;
 mod resume;
 mod routine;
+mod streaming;
 
 use super::engine::{Persist, SourceCheck};
 use super::*;
@@ -195,7 +196,15 @@ pub(super) async fn soon<F: Future>(future: F) -> F::Output {
 
 pub(super) async fn until(engine: &SwarmEngine, ready: impl Fn(&SwarmRun) -> bool) {
     let mut view = engine.subscribe();
-    soon(view.wait_for(|s| ready(&s.run))).await.unwrap();
+    soon(async {
+        loop {
+            if ready(&engine.run()) {
+                return;
+            }
+            view.changed().await.unwrap();
+        }
+    })
+    .await;
 }
 
 /// Espera a execução parar de andar e devolve o estado dela.

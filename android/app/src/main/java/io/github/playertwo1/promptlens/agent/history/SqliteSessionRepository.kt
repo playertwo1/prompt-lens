@@ -5,9 +5,9 @@ import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
 import android.database.sqlite.SQLiteException
+import io.github.playertwo1.promptlens.agent.AgentRole
 import io.github.playertwo1.promptlens.agent.ChatMessage
 import io.github.playertwo1.promptlens.agent.ChatSession
-import io.github.playertwo1.promptlens.agent.AgentRole
 import io.github.playertwo1.promptlens.agent.MessageState
 import java.io.File
 
@@ -84,28 +84,26 @@ class SqliteSessionRepository(
         return file.renameTo(target)
     }
 
-    override fun index(): List<ChatSession> =
-        db.rawQuery("SELECT data, last_state FROM sessions ORDER BY updated_at DESC", null).use { rows ->
-            buildList {
-                while (rows.moveToNext()) {
-                    // Registro que esta versão não entende continua no banco, só não aparece na lista.
-                    val session = (SessionCodec.decodeMeta(rows.getString(0)) as? Decoded.Ok)?.value ?: continue
-                    add(session.copy(storedLastState = SessionCodec.decodeState(rows.getString(1))))
-                }
+    override fun index(): List<ChatSession> = db.rawQuery("SELECT data, last_state FROM sessions ORDER BY updated_at DESC", null).use { rows ->
+        buildList {
+            while (rows.moveToNext()) {
+                // Registro que esta versão não entende continua no banco, só não aparece na lista.
+                val session = (SessionCodec.decodeMeta(rows.getString(0)) as? Decoded.Ok)?.value ?: continue
+                add(session.copy(storedLastState = SessionCodec.decodeState(rows.getString(1))))
             }
         }
+    }
 
     /** A posição na lista é a posição gravada: uma linha ilegível vira marcador e nunca é sobrescrita. */
-    override fun messages(sessionId: String): List<ChatMessage> =
-        db.rawQuery("SELECT seq, data FROM messages WHERE session_id = ? ORDER BY seq", arrayOf(sessionId)).use { rows ->
-            buildList {
-                while (rows.moveToNext()) {
-                    val seq = rows.getInt(0)
-                    while (size < seq) add(unreadable(size))
-                    add(SessionCodec.decodeMessage(rows.getString(1)) ?: unreadable(seq))
-                }
+    override fun messages(sessionId: String): List<ChatMessage> = db.rawQuery("SELECT seq, data FROM messages WHERE session_id = ? ORDER BY seq", arrayOf(sessionId)).use { rows ->
+        buildList {
+            while (rows.moveToNext()) {
+                val seq = rows.getInt(0)
+                while (size < seq) add(unreadable(size))
+                add(SessionCodec.decodeMessage(rows.getString(1)) ?: unreadable(seq))
             }
         }
+    }
 
     private fun unreadable(seq: Int) = ChatMessage(
         id = "ilegivel-$seq",

@@ -8,10 +8,10 @@ import io.github.playertwo1.promptlens.agent.AgentEvent
 import io.github.playertwo1.promptlens.agent.AgentModel
 import io.github.playertwo1.promptlens.agent.AgentRequest
 import io.github.playertwo1.promptlens.agent.Capability
+import io.github.playertwo1.promptlens.agent.ChatMessage
+import io.github.playertwo1.promptlens.agent.ChatSession
 import io.github.playertwo1.promptlens.agent.ConnectResult
 import io.github.playertwo1.promptlens.agent.DisconnectResult
-import io.github.playertwo1.promptlens.agent.ChatSession
-import io.github.playertwo1.promptlens.agent.ChatMessage
 import io.github.playertwo1.promptlens.agent.SessionStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -59,7 +59,9 @@ class LabSampleTest {
             trace += "gravação ${session.projectName} ${changed.map { "${it.index}:${it.value.state}:${it.value.text}" }}"
             saved[session.id] = session
         }
-        override fun delete(sessionId: String) { saved.remove(sessionId) }
+        override fun delete(sessionId: String) {
+            saved.remove(sessionId)
+        }
         override fun deleteOlderThan(cutoff: Long) = Unit
         override fun search(query: String) = emptySet<String>()
     }

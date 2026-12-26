@@ -1460,6 +1460,8 @@ pub struct McpHttpClient {
     sessions: Mutex<HashMap<String, ServerSession>>,
     active_cancels: Mutex<HashMap<String, Vec<watch::Sender<bool>>>>,
     init_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    disconnect_gens: Mutex<HashMap<String, u64>>,
+    disconnect_all_gen: AtomicU64,
 }
 
 impl Default for McpHttpClient {
@@ -1485,6 +1487,8 @@ impl McpHttpClient {
             sessions: Mutex::new(HashMap::new()),
             active_cancels: Mutex::new(HashMap::new()),
             init_locks: Mutex::new(HashMap::new()),
+            disconnect_gens: Mutex::new(HashMap::new()),
+            disconnect_all_gen: AtomicU64::new(0),
         }
     }
 
@@ -1537,17 +1541,23 @@ impl McpHttpClient {
     /// Cancels active requests, clears stored `Mcp-Session-Id`, and sends a best-effort
     /// HTTP `DELETE` when a session ID was active.
     pub async fn disconnect(&self, server_id: &str) {
+        self.bump_disconnect_gen(server_id);
         self.cancel_server_calls(server_id);
+        let lock = self.init_lock_for(server_id);
         let removed = {
+            let _guard = lock.lock().await;
             let mut sessions = self
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             sessions.remove(server_id)
         };
-        let Some(session) = removed else {
-            return;
-        };
+        if let Some(session) = removed {
+            self.send_delete_session(server_id, session).await;
+        }
+    }
+
+    async fn send_delete_session(&self, server_id: &str, session: ServerSession) {
         let Some(session_id) = session.session_id.filter(|s| !s.trim().is_empty()) else {
             return;
         };
@@ -1584,23 +1594,32 @@ impl McpHttpClient {
 
     /// Cancels all active HTTP requests and disconnects every tracked remote session.
     pub async fn disconnect_all(&self) {
-        let server_ids: Vec<String> = {
+        self.disconnect_all_gen.fetch_add(1, Ordering::AcqRel);
+        let mut server_ids = HashSet::new();
+        {
             let sessions = self
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            server_ids.extend(sessions.keys().cloned());
+        }
+        {
             let cancels = self
                 .active_cancels
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            sessions
-                .keys()
-                .chain(cancels.keys())
-                .cloned()
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect()
-        };
+            server_ids.extend(cancels.keys().cloned());
+        }
+        {
+            let locks = self
+                .init_locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            server_ids.extend(locks.keys().cloned());
+        }
+        for server_id in &server_ids {
+            self.cancel_server_calls(server_id);
+        }
         for server_id in server_ids {
             self.disconnect(&server_id).await;
         }
@@ -1624,62 +1643,10 @@ impl McpHttpClient {
         timeout: Duration,
     ) -> Result<Vec<McpToolDescriptor>, McpClientError> {
         validate_remote_server(server)?;
-        let mut tools = Vec::new();
-        let mut seen_cursors = HashSet::new();
-        let mut cursor: Option<String> = None;
-        let mut pages = 0usize;
-
-        loop {
-            if pages >= MAX_MCP_TOOLS_LIST_PAGES {
-                return Err(McpClientError::PageLimitExceeded {
-                    max_pages: MAX_MCP_TOOLS_LIST_PAGES,
-                });
-            }
-            pages += 1;
-
-            let params = match &cursor {
-                Some(c) => json!({ "cursor": c }),
-                None => json!({}),
-            };
-
-            let response = self
-                .execute_rpc_with_recovery(server, "tools/list", params, timeout)
-                .await?;
-
-            let result = response
-                .get("result")
-                .and_then(Value::as_object)
-                .ok_or_else(|| {
-                    McpClientError::Protocol("tools/list response missing `result` object".into())
-                })?;
-
-            if let Some(arr) = result.get("tools").and_then(Value::as_array) {
-                for item in arr {
-                    if let Some(desc) = parse_tool_descriptor(item) {
-                        tools.push(desc);
-                    }
-                }
-            }
-
-            let next_cursor = result
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-
-            let Some(next) = next_cursor else {
-                break;
-            };
-            if !seen_cursors.insert(next.clone()) {
-                return Err(McpClientError::Protocol(
-                    "repeated nextCursor detected in tools/list pagination".into(),
-                ));
-            }
-            cursor = Some(next);
-        }
-
-        Ok(tools)
+        paginate_tools_list(|params| {
+            self.execute_rpc_with_recovery(server, "tools/list", params, timeout)
+        })
+        .await
     }
 
     /// Discovers tools from `server` and updates `catalog` with the discovered tools and
@@ -1690,20 +1657,7 @@ impl McpHttpClient {
         catalog: &mut McpCatalog,
         timeout: Duration,
     ) -> Result<Vec<McpToolDescriptor>, McpClientError> {
-        match self.list_tools(server, timeout).await {
-            Ok(tools) => {
-                let _ = catalog.update_discovered_tools(
-                    &server.id,
-                    tools.clone(),
-                    McpServerState::Connected,
-                );
-                Ok(tools)
-            }
-            Err(err) => {
-                let _ = catalog.set_state(&server.id, McpServerState::Error);
-                Err(err)
-            }
-        }
+        record_discovered_tools(catalog, &server.id, self.list_tools(server, timeout).await)
     }
 
     /// Invokes an MCP tool via `tools/call` after enforcing [`McpGate`] authorization.
@@ -1717,24 +1671,14 @@ impl McpHttpClient {
         timeout: Duration,
     ) -> Result<Value, McpClientError> {
         validate_remote_server(server)?;
-        let key = McpPermissionKey::new(&server.id, tool_name, project_id);
-        let audit_detail = format!("tools/call {tool_name}");
-        if !gate.check_and_record(&key, &audit_detail) {
-            return Err(McpClientError::PermissionDenied {
-                server_id: server.id.clone(),
-                tool_name: tool_name.to_owned(),
-            });
-        }
+        authorize_tool_call(gate, &server.id, tool_name, project_id)?;
 
-        let params = json!({
-            "name": tool_name,
-            "arguments": arguments,
-        });
+        let params = build_tool_call_params(tool_name, arguments);
         let response = self
             .execute_rpc_with_recovery(server, "tools/call", params, timeout)
             .await?;
 
-        Ok(response.get("result").cloned().unwrap_or(response))
+        Ok(unwrap_rpc_result(response))
     }
 
     async fn execute_rpc_with_recovery(
@@ -1754,14 +1698,19 @@ impl McpHttpClient {
         {
             Ok(val) => Ok(val),
             Err(McpClientError::HttpStatus { status: 404, .. }) => {
+                let init_gens = self.disconnect_generations(&server.id);
                 let lock = self.init_lock_for(&server.id);
                 let _guard = lock.lock().await;
+                if self.has_disconnect_since(&server.id, init_gens) {
+                    return Err(McpClientError::Cancelled);
+                }
                 let current_session_id = self.session_id(&server.id);
                 let already_recovered = self.is_initialized(&server.id, &server.endpoint)
                     && current_session_id.is_some()
                     && current_session_id != attempted_session_id;
                 if !already_recovered {
-                    self.initialize_session_locked(server, timeout).await?;
+                    self.initialize_session_locked(server, timeout, init_gens)
+                        .await?;
                 }
                 drop(_guard);
                 self.send_json_rpc_request(server, method, params, timeout, false)
@@ -1780,18 +1729,24 @@ impl McpHttpClient {
         if !force_reinit && self.is_initialized(&server.id, &server.endpoint) {
             return Ok(());
         }
+        let init_gens = self.disconnect_generations(&server.id);
         let lock = self.init_lock_for(&server.id);
         let _guard = lock.lock().await;
+        if self.has_disconnect_since(&server.id, init_gens) {
+            return Err(McpClientError::Cancelled);
+        }
         if !force_reinit && self.is_initialized(&server.id, &server.endpoint) {
             return Ok(());
         }
-        self.initialize_session_locked(server, timeout).await
+        self.initialize_session_locked(server, timeout, init_gens)
+            .await
     }
 
     async fn initialize_session_locked(
         &self,
         server: &McpServerConfig,
         timeout: Duration,
+        init_gens: (u64, u64),
     ) -> Result<(), McpClientError> {
         self.clear_session_state(&server.id);
 
@@ -1804,10 +1759,44 @@ impl McpHttpClient {
             }
         });
 
-        self.send_json_rpc_request(server, "initialize", init_params, timeout, true)
-            .await?;
-        self.send_notification(server, "notifications/initialized", timeout)
-            .await?;
+        let init_res = self
+            .send_json_rpc_request_inner(
+                server,
+                "initialize",
+                init_params,
+                timeout,
+                true,
+                Some(init_gens),
+            )
+            .await;
+        if let Err(err) = init_res {
+            if self.has_disconnect_since(&server.id, init_gens) {
+                self.abort_disconnected_session(&server.id).await;
+                return Err(McpClientError::Cancelled);
+            }
+            return Err(err);
+        }
+
+        let notif_res = self
+            .send_notification(
+                server,
+                "notifications/initialized",
+                timeout,
+                Some(init_gens),
+            )
+            .await;
+        if let Err(err) = notif_res {
+            if self.has_disconnect_since(&server.id, init_gens) {
+                self.abort_disconnected_session(&server.id).await;
+                return Err(McpClientError::Cancelled);
+            }
+            return Err(err);
+        }
+
+        if self.has_disconnect_since(&server.id, init_gens) {
+            self.abort_disconnected_session(&server.id).await;
+            return Err(McpClientError::Cancelled);
+        }
 
         let mut sessions = self
             .sessions
@@ -1820,6 +1809,19 @@ impl McpHttpClient {
         Ok(())
     }
 
+    async fn abort_disconnected_session(&self, server_id: &str) {
+        let removed = {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            sessions.remove(server_id)
+        };
+        if let Some(session) = removed {
+            self.send_delete_session(server_id, session).await;
+        }
+    }
+
     async fn send_json_rpc_request(
         &self,
         server: &McpServerConfig,
@@ -1827,6 +1829,19 @@ impl McpHttpClient {
         params: Value,
         timeout: Duration,
         capture_session_id: bool,
+    ) -> Result<Value, McpClientError> {
+        self.send_json_rpc_request_inner(server, method, params, timeout, capture_session_id, None)
+            .await
+    }
+
+    async fn send_json_rpc_request_inner(
+        &self,
+        server: &McpServerConfig,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        capture_session_id: bool,
+        disconnect_gens: Option<(u64, u64)>,
     ) -> Result<Value, McpClientError> {
         let req_id = self.request_id.fetch_add(1, Ordering::Relaxed);
         let payload = json!({
@@ -1843,6 +1858,11 @@ impl McpHttpClient {
             server_id: server.id.clone(),
             tx: cancel_tx,
         };
+        if let Some(gens) = disconnect_gens
+            && self.has_disconnect_since(&server.id, gens)
+        {
+            return Err(McpClientError::Cancelled);
+        }
         let deadline = Instant::now() + timeout;
 
         let token = self.credential_for(&server.id);
@@ -1927,6 +1947,7 @@ impl McpHttpClient {
         server: &McpServerConfig,
         method: &str,
         timeout: Duration,
+        disconnect_gens: Option<(u64, u64)>,
     ) -> Result<(), McpClientError> {
         let payload = json!({
             "jsonrpc": "2.0",
@@ -1940,6 +1961,11 @@ impl McpHttpClient {
             server_id: server.id.clone(),
             tx: cancel_tx,
         };
+        if let Some(gens) = disconnect_gens
+            && self.has_disconnect_since(&server.id, gens)
+        {
+            return Err(McpClientError::Cancelled);
+        }
         let deadline = Instant::now() + timeout;
 
         let token = self.credential_for(&server.id);
@@ -1985,6 +2011,32 @@ impl McpHttpClient {
             .entry(server_id.to_owned())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
+    }
+
+    fn disconnect_generations(&self, server_id: &str) -> (u64, u64) {
+        let all_gen = self.disconnect_all_gen.load(Ordering::Acquire);
+        let server_gen = self
+            .disconnect_gens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(server_id)
+            .copied()
+            .unwrap_or(0);
+        (server_gen, all_gen)
+    }
+
+    fn bump_disconnect_gen(&self, server_id: &str) {
+        let mut gens = self
+            .disconnect_gens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        gens.entry(server_id.to_owned())
+            .and_modify(|g| *g = g.wrapping_add(1))
+            .or_insert(1);
+    }
+
+    fn has_disconnect_since(&self, server_id: &str, gens: (u64, u64)) -> bool {
+        self.disconnect_generations(server_id) != gens
     }
 
     fn credential_for(&self, server_id: &str) -> Option<String> {
@@ -2070,6 +2122,118 @@ fn apply_server_headers(
         req = req.header(header_name, header_value);
     }
     Ok(req)
+}
+
+async fn paginate_tools_list<F, Fut>(
+    mut fetch_page: F,
+) -> Result<Vec<McpToolDescriptor>, McpClientError>
+where
+    F: FnMut(Value) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, McpClientError>>,
+{
+    let mut tools = Vec::new();
+    let mut seen_cursors = HashSet::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0usize;
+
+    loop {
+        if pages >= MAX_MCP_TOOLS_LIST_PAGES {
+            return Err(McpClientError::PageLimitExceeded {
+                max_pages: MAX_MCP_TOOLS_LIST_PAGES,
+            });
+        }
+        pages += 1;
+
+        let params = match &cursor {
+            Some(c) => json!({ "cursor": c }),
+            None => json!({}),
+        };
+
+        let response = fetch_page(params).await?;
+
+        let result = response
+            .get("result")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                McpClientError::Protocol("tools/list response missing `result` object".into())
+            })?;
+
+        if let Some(arr) = result.get("tools").and_then(Value::as_array) {
+            for item in arr {
+                if let Some(desc) = parse_tool_descriptor(item) {
+                    tools.push(desc);
+                }
+            }
+        }
+
+        let next_cursor = result
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let Some(next) = next_cursor else {
+            break;
+        };
+        if !seen_cursors.insert(next.clone()) {
+            return Err(McpClientError::Protocol(
+                "repeated nextCursor detected in tools/list pagination".into(),
+            ));
+        }
+        cursor = Some(next);
+    }
+
+    Ok(tools)
+}
+
+fn record_discovered_tools(
+    catalog: &mut McpCatalog,
+    server_id: &str,
+    result: Result<Vec<McpToolDescriptor>, McpClientError>,
+) -> Result<Vec<McpToolDescriptor>, McpClientError> {
+    match result {
+        Ok(tools) => {
+            let _ = catalog.update_discovered_tools(
+                server_id,
+                tools.clone(),
+                McpServerState::Connected,
+            );
+            Ok(tools)
+        }
+        Err(err) => {
+            let _ = catalog.set_state(server_id, McpServerState::Error);
+            Err(err)
+        }
+    }
+}
+
+fn authorize_tool_call(
+    gate: &mut McpGate,
+    server_id: &str,
+    tool_name: &str,
+    project_id: &str,
+) -> Result<(), McpClientError> {
+    let key = McpPermissionKey::new(server_id, tool_name, project_id);
+    let audit_detail = format!("tools/call {tool_name}");
+    if !gate.check_and_record(&key, &audit_detail) {
+        return Err(McpClientError::PermissionDenied {
+            server_id: server_id.to_owned(),
+            tool_name: tool_name.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn build_tool_call_params(tool_name: &str, arguments: Value) -> Value {
+    json!({
+        "name": tool_name,
+        "arguments": arguments,
+    })
+}
+
+fn unwrap_rpc_result(response: Value) -> Value {
+    response.get("result").cloned().unwrap_or(response)
 }
 
 fn validate_remote_server(server: &McpServerConfig) -> Result<(), McpClientError> {
@@ -2545,6 +2709,8 @@ pub struct McpStdioClient {
     sessions: Mutex<HashMap<String, Arc<StdioSession>>>,
     active_cancels: Mutex<HashMap<String, Vec<watch::Sender<bool>>>>,
     init_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    disconnect_gens: Mutex<HashMap<String, u64>>,
+    disconnect_all_gen: AtomicU64,
 }
 
 impl Default for McpStdioClient {
@@ -2562,6 +2728,8 @@ impl McpStdioClient {
             sessions: Mutex::new(HashMap::new()),
             active_cancels: Mutex::new(HashMap::new()),
             init_locks: Mutex::new(HashMap::new()),
+            disconnect_gens: Mutex::new(HashMap::new()),
+            disconnect_all_gen: AtomicU64::new(0),
         }
     }
 
@@ -2606,6 +2774,10 @@ impl McpStdioClient {
 
     /// Cancels active requests and terminates the child process tree for `server_id`.
     pub async fn disconnect(&self, server_id: &str) {
+        self.bump_disconnect_gen(server_id);
+        self.cancel_server_calls(server_id);
+        let lock = self.init_lock_for(server_id);
+        let _guard = lock.lock().await;
         self.cancel_server_calls(server_id);
         let removed = {
             let mut sessions = self
@@ -2621,23 +2793,32 @@ impl McpStdioClient {
 
     /// Cancels active requests and terminates every live stdio child process tree.
     pub async fn disconnect_all(&self) {
-        let all_ids: Vec<String> = {
+        self.disconnect_all_gen.fetch_add(1, Ordering::AcqRel);
+        let mut all_ids = HashSet::new();
+        {
             let sessions = self
                 .sessions
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            all_ids.extend(sessions.keys().cloned());
+        }
+        {
             let cancels = self
                 .active_cancels
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            sessions
-                .keys()
-                .chain(cancels.keys())
-                .cloned()
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect()
-        };
+            all_ids.extend(cancels.keys().cloned());
+        }
+        {
+            let locks = self
+                .init_locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            all_ids.extend(locks.keys().cloned());
+        }
+        for server_id in &all_ids {
+            self.cancel_server_calls(server_id);
+        }
         for server_id in all_ids {
             self.disconnect(&server_id).await;
         }
@@ -2671,62 +2852,10 @@ impl McpStdioClient {
         validate_stdio_server(server)?;
         let session = self.ensure_session(server, timeout, false).await?;
 
-        let mut tools = Vec::new();
-        let mut seen_cursors = HashSet::new();
-        let mut cursor: Option<String> = None;
-        let mut pages = 0usize;
-
-        loop {
-            if pages >= MAX_MCP_TOOLS_LIST_PAGES {
-                return Err(McpClientError::PageLimitExceeded {
-                    max_pages: MAX_MCP_TOOLS_LIST_PAGES,
-                });
-            }
-            pages += 1;
-
-            let params = match &cursor {
-                Some(c) => json!({ "cursor": c }),
-                None => json!({}),
-            };
-
-            let response = self
-                .send_json_rpc_request(&session, &server.id, "tools/list", params, timeout)
-                .await?;
-
-            let result = response
-                .get("result")
-                .and_then(Value::as_object)
-                .ok_or_else(|| {
-                    McpClientError::Protocol("tools/list response missing `result` object".into())
-                })?;
-
-            if let Some(arr) = result.get("tools").and_then(Value::as_array) {
-                for item in arr {
-                    if let Some(desc) = parse_tool_descriptor(item) {
-                        tools.push(desc);
-                    }
-                }
-            }
-
-            let next_cursor = result
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-
-            let Some(next) = next_cursor else {
-                break;
-            };
-            if !seen_cursors.insert(next.clone()) {
-                return Err(McpClientError::Protocol(
-                    "repeated nextCursor detected in tools/list pagination".into(),
-                ));
-            }
-            cursor = Some(next);
-        }
-
-        Ok(tools)
+        paginate_tools_list(|params| {
+            self.send_json_rpc_request(&session, &server.id, "tools/list", params, timeout, None)
+        })
+        .await
     }
 
     /// Discovers tools from a local stdio `server` and updates `catalog` with the discovered tools
@@ -2737,20 +2866,7 @@ impl McpStdioClient {
         catalog: &mut McpCatalog,
         timeout: Duration,
     ) -> Result<Vec<McpToolDescriptor>, McpClientError> {
-        match self.list_tools(server, timeout).await {
-            Ok(tools) => {
-                let _ = catalog.update_discovered_tools(
-                    &server.id,
-                    tools.clone(),
-                    McpServerState::Connected,
-                );
-                Ok(tools)
-            }
-            Err(err) => {
-                let _ = catalog.set_state(&server.id, McpServerState::Error);
-                Err(err)
-            }
-        }
+        record_discovered_tools(catalog, &server.id, self.list_tools(server, timeout).await)
     }
 
     /// Invokes a tool on a local stdio `server` via `tools/call` after enforcing [`McpGate`]
@@ -2765,14 +2881,7 @@ impl McpStdioClient {
         timeout: Duration,
     ) -> Result<Value, McpClientError> {
         validate_stdio_server(server)?;
-        let key = McpPermissionKey::new(&server.id, tool_name, project_id);
-        let audit_detail = format!("tools/call {tool_name}");
-        if !gate.check_and_record(&key, &audit_detail) {
-            return Err(McpClientError::PermissionDenied {
-                server_id: server.id.clone(),
-                tool_name: tool_name.to_owned(),
-            });
-        }
+        authorize_tool_call(gate, &server.id, tool_name, project_id)?;
 
         // If an existing session already died mid-session, surface the failure and evict it so
         // the caller transitions to Error and can explicitly reconnect.
@@ -2794,15 +2903,12 @@ impl McpStdioClient {
         }
 
         let session = self.ensure_session(server, timeout, false).await?;
-        let params = json!({
-            "name": tool_name,
-            "arguments": arguments,
-        });
+        let params = build_tool_call_params(tool_name, arguments);
         let response = self
-            .send_json_rpc_request(&session, &server.id, "tools/call", params, timeout)
+            .send_json_rpc_request(&session, &server.id, "tools/call", params, timeout, None)
             .await?;
 
-        Ok(response.get("result").cloned().unwrap_or(response))
+        Ok(unwrap_rpc_result(response))
     }
 
     async fn ensure_session(
@@ -2816,8 +2922,12 @@ impl McpStdioClient {
             return Ok(existing);
         }
 
+        let init_gens = self.disconnect_generations(&server.id);
         let lock = self.init_lock_for(&server.id);
         let _guard = lock.lock().await;
+        if self.has_disconnect_since(&server.id, init_gens) {
+            return Err(McpClientError::Cancelled);
+        }
         if !force_reinit && let Some(existing) = self.live_session(&server.id, &fingerprint) {
             return Ok(existing);
         }
@@ -2833,6 +2943,9 @@ impl McpStdioClient {
         if let Some(old) = stale {
             old.shutdown().await;
         }
+        if self.has_disconnect_since(&server.id, init_gens) {
+            return Err(McpClientError::Cancelled);
+        }
 
         let session = spawn_stdio_session(server, fingerprint)?;
 
@@ -2846,7 +2959,14 @@ impl McpStdioClient {
         });
 
         let init_res = self
-            .send_json_rpc_request(&session, &server.id, "initialize", init_params, timeout)
+            .send_json_rpc_request(
+                &session,
+                &server.id,
+                "initialize",
+                init_params,
+                timeout,
+                Some(init_gens),
+            )
             .await;
         if let Err(err) = init_res {
             session.shutdown().await;
@@ -2854,11 +2974,22 @@ impl McpStdioClient {
         }
 
         let notif_res = self
-            .send_notification(&session, &server.id, "notifications/initialized", timeout)
+            .send_notification(
+                &session,
+                &server.id,
+                "notifications/initialized",
+                timeout,
+                Some(init_gens),
+            )
             .await;
         if let Err(err) = notif_res {
             session.shutdown().await;
             return Err(err);
+        }
+
+        if self.has_disconnect_since(&server.id, init_gens) {
+            session.shutdown().await;
+            return Err(McpClientError::Cancelled);
         }
 
         session.initialized.store(true, Ordering::Release);
@@ -2870,6 +3001,22 @@ impl McpStdioClient {
             sessions.insert(server.id.clone(), Arc::clone(&session));
         }
         Ok(session)
+    }
+
+    async fn evict_and_shutdown_session(&self, server_id: &str, session: &Arc<StdioSession>) {
+        {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if sessions
+                .get(server_id)
+                .is_some_and(|current| Arc::ptr_eq(current, session))
+            {
+                sessions.remove(server_id);
+            }
+        }
+        session.shutdown().await;
     }
 
     fn live_session(
@@ -2894,6 +3041,7 @@ impl McpStdioClient {
         method: &str,
         params: Value,
         timeout: Duration,
+        disconnect_gens: Option<(u64, u64)>,
     ) -> Result<Value, McpClientError> {
         if session.is_dead() {
             return Err(session.dead_error());
@@ -2917,6 +3065,11 @@ impl McpStdioClient {
             server_id: server_id.to_owned(),
             tx: cancel_tx,
         };
+        if let Some(gens) = disconnect_gens
+            && self.has_disconnect_since(server_id, gens)
+        {
+            return Err(McpClientError::Cancelled);
+        }
         let deadline = Instant::now() + timeout;
 
         let (resp_tx, resp_rx) = oneshot::channel();
@@ -2939,17 +3092,22 @@ impl McpStdioClient {
         };
 
         if let Err(err) = write_result {
-            let mut pending = session
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            pending.remove(&req_id);
-            if session.is_dead()
+            {
+                let mut pending = session
+                    .pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                pending.remove(&req_id);
+            }
+            let final_err = if session.is_dead()
                 && !matches!(err, McpClientError::Cancelled | McpClientError::Timeout)
             {
-                return Err(session.dead_error());
-            }
-            return Err(err);
+                session.dead_error()
+            } else {
+                err
+            };
+            self.evict_and_shutdown_session(server_id, session).await;
+            return Err(final_err);
         }
 
         let rpc_obj = tokio::select! {
@@ -2995,6 +3153,7 @@ impl McpStdioClient {
         server_id: &str,
         method: &str,
         timeout: Duration,
+        disconnect_gens: Option<(u64, u64)>,
     ) -> Result<(), McpClientError> {
         if session.is_dead() {
             return Err(session.dead_error());
@@ -3015,14 +3174,31 @@ impl McpStdioClient {
             server_id: server_id.to_owned(),
             tx: cancel_tx,
         };
+        if let Some(gens) = disconnect_gens
+            && self.has_disconnect_since(server_id, gens)
+        {
+            return Err(McpClientError::Cancelled);
+        }
         let deadline = Instant::now() + timeout;
 
-        tokio::select! {
+        let write_result = tokio::select! {
             biased;
             _ = cancel_rx.changed() => Err(McpClientError::Cancelled),
             () = tokio::time::sleep_until(deadline) => Err(McpClientError::Timeout),
             res = write_stdio_line(&session.stdin, line.as_bytes()) => res,
+        };
+        if let Err(err) = write_result {
+            let final_err = if session.is_dead()
+                && !matches!(err, McpClientError::Cancelled | McpClientError::Timeout)
+            {
+                session.dead_error()
+            } else {
+                err
+            };
+            self.evict_and_shutdown_session(server_id, session).await;
+            return Err(final_err);
         }
+        Ok(())
     }
 
     fn init_lock_for(&self, server_id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -3034,6 +3210,32 @@ impl McpStdioClient {
             .entry(server_id.to_owned())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
+    }
+
+    fn disconnect_generations(&self, server_id: &str) -> (u64, u64) {
+        let all_gen = self.disconnect_all_gen.load(Ordering::Acquire);
+        let server_gen = self
+            .disconnect_gens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(server_id)
+            .copied()
+            .unwrap_or(0);
+        (server_gen, all_gen)
+    }
+
+    fn bump_disconnect_gen(&self, server_id: &str) {
+        let mut gens = self
+            .disconnect_gens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        gens.entry(server_id.to_owned())
+            .and_modify(|g| *g = g.wrapping_add(1))
+            .or_insert(1);
+    }
+
+    fn has_disconnect_since(&self, server_id: &str, gens: (u64, u64)) -> bool {
+        self.disconnect_generations(server_id) != gens
     }
 
     fn register_cancel(&self, server_id: &str, tx: watch::Sender<bool>) {
@@ -3196,20 +3398,7 @@ impl McpClient {
         catalog: &mut McpCatalog,
         timeout: Duration,
     ) -> Result<Vec<McpToolDescriptor>, McpClientError> {
-        match self.list_tools(server, timeout).await {
-            Ok(tools) => {
-                let _ = catalog.update_discovered_tools(
-                    &server.id,
-                    tools.clone(),
-                    McpServerState::Connected,
-                );
-                Ok(tools)
-            }
-            Err(err) => {
-                let _ = catalog.set_state(&server.id, McpServerState::Error);
-                Err(err)
-            }
-        }
+        record_discovered_tools(catalog, &server.id, self.list_tools(server, timeout).await)
     }
 
     /// Invokes an MCP tool via `tools/call` after enforcing [`McpGate`] authorization.
@@ -6015,5 +6204,339 @@ sys.stdout.flush()
         assert!(!stdio_process_group_alive(stdio_pid).await);
 
         let _ = server_task.await;
+    }
+
+    async fn wait_for_pid_file(path: &std::path::Path) -> u32 {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(content) = std::fs::read_to_string(path)
+                && let Ok(pid) = content.trim().parse::<u32>()
+            {
+                return pid;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for child PID file at {}",
+                path.display()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn run_stdio_concurrent_disconnect_test(use_disconnect_all: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_path = dir.path().join("child.pid");
+        let script = r#"
+import json, os, sys, time
+pid_file = os.environ["PID_FILE"]
+with open(pid_file, "w", encoding="utf-8") as f:
+    f.write(str(os.getpid()))
+    f.flush()
+line = sys.stdin.readline()
+time.sleep(2.0)
+if line:
+    req = json.loads(line)
+    resp = {"jsonrpc": "2.0", "id": req.get("id"), "result": {"protocolVersion": "2025-03-26"}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+time.sleep(2.0)
+"#;
+        let mut server = make_python_stdio_server("stdio-race-init", script);
+        server.env.insert(
+            "PID_FILE".to_owned(),
+            pid_path.to_string_lossy().into_owned(),
+        );
+
+        let client = Arc::new(McpStdioClient::new());
+        let init_client = Arc::clone(&client);
+        let init_server = server.clone();
+        let init_task = tokio::spawn(async move {
+            init_client
+                .initialize(&init_server, Duration::from_secs(5))
+                .await
+        });
+
+        let child_pid = wait_for_pid_file(&pid_path).await;
+        assert!(child_pid > 0);
+        if use_disconnect_all {
+            client.disconnect_all().await;
+        } else {
+            client.disconnect(&server.id).await;
+        }
+
+        let init_err = init_task.await.unwrap().unwrap_err();
+        assert_eq!(init_err, McpClientError::Cancelled);
+        assert!(!client.has_active_session(&server.id));
+        assert!(client.session_pid(&server.id).is_none());
+        #[cfg(unix)]
+        assert!(!stdio_process_group_alive(child_pid).await);
+    }
+
+    #[tokio::test]
+    async fn mcp_stdio_concurrent_disconnect_during_initialize_does_not_leak_session() {
+        run_stdio_concurrent_disconnect_test(false).await;
+    }
+
+    #[tokio::test]
+    async fn mcp_stdio_concurrent_disconnect_all_during_initialize_does_not_leak_session() {
+        run_stdio_concurrent_disconnect_test(true).await;
+    }
+
+    async fn run_http_concurrent_disconnect_test(use_disconnect_all: bool) {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (notif_started_tx, notif_started_rx) = tokio::sync::oneshot::channel::<()>();
+        let delete_received = Arc::new(AtomicBool::new(false));
+        let delete_flag = Arc::clone(&delete_received);
+
+        let server_task = tokio::spawn(async move {
+            let mut notif_started_tx = Some(notif_started_tx);
+            let mut saw_delete = false;
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let (headers, body) = read_http_request_raw(&mut stream).await;
+                if headers.starts_with("DELETE ") {
+                    if headers
+                        .to_ascii_lowercase()
+                        .contains("mcp-session-id: sess-race")
+                    {
+                        delete_flag.store(true, Ordering::Release);
+                        saw_delete = true;
+                    }
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    if saw_delete {
+                        break;
+                    }
+                } else if body.contains("\"initialize\"") {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+                    let id = parsed["id"].as_u64().unwrap_or(1);
+                    let resp_body = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "protocolVersion": MCP_PROTOCOL_VERSION }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-race\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else if body.contains("\"notifications/initialized\"") {
+                    if let Some(tx) = notif_started_tx.take() {
+                        let _ = tx.send(());
+                    }
+                    // Hold this request open briefly so disconnect races with the handshake.
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        let _ = stream
+                            .write_all(
+                                b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                    });
+                }
+            }
+        });
+
+        let server = McpServerConfig::new(
+            "http-race-init",
+            "HTTP Race",
+            McpTransport::HttpsRemote,
+            format!("http://{addr}/mcp"),
+        );
+
+        let client = Arc::new(McpHttpClient::new());
+        let init_client = Arc::clone(&client);
+        let init_server = server.clone();
+        let init_task = tokio::spawn(async move {
+            init_client
+                .initialize(&init_server, Duration::from_secs(5))
+                .await
+        });
+
+        notif_started_rx.await.unwrap();
+        if use_disconnect_all {
+            client.disconnect_all().await;
+        } else {
+            client.disconnect(&server.id).await;
+        }
+
+        let init_err = init_task.await.unwrap().unwrap_err();
+        assert_eq!(init_err, McpClientError::Cancelled);
+        assert!(client.session_id(&server.id).is_none());
+        assert!(!client.is_initialized(&server.id, &server.endpoint));
+        assert!(
+            delete_received.load(Ordering::Acquire),
+            "expected best-effort HTTP DELETE for captured session ID"
+        );
+
+        let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+    }
+
+    #[tokio::test]
+    async fn mcp_http_concurrent_disconnect_during_initialize_does_not_resurrect_session() {
+        run_http_concurrent_disconnect_test(false).await;
+    }
+
+    #[tokio::test]
+    async fn mcp_http_concurrent_disconnect_all_during_initialize_does_not_resurrect_session() {
+        run_http_concurrent_disconnect_test(true).await;
+    }
+
+    #[tokio::test]
+    async fn mcp_stdio_mid_write_timeout_and_cancellation_evicts_session_before_next_call() {
+        let script = r#"
+import json, os, sys, time
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    method = req.get("method")
+    req_id = req.get("id")
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": "2025-03-26"}}
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif method == "notifications/initialized":
+        pass
+    elif method == "tools/call":
+        name = (req.get("params") or {}).get("name")
+        if name == "stall_stdin":
+            resp = {"jsonrpc": "2.0", "id": req_id, "result": {"stalling": True, "pid": os.getpid()}}
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+            # Stop reading stdin so the next large write blocks in write_stdio_line.
+            time.sleep(10.0)
+            break
+        else:
+            resp = {"jsonrpc": "2.0", "id": req_id, "result": {"ok": True, "pid": os.getpid()}}
+            sys.stdout.write(json.dumps(resp) + "\n")
+            sys.stdout.flush()
+"#;
+        let server = make_python_stdio_server("stdio-write-evict", script);
+        let client = Arc::new(McpStdioClient::new());
+        let mut gate = McpGate::new();
+        gate.set_permission(
+            McpPermissionKey::new(&server.id, "stall_stdin", "proj-1"),
+            McpPermission::AllowSession,
+        );
+        gate.set_permission(
+            McpPermissionKey::new(&server.id, "ping", "proj-1"),
+            McpPermission::AllowSession,
+        );
+
+        let large_blob = "x".repeat(512 * 1024);
+
+        // 1. Mid-write timeout evicts and shuts down the stalled session.
+        let stall_res = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-1",
+                "stall_stdin",
+                json!({}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        let first_pid = stall_res["pid"].as_u64().unwrap() as u32;
+        assert_eq!(client.session_pid(&server.id), Some(first_pid));
+
+        let timeout_err = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-1",
+                "ping",
+                json!({ "blob": large_blob }),
+                Duration::from_millis(150),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(timeout_err, McpClientError::Timeout);
+        assert!(!client.has_active_session(&server.id));
+        #[cfg(unix)]
+        assert!(!stdio_process_group_alive(first_pid).await);
+
+        // Next call spawns a fresh process and succeeds cleanly without partial-frame corruption.
+        let recovered = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-1",
+                "ping",
+                json!({}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        assert_eq!(recovered["ok"], json!(true));
+        let second_pid = recovered["pid"].as_u64().unwrap() as u32;
+        assert_ne!(first_pid, second_pid);
+
+        // 2. Mid-write cancellation evicts and shuts down the stalled session.
+        let _ = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-1",
+                "stall_stdin",
+                json!({}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        assert_eq!(client.session_pid(&server.id), Some(second_pid));
+
+        let cancel_client = Arc::clone(&client);
+        let cancel_id = server.id.clone();
+        let cancel_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            cancel_client.cancel_server_calls(&cancel_id);
+        });
+        let cancel_err = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-1",
+                "ping",
+                json!({ "blob": large_blob }),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap_err();
+        let _ = cancel_task.await;
+        assert_eq!(cancel_err, McpClientError::Cancelled);
+        assert!(!client.has_active_session(&server.id));
+        #[cfg(unix)]
+        assert!(!stdio_process_group_alive(second_pid).await);
+
+        // Next call spawns a third fresh process and succeeds cleanly.
+        let recovered_again = client
+            .call_tool(
+                &server,
+                &mut gate,
+                "proj-1",
+                "ping",
+                json!({}),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        assert_eq!(recovered_again["ok"], json!(true));
+        let third_pid = recovered_again["pid"].as_u64().unwrap() as u32;
+        assert_ne!(second_pid, third_pid);
+
+        client.disconnect(&server.id).await;
     }
 }

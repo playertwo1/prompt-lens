@@ -538,3 +538,242 @@ async fn unlink_is_local_and_a_gone_account_cannot_link() {
     );
     assert_eq!(lab.server.count(), before);
 }
+
+fn sha(digit: char) -> String {
+    std::iter::repeat_n(digit, 40).collect()
+}
+
+fn tree_with(entries: &[(&str, &str, bool)], truncated: bool) -> String {
+    let items: Vec<String> = entries
+        .iter()
+        .map(|(name, sha, is_tree)| {
+            let (mode, kind) = if *is_tree {
+                ("040000", "tree")
+            } else {
+                ("100644", "blob")
+            };
+            format!(
+                r#"{{"path":"{name}","mode":"{mode}","type":"{kind}","sha":"{sha}","size":10}}"#
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"truncated":{truncated},"tree":[{}]}}"#,
+        items.join(",")
+    )
+}
+
+/// Configura uma árvore com profundidade D = 5 e K = 5 arquivos na folha.
+fn populate_deep_tree(lab: &Lab) -> Vec<&'static str> {
+    let d1 = sha('1');
+    let d2 = sha('2');
+    let d3 = sha('3');
+    let d4 = sha('4');
+    let mut hub = lock(&lab.hub);
+    hub.trees
+        .insert(C1.into(), tree_with(&[("a", &d1, true)], false));
+    hub.trees.insert(d1, tree_with(&[("b", &d2, true)], false));
+    hub.trees.insert(d2, tree_with(&[("c", &d3, true)], false));
+    hub.trees.insert(d3, tree_with(&[("d", &d4, true)], false));
+    hub.trees.insert(
+        d4,
+        tree_with(
+            &[
+                ("f1.rs", B1, false),
+                ("f2.rs", B2, false),
+                ("f3.rs", B1, false),
+                ("f4.rs", B2, false),
+                ("f5.rs", B1, false),
+            ],
+            false,
+        ),
+    );
+    vec![
+        "a/b/c/d/f1.rs",
+        "a/b/c/d/f2.rs",
+        "a/b/c/d/f3.rs",
+        "a/b/c/d/f4.rs",
+        "a/b/c/d/f5.rs",
+    ]
+}
+
+fn attachments(sources: &[SourceRef]) -> Vec<String> {
+    sources
+        .iter()
+        .enumerate()
+        .map(|(i, source)| {
+            SourceAttachmentId {
+                source_id: source.id.clone(),
+                stale_accepted: false,
+                nonce: format!("n{i}"),
+            }
+            .encode()
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_check_coalesces_deep_files_into_two_requests() {
+    let lab = Lab::new();
+    let paths = populate_deep_tree(&lab);
+    let sources = lab.open();
+    let linked = link(&sources, "atlas", &paths).await;
+    assert_eq!(linked.len(), 5);
+
+    let before = lab.server.count();
+    let ids = attachments(&linked);
+    assert_eq!(sources.check(&ids).await, SourceCheck::Ok);
+    let after = lab.server.count();
+    // K = 5 arquivos na profundidade D = 5: 1 pedido de repositório + 1 árvore recursiva.
+    assert_eq!(after - before, 2, "requests: {:?}", &lab.paths()[before..]);
+    {
+        let requests = lock(&lab.server.requests);
+        let batch_requests = &requests[before..after];
+        assert_eq!(batch_requests[0].path, "/repositories/42");
+        assert_eq!(
+            batch_requests[1].path,
+            format!("/repositories/42/git/trees/{C1}")
+        );
+        assert_eq!(batch_requests[1].query, "recursive=1");
+    }
+
+    // O cache é descartado ao final de `check`: a próxima chamada verifica de novo na origem.
+    assert_eq!(sources.check(&ids).await, SourceCheck::Ok);
+    assert_eq!(lab.server.count() - after, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn truncated_recursive_tree_falls_back_to_segment_walk() {
+    let lab = Lab::new();
+    let paths = populate_deep_tree(&lab);
+    let nm_sha = sha('9');
+    {
+        let mut hub = lock(&lab.hub);
+        // A árvore recursiva volta cortada e sem os arquivos-alvo; os níveis individuais estão completos.
+        hub.recursive_trees
+            .insert(C1.into(), tree_with(&[("README.md", B1, false)], true));
+        // Também testa pasta protegida (node_modules) na árvore recursiva não cortada depois.
+        hub.trees
+            .insert(nm_sha.clone(), tree_with(&[("x.js", B1, false)], false));
+    }
+    let sources = lab.open();
+    let linked = link(&sources, "atlas", &paths).await;
+    let before = lab.server.count();
+    assert_eq!(sources.check(&attachments(&linked)).await, SourceCheck::Ok);
+    let after = lab.server.count();
+    // 1 repo + 1 recursiva cortada + 5 níveis coalescidos (C1, d1, d2, d3, d4) = 7 pedidos.
+    assert_eq!(after - before, 7, "requests: {:?}", &lab.paths()[before..]);
+
+    // Pasta-pai protegida na árvore recursiva deve devolver Removed como na caminhada por segmentos.
+    {
+        let mut hub = lock(&lab.hub);
+        hub.recursive_trees.clear();
+        hub.trees.insert(
+            C1.into(),
+            tree_with(&[("node_modules", &nm_sha, true)], false),
+        );
+    }
+    let client = GitHubClient::new(build_client().unwrap(), Arc::new(Fixed), &lab.server.base());
+    assert_eq!(
+        client.file(42, "node_modules/x.js", C1).await.unwrap_err(),
+        SourceState::Removed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn oversized_recursive_tree_falls_back_to_segment_walk() {
+    let lab = Lab::new();
+    let paths = populate_deep_tree(&lab);
+    {
+        let mut hub = lock(&lab.hub);
+        // Corpo maior que TREE_MAX_BYTES (8 MiB) dispara SourceState::TooLarge na árvore recursiva.
+        let padding = " ".repeat(8 * 1024 * 1024 + 64);
+        hub.recursive_trees.insert(
+            C1.into(),
+            format!(r#"{{"truncated":false,"tree":[{padding}]}}"#),
+        );
+    }
+    let sources = lab.open();
+    let linked = link(&sources, "atlas", &paths).await;
+    let before = lab.server.count();
+    assert_eq!(sources.check(&attachments(&linked)).await, SourceCheck::Ok);
+    let after = lab.server.count();
+    // 1 repo + 1 recursiva TooLarge + 5 níveis coalescidos = 7 pedidos.
+    assert_eq!(after - before, 7, "requests: {:?}", &lab.paths()[before..]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn different_accounts_do_not_share_batch_cache_entries() {
+    let lab = Lab::new();
+    lock(&lab.hub).allowed_users.insert(8);
+    let sources = lab.open();
+
+    let account_a = enter(&sources, "SEGREDO-equipe").await;
+    let selection_a = choose(&sources, &account_a, &["src/Main.kt"]).await;
+    let linked_a = sources
+        .link_github("atlas", &selection_a)
+        .await
+        .unwrap()
+        .linked
+        .remove(0);
+
+    let account_b = enter(&sources, "SEGREDO-outra").await;
+    let selection_b = choose(&sources, &account_b, &["src/Main.kt"]).await;
+    let linked_b = sources
+        .link_github("atlas", &selection_b)
+        .await
+        .unwrap()
+        .linked
+        .remove(0);
+
+    let both = attachments(&[linked_a.clone(), linked_b.clone()]);
+
+    // Com ambas as contas autorizadas, cada conta faz seus 2 pedidos (sem dividir cache).
+    let before = lab.server.count();
+    assert_eq!(sources.check(&both).await, SourceCheck::Ok);
+    let after = lab.server.count();
+    assert_eq!(after - before, 4, "requests: {:?}", &lab.paths()[before..]);
+
+    // Se a conta 8 perde acesso ao repositório 42, não pode herdar o cache da conta 7.
+    lock(&lab.hub).allowed_users.remove(&8);
+    let before_revoked = lab.server.count();
+    assert_eq!(sources.check(&both).await, SourceCheck::Blocked);
+    let after_revoked = lab.server.count();
+    // Conta 7 faz 2 pedidos (repo + tree); conta 8 falha no pedido de repo (404) = 3 pedidos.
+    assert_eq!(
+        after_revoked - before_revoked,
+        3,
+        "requests: {:?}",
+        &lab.paths()[before_revoked..]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_check_latency_scales_with_two_round_trips() {
+    let lab = Lab::new();
+    let paths = populate_deep_tree(&lab);
+    let sources = lab.open();
+    let linked = link(&sources, "atlas", &paths).await;
+    let ids = attachments(&linked);
+
+    let per_request = Duration::from_millis(40);
+    lock(&lab.hub).delay = Some(per_request);
+
+    let before = lab.server.count();
+    let started = std::time::Instant::now();
+    assert_eq!(sources.check(&ids).await, SourceCheck::Ok);
+    let elapsed = started.elapsed();
+    let requests = lab.server.count() - before;
+
+    assert_eq!(requests, 2);
+    // 2 round-trips (~80 ms), bem abaixo dos D + 1 = 6 round-trips sequenciais (~240 ms).
+    assert!(
+        elapsed >= per_request * 2,
+        "esperava ao menos 2 round-trips, levou {elapsed:?}"
+    );
+    assert!(
+        elapsed < per_request * 5,
+        "esperava 2 round-trips (~{:?}), mas levou {elapsed:?}",
+        per_request * 2
+    );
+}

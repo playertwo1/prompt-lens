@@ -1,0 +1,31 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>CyclomaticComplexMethod:LoopbackListener.kt$LoopbackListener$private fun handleRequest(input: InputStream, output: OutputStream)</ID>
+    <ID>LongParameterList:CodexLogin.kt$CodexLogin$( clientId: String, redirectUri: String, state: String, nonce: String, challenge: String, hostId: String, reauth: Boolean, loginHint: String?, idTokenHint: String?, )</ID>
+    <ID>LoopWithTooManyJumpStatements:CodexClient.kt$for</ID>
+    <ID>LoopWithTooManyJumpStatements:IdTokenVerifier.kt$IdTokenVerifier$for</ID>
+    <ID>ReturnCount:CodexClient.kt$CodexClient$private suspend fun handleEvent(event: SseParser.Event, text: StringBuilder, emit: suspend (CodexEvent) -&gt; Unit): Boolean</ID>
+    <ID>ReturnCount:LoopbackListener.kt$LoopbackListener$private fun handleRequest(input: InputStream, output: OutputStream)</ID>
+    <ID>SwallowedException:CancelStreamTest.kt$CancelStreamTest$e: IOException</ID>
+    <ID>SwallowedException:CancelStreamTest.kt$CancelStreamTest$e: java.net.SocketException</ID>
+    <ID>SwallowedException:CodexClient.kt$CodexClient$e: CodexException</ID>
+    <ID>SwallowedException:CodexClient.kt$CodexClient$e: IOException</ID>
+    <ID>SwallowedException:CodexClient.kt$CodexClient$e: IllegalArgumentException</ID>
+    <ID>SwallowedException:CodexClient.kt$e: IllegalArgumentException</ID>
+    <ID>SwallowedException:CodexLogin.kt$CodexLogin$e: IOException</ID>
+    <ID>SwallowedException:CodexLogin.kt$CodexLogin$e: RuntimeException</ID>
+    <ID>SwallowedException:CodexSupport.kt$e: IllegalArgumentException</ID>
+    <ID>SwallowedException:IdTokenVerifier.kt$IdTokenVerifier$e: GeneralSecurityException</ID>
+    <ID>SwallowedException:IdTokenVerifier.kt$IdTokenVerifier$e: IllegalArgumentException</ID>
+    <ID>SwallowedException:IdTokenVerifier.kt$IdTokenVerifier$ex: GeneralSecurityException</ID>
+    <ID>SwallowedException:IdTokenVerifier.kt$IdTokenVerifier$ex: IllegalArgumentException</ID>
+    <ID>SwallowedException:LoginTest.kt$LoginTest$e: ConnectException</ID>
+    <ID>SwallowedException:LoopbackListener.kt$LoopbackListener$e: IOException</ID>
+    <ID>SwallowedException:LoopbackListener.kt$LoopbackListener$e: IllegalArgumentException</ID>
+    <ID>ThrowsCount:CodexClient.kt$CodexClient$suspend fun models(accountId: String): List&lt;CodexModel&gt;</ID>
+    <ID>TooGenericExceptionCaught:CodexLogin.kt$CodexLogin$e: RuntimeException</ID>
+    <ID>UseCheckOrError:Asserts.kt$throw IllegalStateException("inalcançável")</ID>
+  </CurrentIssues>
+</SmellBaseline>

@@ -28,13 +28,21 @@ data class SourceAttachmentId(val sourceId: String, val staleAccepted: Boolean, 
     fun encode(): String = "$PREFIX${if (staleAccepted) "copia" else "atual"}:$sourceId:$nonce"
 
     companion object {
-        private const val PREFIX = "fonte:"
+        const val PREFIX = "fonte:"
+
+        fun isSourceAttachment(id: String): Boolean = id.startsWith(PREFIX)
 
         fun parse(id: String): SourceAttachmentId? {
             if (!id.startsWith(PREFIX)) return null
             val parts = id.removePrefix(PREFIX).split(':')
             if (parts.size != 3) return null
-            return SourceAttachmentId(parts[1], parts[0] == "copia", parts[2])
+            val staleAccepted = when (parts[0]) {
+                "copia" -> true
+                "atual" -> false
+                else -> return null
+            }
+            if (parts[1].isEmpty() || parts[2].isEmpty()) return null
+            return SourceAttachmentId(parts[1], staleAccepted, parts[2])
         }
     }
 }

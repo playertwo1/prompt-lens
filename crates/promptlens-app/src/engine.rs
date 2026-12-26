@@ -22,8 +22,13 @@ use promptlens_core::providers::{ApiConfig, ImageData, ModelInfo, fetch_models, 
 use promptlens_core::rules::Structure;
 use promptlens_platform::traits::SecretStore;
 use std::collections::HashMap;
+use std::io::Read as _;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Orçamento total de bytes de texto de anexos retido para conferência de fidelidade.
+pub(crate) const FIDELITY_ATTACHMENT_BUDGET_BYTES: usize = 512 * 1024;
 
 /// Tudo o que a chamada precisa, já copiado do estado (a tarefa não toca na UI).
 pub struct RunJob {
@@ -204,6 +209,10 @@ pub struct RunOutcome {
     pub redacted_files: Vec<Arc<RedactedFileGuard>>,
     pub telemetry: Option<Telemetry>,
     pub dropped_attachments: Vec<DroppedAttachment>,
+    /// Contexto preparado (já mascarado quando `mask_secrets` está ativo e limitado por orçamento)
+    /// para conferência de fidelidade fora da thread de UI. `None` em erro, cancelamento,
+    /// truncamento, bypass ou comparação A/B.
+    pub fidelity_context: Option<String>,
 }
 
 fn merge_entries(target: &mut Vec<RedactionEntry>, incoming: Vec<RedactionEntry>) {
@@ -219,6 +228,53 @@ fn merge_entries(target: &mut Vec<RedactionEntry>, incoming: Vec<RedactionEntry>
     }
 }
 
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    &s[..s.floor_char_boundary(max_bytes)]
+}
+
+fn read_bounded_text_prefix(path: &Path, max_bytes: usize) -> std::io::Result<String> {
+    let file = std::fs::File::open(path)?;
+    if max_bytes == 0 {
+        return Ok(String::new());
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes as u64).read_to_end(&mut buf)?;
+    let decoded = match buf.as_slice() {
+        [0xFF, 0xFE, rest @ ..] => {
+            let units: Vec<u16> = rest
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .collect();
+            String::from_utf16_lossy(&units)
+        }
+        [0xFE, 0xFF, rest @ ..] => {
+            let units: Vec<u16> = rest
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_be_bytes(*c))
+                .collect();
+            String::from_utf16_lossy(&units)
+        }
+        bytes => match std::str::from_utf8(bytes) {
+            Ok(valid) => return Ok(valid.to_string()),
+            Err(err) if err.error_len().is_none() => {
+                // Corte no limite exato do orçamento no meio de um caractere UTF-8 multi-byte.
+                return Ok(std::str::from_utf8(&bytes[..err.valid_up_to()])
+                    .unwrap_or_default()
+                    .to_string());
+            }
+            Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+        },
+    };
+    Ok(truncate_utf8_bytes(&decoded, max_bytes).to_string())
+}
+
 #[derive(Default)]
 struct PreparedInputs {
     prompt: String,
@@ -228,6 +284,11 @@ struct PreparedInputs {
     structure: Option<Structure>,
     custom_instructions: String,
     other_files: Vec<String>,
+    /// Nomes dos anexos de texto aceitos (não descartados) para conferência de fidelidade.
+    accepted_attachment_names: Vec<String>,
+    /// Trechos de texto dos anexos aceitos dentro do orçamento fixo de bytes para fidelidade.
+    fidelity_attachment_texts: Vec<String>,
+    fidelity_attachment_bytes: usize,
     /// Mantém cópias temporárias mascaradas vivas até serem transferidas para `RunOutcome`.
     redacted_files: Vec<RedactedAttachment>,
     redactions: Vec<RedactionGroup>,
@@ -236,13 +297,26 @@ struct PreparedInputs {
 }
 
 impl PreparedInputs {
+    fn push_fidelity_attachment_text(&mut self, text: &str, budget: usize) {
+        let remaining = budget.saturating_sub(self.fidelity_attachment_bytes);
+        if remaining == 0 || text.is_empty() {
+            return;
+        }
+        let slice = truncate_utf8_bytes(text, remaining);
+        if !slice.is_empty() {
+            self.fidelity_attachment_bytes += slice.len();
+            self.fidelity_attachment_texts.push(slice.to_string());
+        }
+    }
+
     fn record_redacted_attachment(
         &mut self,
         attachment: &SavedAttachment,
         result: Result<RedactedAttachment, AttachmentError>,
+        fidelity_attachment_budget: usize,
     ) {
         match result {
-            Ok(item) => {
+            Ok(mut item) => {
                 if item.report.count > 0 {
                     self.total_secrets += item.report.count;
                     self.redactions.push(RedactionGroup {
@@ -252,6 +326,10 @@ impl PreparedInputs {
                 }
                 self.other_files
                     .push(item.path.to_string_lossy().into_owned());
+                self.accepted_attachment_names.push(attachment.name.clone());
+                self.push_fidelity_attachment_text(&item.report.text, fidelity_attachment_budget);
+                // Libera o texto completo mascarado após extrair o prefixo dentro do orçamento.
+                item.report.text = String::new();
                 self.redacted_files.push(item);
             }
             Err(err) => {
@@ -260,6 +338,57 @@ impl PreparedInputs {
             }
         }
     }
+}
+
+/// Monta o contexto de fidelidade a partir das entradas já preparadas, mascaradas e validadas.
+fn build_fidelity_context(
+    block: &ContextBlock,
+    prepared: &PreparedInputs,
+    images: &[AttachedImage],
+) -> String {
+    let mut out = String::new();
+    for item in &block.items {
+        out.push_str(&item.label);
+        out.push('\n');
+        out.push_str(&item.content);
+        out.push('\n');
+    }
+    for rule in &prepared.rules {
+        out.push_str(rule);
+        out.push('\n');
+    }
+    out.push_str(&prepared.custom_instructions);
+    out.push('\n');
+    for text in &prepared.fidelity_attachment_texts {
+        out.push_str(text);
+        out.push('\n');
+    }
+    for name in &prepared.accepted_attachment_names {
+        out.push_str(name);
+        out.push('\n');
+    }
+    for img in images {
+        out.push_str(&img.name);
+        out.push('\n');
+    }
+    if let Some(structure) = &prepared.structure {
+        out.push_str(&structure.label);
+        out.push('\n');
+        for section in &structure.sections {
+            out.push_str(section);
+            out.push('\n');
+        }
+    }
+    // O texto de correção cita o que foi acrescentado: não pode servir de origem.
+    if let Some(text) = prepared
+        .refinement
+        .as_deref()
+        .filter(|text| !crate::views::improve::fidelity::is_correction(text))
+    {
+        out.push_str(text);
+        out.push('\n');
+    }
+    out
 }
 
 struct OwnedTextInputs {
@@ -416,6 +545,9 @@ fn prepare_text_inputs(inputs: &OwnedTextInputs) -> PreparedInputs {
         structure: sent_structure,
         custom_instructions: instr_rep.text,
         other_files: Vec::new(),
+        accepted_attachment_names: Vec::new(),
+        fidelity_attachment_texts: Vec::new(),
+        fidelity_attachment_bytes: 0,
         redacted_files: Vec::new(),
         redactions,
         dropped_attachments: Vec::new(),
@@ -426,19 +558,44 @@ fn prepare_text_inputs(inputs: &OwnedTextInputs) -> PreparedInputs {
 fn unmasked_inputs(
     inputs: &OwnedTextInputs,
     attachments: &[SavedAttachment],
+    fidelity_attachment_budget: usize,
     cancel: &CancellationToken,
 ) -> PreparedInputs {
     let mut other_files = Vec::new();
+    let mut accepted_attachment_names = Vec::new();
+    let mut fidelity_attachment_texts = Vec::new();
+    let mut fidelity_attachment_bytes = 0usize;
     let mut dropped_attachments = Vec::new();
     for a in attachments.iter().filter(|a| !a.is_image()) {
         if cancel.is_cancelled() {
             break;
         }
-        match std::fs::metadata(&a.path) {
-            Ok(_) => other_files.push(a.path.to_string_lossy().into_owned()),
-            Err(err) => {
-                let err = AttachmentError::Io(err);
-                dropped_attachments.push(DroppedAttachment::from_attachment(a, &err));
+        let remaining = fidelity_attachment_budget.saturating_sub(fidelity_attachment_bytes);
+        if remaining > 0 {
+            match read_bounded_text_prefix(&a.path, remaining) {
+                Ok(text) => {
+                    other_files.push(a.path.to_string_lossy().into_owned());
+                    accepted_attachment_names.push(a.name.clone());
+                    if !text.is_empty() {
+                        fidelity_attachment_bytes += text.len();
+                        fidelity_attachment_texts.push(text);
+                    }
+                }
+                Err(err) => {
+                    let err = AttachmentError::Io(err);
+                    dropped_attachments.push(DroppedAttachment::from_attachment(a, &err));
+                }
+            }
+        } else {
+            match std::fs::metadata(&a.path) {
+                Ok(_) => {
+                    other_files.push(a.path.to_string_lossy().into_owned());
+                    accepted_attachment_names.push(a.name.clone());
+                }
+                Err(err) => {
+                    let err = AttachmentError::Io(err);
+                    dropped_attachments.push(DroppedAttachment::from_attachment(a, &err));
+                }
             }
         }
     }
@@ -450,6 +607,9 @@ fn unmasked_inputs(
         structure: inputs.structure.clone(),
         custom_instructions: inputs.custom_instructions.clone(),
         other_files,
+        accepted_attachment_names,
+        fidelity_attachment_texts,
+        fidelity_attachment_bytes,
         redacted_files: Vec::new(),
         redactions: Vec::new(),
         dropped_attachments,
@@ -474,6 +634,9 @@ async fn cancel_prepared_inputs(
     }
     let created = std::mem::take(&mut prepared.redacted_files);
     prepared.other_files.clear();
+    prepared.accepted_attachment_names.clear();
+    prepared.fidelity_attachment_texts.clear();
+    prepared.fidelity_attachment_bytes = 0;
     cleanup_redacted_files(created).await;
     PrepareOutcome::Cancelled(prepared)
 }
@@ -484,14 +647,38 @@ fn prepare_inputs_with_refinement(
     attachments: &[SavedAttachment],
     mask_secrets: bool,
 ) -> PreparedInputs {
+    prepare_inputs_with_refinement_and_budget(
+        inputs,
+        attachments,
+        mask_secrets,
+        FIDELITY_ATTACHMENT_BUDGET_BYTES,
+    )
+}
+
+#[cfg(test)]
+fn prepare_inputs_with_refinement_and_budget(
+    inputs: OwnedTextInputs,
+    attachments: &[SavedAttachment],
+    mask_secrets: bool,
+    fidelity_attachment_budget: usize,
+) -> PreparedInputs {
     if !mask_secrets {
-        return unmasked_inputs(&inputs, attachments, &CancellationToken::new());
+        return unmasked_inputs(
+            &inputs,
+            attachments,
+            fidelity_attachment_budget,
+            &CancellationToken::new(),
+        );
     }
 
     let mut prepared = prepare_text_inputs(&inputs);
     for a in attachments.iter().filter(|a| !a.is_image()) {
         // Sem cópia mascarada o anexo fica de fora: o original nunca segue cru.
-        prepared.record_redacted_attachment(a, RedactedAttachment::prepare(a));
+        prepared.record_redacted_attachment(
+            a,
+            RedactedAttachment::prepare(a),
+            fidelity_attachment_budget,
+        );
     }
     prepared
 }
@@ -540,6 +727,7 @@ async fn prepare_inputs_async(
         },
         attachments,
         mask_secrets,
+        FIDELITY_ATTACHMENT_BUDGET_BYTES,
         cancel,
     )
     .await
@@ -549,17 +737,28 @@ async fn prepare_job_inputs_async(
     inputs: OwnedTextInputs,
     attachments: &[SavedAttachment],
     mask_secrets: bool,
+    fidelity_attachment_budget: usize,
     cancel: &CancellationToken,
 ) -> PrepareOutcome {
     let runtime = promptlens_core::runtime::shared();
     if !mask_secrets {
         let attachments = attachments.to_vec();
         let cancel_clone = cancel.clone();
-        let prepared = runtime
-            .spawn_blocking(move || unmasked_inputs(&inputs, &attachments, &cancel_clone))
+        let mut prepared = runtime
+            .spawn_blocking(move || {
+                unmasked_inputs(
+                    &inputs,
+                    &attachments,
+                    fidelity_attachment_budget,
+                    &cancel_clone,
+                )
+            })
             .await
             .unwrap_or_default();
         return if cancel.is_cancelled() {
+            prepared.accepted_attachment_names.clear();
+            prepared.fidelity_attachment_texts.clear();
+            prepared.fidelity_attachment_bytes = 0;
             PrepareOutcome::Cancelled(prepared)
         } else {
             PrepareOutcome::Ready(prepared)
@@ -580,7 +779,7 @@ async fn prepare_job_inputs_async(
             Ok(item) if cancel.is_cancelled() => {
                 return cancel_prepared_inputs(prepared, Some(item)).await;
             }
-            result => prepared.record_redacted_attachment(a, result),
+            result => prepared.record_redacted_attachment(a, result, fidelity_attachment_budget),
         }
     }
 
@@ -739,6 +938,7 @@ async fn cancelled_outcome(
         redacted_files: Vec::new(),
         telemetry: None,
         dropped_attachments,
+        fidelity_context: None,
     }
 }
 
@@ -775,6 +975,7 @@ async fn finish_outcome(
         redacted_files,
         telemetry,
         dropped_attachments,
+        fidelity_context: None,
     }
 }
 
@@ -882,6 +1083,7 @@ async fn prepare_stage<C>(
     text_inputs: OwnedTextInputs,
     attachments: &[SavedAttachment],
     mask_secrets: bool,
+    fidelity_attachment_budget: usize,
     labels: HashMap<String, String>,
     cancel: &CancellationToken,
     build_chains: impl FnOnce() -> C + Send + 'static,
@@ -897,6 +1099,7 @@ where
             text_inputs,
             &attachments_for_inputs,
             mask_secrets,
+            fidelity_attachment_budget,
             &cancel_for_inputs,
         )
         .await
@@ -1056,6 +1259,7 @@ pub async fn run_job(
         text_inputs,
         &job.attachments,
         job.mask_secrets,
+        FIDELITY_ATTACHMENT_BUDGET_BYTES,
         labels,
         &cancel,
         move || {
@@ -1120,7 +1324,14 @@ pub async fn run_job(
         stream.as_ref(),
     )
     .await;
-    finish_outcome(result, labels, prepared, updated_telemetry).await
+    let fidelity_context = result
+        .as_ref()
+        .ok()
+        .filter(|out| !out.truncated && !out.bypassed)
+        .map(|_| build_fidelity_context(&job.context, &prepared, &images));
+    let mut outcome = finish_outcome(result, labels, prepared, updated_telemetry).await;
+    outcome.fidelity_context = fidelity_context;
+    outcome
 }
 
 /// Parâmetros para uma chamada opcional do leitor novo (R13).
@@ -1337,6 +1548,7 @@ pub async fn prepare_ab_job(
         text_inputs,
         &job.attachments,
         mask_secrets,
+        0,
         labels,
         &cancel,
         move || {
@@ -1600,6 +1812,7 @@ pub async fn run_ab_slot_with_chain(
             redacted_files: Vec::new(),
             telemetry: None,
             dropped_attachments: prepared.dropped_attachments.clone(),
+            fidelity_context: None,
         };
     }
 
@@ -1622,6 +1835,7 @@ pub async fn run_ab_slot_with_chain(
                 redacted_files: Vec::new(),
                 telemetry: None,
                 dropped_attachments: prepared.dropped_attachments.clone(),
+                fidelity_context: None,
             };
         }
     };
@@ -1708,6 +1922,7 @@ async fn run_ab_slot_with_completer(
         redacted_files,
         telemetry: updated_telemetry,
         dropped_attachments,
+        fidelity_context: None,
     }
 }
 
@@ -2565,7 +2780,11 @@ mod tests {
         assert!(in_flight_temp.exists());
 
         let mut prepared = PreparedInputs::default();
-        prepared.record_redacted_attachment(&created_att, Ok(created_redacted));
+        prepared.record_redacted_attachment(
+            &created_att,
+            Ok(created_redacted),
+            FIDELITY_ATTACHMENT_BUDGET_BYTES,
+        );
         assert_eq!(prepared.other_files.len(), 1);
         assert_eq!(prepared.redacted_files.len(), 1);
 
@@ -2574,6 +2793,8 @@ mod tests {
             PrepareOutcome::Cancelled(cancelled) => {
                 assert!(cancelled.other_files.is_empty());
                 assert!(cancelled.redacted_files.is_empty());
+                assert!(cancelled.fidelity_attachment_texts.is_empty());
+                assert_eq!(cancelled.fidelity_attachment_bytes, 0);
                 assert_eq!(cancelled.total_secrets, 1);
                 assert_eq!(cancelled.redactions.len(), 1);
             }
@@ -2590,7 +2811,11 @@ mod tests {
         assert!(created_only_temp.exists());
 
         let mut prepared_only = PreparedInputs::default();
-        prepared_only.record_redacted_attachment(&created_att, Ok(created_only));
+        prepared_only.record_redacted_attachment(
+            &created_att,
+            Ok(created_only),
+            FIDELITY_ATTACHMENT_BUDGET_BYTES,
+        );
         match rt.block_on(cancel_prepared_inputs(prepared_only, None)) {
             PrepareOutcome::Cancelled(cancelled) => {
                 assert!(cancelled.other_files.is_empty());
@@ -2668,6 +2893,7 @@ mod tests {
             },
             &attachments,
             true,
+            FIDELITY_ATTACHMENT_BUDGET_BYTES,
             &cancel,
         )) {
             PrepareOutcome::Ready(prepared) => prepared,
@@ -3247,6 +3473,7 @@ mod tests {
                 },
                 &attachments,
                 true,
+                FIDELITY_ATTACHMENT_BUDGET_BYTES,
                 labels,
                 &cancel,
                 move || {
@@ -3715,6 +3942,194 @@ mod tests {
             cancelled.result.unwrap_err().error.code,
             ErrorCode::Cancelled
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fidelity_context_uses_redacted_inputs_respects_budget_and_excludes_dropped_and_correction() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-fidelity-masked-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let secret = concat!("sk-proj-", "abcdef1234567890abcdef123456");
+        let file_a = dir.join("creds.env");
+        let content_a = format!("OPENAI_API_KEY={secret}\nsrc/real_handler.rs\n");
+        std::fs::write(&file_a, &content_a).unwrap();
+
+        let file_b = dir.join("large.log");
+        let content_b = "x".repeat(256);
+        std::fs::write(&file_b, &content_b).unwrap();
+
+        let missing = dir.join("missing.txt");
+        let attachments = vec![
+            SavedAttachment {
+                path: file_a,
+                name: "creds.env".into(),
+                bytes: content_a.len() as u64,
+                kind: AttachmentKind::Text,
+            },
+            SavedAttachment {
+                path: file_b,
+                name: "large.log".into(),
+                bytes: content_b.len() as u64,
+                kind: AttachmentKind::Text,
+            },
+            SavedAttachment {
+                path: missing,
+                name: "missing.txt".into(),
+                bytes: 10,
+                kind: AttachmentKind::Text,
+            },
+        ];
+
+        let correction_refinement = format!(
+            "{} remova src/invented.rs",
+            crate::i18n::tx(crate::i18n::Lang::PtBr, "ui.fidelity_fix_intro")
+        );
+        let budget = 64usize;
+        let prepared = prepare_inputs_with_refinement_and_budget(
+            OwnedTextInputs {
+                prompt: format!("Check {secret}"),
+                prior_result: None,
+                refinement: Some(correction_refinement),
+                rules: vec![format!("Rule with {secret}")],
+                structure: Some(Structure {
+                    id: "s1".into(),
+                    label: format!("Struct {secret}"),
+                    sections: vec!["Section A".into()],
+                }),
+                custom_instructions: format!("Custom {secret}"),
+            },
+            &attachments,
+            true,
+            budget,
+        );
+
+        assert!(prepared.fidelity_attachment_bytes <= budget);
+        assert_eq!(prepared.dropped_attachments.len(), 1);
+        assert_eq!(prepared.dropped_attachments[0].name, "missing.txt");
+        // Full redacted text buffer on RedactedAttachment must be released immediately.
+        assert!(
+            prepared
+                .redacted_files
+                .iter()
+                .all(|f| f.report.text.is_empty())
+        );
+
+        let images = vec![AttachedImage {
+            path: "screen.png".into(),
+            name: "screen.png".into(),
+            bytes: 12,
+        }];
+        let ctx = build_fidelity_context(&ContextBlock::default(), &prepared, &images);
+        assert!(
+            !ctx.contains(secret),
+            "raw secret must never enter fidelity context"
+        );
+        assert!(ctx.contains("[REDACTED_OPENAI_API_KEY]"));
+        assert!(ctx.contains("creds.env"));
+        assert!(ctx.contains("large.log"));
+        assert!(ctx.contains("screen.png"));
+        assert!(
+            !ctx.contains("missing.txt"),
+            "dropped attachment must be excluded"
+        );
+        assert!(
+            !ctx.contains("src/invented.rs"),
+            "correction refinement prompt must be excluded"
+        );
+
+        // Non-correction refinement prompt is included.
+        let normal = prepare_inputs_with_refinement_and_budget(
+            OwnedTextInputs {
+                prompt: "Improve prompt".into(),
+                prior_result: None,
+                refinement: Some("Keep src/kept_refinement.rs".into()),
+                rules: Vec::new(),
+                structure: None,
+                custom_instructions: String::new(),
+            },
+            &[],
+            true,
+            budget,
+        );
+        let normal_ctx = build_fidelity_context(&ContextBlock::default(), &normal, &[]);
+        assert!(normal_ctx.contains("src/kept_refinement.rs"));
+
+        let rt = promptlens_core::runtime::shared();
+        rt.block_on(cleanup_redacted_files(prepared.redacted_files));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fidelity_context_unmasked_enforces_byte_budget_utf8_boundaries_and_excludes_dropped() {
+        let dir = std::env::temp_dir().join(format!(
+            "promptlens-engine-fidelity-unmasked-{}-{}",
+            std::process::id(),
+            promptlens_core::storage::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let file_a = dir.join("utf8.txt");
+        // Multi-byte UTF-8 characters spanning the 16-byte budget boundary.
+        let content_a = "ação-é-útil-1234567890";
+        std::fs::write(&file_a, content_a).unwrap();
+
+        let file_b = dir.join("after_budget.txt");
+        let content_b = "should_not_be_read_into_fidelity_text";
+        std::fs::write(&file_b, content_b).unwrap();
+
+        let missing = dir.join("gone.txt");
+        let attachments = vec![
+            SavedAttachment {
+                path: file_a,
+                name: "utf8.txt".into(),
+                bytes: content_a.len() as u64,
+                kind: AttachmentKind::Text,
+            },
+            SavedAttachment {
+                path: missing,
+                name: "gone.txt".into(),
+                bytes: 5,
+                kind: AttachmentKind::Text,
+            },
+            SavedAttachment {
+                path: file_b,
+                name: "after_budget.txt".into(),
+                bytes: content_b.len() as u64,
+                kind: AttachmentKind::Text,
+            },
+        ];
+
+        let budget = 16usize;
+        let prepared = prepare_inputs_with_refinement_and_budget(
+            OwnedTextInputs {
+                prompt: "Improve".into(),
+                prior_result: None,
+                refinement: None,
+                rules: Vec::new(),
+                structure: None,
+                custom_instructions: String::new(),
+            },
+            &attachments,
+            false,
+            budget,
+        );
+
+        assert!(prepared.fidelity_attachment_bytes <= budget);
+        assert_eq!(prepared.other_files.len(), 2);
+        assert_eq!(prepared.dropped_attachments.len(), 1);
+        assert_eq!(prepared.dropped_attachments[0].name, "gone.txt");
+
+        let ctx = build_fidelity_context(&ContextBlock::default(), &prepared, &[]);
+        assert!(ctx.contains("utf8.txt"));
+        assert!(ctx.contains("after_budget.txt"));
+        assert!(!ctx.contains("gone.txt"));
+        assert!(!ctx.contains(content_b));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

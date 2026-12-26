@@ -8,8 +8,6 @@ import android.database.DataSetObserver
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
-import java.util.concurrent.CopyOnWriteArrayList
-import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Runnable
@@ -24,6 +22,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.coroutines.CoroutineContext
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProjectRepositoryTest {
@@ -73,10 +73,8 @@ class ProjectRepositoryTest {
         override fun list(relativePath: String): List<ProjectEntry> = emptyList()
         override fun readBytes(relativePath: String, maxBytes: Int): ByteArray = ByteArray(0)
         override fun isWritable(relativePath: String): Boolean = true
-        override fun createFolder(parentRelativePath: String, name: String): ProjectEntry =
-            ProjectEntry(name, name, true, 0L, true)
-        override fun createFile(parentRelativePath: String, name: String, content: ByteArray): ProjectEntry =
-            ProjectEntry(name, name, false, content.size.toLong(), true)
+        override fun createFolder(parentRelativePath: String, name: String): ProjectEntry = ProjectEntry(name, name, true, 0L, true)
+        override fun createFile(parentRelativePath: String, name: String, content: ByteArray): ProjectEntry = ProjectEntry(name, name, false, content.size.toLong(), true)
         override fun writeFile(relativePath: String, content: ByteArray) = Unit
     }
 
@@ -86,7 +84,8 @@ class ProjectRepositoryTest {
         var probedDisplayName: String? = null,
         private val onProbe: (String) -> Unit = {},
         onAccessibilityCheck: (String) -> Unit = {},
-    ) : FakeBackend(projectId, accessible, onAccessibilityCheck), RootProbingBackend {
+    ) : FakeBackend(projectId, accessible, onAccessibilityCheck),
+        RootProbingBackend {
         var probeCalls: Int = 0
             private set
 
@@ -443,14 +442,17 @@ class ProjectRepositoryTest {
         override fun getLong(columnIndex: Int): Long = 0L
         override fun getFloat(columnIndex: Int): Float = 0f
         override fun getDouble(columnIndex: Int): Double = 0.0
-        override fun getType(columnIndex: Int): Int =
-            if (isNull(columnIndex)) Cursor.FIELD_TYPE_NULL else Cursor.FIELD_TYPE_STRING
+        override fun getType(columnIndex: Int): Int = if (isNull(columnIndex)) Cursor.FIELD_TYPE_NULL else Cursor.FIELD_TYPE_STRING
         override fun isNull(columnIndex: Int): Boolean = row?.get(columnIndex) == null
+
         @Deprecated("Deprecated in Java")
         override fun deactivate() {}
+
         @Deprecated("Deprecated in Java")
         override fun requery(): Boolean = false
-        override fun close() { closed = true }
+        override fun close() {
+            closed = true
+        }
         override fun isClosed(): Boolean = closed
         override fun registerContentObserver(observer: ContentObserver?) {}
         override fun unregisterContentObserver(observer: ContentObserver?) {}

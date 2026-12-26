@@ -1,7 +1,9 @@
 //! Regras puras do Criador de Prompts de Enxame e leitura do histórico salvo (sem janela e sem serviço).
 
 use crate::i18n::L;
+use gpui::SharedString;
 use promptlens_core::i18n::Lang;
+use promptlens_core::swarm::advisor::{SliceWarning, slice_warnings as compute_slice_warnings};
 use promptlens_core::swarm::templates::WorkerSlice;
 use promptlens_core::swarm::{
     ArtifactRef, SwarmArtifact, SwarmMode, SwarmPlan, SwarmPromptDraft, SwarmReview, SwarmRole,
@@ -219,6 +221,63 @@ pub fn merge_slices(old: &[WorkerSlice], lines: &[String]) -> Vec<WorkerSlice> {
 
 pub fn preview_prompt(draft: &SwarmPromptDraft, lang: Lang) -> String {
     render_swarm_prompt(draft, lang_code(lang))
+}
+
+/// Cache derivado do rascunho atual do Criador de Prompts, indexado por revisão e idioma.
+#[derive(Debug, Default)]
+pub struct BuilderCache {
+    preview: Option<(u64, Lang, SharedString)>,
+    warnings: Option<(u64, Vec<SliceWarning>)>,
+}
+
+impl BuilderCache {
+    pub fn preview_prompt(
+        &mut self,
+        revision: u64,
+        draft: &SwarmPromptDraft,
+        lang: Lang,
+    ) -> SharedString {
+        self.preview_prompt_with(revision, lang, || preview_prompt(draft, lang))
+    }
+
+    pub fn slice_warnings(&mut self, revision: u64, slices: &[WorkerSlice]) -> Vec<SliceWarning> {
+        self.slice_warnings_with(revision, || {
+            let owners: Vec<String> = slices.iter().map(|s| s.owns.clone()).collect();
+            compute_slice_warnings(&owners)
+        })
+    }
+
+    fn preview_prompt_with(
+        &mut self,
+        revision: u64,
+        lang: Lang,
+        compute: impl FnOnce() -> String,
+    ) -> SharedString {
+        if let Some((cached_rev, cached_lang, cached)) = &self.preview
+            && *cached_rev == revision
+            && *cached_lang == lang
+        {
+            return cached.clone();
+        }
+        let rendered: SharedString = compute().into();
+        self.preview = Some((revision, lang, rendered.clone()));
+        rendered
+    }
+
+    fn slice_warnings_with(
+        &mut self,
+        revision: u64,
+        compute: impl FnOnce() -> Vec<SliceWarning>,
+    ) -> Vec<SliceWarning> {
+        if let Some((cached_rev, cached)) = &self.warnings
+            && *cached_rev == revision
+        {
+            return cached.clone();
+        }
+        let warnings = compute();
+        self.warnings = Some((revision, warnings.clone()));
+        warnings
+    }
 }
 
 pub fn quick_prompt_title(l: L, draft: &SwarmPromptDraft) -> String {
@@ -878,5 +937,64 @@ mod tests {
         assert!(out.contains("**Scope**\n\nAuth"));
         assert!(out.contains("**Verdict**\n\nApproved"));
         assert!(out.contains("**Open points**\n\nNone."));
+    }
+
+    #[test]
+    fn builder_cache_reuses_preview_and_warnings_until_revision_or_lang_changes() {
+        let mut cache = BuilderCache::default();
+        let mut draft = SwarmPromptDraft::for_template(SwarmTemplateId::SwarmParallelImpl);
+        draft.goal = "Refactor cache".to_string();
+        draft.slices = vec![filled("src/a.rs", "A"), filled("src/a.rs", "B")];
+
+        let mut preview_calls = 0usize;
+        let first_pt = cache.preview_prompt_with(0, Lang::PtBr, || {
+            preview_calls += 1;
+            preview_prompt(&draft, Lang::PtBr)
+        });
+        let second_pt = cache.preview_prompt_with(0, Lang::PtBr, || {
+            preview_calls += 1;
+            preview_prompt(&draft, Lang::PtBr)
+        });
+        assert_eq!(preview_calls, 1);
+        assert_eq!(first_pt, second_pt);
+
+        // Changing language invalidates preview even when draft_revision is unchanged.
+        let first_en = cache.preview_prompt_with(0, Lang::En, || {
+            preview_calls += 1;
+            preview_prompt(&draft, Lang::En)
+        });
+        assert_eq!(preview_calls, 2);
+        assert_ne!(first_pt, first_en);
+
+        let mut warning_calls = 0usize;
+        let w1 = cache.slice_warnings_with(0, || {
+            warning_calls += 1;
+            let owners: Vec<String> = draft.slices.iter().map(|s| s.owns.clone()).collect();
+            compute_slice_warnings(&owners)
+        });
+        let w2 = cache.slice_warnings_with(0, || {
+            warning_calls += 1;
+            let owners: Vec<String> = draft.slices.iter().map(|s| s.owns.clone()).collect();
+            compute_slice_warnings(&owners)
+        });
+        assert_eq!(warning_calls, 1);
+        assert_eq!(w1, w2);
+        assert!(!w1.is_empty());
+
+        // Bumping draft_revision invalidates both preview and warnings.
+        draft.goal = "Updated goal".to_string();
+        let updated_en = cache.preview_prompt_with(1, Lang::En, || {
+            preview_calls += 1;
+            preview_prompt(&draft, Lang::En)
+        });
+        let w3 = cache.slice_warnings_with(1, || {
+            warning_calls += 1;
+            let owners: Vec<String> = draft.slices.iter().map(|s| s.owns.clone()).collect();
+            compute_slice_warnings(&owners)
+        });
+        assert_eq!(preview_calls, 3);
+        assert_eq!(warning_calls, 2);
+        assert_ne!(first_en, updated_en);
+        assert_eq!(w1, w3);
     }
 }

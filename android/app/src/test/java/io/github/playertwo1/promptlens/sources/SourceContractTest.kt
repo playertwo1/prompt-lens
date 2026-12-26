@@ -13,17 +13,16 @@ import org.junit.Test
 
 /** Valida todas as fixtures "source" de contratos.json e o round-trip do SourceCodec. */
 class SourceContractTest {
-    private fun sourceCases(): List<Triple<String, String, kotlinx.serialization.json.JsonObject>> =
-        ContractFixturesTest.root().getValue("cases").jsonArray
-            .map { it.jsonObject }
-            .filter { it["contract"]?.jsonPrimitive?.content == "source" }
-            .map {
-                Triple(
-                    it.getValue("name").jsonPrimitive.content,
-                    it.getValue("expect").jsonPrimitive.content,
-                    it.getValue("value").jsonObject,
-                )
-            }
+    private fun sourceCases(): List<Triple<String, String, kotlinx.serialization.json.JsonObject>> = ContractFixturesTest.root().getValue("cases").jsonArray
+        .map { it.jsonObject }
+        .filter { it["contract"]?.jsonPrimitive?.content == "source" }
+        .map {
+            Triple(
+                it.getValue("name").jsonPrimitive.content,
+                it.getValue("expect").jsonPrimitive.content,
+                it.getValue("value").jsonObject,
+            )
+        }
 
     private fun outcome(result: Decoded<*>): String = when (result) {
         is Decoded.Ok -> "ok"

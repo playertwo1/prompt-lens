@@ -15,9 +15,10 @@ use promptlens_core::agent_chat::Conversation;
 use promptlens_core::agent_hub::AgentHub;
 use promptlens_core::context::secrets::redact_attachment_detailed;
 use promptlens_core::providers::ChatRole;
+use promptlens_core::remote::SourceAttachmentId;
 use promptlens_core::swarm::{
-    SwarmTarget, SwarmTemplateGroup, SwarmTemplateId, TeamworkPath, WorkspaceIsolation,
-    all_swarm_template_specs, sanitize_subagent_target, swarm_template_spec,
+    SwarmContextNote, SwarmTarget, SwarmTemplateGroup, SwarmTemplateId, TeamworkPath,
+    WorkspaceIsolation, all_swarm_template_specs, sanitize_subagent_target, swarm_template_spec,
 };
 
 pub fn render_side(
@@ -27,7 +28,7 @@ pub fn render_side(
     cx: &Context<PromptLens>,
 ) -> Div {
     let l = ui.l;
-    let selected = this.areas.swarm.draft.template;
+    let selected = this.areas.swarm.draft().template;
     let specs = all_swarm_template_specs();
 
     let mut side = div().child(area::side_header(
@@ -132,7 +133,7 @@ pub fn render_main(
     let l = ui.l;
     let p = ui.p;
     let view = &this.areas.swarm;
-    let draft = &view.draft;
+    let draft = view.draft();
     let spec = swarm_template_spec(draft.template);
 
     let command_badge = match draft.template {
@@ -204,7 +205,7 @@ pub fn render_main(
                 this.focus.get(key, cx),
             )
             .on_activate(cx, move |this, _, cx| {
-                this.areas.swarm.draft.target = target;
+                this.areas.swarm.draft_mut().target = target;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
                 cx.notify();
@@ -255,7 +256,7 @@ pub fn render_main(
                     this.focus.get(key, cx),
                 )
                 .on_activate(cx, move |this, _, cx| {
-                    this.areas.swarm.draft.workspace_isolation = ws;
+                    this.areas.swarm.draft_mut().workspace_isolation = ws;
                     this.areas.swarm.notice = None;
                     cx.notify();
                 }),
@@ -312,7 +313,8 @@ pub fn render_main(
             .aria_label(label.clone())
             .aria_toggled(Toggled::from(on))
             .on_activate(cx, move |this, _, cx| {
-                this.areas.swarm.draft.lean_mode = !this.areas.swarm.draft.lean_mode;
+                let lean = !this.areas.swarm.draft().lean_mode;
+                this.areas.swarm.draft_mut().lean_mode = lean;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
                 cx.notify();
@@ -337,7 +339,7 @@ pub fn render_main(
                     this.focus.get(key, cx),
                 )
                 .on_activate(cx, move |this, _, cx| {
-                    this.areas.swarm.draft.teamwork_path = path;
+                    this.areas.swarm.draft_mut().teamwork_path = path;
                     this.areas.swarm.notice = None;
                     cx.notify();
                 }),
@@ -384,7 +386,7 @@ pub fn render_main(
 
     if !draft.context_notes.is_empty() {
         let mut notes = div().flex().flex_wrap().gap(px(6.));
-        for (idx, (name, _)) in draft.context_notes.iter().enumerate() {
+        for (idx, note) in draft.context_notes.iter().enumerate() {
             let key = format!("swarm-note-rm:{idx}");
             notes = notes.child(
                 div()
@@ -397,12 +399,12 @@ pub fn render_main(
                     .border_1()
                     .border_color(p.border())
                     .bg(p.card())
-                    .child(ui.micro(name.clone()).text_color(p.text()))
+                    .child(ui.micro(note.label.clone()).text_color(p.text()))
                     .child(
                         ui.btn_ghost(super::element_id(key.clone()), "×", this.focus.get(key, cx))
                             .on_activate(cx, move |this, _, cx| {
-                                if idx < this.areas.swarm.draft.context_notes.len() {
-                                    this.areas.swarm.draft.context_notes.remove(idx);
+                                if idx < this.areas.swarm.draft().context_notes.len() {
+                                    this.areas.swarm.draft_mut().context_notes.remove(idx);
                                     cx.notify();
                                 }
                             }),
@@ -422,7 +424,7 @@ pub fn render_main(
     main = main.child(form);
 
     // Prévia ao vivo (100% local, sem LLM).
-    let rendered = logic::preview_prompt(draft, s.l().0);
+    let rendered = view.preview_prompt(s.l().0);
     main = main.child(
         div()
             .flex()
@@ -583,7 +585,7 @@ fn textarea_field(
     )
 }
 
-pub fn conversation_notes(conversation: &Conversation, l: L) -> Vec<(String, String)> {
+pub fn conversation_notes(conversation: &Conversation, l: L) -> Vec<SwarmContextNote> {
     let mut notes = Vec::new();
     let turns: Vec<String> = conversation
         .context()
@@ -603,24 +605,33 @@ pub fn conversation_notes(conversation: &Conversation, l: L) -> Vec<(String, Str
             conversation.title.clone()
         };
         let masked = redact_attachment_detailed(&name, &turns.join("\n\n")).text;
-        notes.push((name, masked));
+        notes.push(SwarmContextNote {
+            label: name,
+            text: masked,
+            source: None,
+        });
     }
     notes
 }
 
-fn open_chat_notes(hub: &AgentHub, l: L) -> Vec<(String, String)> {
+fn open_chat_notes(hub: &AgentHub, l: L) -> (u64, Vec<SwarmContextNote>) {
+    let drop_cursor = hub.swarm().drop_seq();
     let Some(id) = hub.chat().current_id() else {
-        return Vec::new();
+        return (drop_cursor, Vec::new());
     };
     let Some(conversation) = hub.chat().get(&id) else {
-        return Vec::new();
+        return (drop_cursor, Vec::new());
     };
     let mut notes = conversation_notes(&conversation, l);
     for att in hub.draft(&id).attachments {
         let masked = redact_attachment_detailed(&att.name, &att.text).text;
-        notes.push((att.name, masked));
+        notes.push(SwarmContextNote {
+            label: att.name,
+            text: masked,
+            source: SourceAttachmentId::parse(&att.id),
+        });
     }
-    notes
+    (drop_cursor, notes)
 }
 
 fn use_open_chat(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
@@ -629,12 +640,21 @@ fn use_open_chat(this: &mut PromptLens, window: &mut Window, cx: &mut Context<Pr
         window,
         cx,
         move |hub| async move { open_chat_notes(&hub, l) },
-        |this, notes, _, _| {
+        |this, (drop_cursor, notes), _, cx| {
             if notes.is_empty() {
                 this.areas.swarm.notice = Some("ui.swarm_chat_empty");
             } else {
-                this.areas.swarm.draft.context_notes = notes;
-                this.areas.swarm.notice = Some("ui.swarm_chat_loaded");
+                this.areas.swarm.draft_mut().context_notes = notes;
+                this.areas.swarm.drop_cursor = drop_cursor;
+                if let Some(hub) = this.agents(cx) {
+                    this.areas.swarm.sync_dropped_sources(&hub);
+                }
+                this.areas.swarm.notice =
+                    Some(if this.areas.swarm.draft().context_notes.is_empty() {
+                        "ui.swarm_chat_empty"
+                    } else {
+                        "ui.swarm_chat_loaded"
+                    });
             }
         },
     );

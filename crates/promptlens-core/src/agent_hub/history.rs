@@ -132,6 +132,9 @@ impl AgentHub {
         }
         // Lida antes das conversas: uma mudança no meio é gravada de novo na próxima vez.
         let revision = self.chat.revision();
+        if revision == history.saved && !history.failed {
+            return true;
+        }
         let pending = self.chat.persistable_since(history.saved);
         let Some(store) = &history.store else {
             return false;
@@ -229,6 +232,14 @@ impl AgentHub {
         conversations.await.unwrap_or(false) && runs
     }
 
+    pub(super) fn has_unsaved_history(&self) -> bool {
+        if !self.accounts.config().save_history {
+            return false;
+        }
+        let history = lock(&self.history);
+        self.chat.revision() != history.saved || history.failed
+    }
+
     pub(super) fn watch_history(self: &Arc<Self>) {
         let (weak, dirty) = (Arc::downgrade(self), Arc::clone(&self.dirty));
         crate::runtime::shared().spawn(async move {
@@ -236,6 +247,9 @@ impl AgentHub {
                 dirty.notified().await;
                 tokio::time::sleep(DEBOUNCE).await;
                 let Some(hub) = weak.upgrade() else { return };
+                if !hub.has_unsaved_history() {
+                    continue;
+                }
                 let before = hub.history_health();
                 let _ = tokio::task::spawn_blocking({
                     let hub = Arc::clone(&hub);

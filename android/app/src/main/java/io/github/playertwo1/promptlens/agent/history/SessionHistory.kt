@@ -4,7 +4,6 @@ import io.github.playertwo1.promptlens.agent.AgentRole
 import io.github.playertwo1.promptlens.agent.ChatMessage
 import io.github.playertwo1.promptlens.agent.ChatSession
 import io.github.playertwo1.promptlens.agent.MessageState
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Fila de gravação entre o SessionStore e o disco. Uma gravação por vez; a transmissão é consolidada a cada
@@ -68,8 +68,7 @@ class SessionHistory(
         repository.messages(sessionId).also { saved[sessionId] = it }
     }
 
-    suspend fun search(query: String): Set<String> =
-        if (!writable || query.isBlank()) emptySet() else onDisk { repository.search(query) }.orEmpty()
+    suspend fun search(query: String): Set<String> = if (!writable || query.isBlank()) emptySet() else onDisk { repository.search(query) }.orEmpty()
 
     /** Agenda a gravação. [now] = estado final de um pedido ou mudança do usuário: não espera a janela. */
     fun mark(session: ChatSession, now: Boolean) {
@@ -133,8 +132,7 @@ class SessionHistory(
     }
 
     /** Resposta incompleta pode parar no meio de um segredo, que a redação não reconhece: a última palavra fica fora. */
-    private fun settledText(message: ChatMessage): String =
-        if (message.state == MessageState.Completed) message.text else message.text.dropLastWhile { !it.isWhitespace() }
+    private fun settledText(message: ChatMessage): String = if (message.state == MessageState.Completed) message.text else message.text.dropLastWhile { !it.isWhitespace() }
 
     /** Apaga a conversa. Se o disco recusar, a exclusão fica na fila e a tela avisa. Uma resposta atrasada não a recria. */
     fun delete(sessionId: String) {

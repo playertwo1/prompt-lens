@@ -302,8 +302,7 @@ private fun InterviewProgress(title: String, interview: Interview, onOpenDecisio
 }
 
 @Composable
-private fun interviewTitle(interview: Interview, host: SkillHost): String =
-    host.skills.catalog.find(interview.skill.id)?.let { skillName(it) } ?: stringResource(R.string.library_skills_title)
+private fun interviewTitle(interview: Interview, host: SkillHost): String = host.skills.catalog.find(interview.skill.id)?.let { skillName(it) } ?: stringResource(R.string.library_skills_title)
 
 @Composable
 private fun QuestionText(text: String) {
@@ -546,7 +545,8 @@ private fun NextStep(
     val skill = (resolution as? SkillResolution.Matched)?.skill
     val last = session.messages.lastOrNull { it.role == AgentRole.Assistant }
     val failed = last != null && last.state.canResend()
-    val unreadable = skill?.asksQuestions == true && last?.state == MessageState.Completed &&
+    val unreadable = skill?.asksQuestions == true &&
+        last?.state == MessageState.Completed &&
         SkillProtocol.parseReply(last.text) == null
     val cycle = interview.cycle
     val atCycleLimit = cycle != null && cycle.reachedLimit && !interview.exhausted
@@ -881,8 +881,12 @@ private fun BugReport(
     report: (SendOutcome) -> Unit,
 ) {
     val labels = listOf(
-        R.string.bug_version, R.string.bug_environment, R.string.bug_steps,
-        R.string.bug_expected, R.string.bug_observed, R.string.bug_frequency,
+        R.string.bug_version,
+        R.string.bug_environment,
+        R.string.bug_steps,
+        R.string.bug_expected,
+        R.string.bug_observed,
+        R.string.bug_frequency,
     )
     val saved = listOf(bug.version, bug.environment, bug.steps, bug.expected, bug.observed, bug.frequency)
     var editing by remember(session.id, saved) { mutableStateOf(false) }
@@ -915,7 +919,13 @@ private fun BugReport(
             val (version, environment, steps, expected, observed) = drafts.map { it.value }
             report(
                 host.skills.updateBugReport(
-                    session.id, version, environment, steps, expected, observed, drafts.last().value,
+                    session.id,
+                    version,
+                    environment,
+                    steps,
+                    expected,
+                    observed,
+                    drafts.last().value,
                 ),
             )
             editing = false

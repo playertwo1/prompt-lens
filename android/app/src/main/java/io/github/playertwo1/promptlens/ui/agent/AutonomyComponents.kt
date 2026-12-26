@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,12 +13,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -150,73 +150,73 @@ fun AutonomyPanel(
                 LensSectionTitle(stringResource(R.string.autonomy_title))
             } else {
                 LensScreenTitle(text = stringResource(R.string.autonomy_title))
-        }
-        AutonomyMode.entries.forEachIndexed { index, mode ->
-            if (index > 0) LensRowDivider()
-            val current = mode == session.autonomy
-            val supporting = stringResource(mode.descriptionRes()) +
-                if (current) " · " + stringResource(R.string.autonomy_state_current) else ""
-            LensListRow(
-                headline = stringResource(mode.labelRes()),
-                supporting = supporting,
-                leading = { LensTile(icon = mode.iconRes()) },
-                trailing = { if (mode == selected) SelectedBadge() else ChevronGlyph() },
-                modifier = Modifier
-                    .testTag(TAG_OPTION_PREFIX + mode.storageKey)
-                    .selectable(selected = mode == selected, role = Role.RadioButton, onClick = { selectedKey = mode.storageKey }),
-                horizontalPadding = 0.dp,
-            )
-        }
-        val change = changeRes(session.autonomy, selected)
-        if (change != null) {
-            Spacer(Modifier.height(12.dp))
-            LensCard(modifier = Modifier.testTag(TAG_CHANGE)) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = stringResource(R.string.autonomy_change_header, stringResource(session.autonomy.labelRes())),
-                    style = LensTheme.type.caption,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textSecondary,
+            }
+            AutonomyMode.entries.forEachIndexed { index, mode ->
+                if (index > 0) LensRowDivider()
+                val current = mode == session.autonomy
+                val supporting = stringResource(mode.descriptionRes()) +
+                    if (current) " · " + stringResource(R.string.autonomy_state_current) else ""
+                LensListRow(
+                    headline = stringResource(mode.labelRes()),
+                    supporting = supporting,
+                    leading = { LensTile(icon = mode.iconRes()) },
+                    trailing = { if (mode == selected) SelectedBadge() else ChevronGlyph() },
+                    modifier = Modifier
+                        .testTag(TAG_OPTION_PREFIX + mode.storageKey)
+                        .selectable(selected = mode == selected, role = Role.RadioButton, onClick = { selectedKey = mode.storageKey }),
+                    horizontalPadding = 0.dp,
                 )
-                Text(text = stringResource(change), style = LensTheme.type.body, color = colors.text)
-                LensCaption(
-                    stringResource(
-                        if (selected.ordinal < session.autonomy.ordinal) R.string.autonomy_reduce_note else R.string.autonomy_increase_note,
-                    ),
-                )
+            }
+            val change = changeRes(session.autonomy, selected)
+            if (change != null) {
+                Spacer(Modifier.height(12.dp))
+                LensCard(modifier = Modifier.testTag(TAG_CHANGE)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = stringResource(R.string.autonomy_change_header, stringResource(session.autonomy.labelRes())),
+                            style = LensTheme.type.caption,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textSecondary,
+                        )
+                        Text(text = stringResource(change), style = LensTheme.type.body, color = colors.text)
+                        LensCaption(
+                            stringResource(
+                                if (selected.ordinal < session.autonomy.ordinal) R.string.autonomy_reduce_note else R.string.autonomy_increase_note,
+                            ),
+                        )
+                    }
                 }
             }
-        }
-        Spacer(Modifier.height(12.dp))
-        LensNote(text = stringResource(R.string.autonomy_always_confirm))
-        Spacer(Modifier.height(8.dp))
-        LensCaption(stringResource(R.string.autonomy_no_tools), modifier = Modifier.testTag(TAG_NO_TOOLS))
-        LensSectionTitle(stringResource(R.string.autonomy_preferences))
-        if (projectLabel != null) {
-            LensListRow(
-                headline = stringResource(R.string.autonomy_default_row, projectLabel),
-                supporting = stringResource(R.string.autonomy_default_row_support),
-                leading = { LensTile(icon = R.drawable.ic_nav_folder) },
-                trailing = { ChevronGlyph() },
-                onClick = { if (onUseAsDefault(selected)) savedDefaultKey = selected.storageKey },
-                modifier = Modifier.testTag(TAG_DEFAULT_ROW),
-                horizontalPadding = 0.dp,
-            )
-            savedDefaultKey?.let { key ->
-                LensCaption(
-                    stringResource(R.string.autonomy_default_saved, projectLabel, stringResource(AutonomyMode.fromStored(key).labelRes())),
-                    modifier = Modifier.testTag(TAG_DEFAULT_SAVED),
+            Spacer(Modifier.height(12.dp))
+            LensNote(text = stringResource(R.string.autonomy_always_confirm))
+            Spacer(Modifier.height(8.dp))
+            LensCaption(stringResource(R.string.autonomy_no_tools), modifier = Modifier.testTag(TAG_NO_TOOLS))
+            LensSectionTitle(stringResource(R.string.autonomy_preferences))
+            if (projectLabel != null) {
+                LensListRow(
+                    headline = stringResource(R.string.autonomy_default_row, projectLabel),
+                    supporting = stringResource(R.string.autonomy_default_row_support),
+                    leading = { LensTile(icon = R.drawable.ic_nav_folder) },
+                    trailing = { ChevronGlyph() },
+                    onClick = { if (onUseAsDefault(selected)) savedDefaultKey = selected.storageKey },
+                    modifier = Modifier.testTag(TAG_DEFAULT_ROW),
+                    horizontalPadding = 0.dp,
+                )
+                savedDefaultKey?.let { key ->
+                    LensCaption(
+                        stringResource(R.string.autonomy_default_saved, projectLabel, stringResource(AutonomyMode.fromStored(key).labelRes())),
+                        modifier = Modifier.testTag(TAG_DEFAULT_SAVED),
+                    )
+                }
+            } else {
+                LensListRow(
+                    headline = stringResource(R.string.autonomy_default_row_no_project),
+                    supporting = stringResource(R.string.autonomy_default_needs_project),
+                    leading = { LensTile(icon = R.drawable.ic_nav_folder) },
+                    modifier = Modifier.testTag(TAG_DEFAULT_ROW).alpha(0.6f).semantics(mergeDescendants = true) { disabled() },
+                    horizontalPadding = 0.dp,
                 )
             }
-        } else {
-            LensListRow(
-                headline = stringResource(R.string.autonomy_default_row_no_project),
-                supporting = stringResource(R.string.autonomy_default_needs_project),
-                leading = { LensTile(icon = R.drawable.ic_nav_folder) },
-                modifier = Modifier.testTag(TAG_DEFAULT_ROW).alpha(0.6f).semantics(mergeDescendants = true) { disabled() },
-                horizontalPadding = 0.dp,
-            )
-        }
         }
         Spacer(Modifier.height(12.dp))
         LensPrimaryButton(
