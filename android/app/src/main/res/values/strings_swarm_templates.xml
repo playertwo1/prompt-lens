@@ -44,6 +44,11 @@
     <string name="swarm_tpl_builder_title">Criador de prompt</string>
     <string name="swarm_tpl_builder_note">Gera apenas um prompt pronto para copiar, melhorar no editor ou salvar. Não exige conta nem executa agentes.</string>
     <string name="swarm_tpl_badge_readonly">Somente leitura</string>
+    <string name="swarm_tpl_target_label">Destino</string>
+    <string name="swarm_tpl_target_antigravity">Antigravity</string>
+    <string name="swarm_tpl_target_codex_subagents">Codex (subagentes)</string>
+    <string name="swarm_tpl_target_claude_subagents">Claude (subagentes)</string>
+    <string name="swarm_tpl_target_claude_agent_teams">Claude (Agent Teams · exp.)</string>
     <string name="swarm_tpl_field_goal">Objetivo</string>
     <string name="swarm_tpl_field_goal_hint">Descreva o que o prompt deve pedir</string>
     <string name="swarm_tpl_field_slices">Fatias (uma por linha)</string>

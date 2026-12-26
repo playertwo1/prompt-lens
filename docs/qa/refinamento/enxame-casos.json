@@ -487,10 +487,10 @@
       "template": "teamwork"
     },
     {
-      "en": "@research Refatorar o login\n\n## Delegation scope\n- passo um\n- passo dois\n\n## Isolated context and return format\nExecute this self-contained task in the background with isolated context and return a concise report with evidence (paths, relevant excerpts, conclusions, and next steps) to the main agent.\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
+      "en": "@research Refatorar o login\n\n## Delegation scope\n- passo um\n- passo dois\n\n## Isolated context and return format\nRun this research in isolated read-only context and return: what was read (files/sources), evidence with paths and lines, concise conclusions, and what could not be checked.\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
       "goal": "Refatorar o login",
       "nome": "subagents_usa_so_owns",
-      "pt": "@research Refatorar o login\n\n## Escopo da delegação\n- passo um\n- passo dois\n\n## Contexto isolado e retorno\nExecute esta tarefa autocontida em segundo plano com contexto isolado e retorne um relatório objetivo com evidências (caminhos, trechos relevantes, conclusões e próximos passos) ao agente principal.\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
+      "pt": "@research Refatorar o login\n\n## Escopo da delegação\n- passo um\n- passo dois\n\n## Contexto isolado e retorno\nExecute esta pesquisa em contexto isolado (somente leitura) e retorne: o que foi lido (arquivos/fontes), evidências com caminhos e linhas, conclusões objetivas e o que faltou investigar.\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
       "slices": [
         {
           "avoid": "a",
@@ -509,10 +509,10 @@
       "template": "subagents"
     },
     {
-      "en": "@research Refatorar o login\n\n## Isolated context and return format\nExecute this self-contained task in the background with isolated context and return a concise report with evidence (paths, relevant excerpts, conclusions, and next steps) to the main agent.\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
+      "en": "@research Refatorar o login\n\n## Isolated context and return format\nRun this research in isolated read-only context and return: what was read (files/sources), evidence with paths and lines, concise conclusions, and what could not be checked.\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
       "goal": "Refatorar o login",
       "nome": "subagents_sem_fatias",
-      "pt": "@research Refatorar o login\n\n## Contexto isolado e retorno\nExecute esta tarefa autocontida em segundo plano com contexto isolado e retorne um relatório objetivo com evidências (caminhos, trechos relevantes, conclusões e próximos passos) ao agente principal.\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
+      "pt": "@research Refatorar o login\n\n## Contexto isolado e retorno\nExecute esta pesquisa em contexto isolado (somente leitura) e retorne: o que foi lido (arquivos/fontes), evidências com caminhos e linhas, conclusões objetivas e o que faltou investigar.\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
       "slices": [],
       "template": "subagents"
     },
@@ -565,6 +565,78 @@
         }
       ],
       "template": "teamwork"
+    },
+    {
+      "constraints": [
+        "Sem novas dependências"
+      ],
+      "en": "Refactor auth flow\n\n## Target and coordination\nTarget: OpenAI Codex CLI (subagents via `spawn_agent` and `wait`). If subagent tools are unavailable in this environment, report it and do not simulate them. Split into independent slices with no file overlap, wait for all subagents with `wait` before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out.\n\n## Slices\n- **auth**: src/auth.rs\n  - Do not touch: src/db\n  - Done when: auth tests pass\n  - Returns: changed files and output\n- **2**: src/session.rs\n\n## Constraints\n- Sem novas dependências\n\n## Verification\ncargo test\nReport each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code. It receives the request, the criteria, the decisions made, and the change, without the author's justification. It fails a criterion only by citing it with proof (file:line or output); a doubt without proof becomes a question in the report, not a defect. It does not reopen decisions recorded in the request. A worker or verifier that failed or did not respond counts as not run, never as passed.",
+      "goal": "Refactor auth flow",
+      "nome": "codex_subagents_com_fatias",
+      "pt": "Refactor auth flow\n\n## Destino e coordenação\nDestino: OpenAI Codex CLI (subagentes via `spawn_agent` e `wait`). Se a ferramenta de subagentes não estiver disponível neste ambiente, avise e não simule. Divida em fatias independentes sem sobreposição de arquivos, aguarde todos os subagentes concluírem com `wait` antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou.\n\n## Fatias\n- **auth**: src/auth.rs\n  - Não tocar: src/db\n  - Pronto quando: auth tests pass\n  - Entrega: changed files and output\n- **2**: src/session.rs\n\n## Restrições\n- Sem novas dependências\n\n## Verificação\ncargo test\nCada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código. Ele recebe o pedido, os critérios, as decisões tomadas e a mudança, sem a justificativa do autor. Só reprova citando o critério violado e a prova (arquivo:linha ou saída); dúvida sem prova vira pergunta no relatório, não defeito. Não reabre decisão registrada no pedido. Worker ou verificador que falhou ou não respondeu conta como não executado, nunca como aprovado.",
+      "slices": [
+        {
+          "avoid": "src/db",
+          "done_when": "auth tests pass",
+          "name": "auth",
+          "owns": "src/auth.rs",
+          "returns": "changed files and output"
+        },
+        {
+          "owns": "src/session.rs"
+        }
+      ],
+      "target": "codex_subagents",
+      "template": "swarm_parallel_impl",
+      "verification": "cargo test"
+    },
+    {
+      "en": "Audit payment webhooks\n\n## Target and coordination\nTarget: Claude Code (subagents via the `Agent` tool). If the `Agent` tool is unavailable in this environment, report it and do not simulate it. Delegate independent slices in isolated context with no file overlap, wait for all subagents to return before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out.\n\n## Slices\n- **webhook**: src/webhook.rs\n  - Depends on: signature helper\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
+      "goal": "Audit payment webhooks",
+      "nome": "claude_subagents_com_fatias",
+      "pt": "Audit payment webhooks\n\n## Destino e coordenação\nDestino: Claude Code (subagentes via ferramenta `Agent`). Se a ferramenta `Agent` não estiver disponível neste ambiente, avise e não simule. Delegue fatias independentes em contexto isolado sem sobreposição de arquivos, aguarde o retorno de todos antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou.\n\n## Fatias\n- **webhook**: src/webhook.rs\n  - Depende de: signature helper\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
+      "slices": [
+        {
+          "depends_on": "signature helper",
+          "name": "webhook",
+          "owns": "src/webhook.rs"
+        }
+      ],
+      "target": "claude_subagents",
+      "template": "subagents"
+    },
+    {
+      "en": "Migrate settings module\n\n## Target and coordination\nTarget: Claude Code — Agent Teams [Experimental]. If Agent Teams is not enabled in this environment, report it and do not simulate it. Assign exclusive file owners with no overlap, coordinate teammates waiting for all to finish before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out.\n\n## Slices\n- **1**: src/settings.rs\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
+      "goal": "Migrate settings module",
+      "nome": "claude_agent_teams_experimental",
+      "pt": "Migrate settings module\n\n## Destino e coordenação\nDestino: Claude Code — Agent Teams [Experimental]. Se Agent Teams não estiver habilitado neste ambiente, avise e não simule. Atribua donos exclusivos por arquivo sem sobreposição, coordene os colegas aguardando todos concluírem antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou.\n\n## Fatias\n- **1**: src/settings.rs\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
+      "slices": [
+        {
+          "owns": "src/settings.rs"
+        }
+      ],
+      "target": "claude_agent_teams",
+      "template": "boost"
+    },
+    {
+      "en": "@research Map token refresh flow\n\n## Isolated context and return format\nRun this research in isolated read-only context and return: what was read (files/sources), evidence with paths and lines, concise conclusions, and what could not be checked.\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
+      "goal": "Map token refresh flow",
+      "nome": "subagente_antigravity_research",
+      "pt": "@research Map token refresh flow\n\n## Contexto isolado e retorno\nExecute esta pesquisa em contexto isolado (somente leitura) e retorne: o que foi lido (arquivos/fontes), evidências com caminhos e linhas, conclusões objetivas e o que faltou investigar.\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
+      "slices": [],
+      "subagent_target": "research",
+      "target": "antigravity",
+      "template": "subagents"
+    },
+    {
+      "en": "@browser Verify login form\n\n## Isolated context and return format\nRun this browser task in isolated context and return: URLs/screens visited, steps taken, observed state (and screenshots if any), issues found, and what could not be verified.\n\n## Verification\nRun the relevant tests and checks and report the exact commands executed and their results.",
+      "goal": "Verify login form",
+      "nome": "subagente_antigravity_browser",
+      "pt": "@browser Verify login form\n\n## Contexto isolado e retorno\nExecute esta tarefa de navegador em contexto isolado e retorne: URLs/telas visitadas, passos executados, estado observado (e capturas, se houver), problemas encontrados e o que faltou verificar.\n\n## Verificação\nExecute os testes e validações relevantes e reporte exatamente os comandos rodados e seus resultados.",
+      "slices": [],
+      "subagent_target": "browser",
+      "target": "antigravity",
+      "template": "subagents"
     }
   ]
 }

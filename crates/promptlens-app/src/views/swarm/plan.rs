@@ -14,7 +14,7 @@ use promptlens_core::agent_hub::AgentHub;
 use promptlens_core::context::secrets::redact_attachment_detailed;
 use promptlens_core::providers::ChatRole;
 use promptlens_core::swarm::{
-    SwarmTemplateGroup, SwarmTemplateId, TeamworkPath, WorkspaceIsolation,
+    SwarmTarget, SwarmTemplateGroup, SwarmTemplateId, TeamworkPath, WorkspaceIsolation,
     all_swarm_template_specs, sanitize_subagent_target, swarm_template_spec,
 };
 
@@ -188,10 +188,33 @@ pub fn render_main(
     );
 
     // Formulário específico do tipo.
+    let mut target_row = div().flex().flex_wrap().gap(px(8.));
+    for target in SwarmTarget::ALL {
+        let key = format!("swarm-target:{}", target.wire_name());
+        let active = draft.target == target;
+        target_row = target_row.child(
+            area::chip(
+                ui,
+                super::element_id(key.clone()),
+                "◎",
+                l.t(logic::target_label_key(target)),
+                active,
+                this.focus.get(key, cx),
+            )
+            .on_activate(cx, move |this, _, cx| {
+                this.areas.swarm.draft.target = target;
+                this.areas.swarm.copied_feedback = false;
+                this.areas.swarm.notice = None;
+                cx.notify();
+            }),
+        );
+    }
+
     let mut form = div()
         .flex()
         .flex_col()
         .gap(px(12.))
+        .child(field_block(ui, l.t("ui.swarm_target_label"), target_row))
         .child(textarea_field(ui, l.t("ui.swarm_goal"), &view.goal))
         .child(textarea_field(
             ui,

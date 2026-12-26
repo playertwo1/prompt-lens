@@ -25,6 +25,20 @@ enum class SwarmTemplateId(val wireName: String) {
     }
 }
 
+/** Destino oficial para o qual o prompt multiagente é gerado. */
+enum class SwarmTarget(val wireName: String) {
+    Antigravity("antigravity"),
+    CodexSubagents("codex_subagents"),
+    ClaudeSubagents("claude_subagents"),
+    ClaudeAgentTeams("claude_agent_teams"),
+    ;
+
+    companion object {
+        fun fromWireName(wireName: String): SwarmTarget? =
+            entries.firstOrNull { it.wireName == wireName }
+    }
+}
+
 /** Caminhos de execução suportados pelo padrão `/teamwork`. */
 enum class TeamworkPath {
     DistributedCoding,
@@ -65,6 +79,7 @@ data class WorkerSlice(
 /** Rascunho editável usado para renderizar um prompt reutilizável pronto para uso. */
 data class SwarmPromptDraft(
     val template: SwarmTemplateId = SwarmTemplateId.SwarmParallelImpl,
+    val target: SwarmTarget = SwarmTarget.Antigravity,
     val goal: String = "",
     val slices: List<WorkerSlice> = emptyList(),
     val constraints: List<String> = emptyList(),
@@ -417,6 +432,71 @@ private fun pushSection(out: StringBuilder, heading: String, body: String) {
 private fun formatBullets(items: List<String>): String =
     items.joinToString("\n") { "- $it" }
 
+private fun externalTargetCoordination(target: SwarmTarget, pt: Boolean): String = when (target) {
+    SwarmTarget.CodexSubagents -> if (pt) {
+        "Destino: OpenAI Codex CLI (subagentes via `spawn_agent` e `wait`). Se a ferramenta de subagentes não estiver disponível neste ambiente, avise e não simule. Divida em fatias independentes sem sobreposição de arquivos, aguarde todos os subagentes concluírem com `wait` antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou."
+    } else {
+        "Target: OpenAI Codex CLI (subagents via `spawn_agent` and `wait`). If subagent tools are unavailable in this environment, report it and do not simulate them. Split into independent slices with no file overlap, wait for all subagents with `wait` before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out."
+    }
+    SwarmTarget.ClaudeSubagents -> if (pt) {
+        "Destino: Claude Code (subagentes via ferramenta `Agent`). Se a ferramenta `Agent` não estiver disponível neste ambiente, avise e não simule. Delegue fatias independentes em contexto isolado sem sobreposição de arquivos, aguarde o retorno de todos antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou."
+    } else {
+        "Target: Claude Code (subagents via the `Agent` tool). If the `Agent` tool is unavailable in this environment, report it and do not simulate it. Delegate independent slices in isolated context with no file overlap, wait for all subagents to return before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out."
+    }
+    SwarmTarget.ClaudeAgentTeams -> if (pt) {
+        "Destino: Claude Code — Agent Teams [Experimental]. Se Agent Teams não estiver habilitado neste ambiente, avise e não simule. Atribua donos exclusivos por arquivo sem sobreposição, coordene os colegas aguardando todos concluírem antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou."
+    } else {
+        "Target: Claude Code — Agent Teams [Experimental]. If Agent Teams is not enabled in this environment, report it and do not simulate it. Assign exclusive file owners with no overlap, coordinate teammates waiting for all to finish before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out."
+    }
+    SwarmTarget.Antigravity -> ""
+}
+
+private fun externalSliceLines(slices: List<WorkerSlice>, pt: Boolean): List<String> =
+    slices.mapIndexed { i, slice ->
+        val label = slice.name.ifEmpty { "${i + 1}" }
+        val line = StringBuilder("- **$label**: ${slice.owns}")
+        listOf(
+            Triple(slice.avoid, "Não tocar", "Do not touch"),
+            Triple(slice.dependsOn, "Depende de", "Depends on"),
+            Triple(slice.doneWhen, "Pronto quando", "Done when"),
+            Triple(slice.returns, "Entrega", "Returns"),
+        ).forEach { (value, labelPt, labelEn) ->
+            if (value.isNotEmpty()) {
+                line.append("\n  - ").append(if (pt) labelPt else labelEn).append(": ").append(value)
+            }
+        }
+        line.toString()
+    }
+
+private fun subagentReturnBody(subagentTarget: String, pt: Boolean): String =
+    when (sanitizeSubagentTarget(subagentTarget).lowercase(Locale.ROOT)) {
+        "research" -> if (pt) {
+            "Execute esta pesquisa em contexto isolado (somente leitura) e retorne: o que foi lido (arquivos/fontes), evidências com caminhos e linhas, conclusões objetivas e o que faltou investigar."
+        } else {
+            "Run this research in isolated read-only context and return: what was read (files/sources), evidence with paths and lines, concise conclusions, and what could not be checked."
+        }
+        "browser" -> if (pt) {
+            "Execute esta tarefa de navegador em contexto isolado e retorne: URLs/telas visitadas, passos executados, estado observado (e capturas, se houver), problemas encontrados e o que faltou verificar."
+        } else {
+            "Run this browser task in isolated context and return: URLs/screens visited, steps taken, observed state (and screenshots if any), issues found, and what could not be verified."
+        }
+        "review" -> if (pt) {
+            "Faça esta revisão em contexto isolado (somente leitura) e retorne: achados agrupados por severidade com arquivo:linha e prova, o que foi lido e o que ficou fora da revisão."
+        } else {
+            "Run this review in isolated read-only context and return: findings grouped by severity with file:line and evidence, what was read, and what was left out of the review."
+        }
+        "test" -> if (pt) {
+            "Execute os testes em contexto isolado e retorne: comandos rodados, contagem de passou/falhou/não executado, causa raiz das falhas e o que não pôde ser executado."
+        } else {
+            "Run the tests in isolated context and return: commands run, passed/failed/not-run counts, root cause of failures, and what could not be run."
+        }
+        else -> if (pt) {
+            "Execute esta tarefa autocontida em segundo plano com contexto isolado e retorne um relatório objetivo com evidências (caminhos, trechos relevantes, conclusões e próximos passos) ao agente principal."
+        } else {
+            "Execute this self-contained task in the background with isolated context and return a concise report with evidence (paths, relevant excerpts, conclusions, and next steps) to the main agent."
+        }
+    }
+
 /**
  * Renderiza um prompt reutilizável pronto para colar/usar. Nunca executa tarefas nem agentes.
  * Saída mantida idêntica byte-a-byte à implementação canônica em Rust.
@@ -425,17 +505,21 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
     val pt = isPt(lang)
     val spec = swarmTemplateSpec(draft.template)
 
-    val lead = when (draft.template) {
-        SwarmTemplateId.Subagents -> "@${sanitizeSubagentTarget(draft.subagentTarget)}"
-        else -> spec.command
-    }
-
     val goalText = draft.goal.trim()
     val goal = goalText.ifEmpty {
         if (pt) "[Descreva o objetivo...]" else "[Describe the goal...]"
     }
 
-    val out = StringBuilder().append(lead).append(' ').append(goal)
+    val out = StringBuilder()
+    if (draft.target == SwarmTarget.Antigravity) {
+        val lead = when (draft.template) {
+            SwarmTemplateId.Subagents -> "@${sanitizeSubagentTarget(draft.subagentTarget)}"
+            else -> spec.command
+        }
+        out.append(lead).append(' ').append(goal)
+    } else {
+        out.append(goal)
+    }
 
     val contracts = draft.slices.map {
         WorkerSlice(
@@ -453,6 +537,20 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
     val constraints = nonEmptyLines(draft.constraints)
     val verification = draft.verification.trim()
 
+    if (draft.target != SwarmTarget.Antigravity) {
+        pushSection(
+            out,
+            if (pt) "Destino e coordenação" else "Target and coordination",
+            externalTargetCoordination(draft.target, pt),
+        )
+        if (contracts.isNotEmpty()) {
+            pushSection(
+                out,
+                if (pt) "Fatias" else "Slices",
+                externalSliceLines(contracts, pt).joinToString("\n"),
+            )
+        }
+    } else {
     when (draft.template) {
         SwarmTemplateId.SwarmParallelImpl -> {
             var workersBody = if (slices.isEmpty()) {
@@ -710,11 +808,7 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
             pushSection(
                 out,
                 if (pt) "Contexto isolado e retorno" else "Isolated context and return format",
-                if (pt) {
-                    "Execute esta tarefa autocontida em segundo plano com contexto isolado e retorne um relatório objetivo com evidências (caminhos, trechos relevantes, conclusões e próximos passos) ao agente principal."
-                } else {
-                    "Execute this self-contained task in the background with isolated context and return a concise report with evidence (paths, relevant excerpts, conclusions, and next steps) to the main agent."
-                },
+                subagentReturnBody(draft.subagentTarget, pt),
             )
         }
     }
@@ -733,6 +827,7 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
             }
         }
         pushSection(out, "Workspace", ws)
+    }
     }
 
     val constraintLines = constraints.map { "- $it" }.toMutableList()

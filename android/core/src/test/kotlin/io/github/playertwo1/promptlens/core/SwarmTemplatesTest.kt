@@ -390,4 +390,46 @@ class SwarmTemplatesTest {
             assertEquals(renderSwarmPrompt(normal, "en"), renderSwarmPrompt(lean, "en"))
         }
     }
+
+    @Test
+    fun adaptsAntigravitySubagentReturnsAndExternalTargets() {
+        val cases = listOf(
+            Triple("research", "o que foi lido (arquivos/fontes)", "what was read (files/sources)"),
+            Triple("browser", "URLs/telas visitadas", "URLs/screens visited"),
+            Triple("REVIEW", "achados agrupados por severidade", "findings grouped by severity"),
+            Triple("@@test", "contagem de passou/falhou/não executado", "passed/failed/not-run counts"),
+            Triple("subagent", "Execute esta tarefa autocontida em segundo plano", "Execute this self-contained task in the background"),
+            Triple("custom-agent", "Execute esta tarefa autocontida em segundo plano", "Execute this self-contained task in the background"),
+        )
+        for ((target, needlePt, needleEn) in cases) {
+            val draft = SwarmPromptDraft(
+                template = SwarmTemplateId.Subagents,
+                goal = "Tarefa",
+                subagentTarget = target,
+            )
+            assertTrue("pt $target", renderSwarmPrompt(draft, "pt-BR").contains(needlePt))
+            assertTrue("en $target", renderSwarmPrompt(draft, "en").contains(needleEn))
+        }
+
+        for (target in listOf(
+            SwarmTarget.CodexSubagents,
+            SwarmTarget.ClaudeSubagents,
+            SwarmTarget.ClaudeAgentTeams,
+        )) {
+            assertEquals(target, SwarmTarget.fromWireName(target.wireName))
+            val draft = SwarmPromptDraft(
+                template = SwarmTemplateId.SwarmParallelImpl,
+                target = target,
+                goal = "Entregar feature",
+            )
+            val pt = renderSwarmPrompt(draft, "pt-BR")
+            val en = renderSwarmPrompt(draft, "en")
+            assertTrue(pt.startsWith("Entregar feature\n\n## Destino e coordenação"))
+            assertTrue(en.startsWith("Entregar feature\n\n## Target and coordination"))
+            assertFalse(pt.contains("/swarm"))
+            assertFalse(pt.contains("/boost"))
+            assertFalse(pt.contains("/teamwork"))
+            assertFalse(pt.contains("@subagent"))
+        }
+    }
 }
