@@ -52,6 +52,18 @@ const TABLE: &[Entry] = &[
         "Automatic check: it can be wrong. Compare before using.",
     ),
     ("ui.fidelity_prepare", "Preparar correção", "Prepare a fix"),
+    ("ui.fresh_reader_btn", "Leitor novo", "Fresh reader"),
+    (
+        "ui.fresh_reader_loading",
+        "Lendo como leitor novo…",
+        "Reading as a fresh reader…",
+    ),
+    ("ui.fresh_reader_title", "Leitor novo", "Fresh reader"),
+    (
+        "ui.fresh_reader_hint",
+        "Só o prompt final foi enviado (sem pedido original nem histórico). Gasta 1 chamada e não altera o prompt.",
+        "Only the final prompt was sent (no original request or history). Uses 1 call and never modifies the prompt.",
+    ),
     (
         "ui.fidelity_fix_intro",
         "Corrija o prompt:",

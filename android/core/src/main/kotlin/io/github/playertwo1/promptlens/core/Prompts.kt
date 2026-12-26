@@ -31,7 +31,7 @@ enum class Style(val id: String, val label: String, val rule: String) {
     ),
     REVIEW(
         "review", "Code review",
-        "Shape: a code-review request: What to review (diff, branch or files), Focus areas (correctness, edge cases, security, performance, readability, tests), Output format (findings grouped by severity with file:line and a suggested fix). Only flag a blocker when citing the violated requirement or concrete evidence at file:line; turn unproven doubts into open questions, and do not reopen decisions already stated in the request. Tell the agent not to modify code unless asked.",
+        "Shape: a code-review request: What to review (diff, branch or files), Focus areas (correctness, edge cases, security, performance, readability, tests), Output format (findings grouped by severity with file:line and a suggested fix). Tell the agent not to modify code unless asked.",
     ),
     PLAN(
         "plan", "Plan first",
