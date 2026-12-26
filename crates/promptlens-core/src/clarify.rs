@@ -92,8 +92,20 @@ const BROAD_CHANGE_KEYWORDS: &[&str] = &[
 ];
 
 const SCOPE_RESTRICTION_KEYWORDS: &[&str] = &[
-    "não ", "nao ", "sem ", "manter", "preservar", "apenas ", "somente ", "only ", "do not",
-    "don't", "without ", "keep ", "preserve", "must not",
+    "não ",
+    "nao ",
+    "sem ",
+    "manter",
+    "preservar",
+    "apenas ",
+    "somente ",
+    "only ",
+    "do not",
+    "don't",
+    "without ",
+    "keep ",
+    "preserve",
+    "must not",
 ];
 
 const EDGE_CHARS: &[char] = &[
@@ -238,12 +250,9 @@ fn sentence_or_line_count(text: &str) -> usize {
     let mut count = 0usize;
     let mut has_content = false;
     for (i, &c) in chars.iter().enumerate() {
-        if matches!(c, '\n' | '!' | '?') {
-            if has_content {
-                count += 1;
-                has_content = false;
-            }
-        } else if c == '.' && chars.get(i + 1).is_none_or(|n| n.is_whitespace()) {
+        if matches!(c, '\n' | '!' | '?')
+            || (c == '.' && chars.get(i + 1).is_none_or(|n| n.is_whitespace()))
+        {
             if has_content {
                 count += 1;
                 has_content = false;
@@ -406,9 +415,7 @@ mod tests {
                     })
                     .collect();
                 let got = apply_clarify_answers(original, &answers, lang);
-                let want = case["expected_applied"]
-                    .as_str()
-                    .expect("expected_applied");
+                let want = case["expected_applied"].as_str().expect("expected_applied");
                 if got != want {
                     failures.push(format!("{id}: obtido {got:?}, esperado {want:?}"));
                 }
