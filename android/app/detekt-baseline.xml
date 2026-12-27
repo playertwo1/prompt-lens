@@ -64,7 +64,6 @@
     <ID>InstanceOfCheckForException:SwarmHub.kt$SwarmHub$failure is kotlin.coroutines.cancellation.CancellationException</ID>
     <ID>LargeClass:GitHubApiClient.kt$OkHttpGitHubApiClient : GitHubApiClient</ID>
     <ID>LargeClass:GitHubFlowTest.kt$GitHubFlowTest</ID>
-    <ID>LargeClass:OAuthFallbackCoordinatorTest.kt$OAuthFallbackCoordinatorTest</ID>
     <ID>LargeClass:SessionStore.kt$SessionStore</ID>
     <ID>LargeClass:SwarmEngine.kt$SwarmEngine</ID>
     <ID>LargeClass:SwarmEngineTest.kt$SwarmEngineTest</ID>
@@ -128,7 +127,6 @@
     <ID>ReturnCount:GeminiApiAdapter.kt$GeminiApiAdapter$suspend fun flushEvent(): Boolean</ID>
     <ID>ReturnCount:GitHubSourceClient.kt$GitHubSourceClient$private suspend fun locate(repoId: Long, path: String, commit: String): RemoteResult&lt;GitHubEntry&gt;</ID>
     <ID>ReturnCount:GitHubSourcesTest.kt$GitHubSourcesTest.FakeGitHub$override fun dispatch(request: RecordedRequest): MockResponse</ID>
-    <ID>ReturnCount:OAuthKmpAuthenticator.kt$OAuthKmpAuthenticator$private fun handleLoopbackSocket( socket: Socket, expectedState: String, onComplete: (String?, String?) -&gt; Unit, )</ID>
     <ID>ReturnCount:ProjectSources.kt$ProjectSources$private suspend fun granted(projectId: String, auth: DriveAuth.Granted, wanted: String?): DriveFlow</ID>
     <ID>ReturnCount:ProjectSourcesTest.kt$ProjectSourcesTest.FakeDrive$override fun dispatch(request: RecordedRequest): MockResponse</ID>
     <ID>ReturnCount:ProjectStore.kt$ProjectStore.Companion$fun shouldIgnoreEntry(relativePath: String, isDirectory: Boolean): Boolean</ID>
@@ -222,7 +220,6 @@
     <ID>ThrowsCount:GitHubRepository.kt$GitHubRepository$suspend fun selectRepository(repo: GitHubRepoSummary)</ID>
     <ID>ThrowsCount:GitHubRepository.kt$GitHubRepository$suspend fun startDeviceFlow(clientId: String = oauthClientId): GitHubDeviceCodePrompt</ID>
     <ID>ThrowsCount:ProjectStore.kt$ProjectStore.Companion$fun normalizeRelativePath(raw: String, allowEmpty: Boolean): String</ID>
-    <ID>ThrowsCount:ProviderOAuthFactories.kt$ProviderOAuthFactories$private fun executeTokenRequest( http: OkHttpClient, request: Request, clock: () -&gt; Long, ): TokenResponse</ID>
     <ID>ThrowsCount:SourceStore.kt$SourceStore$private fun decodeStore(root: JsonObject): Decoded&lt;List&lt;SourceRef&gt;&gt;</ID>
     <ID>ThrowsCount:SwarmRoutines.kt$RoutineCodec$fun decodeSpec(obj: JsonObject): RoutineSpec</ID>
     <ID>TooGenericExceptionCaught:AccountRestoration.kt$AccountRestoration$failure: Exception</ID>
@@ -236,8 +233,6 @@
     <ID>TooGenericExceptionCaught:LibraryStore.kt$LibraryCodec$invalid: Exception</ID>
     <ID>TooGenericExceptionCaught:LoginCoordinator.kt$LoginCoordinator$other: Exception</ID>
     <ID>TooGenericExceptionCaught:LoginCoordinator.kt$LoginCoordinator$refused: Exception</ID>
-    <ID>TooGenericExceptionCaught:OAuthFallbackCoordinator.kt$OAuthFallbackCoordinator$error: Throwable</ID>
-    <ID>TooGenericExceptionCaught:OAuthKmpAuthenticator.kt$OAuthKmpAuthenticator$error: Throwable</ID>
     <ID>TooGenericExceptionCaught:PayloadBuilder.kt$PayloadBuilder$failure: RuntimeException</ID>
     <ID>TooGenericExceptionCaught:ProjectStore.kt$ProjectStore$e: Exception</ID>
     <ID>TooGenericExceptionCaught:SessionCodec.kt$SessionCodec$invalid: Exception</ID>
@@ -253,7 +248,6 @@
     <ID>TooGenericExceptionCaught:SourceCache.kt$SourceCache$error: Throwable</ID>
     <ID>TooGenericExceptionCaught:SourceStore.kt$SourceStore$error: Throwable</ID>
     <ID>TooGenericExceptionCaught:SwarmHub.kt$SwarmHub$failure: Exception</ID>
-    <ID>TooGenericExceptionThrown:OAuthFallbackCoordinatorTest.kt$OAuthFallbackCoordinatorTest$throw RuntimeException( "token exchange failed access_token=$secretAccess email=$secretEmail url=https://auth.example.com/cb?code=abc", )</ID>
     <ID>TooGenericExceptionThrown:SessionAttachmentsTest.kt$SessionAttachmentsTest$throw RuntimeException("falha")</ID>
     <ID>TooManyFunctions:GitHubApiClient.kt$GitHubApiClient</ID>
     <ID>TooManyFunctions:SessionStore.kt$SessionStore</ID>
@@ -271,7 +265,6 @@
     <ID>UnusedPrivateMember:LensSegmented.kt$@LensPreviews @Composable private fun LensSegmentedPreview()</ID>
     <ID>UnusedPrivateMember:PromptSlotPicker.kt$@LensPreviews @Composable private fun PromptSlotPickerPreview()</ID>
     <ID>UnusedPrivateMember:SwarmModels.kt$SwarmCodec$private fun normalizeRestoredStatus(status: SwarmTaskStatus): SwarmTaskStatus</ID>
-    <ID>UnusedPrivateProperty:ProviderOAuthFactories.kt$ProviderOAuthFactories$private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()</ID>
     <ID>UnusedPrivateProperty:ResultContent.kt$private const val TAB_EDIT = 2</ID>
     <ID>UseCheckOrError:EditorSessionTest.kt$EditorSessionTest.&lt;no name provided&gt;$throw IllegalStateException("falha sintética")</ID>
     <ID>UseCheckOrError:GitHubApiClient.kt$OkHttpGitHubApiClient$throw IllegalStateException("Missing JSON field: $key")</ID>
