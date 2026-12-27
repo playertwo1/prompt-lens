@@ -10,9 +10,11 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
@@ -311,7 +313,7 @@ class GitHubScreenTest {
 
         // Confirm disconnects
         rule.onNode(hasText(str(R.string.github_disconnect))).performClick()
-        rule.onNode(hasText(str(R.string.github_disconnect_confirm))).performClick()
+        rule.onNode(hasText(str(R.string.github_disconnect_confirm)) and hasAnyAncestor(isDialog())).performClick()
         assertTrue(disconnected)
     }
 

@@ -7,15 +7,19 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.playertwo1.promptlens.core.clarifyQuestions
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.editor.AttachmentKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,6 +29,13 @@ class LensFlowTest {
 
     @get:Rule
     val rule = createAndroidComposeRule<MainActivity>()
+
+    /** O rascunho é do processo e fica salvo: um teste não pode herdar o texto do anterior. */
+    @Before
+    fun emptyDraft() {
+        rule.runOnIdle { (rule.activity.application as PromptLensApp).graph.editor.updateText("") }
+        rule.waitForIdle()
+    }
 
     private fun str(id: Int): String = rule.activity.getString(id)
 
@@ -95,6 +106,8 @@ class LensFlowTest {
             rule.onAllNodes(hasText(str(R.string.action_improve)) and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
         }
         rule.onNode(hasText(str(R.string.action_improve)) and hasClickAction()).performClick()
+        // Pedido vago: as perguntas da R7 aparecem antes e nada é enviado até a pessoa escolher.
+        rule.onNode(hasText(str(R.string.clarify_skip)) and hasClickAction()).performScrollTo().performClick()
         // Espera o melhorador estar em andamento (a invocação é contada antes do atraso de 1,2 s).
         // Esperar o título "Melhorando" na UI falhava quando o estado Running passava rápido demais para ser composto.
         rule.waitUntil(timeoutMillis = 5_000) { simulatedRequests() > before }
@@ -106,6 +119,39 @@ class LensFlowTest {
             rule.onAllNodes(hasText(str(R.string.result_title))).fetchSemanticsNodes().isNotEmpty()
         }
         assertEquals(1, simulatedRequests() - before)
+    }
+
+    @Test
+    fun vagueRequestAsksFirstAndSendsTheAnswers() {
+        selectSimulatedImprover()
+        val editor = (rule.activity.application as PromptLensApp).graph.editor
+        val before = simulatedRequests()
+        draftField().performTextInput("adiciona um botão")
+        rule.waitUntil(timeoutMillis = 5_000) { editor.snapshot().text.contains("adiciona um botão") }
+        rule.onNode(hasText(str(R.string.action_improve)) and hasClickAction()).performClick()
+
+        rule.onNode(hasText(str(R.string.clarify_title))).performScrollTo().assertIsDisplayed()
+        assertEquals(0, simulatedRequests() - before)
+        // Cada campo tem o nome da própria pergunta no leitor de tela.
+        val questions = clarifyQuestions(
+            "adiciona um botão",
+            false,
+            rule.activity.resources.configuration.locales[0].toLanguageTag(),
+        )
+        assertEquals(3, questions.size)
+        questions.forEach {
+            rule.onNode(hasContentDescription(it.prompt) and hasSetTextAction()).assertExists()
+        }
+        rule.onNode(hasContentDescription(questions.first().prompt) and hasSetTextAction())
+            .performScrollTo().performTextInput("tela de relatórios")
+        rule.onNode(hasText(str(R.string.clarify_submit)) and hasClickAction()).performScrollTo().performClick()
+
+        rule.waitUntil(timeoutMillis = 10_000) {
+            rule.onAllNodes(hasText(str(R.string.result_title))).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(1, simulatedRequests() - before)
+        assertTrue(editor.snapshot().text.contains("tela de relatórios"))
+        rule.onNode(hasTestTag("fresh_reader_btn")).performScrollTo().assertIsDisplayed()
     }
 }
 

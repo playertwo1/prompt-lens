@@ -113,6 +113,7 @@ import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import io.github.playertwo1.promptlens.ui.swarm.rememberSwarmHost
 import io.github.playertwo1.promptlens.ui.swarm.swarmRoutes
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** Fonte ampliada a partir da qual a barra vira menu de áreas (tela 61). */
@@ -142,6 +143,8 @@ fun LensApp(
 
     LaunchedEffect(pendingRoute) {
         val route = pendingRoute ?: return@LaunchedEffect
+        // Numa abertura a frio o NavHost ainda não montou o grafo; navegar antes disso derruba o app.
+        navController.currentBackStackEntryFlow.first()
         if (route == LensRoutes.BIBLIOTECA_SKILLS) openSkillCatalog(navController)
         resolvePendingRoute(route)?.let { target ->
             navigateToArea(navController, target.area)
