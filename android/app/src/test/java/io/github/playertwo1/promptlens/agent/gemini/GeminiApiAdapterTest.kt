@@ -10,10 +10,10 @@ import io.github.playertwo1.promptlens.agent.AgentRole
 import io.github.playertwo1.promptlens.agent.ConnectResult
 import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.ModelsResult
+import io.github.playertwo1.promptlens.agent.catalog.CatalogCapableAdapter
+import io.github.playertwo1.promptlens.agent.catalog.CatalogState
+import io.github.playertwo1.promptlens.agent.catalog.ModelCatalog
 import io.github.playertwo1.promptlens.agent.loadModels
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -30,26 +30,44 @@ import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class GeminiApiAdapterTest {
+    @get:Rule
+    val temp = TemporaryFolder()
+
     private lateinit var server: MockWebServer
     private lateinit var vault: FakeGeminiKeyVault
+    private lateinit var catalogDir: File
     private lateinit var adapter: GeminiApiAdapter
+    private var now = 10_000L
 
     @Before
     fun setUp() {
         server = MockWebServer().apply { start() }
         vault = FakeGeminiKeyVault()
-        adapter = GeminiApiAdapter(
-            vault = vault,
-            http = OkHttpClient(),
-            baseUrl = server.url("/").toString().trimEnd('/'),
-        )
+        catalogDir = File(temp.root, "gemini_catalog")
+        adapter = createAdapter()
     }
+
+    private fun createAdapter(ttlMs: Long = ModelCatalog.DEFAULT_TTL_MS): GeminiApiAdapter = GeminiApiAdapter(
+        vault = vault,
+        catalogDir = catalogDir,
+        http = OkHttpClient(),
+        baseUrl = server.url("/").toString().trimEnd('/'),
+        clock = { now },
+        catalogTtlMs = ttlMs,
+    )
 
     @After
     fun tearDown() {
@@ -184,6 +202,104 @@ class GeminiApiAdapterTest {
         assertEquals(DisconnectResult.LocalOnly, res)
         assertTrue(adapter.accounts.value.isEmpty())
         assertNull(vault.key(account.ref.accountId))
+        assertEquals(CatalogState.Loading, adapter.catalogState(account.ref).value)
+        assertTrue(catalogDir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun catalog_persistsAcrossRestartShowsOfflineNoticeAndBlocksSelectionWhenStale() = runBlocking {
+        assertTrue(adapter is CatalogCapableAdapter)
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "models": [
+                    {
+                      "name": "models/gemini-2.5-pro",
+                      "displayName": "Gemini 2.5 Pro",
+                      "supportedGenerationMethods": ["generateContent"]
+                    }
+                  ],
+                  "nextPageToken": "page-2"
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "models": [
+                    {
+                      "name": "models/gemini-2.5-flash",
+                      "displayName": "Gemini 2.5 Flash",
+                      "supportedGenerationMethods": ["generateContent"]
+                    },
+                    {
+                      "name": "models/text-embedding-004",
+                      "displayName": "Embedding",
+                      "supportedGenerationMethods": ["embedContent"]
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+
+        val apiKey = "AIzaSyCatalogPersist12345"
+        val account = (adapter.connectKey(apiKey) as ConnectResult.Connected).account
+        val firstState = adapter.catalogState(account.ref).value as CatalogState.Loaded
+        assertEquals(listOf("gemini-2.5-pro", "gemini-2.5-flash"), firstState.models.map { it.id })
+        assertEquals(now, firstState.fetchedAt)
+        assertFalse(firstState.stale)
+
+        val req1 = server.takeRequest()
+        val req2 = server.takeRequest()
+        assertNull(req1.requestUrl?.queryParameter("pageToken"))
+        assertEquals("page-2", req2.requestUrl?.queryParameter("pageToken"))
+
+        // API key must never appear in persisted catalog files.
+        val files = catalogDir.listFiles().orEmpty()
+        assertEquals(1, files.size)
+        assertFalse(apiKey in files.single().readText())
+
+        // Simulate app restart while offline after TTL expires.
+        server.shutdown()
+        now += ModelCatalog.DEFAULT_TTL_MS
+        val restarted = createAdapter()
+        restarted.restoreAccounts()
+
+        val loadedAfterRestart = restarted.catalogState(account.ref).value as CatalogState.Loaded
+        assertTrue(loadedAfterRestart.stale)
+        assertEquals(listOf("gemini-2.5-pro", "gemini-2.5-flash"), loadedAfterRestart.models.map { it.id })
+
+        val modelsResult = loadModels(restarted, account.ref)
+        assertEquals(ModelsResult.Failed(AgentFailure.Offline), modelsResult)
+        val offlineState = restarted.catalogState(account.ref).value as CatalogState.Offline
+        assertEquals(listOf("gemini-2.5-pro", "gemini-2.5-flash"), offlineState.cached?.models?.map { it.id })
+        assertEquals(true, offlineState.cached?.stale)
+    }
+
+    @Test
+    fun refreshModels_updatesCatalogAndTimestamp() = runBlocking {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"models":[{"name":"models/gemini-2.5-flash","displayName":"Gemini 2.5 Flash","supportedGenerationMethods":["generateContent"]}]}""",
+            ),
+        )
+        val account = (adapter.connectKey("AIzaSyRefreshKey12345") as ConnectResult.Connected).account
+        assertEquals(now, (adapter.catalogState(account.ref).value as CatalogState.Loaded).fetchedAt)
+
+        now += 5_000L
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"models":[{"name":"models/gemini-2.5-pro","displayName":"Gemini 2.5 Pro","supportedGenerationMethods":["generateContent"]}]}""",
+            ),
+        )
+        val refreshed = adapter.refreshModels(account.ref) as CatalogState.Loaded
+        assertEquals(listOf("gemini-2.5-pro"), refreshed.models.map { it.id })
+        assertEquals(now, refreshed.fetchedAt)
+        assertFalse(refreshed.stale)
     }
 
     @Test
@@ -400,6 +516,7 @@ class GeminiApiAdapterTest {
             .build()
         val observedAdapter = GeminiApiAdapter(
             vault = vault,
+            catalogDir = catalogDir,
             http = observedHttp,
             baseUrl = server.url("/").toString().trimEnd('/'),
         )
@@ -428,16 +545,14 @@ class GeminiApiAdapterTest {
         val sendArrived = CountDownLatch(1)
         val releaseAuthError = CountDownLatch(1)
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                return if (request.method == "GET") {
-                    MockResponse().setResponseCode(200).setBody("""{"models":[]}""")
-                } else {
-                    sendArrived.countDown()
-                    releaseAuthError.await(10, TimeUnit.SECONDS)
-                    MockResponse()
-                        .setResponseCode(401)
-                        .setBody("""{"error":{"code":401,"message":"API key not valid"}}""")
-                }
+            override fun dispatch(request: RecordedRequest): MockResponse = if (request.method == "GET") {
+                MockResponse().setResponseCode(200).setBody("""{"models":[]}""")
+            } else {
+                sendArrived.countDown()
+                releaseAuthError.await(10, TimeUnit.SECONDS)
+                MockResponse()
+                    .setResponseCode(401)
+                    .setBody("""{"error":{"code":401,"message":"API key not valid"}}""")
             }
         }
         val account = (adapter.connectKey(key) as ConnectResult.Connected).account.ref
@@ -491,6 +606,7 @@ class GeminiApiAdapterTest {
             .build()
         val cancelAdapter = GeminiApiAdapter(
             vault = vault,
+            catalogDir = catalogDir,
             http = cancelHttp,
             baseUrl = server.url("/").toString().trimEnd('/'),
         )

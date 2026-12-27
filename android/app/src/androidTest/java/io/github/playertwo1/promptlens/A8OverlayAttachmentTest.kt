@@ -3,7 +3,6 @@ package io.github.playertwo1.promptlens
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -28,11 +27,6 @@ import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.FakeAgent
 import io.github.playertwo1.promptlens.agent.MessageState
 import io.github.playertwo1.promptlens.agent.SessionStore
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.emptyFlow
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.editor.AttachmentKind
 import io.github.playertwo1.promptlens.editor.AttachmentReader
@@ -41,7 +35,11 @@ import io.github.playertwo1.promptlens.editor.ReadOutcome
 import io.github.playertwo1.promptlens.ui.agent.OverlayAgentTab
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
-import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -50,6 +48,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.UUID
 
 /**
  * Fluxo de anexo na aba Agente do balão (OverlayAgentTab): chip, prévia, confirmação e preservação de rascunho.

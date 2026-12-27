@@ -41,7 +41,6 @@ import io.github.playertwo1.promptlens.editor.PayloadSource
 import io.github.playertwo1.promptlens.editor.PreparedPayload
 import io.github.playertwo1.promptlens.editor.contextLevelOf
 import io.github.playertwo1.promptlens.ui.components.LensCaption
-import io.github.playertwo1.promptlens.ui.skills.InstructionOriginsSection
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
 import io.github.playertwo1.promptlens.ui.components.LensNote
@@ -49,6 +48,7 @@ import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.skills.InstructionOriginsSection
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

@@ -3,11 +3,6 @@ package io.github.playertwo1.promptlens.sources
 import io.github.playertwo1.promptlens.agent.history.Decoded
 import io.github.playertwo1.promptlens.agent.history.SessionCodec
 import io.github.playertwo1.promptlens.agent.history.versioned
-import java.io.File
-import java.io.IOException
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +13,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /** Estado de carregamento do arquivo de vínculos de fontes. */
 sealed interface SourceStoreLoadState {
@@ -38,8 +38,7 @@ data class SourceStoreState(
 }
 
 /** Lançada ao tentar gravar quando o arquivo pertence a uma versão futura do esquema. */
-class SourceStoreReadOnlyException(val schemaVersion: Int?) :
-    IllegalStateException("Arquivo de fontes somente leitura (versão ${schemaVersion ?: "ilegível"}).")
+class SourceStoreReadOnlyException(val schemaVersion: Int?) : IllegalStateException("Arquivo de fontes somente leitura (versão ${schemaVersion ?: "ilegível"}).")
 
 /**
  * Persistência versionada dos vínculos de fontes por projeto.
@@ -60,12 +59,10 @@ class SourceStore(
     val isReadOnly: Boolean get() = _state.value.isReadOnly
 
     /** Lista apenas os vínculos do projeto informado; projeto A nunca enxerga vínculo de B. */
-    fun listFor(projectId: String): List<SourceRef> =
-        _state.value.sources.filter { it.projectId == projectId }
+    fun listFor(projectId: String): List<SourceRef> = _state.value.sources.filter { it.projectId == projectId }
 
     /** Observa os vínculos de um projeto específico. */
-    fun observeFor(projectId: String): Flow<List<SourceRef>> =
-        state.map { snapshot -> snapshot.sources.filter { it.projectId == projectId } }
+    fun observeFor(projectId: String): Flow<List<SourceRef>> = state.map { snapshot -> snapshot.sources.filter { it.projectId == projectId } }
 
     /** Vincula ou atualiza uma fonte no seu projeto. */
     fun link(source: SourceRef) {

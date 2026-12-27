@@ -55,6 +55,8 @@ pub(super) struct ContentEntry {
     stamp: FileStamp,
     raw: Arc<str>,
     redacted: Option<RedactedContent>,
+    compressed_raw: Option<Option<Arc<str>>>,
+    compressed_redacted: Option<Option<Arc<str>>>,
     approx_bytes: usize,
     seq: u64,
 }
@@ -199,6 +201,8 @@ impl ContentCache {
                 stamp,
                 raw,
                 redacted: None,
+                compressed_raw: None,
+                compressed_redacted: None,
                 approx_bytes: est_bytes,
                 seq,
             },
@@ -258,11 +262,95 @@ impl ContentCache {
                 stamp,
                 raw,
                 redacted: Some(redacted),
+                compressed_raw: None,
+                compressed_redacted: None,
                 approx_bytes: est_bytes,
                 seq,
             },
         );
         true
+    }
+
+    pub(super) fn get_compressed(
+        &mut self,
+        path: &str,
+        stamp: FileStamp,
+        redacted: bool,
+    ) -> Option<Option<Arc<str>>> {
+        if stamp.is_symlink {
+            self.remove_path(path);
+            return None;
+        }
+        let matches = self.entries.get(path).is_some_and(|e| e.stamp == stamp);
+        if matches {
+            let slot = self.entries.get(path).and_then(|e| {
+                if redacted {
+                    e.compressed_redacted.clone()
+                } else {
+                    e.compressed_raw.clone()
+                }
+            });
+            if slot.is_some() {
+                self.touch(path);
+                #[cfg(test)]
+                {
+                    self.hits += 1;
+                }
+            }
+            slot
+        } else {
+            self.remove_path(path);
+            None
+        }
+    }
+
+    pub(super) fn upsert_compressed(
+        &mut self,
+        path: &str,
+        stamp: FileStamp,
+        redacted: bool,
+        compressed: Option<Arc<str>>,
+    ) -> bool {
+        if stamp.is_symlink {
+            self.remove_path(path);
+            return false;
+        }
+        let extra_bytes = compressed.as_ref().map_or(0, |s| s.len()) + 16;
+        let Some(existing) = self.entries.get(path) else {
+            return false;
+        };
+        if existing.stamp != stamp {
+            return false;
+        }
+        let already_set = if redacted {
+            existing.compressed_redacted.is_some()
+        } else {
+            existing.compressed_raw.is_some()
+        };
+        if already_set {
+            return true;
+        }
+        let total_entry_bytes = existing.approx_bytes.saturating_add(extra_bytes);
+        if total_entry_bytes > self.max_bytes {
+            return false;
+        }
+        let old_seq = existing.seq;
+        self.order.remove(&old_seq);
+        self.evict_to_fit(extra_bytes);
+        let new_seq = self.alloc_seq();
+        if let Some(entry) = self.entries.get_mut(path) {
+            if redacted {
+                entry.compressed_redacted = Some(compressed);
+            } else {
+                entry.compressed_raw = Some(compressed);
+            }
+            entry.approx_bytes = total_entry_bytes;
+            entry.seq = new_seq;
+            self.approx_bytes += extra_bytes;
+            self.order.insert(new_seq, path.to_string());
+            return true;
+        }
+        false
     }
 }
 

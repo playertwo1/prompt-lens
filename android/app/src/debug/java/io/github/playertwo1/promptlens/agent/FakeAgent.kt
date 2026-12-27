@@ -1,7 +1,5 @@
 package io.github.playertwo1.promptlens.agent
 
-import java.io.IOException
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -9,6 +7,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Adaptador simulado, só para debug e testes. Nenhuma rede, nenhum token. Cada envio consome o próximo

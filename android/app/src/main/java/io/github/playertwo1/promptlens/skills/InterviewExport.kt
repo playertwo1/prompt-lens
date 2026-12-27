@@ -108,8 +108,7 @@ fun Interview.toMarkdown(labels: InterviewExportLabels): String = buildString {
 }
 
 /** Exporta o prompt revisado levando explicitamente todas as pendências de qualidade (S13). */
-fun Interview.exportPromptWithPendingFindings(heading: String): String =
-    SkillProtocol.withOpenItems(goal, this, heading)
+fun Interview.exportPromptWithPendingFindings(heading: String): String = SkillProtocol.withOpenItems(goal, this, heading)
 
 /**
  * Prompt de correção limitado ao caso e à regressão (S14).
@@ -158,15 +157,21 @@ fun lineDiff(before: String, after: String): List<DiffLine> {
         return a.map { DiffLine(DiffKind.Removed, it) } + b.map { DiffLine(DiffKind.Added, it) }
     }
     val common = Array(a.size + 1) { IntArray(b.size + 1) }
-    for (i in a.indices.reversed()) for (j in b.indices.reversed()) {
-        common[i][j] = if (a[i] == b[j]) common[i + 1][j + 1] + 1 else maxOf(common[i + 1][j], common[i][j + 1])
+    for (i in a.indices.reversed()) {
+        for (j in b.indices.reversed()) {
+            common[i][j] = if (a[i] == b[j]) common[i + 1][j + 1] + 1 else maxOf(common[i + 1][j], common[i][j + 1])
+        }
     }
     val out = ArrayList<DiffLine>(a.size + b.size)
     var i = 0
     var j = 0
     while (i < a.size || j < b.size) {
         when {
-            i < a.size && j < b.size && a[i] == b[j] -> { out += DiffLine(DiffKind.Same, a[i]); i++; j++ }
+            i < a.size && j < b.size && a[i] == b[j] -> {
+                out += DiffLine(DiffKind.Same, a[i])
+                i++
+                j++
+            }
             j >= b.size || (i < a.size && common[i + 1][j] >= common[i][j + 1]) -> out += DiffLine(DiffKind.Removed, a[i++])
             else -> out += DiffLine(DiffKind.Added, b[j++])
         }
