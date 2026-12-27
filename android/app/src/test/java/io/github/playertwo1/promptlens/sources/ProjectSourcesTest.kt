@@ -2,6 +2,7 @@ package io.github.playertwo1.promptlens.sources
 
 import android.content.Intent
 import java.io.File
+import java.net.InetAddress
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -100,7 +101,10 @@ class ProjectSourcesTest {
     @Before
     fun setUp() {
         dir = Files.createTempDirectory("project-sources-").toFile()
-        server = MockWebServer().apply { dispatcher = drive; start() }
+        server = MockWebServer().apply {
+            dispatcher = drive
+            start(InetAddress.getByName("127.0.0.1"), 0)
+        }
         drive.valid += "t1"
         drive.docs["docA"] = Doc(12, "Primeiro parágrafo.\n\nSegundo parágrafo.")
         auth.onFinish = DriveAuth.Granted("t1", listOf("docA"))
@@ -115,7 +119,7 @@ class ProjectSourcesTest {
 
     /** Uma instância nova sobre os mesmos arquivos equivale a reabrir o aplicativo. */
     private fun open(): ProjectSources {
-        val base = server.url("/drive/v3").toString()
+        val base = "http://127.0.0.1:${server.port}/drive/v3"
         return ProjectSources(
             scope = scope,
             store = SourceStore(File(dir, "sources.json")),
