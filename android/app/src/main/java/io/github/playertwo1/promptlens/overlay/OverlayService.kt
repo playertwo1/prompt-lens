@@ -283,6 +283,7 @@ class OverlayService : Service() {
 
     companion object {
         private const val TAG = "PromptLensBalao"
+
         /** Verificações (600 ms cada, cerca de 10 s) à espera do seletor que ainda não apareceu na tela. */
         private const val PICKER_OPEN_CHECKS = 16
         private val runningFlow = MutableStateFlow(false)

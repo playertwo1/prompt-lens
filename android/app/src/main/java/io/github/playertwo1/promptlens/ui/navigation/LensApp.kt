@@ -105,12 +105,6 @@ import io.github.playertwo1.promptlens.ui.project.ProjectSelectorSection
 import io.github.playertwo1.promptlens.ui.project.ProjectSourcesContent
 import io.github.playertwo1.promptlens.ui.project.SourcePreviewContent
 import io.github.playertwo1.promptlens.ui.project.rememberSourcesBack
-import io.github.playertwo1.promptlens.ui.github.GitHubPanel
-import io.github.playertwo1.promptlens.ui.library.libraryRoutes
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import io.github.playertwo1.promptlens.ui.overlay.BUBBLE_ROUTE
-import io.github.playertwo1.promptlens.ui.overlay.BubbleSettingsScreen
 import io.github.playertwo1.promptlens.ui.screens.AppearanceScreen
 import io.github.playertwo1.promptlens.ui.screens.InicioScreen
 import io.github.playertwo1.promptlens.ui.screens.SettingsScreen
@@ -120,6 +114,7 @@ import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import io.github.playertwo1.promptlens.ui.swarm.rememberSwarmHost
 import io.github.playertwo1.promptlens.ui.swarm.swarmRoutes
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** Fonte ampliada a partir da qual a barra vira menu de áreas (tela 61). */
