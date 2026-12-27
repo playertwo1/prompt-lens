@@ -225,6 +225,7 @@ impl AppState {
                 }
                 if effects.inputs_changed {
                     set_capture_selection(state.prefs.capture_selection);
+                    state.sync_expander_prefs();
                     cx.emit(StateEvent::Loaded);
                 }
                 if effects.clis_changed {
@@ -419,6 +420,10 @@ impl AppState {
         self.connect_global_remote_mcp_servers(cx);
         crate::app::update_tray_labels(self.lang);
         set_capture_selection(self.prefs.capture_selection);
+        self.sync_expander_prefs();
+        crate::app::sync_expander(crate::app::ExpanderSync::ProjectScope {
+            project_key: self.project.as_ref().map(|p| p.key.clone()),
+        });
         let mut warnings: Vec<String> = crate::app::take_startup_warnings()
             .into_iter()
             .map(|w| w.format(self.lang))
