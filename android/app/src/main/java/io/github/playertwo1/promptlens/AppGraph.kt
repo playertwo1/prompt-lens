@@ -154,7 +154,7 @@ class AppGraph(
     val skills: SkillSessions = SkillSessions(sessions, skillCatalog, skillSections)
     /** Execuções do enxame. Enviam pelo mesmo caminho da conversa: adaptador, portão de fontes e redação. */
     val swarm: SwarmHub = SwarmHub(
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+        scope = appScope,
         store = SwarmRunStore(File(context.noBackupFilesDir, "swarm")),
         send = { request ->
             sessions.adapterFor(request.account.providerId)?.send(request)

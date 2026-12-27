@@ -57,7 +57,7 @@ enum class SwarmStart {
 
 /**
  * Execuções do enxame: uma por [SwarmEngine], guardadas no aparelho, menos as privadas. Nada volta a rodar
- * sozinho depois que o processo morre. [scope] precisa ser de uma thread só (na aplicação, `Main.immediate`).
+ * sozinho depois que o processo morre. Seguro para uso com [scope] em dispatcher de fundo e comandos da UI.
  */
 class SwarmHub(
     private val scope: CoroutineScope,
@@ -73,8 +73,10 @@ class SwarmHub(
 ) {
     private class Entry(val engine: SwarmEngine, val watcher: Job)
 
+    private val hubLock = Any()
     private val entries = HashMap<String, Entry>()
     private val privateIds = HashSet<String>()
+    @Volatile
     private var baseRoutineLookup: (String) -> RoutineSpec? = { id -> if (id == PILOT_ROUTINE_ID) pilotRoutine() else null }
 
     /** Define o resolvedor da rotina base atual (padrão: piloto embutido). */
@@ -83,6 +85,7 @@ class SwarmHub(
     }
 
     /** Projeto aberto agora. Vale para retomar, repetir, responder, pedir outra rodada e atualizar o rascunho. */
+    @Volatile
     var project: SwarmProject? = null
         set(value) {
             val changed = field != value
@@ -185,7 +188,7 @@ class SwarmHub(
         return ok
     }
 
-    fun isPrivate(id: String): Boolean = id in privateIds
+    fun isPrivate(id: String): Boolean = synchronized(hubLock) { id in privateIds }
 
     fun newId(): String = ids()
 
@@ -225,14 +228,19 @@ class SwarmHub(
         val (stored, unreadable) = withContext(io) { store.load() }
         val variantsLoad = withContext(io) { store.loadVariantsResult() }
         withContext(scope.coroutineContext.minusKey(Job)) {
-            stored.filter { it.id !in entries && it.id !in deleted }.forEach { run ->
+            val toRestore = synchronized(hubLock) {
+                val early = droppedEarly.toSet()
+                droppedEarly.clear()
+                stored.filter { it.id !in entries && it.id !in deleted } to early
+            }
+            val (runsToOpen, early) = toRestore
+            runsToOpen.forEach { run ->
                 val engine = open(run.id)
                 engine.restore(run)
-                engine.dropContext { from(it, droppedEarly) }
+                engine.dropContext { from(it, early) }
                 // A retenção logo abaixo precisa enxergar a execução antes de o observador rodar.
                 _runs.update { it + (run.id to checkNotNull(engine.state.value)) }
             }
-            droppedEarly.clear()
             _unreadable.value = unreadable
             when (variantsLoad) {
                 is VariantLoadResult.Loaded -> {
@@ -256,8 +264,9 @@ class SwarmHub(
     private fun expired(retentionDays: Int): List<String> {
         if (retentionDays <= 0) return emptyList()
         val limit = clock() - retentionDays * DAY_MS
+        val privates = synchronized(hubLock) { privateIds.toSet() }
         return _runs.value.values
-            .filter { it.updatedAt < limit && it.status != SwarmTaskStatus.Running && it.id !in privateIds }
+            .filter { it.updatedAt < limit && it.status != SwarmTaskStatus.Running && it.id !in privates }
             .map { it.id }
     }
 
@@ -308,7 +317,7 @@ class SwarmHub(
         val engine = engine(pending, draft.isPrivate)
         engine.start(plan)
         val id = checkNotNull(engine.state.value).id
-        if (draft.isPrivate) privateIds += id
+        if (draft.isPrivate) synchronized(hubLock) { privateIds += id }
         register(id, engine)
 
         reappliedVariant?.let { updated ->
@@ -327,22 +336,25 @@ class SwarmHub(
 
     fun pause(id: String) = withEngine(id) { it.pause() }
 
-    fun resume(id: String): Boolean = entries[id]?.engine?.resume() ?: false
+    fun resume(id: String): Boolean = engineOf(id)?.resume() ?: false
 
     fun cancel(id: String) = withEngine(id) { it.cancel() }
 
-    fun retry(id: String, taskId: String): Boolean = entries[id]?.engine?.retry(taskId) ?: false
+    fun retry(id: String, taskId: String): Boolean = engineOf(id)?.retry(taskId) ?: false
 
-    fun answer(id: String, text: String): Boolean = entries[id]?.engine?.answer(text) ?: false
+    fun answer(id: String, text: String): Boolean = engineOf(id)?.answer(text) ?: false
 
-    fun addRound(id: String): Boolean = entries[id]?.engine?.addRound() ?: false
+    fun addRound(id: String): Boolean = engineOf(id)?.addRound() ?: false
 
     fun delete(id: String) {
-        val entry = entries.remove(id) ?: return
+        val entry = synchronized(hubLock) {
+            val removed = entries.remove(id) ?: return
+            privateIds -= id
+            removed
+        }
         deleted += id
         entry.engine.cancel()
         entry.watcher.cancel()
-        privateIds -= id
         _runs.update { it - id }
         scope.launch(io) { store.delete(id) }
     }
@@ -351,8 +363,11 @@ class SwarmHub(
     fun dropSources(sourceIds: Set<String>) {
         val matches = { id: String -> from(id, sourceIds) }
         scope.launch {
-            if (!_loaded.value) droppedEarly += sourceIds
-            entries.values.forEach { it.engine.dropContext(matches) }
+            val snapshotEngines = synchronized(hubLock) {
+                if (!_loaded.value) droppedEarly += sourceIds
+                entries.values.map { it.engine }
+            }
+            snapshotEngines.forEach { it.dropContext(matches) }
             editDraft { draft -> draft.copy(plan = draft.plan.copy(context = draft.plan.context.filterNot { matches(it.id) })) }
             val currentDraft = _draft.value
             _promptDraft.update { current ->
@@ -370,8 +385,10 @@ class SwarmHub(
     private fun from(contextId: String, sourceIds: Set<String>): Boolean =
         SourceAttachmentId.parse(contextId)?.sourceId in sourceIds
 
+    private fun engineOf(id: String): SwarmEngine? = synchronized(hubLock) { entries[id]?.engine }
+
     private fun withEngine(id: String, action: (SwarmEngine) -> Unit) {
-        entries[id]?.engine?.let(action)
+        engineOf(id)?.let(action)
     }
 
     private fun masked(plan: SwarmPlan): SwarmPlan = plan.copy(
@@ -400,7 +417,9 @@ class SwarmHub(
         val watcher = scope.launch {
             engine.state.collect { run -> if (run != null && run.id !in deleted) _runs.update { it + (run.id to run) } }
         }
-        entries[id] = Entry(engine, watcher)
+        synchronized(hubLock) {
+            entries[id] = Entry(engine, watcher)
+        }
     }
 
     private fun engine(id: String, isPrivate: Boolean) = SwarmEngine(
