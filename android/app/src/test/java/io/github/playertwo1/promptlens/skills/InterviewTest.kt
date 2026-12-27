@@ -1,7 +1,6 @@
 package io.github.playertwo1.promptlens.skills
 
 import io.github.playertwo1.promptlens.agent.history.Decoded
-import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -11,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class InterviewTest {
     private fun q(id: String, vararg depends: String) = Decision(id = id, question = "$id?", dependsOn = depends.toList())
@@ -485,10 +485,10 @@ class InterviewTest {
 
     @Test
     fun s13SelectiveReevaluationIgnoresFindingsThatWereNotSent() {
-        fun finding(id: String, why: String = "falta") =
-            QualityFinding(id, FindingKind.Ausencia, "criterios", null, why, "Qual?")
+        fun finding(id: String, why: String = "falta") = QualityFinding(id, FindingKind.Ausencia, "criterios", null, why, "Qual?")
         val base = Interview(
-            SkillRef(BuiltInSkills.QUALITY_REVIEW, 1), "Pedido",
+            SkillRef(BuiltInSkills.QUALITY_REVIEW, 1),
+            "Pedido",
             findings = listOf(finding("a"), finding("b")),
         ).prepareReevaluation(listOf("a"))
         val merged = base.merge(

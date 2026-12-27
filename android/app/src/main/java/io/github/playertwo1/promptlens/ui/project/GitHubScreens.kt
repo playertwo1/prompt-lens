@@ -287,11 +287,17 @@ internal fun AccountChips(
             LensFilterChip(label = stringResource(R.string.gh_change_account), selected = false, onClick = { open = true })
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 accounts.filter { it.id != state.account?.id }.forEach { account ->
-                    DropdownMenuItem(text = { Text(account.login) }, onClick = { open = false; onUse(account) })
+                    DropdownMenuItem(text = { Text(account.login) }, onClick = {
+                        open = false
+                        onUse(account)
+                    })
                 }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.gh_other_account)) },
-                    onClick = { open = false; onOther() },
+                    onClick = {
+                        open = false
+                        onOther()
+                    },
                 )
             }
         }

@@ -12,7 +12,6 @@ import io.github.playertwo1.promptlens.agent.ProviderRegistry
 import io.github.playertwo1.promptlens.agent.SendOutcome
 import io.github.playertwo1.promptlens.agent.SessionStore
 import io.github.playertwo1.promptlens.agent.autonomy.AutonomyMode
-import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -27,6 +26,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SessionHistoryTest {
@@ -57,7 +57,8 @@ class SessionHistoryTest {
         }
         override fun delete(sessionId: String) {
             if (failWrites) throw IOException("sem espaço")
-            meta.remove(sessionId); rows.remove(sessionId)
+            meta.remove(sessionId)
+            rows.remove(sessionId)
         }
         override fun deleteOlderThan(cutoff: Long) = if (failWrites) throw IOException("sem espaço") else index().filter { it.updatedAt < cutoff && !it.favorite }.forEach { delete(it.id) }
         override fun search(query: String) = index().filter { session ->
@@ -86,8 +87,7 @@ class SessionHistoryTest {
         )
         fun kill() = scope.cancel()
         fun session(id: String) = store.sessions.value.first { it.id == id }
-        fun open(project: String? = null, isPrivate: Boolean = false) =
-            store.createSession(ref, "simulado-padrao", "Simulado padrão", project, project, isPrivate)!!
+        fun open(project: String? = null, isPrivate: Boolean = false) = store.createSession(ref, "simulado-padrao", "Simulado padrão", project, project, isPrivate)!!
     }
 
     @Test

@@ -46,6 +46,7 @@ data class CodexAccountEntry(
 interface CodexVault {
     suspend fun load(accountId: String): CodexTokens?
     suspend fun save(account: CodexAccount, tokens: CodexTokens)
+
     /** Apaga só os tokens. A conta e o client_id salvo continuam, para reautenticação. */
     suspend fun clearTokens(accountId: String)
 
@@ -56,8 +57,7 @@ interface CodexVault {
     suspend fun accounts(): List<CodexAccount>
 
     /** Contas conhecidas e presença de tokens, lidas em uma única operação quando suportado. */
-    suspend fun accountSnapshots(): List<CodexAccountSnapshot> =
-        accounts().map { CodexAccountSnapshot(account = it, hasTokens = load(it.id) != null) }
+    suspend fun accountSnapshots(): List<CodexAccountSnapshot> = accounts().map { CodexAccountSnapshot(account = it, hasTokens = load(it.id) != null) }
 
     /** Conta e tokens juntos em uma única leitura quando suportado. */
     suspend fun loadEntry(accountId: String): CodexAccountEntry? {
@@ -121,8 +121,7 @@ data class CodexRequest(
     /** Todas as ferramentas vão dentro de um namespace de nível superior (documentado em Defining namespaces). */
     val toolNamespace: String = "promptlens",
 ) {
-    override fun toString(): String =
-        "CodexRequest(model=$model, items=${input.size}, tools=${tools.size}, redacted)"
+    override fun toString(): String = "CodexRequest(model=$model, items=${input.size}, tools=${tools.size}, redacted)"
 }
 
 data class CodexUsage(val inputTokens: Long?, val outputTokens: Long?, val totalTokens: Long?)
@@ -164,5 +163,4 @@ sealed interface SignOutResult {
 }
 
 /** Lançada apenas por [CodexClient.models]; a mensagem nunca contém dados do servidor. */
-class CodexException internal constructor(val error: CodexError) :
-    Exception("CodexException(${error::class.simpleName})")
+class CodexException internal constructor(val error: CodexError) : Exception("CodexException(${error::class.simpleName})")

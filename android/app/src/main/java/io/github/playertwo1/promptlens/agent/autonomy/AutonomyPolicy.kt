@@ -95,9 +95,13 @@ class ActionIdentity internal constructor(
      */
     val requestedByUser: Boolean,
 ) {
-    fun isComplete(): Boolean =
-        sessionId.isNotBlank() && account.providerId.isNotBlank() && account.accountId.isNotBlank() &&
-            !projectId.isNullOrBlank() && target.isNotBlank() && argumentsHash.isNotBlank() && targetRevision.isNotBlank()
+    fun isComplete(): Boolean = sessionId.isNotBlank() &&
+        account.providerId.isNotBlank() &&
+        account.accountId.isNotBlank() &&
+        !projectId.isNullOrBlank() &&
+        target.isNotBlank() &&
+        argumentsHash.isNotBlank() &&
+        targetRevision.isNotBlank()
 
     /** Hash estável da identidade inteira (sem a apresentação, que [ActionRequest] acrescenta). */
     val fingerprint: String
@@ -150,8 +154,7 @@ class ActionRequest(
 
 /** Escopo concedido pelo usuário: contas e projetos autorizados. Vazio nesta versão (projetos chegam em A8a). */
 data class ScopeGrant(val account: AccountRef, val projectIds: Set<String>) {
-    fun covers(identity: ActionIdentity): Boolean =
-        identity.account == account && identity.projectId != null && identity.projectId in projectIds
+    fun covers(identity: ActionIdentity): Boolean = identity.account == account && identity.projectId != null && identity.projectId in projectIds
 }
 
 /**
@@ -202,6 +205,5 @@ object AutonomyPolicy {
 
 internal fun digest(vararg parts: String): String = sha256(parts.joinToString("\u001F"))
 
-internal fun sha256(text: String): String =
-    MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
+internal fun sha256(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+    .joinToString("") { "%02x".format(it) }

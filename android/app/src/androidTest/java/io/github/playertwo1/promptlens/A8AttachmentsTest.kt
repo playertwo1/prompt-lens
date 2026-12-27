@@ -8,9 +8,7 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -36,7 +34,6 @@ import io.github.playertwo1.promptlens.editor.ContentResolverAttachmentSource
 import io.github.playertwo1.promptlens.editor.ReadOutcome
 import io.github.playertwo1.promptlens.editor.RejectReason
 import io.github.playertwo1.promptlens.overlay.OverlayDocumentPickerActivity
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -46,6 +43,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.UUID
 
 /**
  * Provas instrumentadas da fatia A8 (A8.1–A8.6) no emulador com TestAttachmentProvider e FakeAgent.
@@ -64,8 +62,7 @@ class A8AttachmentsTest {
 
     private fun currentSession() = graph.sessions.sessions.value.firstOrNull()
 
-    private fun lastAssistantState(): MessageState? =
-        currentSession()?.messages?.lastOrNull { it.role == AgentRole.Assistant }?.state
+    private fun lastAssistantState(): MessageState? = currentSession()?.messages?.lastOrNull { it.role == AgentRole.Assistant }?.state
 
     @Before
     fun resetState() {

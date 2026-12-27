@@ -2,7 +2,6 @@ package io.github.playertwo1.promptlens.agent
 
 import io.github.playertwo1.promptlens.agent.FakeAgent.Script
 import io.github.playertwo1.promptlens.agent.FakeAgent.Step
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -35,8 +34,7 @@ class SessionStoreTest {
         clock = { testScheduler.currentTime },
     )
 
-    private fun SessionStore.open(): String =
-        createSession(REF, "simulado-padrao", "Simulado padrão") ?: error("conta indisponível")
+    private fun SessionStore.open(): String = createSession(REF, "simulado-padrao", "Simulado padrão") ?: error("conta indisponível")
 
     private fun SessionStore.session(id: String): ChatSession = sessions.value.first { it.id == id }
 
@@ -68,7 +66,10 @@ class SessionStoreTest {
 
     @Test
     fun twoTapsCreateOneRequest() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(Script.hang(partial = "[Simulado] parcial")) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.hang(partial = "[Simulado] parcial"))
+        }
         val store = store(fake)
         val id = store.open()
 
@@ -83,7 +84,10 @@ class SessionStoreTest {
 
     @Test
     fun concurrentSendFromScreenAndBubbleStartsOnlyOneRequest() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(Script.hang()) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.hang())
+        }
         val store = store(fake)
         val id = store.open()
 
@@ -101,7 +105,10 @@ class SessionStoreTest {
 
     @Test
     fun duplicateTerminalEventIsAppliedOnce() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(Script.duplicate("[Simulado] Uma vez.")) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.duplicate("[Simulado] Uma vez."))
+        }
         val store = store(fake)
         val id = store.open()
 
@@ -116,7 +123,10 @@ class SessionStoreTest {
 
     @Test
     fun delayedResponseStaysSendingUntilItArrives() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(Script.delayed(millis = 500)) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.delayed(millis = 500))
+        }
         val store = store(fake)
         val id = store.open()
 
@@ -131,7 +141,10 @@ class SessionStoreTest {
 
     @Test
     fun partialErrorKeepsTheReceivedTextAsFailed() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(Script.partialError("[Simulado] Trecho")) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.partialError("[Simulado] Trecho"))
+        }
         val store = store(fake)
         val id = store.open()
 
@@ -145,7 +158,10 @@ class SessionStoreTest {
 
     @Test
     fun usageLimitIsReportedWithTheWaitingTime() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(Script.usageLimit(retryAfterSec = 90)) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.usageLimit(retryAfterSec = 90))
+        }
         val store = store(fake)
         val id = store.open()
 
@@ -210,7 +226,10 @@ class SessionStoreTest {
 
     @Test
     fun outcomeUnknownFromAdapterAlsoBecomesUncertain() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(Script.outcomeUnknown()) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.outcomeUnknown())
+        }
         val store = store(fake)
         val id = store.open()
 
@@ -252,7 +271,10 @@ class SessionStoreTest {
 
     @Test
     fun reauthRequiredFailsAndBlocksLaterSendsUntilReconnected() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(Script.reauth()) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.reauth())
+        }
         val store = store(fake)
         val id = store.open()
 
@@ -266,7 +288,10 @@ class SessionStoreTest {
 
     @Test
     fun cancelShowsCancellationRequestedThenCancelled() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(Script.hang(partial = "[Simulado] parte")) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.hang(partial = "[Simulado] parte"))
+        }
         val store = store(fake)
         val id = store.open()
 
@@ -290,7 +315,10 @@ class SessionStoreTest {
 
     @Test
     fun completedResponseThatArrivesBeforeCancelWins() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(Script.success("[Simulado] Chegou.", chunks = 1, delayMs = 0)) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.success("[Simulado] Chegou.", chunks = 1, delayMs = 0))
+        }
         val store = store(fake)
         val id = store.open()
 
@@ -335,7 +363,10 @@ class SessionStoreTest {
 
     @Test
     fun disconnectOfOneAccountDoesNotTouchAnotherAccountsSession() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(Script.hang(partial = "[Simulado] ativo")) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.hang(partial = "[Simulado] ativo"))
+        }
         val late = LateAdapter()
         val store = store(late, fake)
         val other = store.open()
@@ -354,7 +385,10 @@ class SessionStoreTest {
 
     @Test
     fun deletingASessionCancelsItsRequest() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(Script.hang()) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.hang())
+        }
         val store = store(fake)
         val id = store.open()
         store.start(id, "apagar")
@@ -415,7 +449,10 @@ class SessionStoreTest {
 
     @Test
     fun outgoingTextIsMaskedBeforeTheAdapterSeesIt() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(Script.success("[Simulado] ok")) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.success("[Simulado] ok"))
+        }
         val store = store(fake, redact = { it.replace("CHAVE-DE-TESTE", "[mascarado]") })
         val id = store.open()
 
@@ -463,7 +500,10 @@ class SessionStoreTest {
 
     @Test
     fun titleComesFromTheFirstLineOfTheFirstMessage() = runTest {
-        val fake = FakeAgent().apply { clearScripts(); enqueue(Script.success("[Simulado] ok")) }
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(Script.success("[Simulado] ok"))
+        }
         val store = store(fake)
         val id = store.open()
 
