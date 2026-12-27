@@ -213,7 +213,7 @@ class A8AttachmentsTest {
     fun a8_4_accountsShowsAllowedCapabilitiesAndDisabledMobileToolsWithReason() {
         tab(R.string.area_configuracoes_short).performClick()
         rule.onNode(hasText(str(R.string.settings_accounts)) and hasClickAction()).performClick()
-        rule.onNode(hasText("anexar texto", substring = true)).assertIsDisplayed()
+        rule.onNode(hasText(str(R.string.cap_attach_text), substring = true)).performScrollTo().assertIsDisplayed()
         rule.onNode(hasText(str(R.string.contas_no_tools))).performScrollTo().assertIsDisplayed()
     }
 

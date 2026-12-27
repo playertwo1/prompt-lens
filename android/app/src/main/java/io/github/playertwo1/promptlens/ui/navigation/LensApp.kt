@@ -107,6 +107,7 @@ import io.github.playertwo1.promptlens.ui.project.SourcePreviewContent
 import io.github.playertwo1.promptlens.ui.project.rememberSourcesBack
 import io.github.playertwo1.promptlens.ui.github.GitHubPanel
 import io.github.playertwo1.promptlens.ui.library.libraryRoutes
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import io.github.playertwo1.promptlens.ui.overlay.BUBBLE_ROUTE
 import io.github.playertwo1.promptlens.ui.overlay.BubbleSettingsScreen
@@ -149,6 +150,8 @@ fun LensApp(
 
     LaunchedEffect(pendingRoute) {
         val route = pendingRoute ?: return@LaunchedEffect
+        // Numa abertura a frio o NavHost ainda não montou o grafo; navegar antes disso derruba o app.
+        navController.currentBackStackEntryFlow.first()
         if (route == LensRoutes.BIBLIOTECA_SKILLS) openSkillCatalog(navController)
         resolvePendingRoute(route)?.let { target ->
             navigateToArea(navController, target.area)

@@ -161,6 +161,8 @@ class OverlayPanelStatesTest {
         showPanel(session)
         expand()
         composeRule.onNodeWithContentDescription(str(R.string.action_modes)).performClick()
+        // Abrir o app recolhe o painel; reabre para tocar na conta.
+        expand()
         composeRule.onNodeWithText(str(R.string.badge_simulated)).performClick()
         assertEquals(listOf(LensRoutes.MODES, LensRoutes.CONTAS), openedRoutes)
     }
@@ -182,6 +184,8 @@ class OverlayPanelStatesTest {
         val copiedText = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
         assertTrue(copiedText.contains("Preservar os filtros de busca"))
 
+        // Adianta o relógio do teste: a confirmação dura 2 s e o emulador lento não chega lá em 5 s reais.
+        composeRule.mainClock.advanceTimeBy(3_000)
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithText(str(R.string.action_copy)).fetchSemanticsNodes().isNotEmpty()
         }
