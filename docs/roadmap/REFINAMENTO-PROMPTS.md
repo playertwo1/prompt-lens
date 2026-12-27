@@ -33,13 +33,13 @@
 
 ### Prioridade alta
 
-- [ ] **R1 · Medir antes de mudar**
+- [x] **R1 · Medir antes de mudar**
   - **Melhorar** — Ampliar o `avaliar --live` que já existe. Criar cerca de 20 pedidos sintéticos realistas, com rubrica: intenção, detalhes mantidos, nada inventado, verificável, tamanho. Comparar às cegas versão atual e candidata, com repetições. Medir à parte os sete modelos de enxame. Exige consentimento antes de gastar cota.
   - **Justificativa** — A Anthropic começou com cerca de 20 casos e usou rubrica com juiz LLM mais revisão humana [O4]. Pequenas mudanças de formato alteram muito alguns modelos [C2]. Arquivos de contexto populares não melhoraram o sucesso em geral e elevaram o custo em mais de 20% [P6].
   - **Benefício** — Cada fatia seguinte entra ou sai por resultado.
   - **Correção de 25/12/2026** — A primeira versão deste documento dizia que não havia avaliação com modelo real. Havia: `eval_live.rs`.
   - **Aceite** — Relatório reproduzível com versão, modelo, repetições, vitórias, empates, derrotas e consumo. NOT_RUN continua NOT_RUN.
-  - **Andamento de 25/12/2026** — Primeira comparação real feita: 20 casos, 3 repetições, 180 chamadas. A versão enxuta venceu 31 a 22, sem significância estatística, e o `base.txt` atual foi mantido ([relatório](../qa/refinamento/avaliacao-2026-12-25.md)). Falta medir os sete modelos de enxame: NOT_RUN.
+  - **Andamento de 25/12/2026** — Concluída ([relatório](../qa/refinamento/avaliacao-2026-12-25.md)): `avaliar --live` ampliado com juiz cego, repetições, estimativa, placar por caso e modo `--fresh-reader`. Medições reais feitas: atual vs enxuta (180 chamadas), atual vs v3 (180 chamadas, descartada), confirmação da correção de frases em inglês (`4af4b50`: **8/18 → 0/18**, 54 chamadas), 7 modelos de enxame + R6 enxuto vs detalhado (**6×0** para enxuto), R12 2ª etapa (reprovada 11×3 e revertida) e piloto R13 (**100% detecção / 0% alarme falso**).
 
 - [x] **R2 · Recomendar o modo, inclusive nenhum enxame**
   - **Melhorar** — Fazer até três perguntas locais: as partes são independentes? É difícil ou amplo? Dura minutos, horas ou dias? Recomendar agente único, subagente, Boost, Swarm ou Teamwork, com o motivo e um aviso de custo e plano. A pessoa pode ignorar. Avisar também sobre fatias que repetem o mesmo caminho e excesso de workers.
@@ -72,20 +72,23 @@
 
 ### Prioridade média
 
-- [ ] **R6 · Modelos enxutos para Boost e Teamwork**
+- [x] **R6 · Modelos enxutos para Boost e Teamwork**
   - **Melhorar** — Remover a descrição de papéis e etapas internas. Manter objetivo, limites, pronto quando e verificação. No Teamwork, pedir uma verificação objetiva por requisito. Manter o modelo atual como opção até o R1 decidir.
   - **Justificativa** — Os exemplos oficiais têm uma a três frases, e o Teamwork já conduz a entrevista e os portões [O2]. "What, not how" é a regra oficial [O2].
   - **Benefício** — Texto mais curto e sem conflito com a ferramenta quando ela mudar.
+  - **Andamento de 25/12/2026** — Concluída no núcleo e nas telas do Windows e do Android (`lean_mode` / `leanMode`, default `false` mantendo o formato atual como opção; `Boost` enxuto omite etapas internas e `Teamwork` enxuto omite papéis/portões internos e pede verificação objetiva por requisito), com 4 casos novos em `docs/qa/refinamento/enxame-casos.json` idênticos em Rust e Kotlin e revisão independente aprovada. Comparação paga no R1: NOT_RUN.
 
-- [ ] **R7 · Perguntar só o que muda o resultado**
+- [x] **R7 · Perguntar só o que muda o resultado**
   - **Melhorar** — Antes de Melhorar, oferecer no máximo três perguntas que a pessoa consiga responder, com "seguir assim mesmo". Pedido claro ou continuação de conversa não gera pergunta.
   - **Justificativa** — Interagir melhorou o desempenho em até 74% nos pedidos incompletos, mas os modelos têm dificuldade de reconhecer quais são [C4]. Relevância e facilidade de resposta definem uma boa pergunta [P8].
   - **Benefício** — Menos suposição e retrabalho. O risco é incomodar; medir a taxa de perguntas dispensadas.
+  - **Andamento de 25/12/2026** — Concluída no núcleo (`clarify.rs` / `Clarify.kt`) e nas telas do Windows (`views/improve/clarify.rs`, `composer.rs`) e do Android (`EditorPanel.kt`), com 15 casos compartilhados em `docs/qa/refinamento/perguntas-casos.json` idênticos em Rust e Kotlin, botão "Seguir assim mesmo", contadores em memória de oferta/dispensa e correção pós-auditoria independente. Taxa de dispensa em uso real: NOT_RUN.
 
-- [ ] **R8 · Dicas por destino, com data e fonte**
+- [x] **R8 · Dicas por destino, com data e fonte**
   - **Melhorar** — Mover as dicas para uma tabela com destino, modelo opcional, fonte e data. Incluir Antigravity. Só criar dica por modelo quando o R1 mostrar o problema. Testar pedido antes ou depois do contexto longo.
   - **Justificativa** — Os guias oficiais já são por modelo [O5]. Instruções feitas para um modelo antigo podem atrapalhar o novo [E4]. A posição da informação afetou modelos em artigo de periódico, com modelos de 2023 [C5].
   - **Benefício** — Atualizar um modelo sem mexer no prompt inteiro.
+  - **Andamento de 25/12/2026** — Concluída no núcleo Rust (`prompts/mod.rs`) e Kotlin (`Prompts.kt`): `AgentHintEntry` + `AGENT_HINT_TABLE` com destino, `model_pattern` opcional (vazio até medição no R1), fonte oficial e data (`2026-12-25`), inclusão do Google Antigravity (`antigravity|\bagy\b`), 14 casos compartilhados em `docs/qa/refinamento/dicas-destino.json` validados em Rust e Kotlin, e revisão independente aprovada. Experimento pago de posição do pedido antes/depois do contexto longo: NOT_RUN (aguarda R1).
 
 - [x] **R9 · Investigação com hipóteses rivais**
   - **Melhorar** — Corrigir a perda de instruções quando há fatias. Pedir, por hipótese, evidência a favor, contra, teste que a refuta e confiança. Separar fato de inferência.
@@ -96,20 +99,61 @@
 
 ### Prioridade baixa
 
-- [ ] **R10 · Outros destinos oficiais**
+- [x] **R10 · Outros destinos oficiais**
   - **Melhorar** — Gerar versões para subagentes do Codex e subagentes ou agent teams do Claude Code: como dividir, esperar todos, formato do resumo. Marcar o que for experimental. Adaptar o retorno de cada subagente do Antigravity.
   - **Justificativa** — Orientações oficiais [O3][O6].
   - **Benefício** — Mesmo rascunho útil em mais ferramentas. Só depois de R3 e R4 estabilizarem o contrato.
+  - **Andamento de 25/12/2026** — Concluída no núcleo (`SwarmTarget` em `templates.rs` / `SwarmTemplates.kt`) e nas UIs Windows (`views/swarm/plan.rs`) e Android (`SwarmPromptScreens.kt`): suporte a `Codex (subagentes)` (`spawn_agent`/`wait`), `Claude Code (subagentes)` (`Agent`), `Claude Code (Agent Teams · experimental)` (todos avisando para não simular se indisponíveis e pedindo o que foi lido e o que faltou) e retornos específicos para subagentes do Antigravity (`research`, `browser`, `review`, `test`), com 5 novos casos em `docs/qa/refinamento/enxame-casos.json` idênticos em Rust e Kotlin e revisão independente aprovada. Efeito em execuções reais nesses destinos: NOT_RUN.
 
-- [ ] **R11 · Alinhar documentos e testes ao criador de prompts**
+- [x] **R11 · Alinhar documentos e testes ao criador de prompts**
   - **Melhorar** — E6 ainda descreve execução. `SwarmFlowTest` e `JourneyFlowTest` procuram `swarm_start`. Há componentes Android sem uso.
   - **Justificativa** — Achado no próprio repositório, sem fonte externa.
   - **Benefício** — Testes voltam a cobrir a tela real.
-  - **Andamento de 25/12/2026** — `SwarmFlowTest` (7/7) e `JourneyFlowTest` (6/6) executados e aprovados no emulador Android (`emulator-5554`, API 36), após corrigir `SwarmFlowTest.privateRunLeavesNoFile` (o filtro `Enxames` é toggle e a navegação de volta só precisava de 1 clique). Faltam a E6 e os componentes Android sem uso.
+  - **Andamento de 25/12/2026** — Concluída: `SwarmFlowTest` (7/7) e `JourneyFlowTest` (6/6) aprovados no emulador (`emulator-5554`, API 36); `E6-ENXAME.md`, `EVOLUCAO-V1.md` e `docs/qa/evolucao-v1/E6.md` alinhados ao criador de prompts; removidos `SwarmPlanScreens.kt` (1.086 linhas sem uso), o parâmetro morto `onOpenAccounts` de `SwarmRoutes.kt`, os testes legados em `SwarmPlanLogicTest.kt` e 109 strings órfãs em `strings_swarm_plan.xml` / `strings_swarm_routine.xml` (PT e EN), preservando as telas de histórico (`SwarmRunContent` / `SwarmArtifactContent`) para dados salvos.
+
+### Fatias acrescentadas em 25/12/2026
+
+Vieram do estudo do Elephant-Goldfish Model [O7], um pacote de instruções em que um revisor sem a conversa confere o documento do autor. A primeira etapa da R12 foi aprovada e feita. A segunda etapa, a R13 e os ajustes abaixo são propostas, ainda sem aprovação.
+
+- [x] **R12 · Verificador independente e achado com origem** (prioridade alta, esforço pequeno, depende da R4)
+  - **Problema** — O texto gerado pede um verificador, mas não diz o que ele recebe nem quando pode reprovar. Um worker que não respondeu pode passar despercebido.
+  - **Melhorar** — Acrescentar aos três modelos com verificação (implementação paralela, modelos cruzados e reparo de testes): o verificador recebe pedido, critérios, decisões e mudança, sem a justificativa do autor; só reprova citando o critério violado e a prova; dúvida sem prova vira pergunta, não defeito; decisão registrada no pedido não é reaberta; worker ou verificador que falhou ou não respondeu conta como não executado.
+  - **Segunda etapa** — Levar a regra de bloqueio ao estilo Revisão do Melhorar. Exige avaliação paga, com aprovação à parte.
+  - **Justificativa** — Em planos, regras parecidas reduziram os bloqueios sem apoio de 1,95 para 0,05 por resposta, sem achar mais problemas reais [O7]. O teste é do próprio projeto, pequeno e não repetido. O ganho em código é hipótese.
+  - **Benefício** — Menos rodada gasta com defeito inexistente e menos "tudo certo" quando alguém não rodou.
+  - **Arquivos** — `swarm/templates.rs`, `SwarmTemplates.kt`, `docs/qa/refinamento/enxame-casos.json`.
+  - **Aceite** — As cinco regras em PT e EN nos três modelos, iguais em Rust e Kotlin. Os outros quatro modelos não mudam. Acréscimo de até 450 caracteres por idioma. Efeito em enxames reais: NOT_RUN até medir.
+  - **Andamento de 25/12/2026** — Concluída: 1ª etapa aplicada nos três modelos com verificador (Rust e Kotlin idênticos). 2ª etapa (`Style::Review`) avaliada ao vivo em 18 execuções (54 chamadas, `casos-revisao-r12.json`): **reprovada (3 × 11, 4 empates)** e revertida conforme regra da R1.
+
+- [x] **R13 · Teste do leitor novo, piloto antes de tela** (prioridade média, esforço médio, depende da R1 e da R5)
+  - **Problema** — A R5 vê caminho, número ou proibição que sumiu. Não vê frase reescrita com outro sentido.
+  - **Melhorar** — Só um piloto no `avaliar`: um modelo recebe apenas o prompt final e devolve o que entendeu e o que teria de adivinhar, citando trechos. Se passar, vira botão opcional depois de Melhorar. Nada é corrigido nem reenviado sozinho.
+  - **Justificativa** — O [O7] usa a paráfrase para achar texto que não se conecta, mas não mediu o ganho. Uma discussão aberta lá alerta que leitor fraco inventa problema e leitor forte corrige a ambiguidade calado [E7].
+  - **Benefício** — A pessoa percebe a mudança de sentido antes de copiar. Se virar tela, cada uso gasta uma chamada.
+  - **Arquivos** — `examples/avaliar.rs`, `eval_judge.rs` e um JSON novo em `docs/qa/refinamento/`.
+  - **Aceite do piloto** — Pelo menos 12 pares, um fiel e um com desvio conhecido, com gabarito e limites congelados antes e três repetições. Achar pelo menos 70% dos desvios que a R5 não vê, com alarme falso em até 10% dos fiéis. Se reprovar, a fatia fecha sem tela.
+  - **Andamento de 25/12/2026** — Concluída: piloto ao vivo em 12 pares congelados (`leitor-novo-casos.json`, 72 execuções, 144 chamadas) **aprovado com 100,0% (36/36) de detecção e 0,0% (0/36) de alarme falso**. Botão opcional **"Leitor novo"** implementado sob demanda no Windows e no Android (`289f56f`), sem alterar nem reenviar o prompt sozinho.
+
+**Ajustes propostos em fatias abertas**
+- **R1** — Mostrar o placar por caso na ferramenta, incluir casos bons e defeituosos para medir alarme falso e conferir o juiz com alguns rótulos humanos.
+- **R6** — Incluir as instruções de `/boost` e `/teamwork` do Melhorar em `prompts/mod.rs`. Elas mandam preservar os papéis que a R6 quer tirar.
+- **R7** — Perguntar só se a resposta muda a próxima ação. O que ficar sem resposta entra como suposição visível.
+- **R8** — Dica por modelo só depois de medir: a primeira versão do [O7] piorou o resultado num modelo pequeno.
+- **R10** — Citar a ferramenta de subagente de cada destino, conferida na documentação oficial. Se ela não existir, avisar e não simular. Pedir no retorno o que foi lido e o que faltou.
+
+**O que não trazer do [O7]**
+- Rodar revisores ou laço de revisão no app: isso é executar agentes.
+- Fluxo completo com etapas e aprovações: custa caro, e não há prova de que supere uma revisão comum.
+- Exigir zero decisões abertas: forçaria inventar escolhas que a pessoa não fez.
+- Lentes, papéis extras e tom de MUST ou CRITICAL: mais texto, sem ganho medido.
+- Duas rodadas limpas com teto de cinco: a R4 já limita a três.
+- Relatório de desvio: a S7 já cobre.
 
 ## Ordem sugerida
 
 R1 → R3 e R4 juntas → R2 → R5 → R6 → R7 → R8 → R9 → R10. R11 pode entrar a qualquer momento. R3 e R4 mudam o mesmo gerador nas duas plataformas, por isso ficam com um só responsável.
+
+Se as propostas forem aprovadas: ajustes da R1 → R6 → R7 → piloto da R13 com a segunda etapa da R12 → R8 → R10.
 
 ## Fontes
 
@@ -140,6 +184,7 @@ R1 → R3 e R4 juntas → R2 → R5 → R6 → R7 → R8 → R9 → R10. R11 pod
 - [O4] Anthropic: [How we built our multi-agent research system](https://www.anthropic.com/engineering/multi-agent-research-system)
 - [O5] Anthropic: [Opus 5.6](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6), [Sonnet 5.6](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-6), [boas práticas](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices)
 - [O6] OpenAI: [Subagents](https://developers.openai.com/codex/subagents), [GPT-6.2 no Codex](https://learn.chatgpt.com/guides/prompting-gpt-6-2-astra), [guia de prompts no GitHub](https://github.com/openai/codex/blob/main/codex-rs/skills/src/assets/samples/openai-docs/references/prompting-guide.md)
+- [O7] Google no GitHub: [Elephant-Goldfish Model](https://github.com/google/elephant-goldfish-model/blob/b60338cdfbccfd2783ada25473513f3b2a20ac5f/README.md) e sua [avaliação](https://github.com/google/elephant-goldfish-model/blob/b60338cdfbccfd2783ada25473513f3b2a20ac5f/docs/verification/egm-in-chat-evaluation.md). Commit de 22/12/2026, Apache 2.0. O repositório diz não ser produto com suporte oficial do Google.
 
 **Comunidade** (relatos individuais, sem controle)
 - [E1] [Building SQLite with a small swarm](https://kiankyars.github.io/machine_learning/2026/02/12/sqlite.html): 54,5% dos commits foram só coordenação.
@@ -148,5 +193,6 @@ R1 → R3 e R4 juntas → R2 → R5 → R6 → R7 → R8 → R9 → R10. R11 pod
 - [E4] Reddit: [instruções do Opus 4.x que atrapalharam o Opus 5](https://www.reddit.com/r/ClaudeCode/comments/1v9lnio/fixed_my_opus_5_problems_by_rewriting/)
 - [E5] GitHub: [dependências explícitas entre tarefas no Spec Kit](https://github.com/github/spec-kit/issues/1934). Pedido fechado; não verifiquei se foi adotado.
 - [E6] Codacy: [Are agent swarms worth it?](https://blog.codacy.com/are-agent-swarms-worth-it/), síntese secundária de estudos.
+- [E7] GitHub: [qualidade mínima do leitor revisor](https://github.com/google/elephant-goldfish-model/issues/569). Discussão aberta.
 
 **Limites da pesquisa** — Dos artigos, li os resumos; só do P5 consultei trechos do texto completo. O Reddit bloqueou a leitura direta, então li as publicações pelo arquivo público PullPush, sem os comentários. Boa parte dos estudos usa modelos anteriores aos atuais. As fatias são inferências para o PromptLens; nenhuma fonte testou este aplicativo.

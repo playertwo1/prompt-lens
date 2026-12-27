@@ -17,6 +17,7 @@ pub mod agent_hub;
 pub mod agent_session;
 pub mod attachments;
 pub mod autonomy;
+pub mod clarify;
 pub mod cli_runner;
 pub mod context;
 pub mod error;

@@ -19,16 +19,19 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -41,6 +44,7 @@ import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.core.MAX_QUICK_TEXT_CHARS
 import io.github.playertwo1.promptlens.core.SwarmPromptDraft
 import io.github.playertwo1.promptlens.core.SwarmPromptSpec
+import io.github.playertwo1.promptlens.core.SwarmTarget
 import io.github.playertwo1.promptlens.core.SwarmTemplateGroup
 import io.github.playertwo1.promptlens.core.SwarmTemplateId
 import io.github.playertwo1.promptlens.core.TeamworkPath
@@ -272,6 +276,28 @@ fun SwarmPromptBuilderContent(
             )
         }
 
+        LensSectionTitle(stringResource(R.string.swarm_tpl_target_label))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        ) {
+            SwarmTarget.entries.forEach { target ->
+                val selected = draft.target == target
+                LensChip(
+                    label = stringResource(target.labelRes),
+                    icon = if (selected) R.drawable.ic_check else null,
+                    modifier = Modifier
+                        .testTag("swarm_target_${target.wireName}")
+                        .selectable(
+                            selected = selected,
+                            role = Role.RadioButton,
+                            onClick = { onEdit { it.copy(target = target) } },
+                        ),
+                )
+            }
+        }
+
         PromptField(
             value = draft.goal,
             onChange = { goal -> onEdit { it.copy(goal = goal) } },
@@ -296,7 +322,9 @@ fun SwarmPromptBuilderContent(
             }
         }
 
-        if (spec.supportsWorkspaceIsolation) {
+        val isAntigravity = draft.target == SwarmTarget.Antigravity
+
+        if (isAntigravity && spec.supportsWorkspaceIsolation) {
             LensSectionTitle(stringResource(R.string.swarm_tpl_workspace_label))
             WorkspaceIsolation.entries.forEach { isolation ->
                 LensListRow(
@@ -314,7 +342,7 @@ fun SwarmPromptBuilderContent(
             }
         }
 
-        if (spec.supportsVerifierModel) {
+        if (isAntigravity && spec.supportsVerifierModel) {
             PromptField(
                 value = draft.verifierModel,
                 onChange = { model -> onEdit { it.copy(verifierModel = model) } },
@@ -324,7 +352,34 @@ fun SwarmPromptBuilderContent(
             )
         }
 
-        if (spec.supportsTeamworkPath) {
+        if (isAntigravity && (draft.template == SwarmTemplateId.Boost || draft.template == SwarmTemplateId.Teamwork)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .toggleable(
+                        value = draft.leanMode,
+                        role = Role.Switch,
+                        onValueChange = { enabled -> onEdit { it.copy(leanMode = enabled) } },
+                    )
+                    .testTag("swarm_lean_mode"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.swarm_tpl_lean_mode),
+                    style = LensTheme.type.body,
+                    color = LensTheme.colors.text,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                )
+                Switch(
+                    checked = draft.leanMode,
+                    onCheckedChange = null,
+                )
+            }
+        }
+
+        if (isAntigravity && spec.supportsTeamworkPath) {
             LensSectionTitle(stringResource(R.string.swarm_tpl_teamwork_path_label))
             TeamworkPath.entries.forEach { path ->
                 LensListRow(
@@ -361,7 +416,7 @@ fun SwarmPromptBuilderContent(
             )
         }
 
-        if (spec.supportsSubagentTarget) {
+        if (isAntigravity && spec.supportsSubagentTarget) {
             PromptField(
                 value = draft.subagentTarget,
                 onChange = { target -> onEdit { it.copy(subagentTarget = target) } },
@@ -576,6 +631,15 @@ private val SwarmTemplateId.slicesHintRes: Int
         SwarmTemplateId.Boost -> R.string.swarm_tpl_field_slices_parallel_hint
         SwarmTemplateId.Teamwork -> R.string.swarm_tpl_field_slices_teamwork_hint
         SwarmTemplateId.Subagents -> R.string.swarm_tpl_field_slices_subagents_hint
+    }
+
+@get:StringRes
+private val SwarmTarget.labelRes: Int
+    get() = when (this) {
+        SwarmTarget.Antigravity -> R.string.swarm_tpl_target_antigravity
+        SwarmTarget.CodexSubagents -> R.string.swarm_tpl_target_codex_subagents
+        SwarmTarget.ClaudeSubagents -> R.string.swarm_tpl_target_claude_subagents
+        SwarmTarget.ClaudeAgentTeams -> R.string.swarm_tpl_target_claude_agent_teams
     }
 
 @get:StringRes

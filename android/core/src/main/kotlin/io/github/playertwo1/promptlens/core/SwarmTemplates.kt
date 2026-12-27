@@ -25,6 +25,20 @@ enum class SwarmTemplateId(val wireName: String) {
     }
 }
 
+/** Destino oficial para o qual o prompt multiagente é gerado. */
+enum class SwarmTarget(val wireName: String) {
+    Antigravity("antigravity"),
+    CodexSubagents("codex_subagents"),
+    ClaudeSubagents("claude_subagents"),
+    ClaudeAgentTeams("claude_agent_teams"),
+    ;
+
+    companion object {
+        fun fromWireName(wireName: String): SwarmTarget? =
+            entries.firstOrNull { it.wireName == wireName }
+    }
+}
+
 /** Caminhos de execução suportados pelo padrão `/teamwork`. */
 enum class TeamworkPath {
     DistributedCoding,
@@ -65,6 +79,7 @@ data class WorkerSlice(
 /** Rascunho editável usado para renderizar um prompt reutilizável pronto para uso. */
 data class SwarmPromptDraft(
     val template: SwarmTemplateId = SwarmTemplateId.SwarmParallelImpl,
+    val target: SwarmTarget = SwarmTarget.Antigravity,
     val goal: String = "",
     val slices: List<WorkerSlice> = emptyList(),
     val constraints: List<String> = emptyList(),
@@ -77,6 +92,7 @@ data class SwarmPromptDraft(
     val teamworkCheck: String = "",
     val subagentTarget: String = "research",
     val contextNotes: List<Pair<String, String>> = emptyList(),
+    val leanMode: Boolean = false,
 )
 
 private val ALL_SPECS: List<SwarmPromptSpec> = listOf(
@@ -416,6 +432,71 @@ private fun pushSection(out: StringBuilder, heading: String, body: String) {
 private fun formatBullets(items: List<String>): String =
     items.joinToString("\n") { "- $it" }
 
+private fun externalTargetCoordination(target: SwarmTarget, pt: Boolean): String = when (target) {
+    SwarmTarget.CodexSubagents -> if (pt) {
+        "Destino: OpenAI Codex CLI (subagentes via `spawn_agent` e `wait`). Se a ferramenta de subagentes não estiver disponível neste ambiente, avise e não simule. Divida em fatias independentes sem sobreposição de arquivos, aguarde todos os subagentes concluírem com `wait` antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou."
+    } else {
+        "Target: OpenAI Codex CLI (subagents via `spawn_agent` and `wait`). If subagent tools are unavailable in this environment, report it and do not simulate them. Split into independent slices with no file overlap, wait for all subagents with `wait` before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out."
+    }
+    SwarmTarget.ClaudeSubagents -> if (pt) {
+        "Destino: Claude Code (subagentes via ferramenta `Agent`). Se a ferramenta `Agent` não estiver disponível neste ambiente, avise e não simule. Delegue fatias independentes em contexto isolado sem sobreposição de arquivos, aguarde o retorno de todos antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou."
+    } else {
+        "Target: Claude Code (subagents via the `Agent` tool). If the `Agent` tool is unavailable in this environment, report it and do not simulate it. Delegate independent slices in isolated context with no file overlap, wait for all subagents to return before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out."
+    }
+    SwarmTarget.ClaudeAgentTeams -> if (pt) {
+        "Destino: Claude Code — Agent Teams [Experimental]. Se Agent Teams não estiver habilitado neste ambiente, avise e não simule. Atribua donos exclusivos por arquivo sem sobreposição, coordene os colegas aguardando todos concluírem antes de consolidar e peça em cada resumo: o que foi lido/alterado, evidências, verificação e o que faltou."
+    } else {
+        "Target: Claude Code — Agent Teams [Experimental]. If Agent Teams is not enabled in this environment, report it and do not simulate it. Assign exclusive file owners with no overlap, coordinate teammates waiting for all to finish before consolidating, and require each summary to report: what was read/changed, evidence, verification, and what was left out."
+    }
+    SwarmTarget.Antigravity -> ""
+}
+
+private fun externalSliceLines(slices: List<WorkerSlice>, pt: Boolean): List<String> =
+    slices.mapIndexed { i, slice ->
+        val label = slice.name.ifEmpty { "${i + 1}" }
+        val line = StringBuilder("- **$label**: ${slice.owns}")
+        listOf(
+            Triple(slice.avoid, "Não tocar", "Do not touch"),
+            Triple(slice.dependsOn, "Depende de", "Depends on"),
+            Triple(slice.doneWhen, "Pronto quando", "Done when"),
+            Triple(slice.returns, "Entrega", "Returns"),
+        ).forEach { (value, labelPt, labelEn) ->
+            if (value.isNotEmpty()) {
+                line.append("\n  - ").append(if (pt) labelPt else labelEn).append(": ").append(value)
+            }
+        }
+        line.toString()
+    }
+
+private fun subagentReturnBody(subagentTarget: String, pt: Boolean): String =
+    when (sanitizeSubagentTarget(subagentTarget).lowercase(Locale.ROOT)) {
+        "research" -> if (pt) {
+            "Execute esta pesquisa em contexto isolado (somente leitura) e retorne: o que foi lido (arquivos/fontes), evidências com caminhos e linhas, conclusões objetivas e o que faltou investigar."
+        } else {
+            "Run this research in isolated read-only context and return: what was read (files/sources), evidence with paths and lines, concise conclusions, and what could not be checked."
+        }
+        "browser" -> if (pt) {
+            "Execute esta tarefa de navegador em contexto isolado e retorne: URLs/telas visitadas, passos executados, estado observado (e capturas, se houver), problemas encontrados e o que faltou verificar."
+        } else {
+            "Run this browser task in isolated context and return: URLs/screens visited, steps taken, observed state (and screenshots if any), issues found, and what could not be verified."
+        }
+        "review" -> if (pt) {
+            "Faça esta revisão em contexto isolado (somente leitura) e retorne: achados agrupados por severidade com arquivo:linha e prova, o que foi lido e o que ficou fora da revisão."
+        } else {
+            "Run this review in isolated read-only context and return: findings grouped by severity with file:line and evidence, what was read, and what was left out of the review."
+        }
+        "test" -> if (pt) {
+            "Execute os testes em contexto isolado e retorne: comandos rodados, contagem de passou/falhou/não executado, causa raiz das falhas e o que não pôde ser executado."
+        } else {
+            "Run the tests in isolated context and return: commands run, passed/failed/not-run counts, root cause of failures, and what could not be run."
+        }
+        else -> if (pt) {
+            "Execute esta tarefa autocontida em segundo plano com contexto isolado e retorne um relatório objetivo com evidências (caminhos, trechos relevantes, conclusões e próximos passos) ao agente principal."
+        } else {
+            "Execute this self-contained task in the background with isolated context and return a concise report with evidence (paths, relevant excerpts, conclusions, and next steps) to the main agent."
+        }
+    }
+
 /**
  * Renderiza um prompt reutilizável pronto para colar/usar. Nunca executa tarefas nem agentes.
  * Saída mantida idêntica byte-a-byte à implementação canônica em Rust.
@@ -424,17 +505,21 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
     val pt = isPt(lang)
     val spec = swarmTemplateSpec(draft.template)
 
-    val lead = when (draft.template) {
-        SwarmTemplateId.Subagents -> "@${sanitizeSubagentTarget(draft.subagentTarget)}"
-        else -> spec.command
-    }
-
     val goalText = draft.goal.trim()
     val goal = goalText.ifEmpty {
         if (pt) "[Descreva o objetivo...]" else "[Describe the goal...]"
     }
 
-    val out = StringBuilder().append(lead).append(' ').append(goal)
+    val out = StringBuilder()
+    if (draft.target == SwarmTarget.Antigravity) {
+        val lead = when (draft.template) {
+            SwarmTemplateId.Subagents -> "@${sanitizeSubagentTarget(draft.subagentTarget)}"
+            else -> spec.command
+        }
+        out.append(lead).append(' ').append(goal)
+    } else {
+        out.append(goal)
+    }
 
     val contracts = draft.slices.map {
         WorkerSlice(
@@ -452,6 +537,20 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
     val constraints = nonEmptyLines(draft.constraints)
     val verification = draft.verification.trim()
 
+    if (draft.target != SwarmTarget.Antigravity) {
+        pushSection(
+            out,
+            if (pt) "Destino e coordenação" else "Target and coordination",
+            externalTargetCoordination(draft.target, pt),
+        )
+        if (contracts.isNotEmpty()) {
+            pushSection(
+                out,
+                if (pt) "Fatias" else "Slices",
+                externalSliceLines(contracts, pt).joinToString("\n"),
+            )
+        }
+    } else {
     when (draft.template) {
         SwarmTemplateId.SwarmParallelImpl -> {
             var workersBody = if (slices.isEmpty()) {
@@ -589,15 +688,17 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
                     formatBullets(slices),
                 )
             }
-            pushSection(
-                out,
-                if (pt) "Pipeline iterativo" else "Iterative pipeline",
-                if (pt) {
-                    "1. Implementação ou investigação inicial com análise de causa raiz.\n2. Rodadas de desafio e melhoria tentando quebrar a tentativa anterior (casos de borda, race conditions, invariantes).\n3. Verificação independente pelo orquestrador antes de encerrar."
-                } else {
-                    "1. Initial implementation or investigation grounded in root-cause analysis.\n2. Challenge and refinement rounds actively trying to break the prior attempt (edge cases, race conditions, invariants).\n3. Independent verification by the orchestrator before finishing."
-                },
-            )
+            if (!draft.leanMode) {
+                pushSection(
+                    out,
+                    if (pt) "Pipeline iterativo" else "Iterative pipeline",
+                    if (pt) {
+                        "1. Implementação ou investigação inicial com análise de causa raiz.\n2. Rodadas de desafio e melhoria tentando quebrar a tentativa anterior (casos de borda, race conditions, invariantes).\n3. Verificação independente pelo orquestrador antes de encerrar."
+                    } else {
+                        "1. Initial implementation or investigation grounded in root-cause analysis.\n2. Challenge and refinement rounds actively trying to break the prior attempt (edge cases, race conditions, invariants).\n3. Independent verification by the orchestrator before finishing."
+                    },
+                )
+            }
         }
 
         SwarmTemplateId.Teamwork -> {
@@ -629,33 +730,35 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
                 pathDesc,
             )
 
-            val rolesBody = when (draft.teamworkPath) {
-                TeamworkPath.IterativeCoding -> if (pt) {
-                    "Sem decomposição em múltiplos marcos: avance em ciclos curtos e iterativos mantendo o escopo enxuto, com revisão adversarial antes de encerrar."
-                } else {
-                    "No upfront multi-milestone decomposition: work in short iterative cycles within a tight scope, with adversarial review before finishing."
+            if (!draft.leanMode) {
+                val rolesBody = when (draft.teamworkPath) {
+                    TeamworkPath.IterativeCoding -> if (pt) {
+                        "Sem decomposição em múltiplos marcos: avance em ciclos curtos e iterativos mantendo o escopo enxuto, com revisão adversarial antes de encerrar."
+                    } else {
+                        "No upfront multi-milestone decomposition: work in short iterative cycles within a tight scope, with adversarial review before finishing."
+                    }
+                    TeamworkPath.DocumentReview -> if (pt) {
+                        "Sentinel, Explorers e revisores analisam o documento/especificação; Critic, Challenger, Auditor e Success Auditor validam rigor, lacunas e consistência antes da aprovação."
+                    } else {
+                        "Sentinel, Explorers, and reviewers analyze the document/spec; Critic, Challenger, Auditor, and Success Auditor validate rigor, gaps, and consistency before approval."
+                    }
+                    TeamworkPath.MathProof -> if (pt) {
+                        "Sentinel e provadores desenvolvem os lemas e passos da demonstração; Critic, Challenger, Auditor e Success Auditor verificam cada passo de forma adversarial."
+                    } else {
+                        "Sentinel and provers develop the lemmas and proof steps; Critic, Challenger, Auditor, and Success Auditor verify each step adversarially."
+                    }
+                    TeamworkPath.DistributedCoding -> if (pt) {
+                        "Sentinel, Project Orchestrator, Explorers e Workers executam os marcos; Critic, Challenger, Auditor e Success Auditor revisam de forma adversarial antes de cada avanço."
+                    } else {
+                        "Sentinel, Project Orchestrator, Explorers, and Workers execute milestones; Critic, Challenger, Auditor, and Success Auditor run adversarial gates before each advance."
+                    }
                 }
-                TeamworkPath.DocumentReview -> if (pt) {
-                    "Sentinel, Explorers e revisores analisam o documento/especificação; Critic, Challenger, Auditor e Success Auditor validam rigor, lacunas e consistência antes da aprovação."
-                } else {
-                    "Sentinel, Explorers, and reviewers analyze the document/spec; Critic, Challenger, Auditor, and Success Auditor validate rigor, gaps, and consistency before approval."
-                }
-                TeamworkPath.MathProof -> if (pt) {
-                    "Sentinel e provadores desenvolvem os lemas e passos da demonstração; Critic, Challenger, Auditor e Success Auditor verificam cada passo de forma adversarial."
-                } else {
-                    "Sentinel and provers develop the lemmas and proof steps; Critic, Challenger, Auditor, and Success Auditor verify each step adversarially."
-                }
-                TeamworkPath.DistributedCoding -> if (pt) {
-                    "Sentinel, Project Orchestrator, Explorers e Workers executam os marcos; Critic, Challenger, Auditor e Success Auditor revisam de forma adversarial antes de cada avanço."
-                } else {
-                    "Sentinel, Project Orchestrator, Explorers, and Workers execute milestones; Critic, Challenger, Auditor, and Success Auditor run adversarial gates before each advance."
-                }
+                pushSection(
+                    out,
+                    if (pt) "Papéis e portões adversariais" else "Roles and adversarial gates",
+                    rolesBody,
+                )
             }
-            pushSection(
-                out,
-                if (pt) "Papéis e portões adversariais" else "Roles and adversarial gates",
-                rolesBody,
-            )
 
             val done = draft.teamworkDone.trim()
             val keep = draft.teamworkKeep.trim()
@@ -705,11 +808,7 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
             pushSection(
                 out,
                 if (pt) "Contexto isolado e retorno" else "Isolated context and return format",
-                if (pt) {
-                    "Execute esta tarefa autocontida em segundo plano com contexto isolado e retorne um relatório objetivo com evidências (caminhos, trechos relevantes, conclusões e próximos passos) ao agente principal."
-                } else {
-                    "Execute this self-contained task in the background with isolated context and return a concise report with evidence (paths, relevant excerpts, conclusions, and next steps) to the main agent."
-                },
+                subagentReturnBody(draft.subagentTarget, pt),
             )
         }
     }
@@ -728,6 +827,7 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
             }
         }
         pushSection(out, "Workspace", ws)
+    }
     }
 
     val constraintLines = constraints.map { "- $it" }.toMutableList()
@@ -787,9 +887,16 @@ fun renderSwarmPrompt(draft: SwarmPromptDraft, lang: String = "pt-BR"): String {
     var verifyBody = verification.ifEmpty { defaultVerify }
     if (checkedSwarm) {
         verifyBody += "\n" + if (pt) {
-            "Cada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código."
+            "Cada critério volta como passou, falhou ou não executado, com comando e saída; falha volta ao autor; no máximo 3 rodadas de correção, depois relate o que resta. O verificador confere ao menos um caso além dos testes existentes e não conserta o código. Ele recebe o pedido, os critérios, as decisões tomadas e a mudança, sem a justificativa do autor. Só reprova citando o critério violado e a prova (arquivo:linha ou saída); dúvida sem prova vira pergunta no relatório, não defeito. Não reabre decisão registrada no pedido. Worker ou verificador que falhou ou não respondeu conta como não executado, nunca como aprovado."
         } else {
-            "Report each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code."
+            "Report each criterion as passed, failed, or not run, with command and output; failures go back to the author; at most 3 fix rounds, then report what remains. The verifier checks at least one case beyond the existing tests and does not fix the code. It receives the request, the criteria, the decisions made, and the change, without the author's justification. It fails a criterion only by citing it with proof (file:line or output); a doubt without proof becomes a question in the report, not a defect. It does not reopen decisions recorded in the request. A worker or verifier that failed or did not respond counts as not run, never as passed."
+        }
+    }
+    if (draft.template == SwarmTemplateId.Teamwork && draft.leanMode) {
+        verifyBody += "\n" + if (pt) {
+            "Inclua uma verificação objetiva (comando, teste ou critério observável) para cada requisito."
+        } else {
+            "Include an objective check (command, test, or observable criterion) for each requirement."
         }
     }
     pushSection(
