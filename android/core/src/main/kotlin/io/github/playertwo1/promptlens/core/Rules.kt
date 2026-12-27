@@ -27,7 +27,8 @@ data class Structure(
 
 private val BUILT_INS: List<Structure> = listOf(
     Structure(
-        "brief", "Task brief",
+        "brief",
+        "Task brief",
         listOf(
             "Goal",
             "Background",
@@ -40,7 +41,8 @@ private val BUILT_INS: List<Structure> = listOf(
     ),
     Structure("steps", "Steps", listOf("Goal", "Steps", "Verify")),
     Structure(
-        "spec", "Feature spec (SDD)",
+        "spec",
+        "Feature spec (SDD)",
         listOf(
             "Goal & user value",
             "User scenarios",
@@ -52,7 +54,8 @@ private val BUILT_INS: List<Structure> = listOf(
         ),
     ),
     Structure(
-        "plan", "Technical plan (SDD)",
+        "plan",
+        "Technical plan (SDD)",
         listOf(
             "Context & spec reference",
             "Architecture & affected areas",
@@ -67,12 +70,10 @@ private val BUILT_INS: List<Structure> = listOf(
 fun builtInStructures(): List<Structure> = BUILT_INS
 
 /** Procura primeiro nas embutidas e depois nas personalizadas. */
-fun findStructure(id: String, custom: List<Structure>): Structure? =
-    BUILT_INS.firstOrNull { it.id == id } ?: custom.firstOrNull { it.id == id }
+fun findStructure(id: String, custom: List<Structure>): Structure? = BUILT_INS.firstOrNull { it.id == id } ?: custom.firstOrNull { it.id == id }
 
 /** Escopo de um projeto a partir da chave canônica (trunca o caminho para caber em [SCOPE_CHARS]). */
-fun projectScope(canonicalPath: String): String =
-    PROJECT_SCOPE + canonicalPath.takeChars(SCOPE_CHARS - PROJECT_SCOPE.length)
+fun projectScope(canonicalPath: String): String = PROJECT_SCOPE + canonicalPath.takeChars(SCOPE_CHARS - PROJECT_SCOPE.length)
 
 /** A regra vale neste contexto? (não checa `enabled` nem texto; ver [applicableRules]). */
 fun ruleApplies(rule: Rule, workspace: String, project: String?): Boolean {
@@ -84,17 +85,15 @@ fun ruleApplies(rule: Rule, workspace: String, project: String?): Boolean {
 }
 
 /** Textos das regras habilitadas, com texto, que valem neste contexto, na ordem de cadastro. */
-fun applicableRules(rules: List<Rule>, workspace: String, project: String?): List<String> =
-    rules
-        .filter { it.enabled && it.text.rustTrim().isNotEmpty() && ruleApplies(it, workspace, project) }
-        .map { it.text.rustTrim() }
+fun applicableRules(rules: List<Rule>, workspace: String, project: String?): List<String> = rules
+    .filter { it.enabled && it.text.rustTrim().isNotEmpty() && ruleApplies(it, workspace, project) }
+    .map { it.text.rustTrim() }
 
 /** Limites do fork: texto aparado e cortado, vazias descartadas, no máximo [MAX_RULES]. */
-fun sanitizeRules(rules: List<Rule>): List<Rule> =
-    rules
-        .map { it.copy(text = it.text.rustTrim().takeChars(MAX_RULE_CHARS), scope = it.scope.takeChars(SCOPE_CHARS)) }
-        .filter { it.text.isNotEmpty() && it.id.isNotEmpty() }
-        .take(MAX_RULES)
+fun sanitizeRules(rules: List<Rule>): List<Rule> = rules
+    .map { it.copy(text = it.text.rustTrim().takeChars(MAX_RULE_CHARS), scope = it.scope.takeChars(SCOPE_CHARS)) }
+    .filter { it.text.isNotEmpty() && it.id.isNotEmpty() }
+    .take(MAX_RULES)
 
 /** Limites das estruturas personalizadas: ids únicos, sem conflito com as embutidas. */
 fun sanitizeStructures(list: List<Structure>): List<Structure> {

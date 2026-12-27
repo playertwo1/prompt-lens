@@ -4,8 +4,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
@@ -40,8 +40,7 @@ class AgentFlowTest {
 
     private fun currentSession() = graph.sessions.sessions.value.firstOrNull()
 
-    private fun lastAssistantState(): MessageState? =
-        currentSession()?.messages?.lastOrNull { it.role == AgentRole.Assistant }?.state
+    private fun lastAssistantState(): MessageState? = currentSession()?.messages?.lastOrNull { it.role == AgentRole.Assistant }?.state
 
     @Before
     fun resetAgentState() {

@@ -37,9 +37,20 @@ impl AppState {
         );
     }
 
+    pub(super) fn sync_expander_prefs(&self) {
+        crate::app::sync_expander(crate::app::ExpanderSync::Prefs {
+            enabled: self.prefs.system_trigger_expansion,
+            paste_shortcut: self.prefs.paste_shortcut.clone(),
+            paste_ctrl_shift_apps: self.prefs.paste_ctrl_shift_apps.clone(),
+            preserve_clipboard: self.prefs.preserve_clipboard,
+            trigger_blocked_apps: self.prefs.trigger_blocked_apps.clone(),
+        });
+    }
+
     pub fn save_prefs(&mut self, cx: &mut Context<Self>) {
         self.prefs_gen += 1;
         set_capture_selection(self.prefs.capture_selection);
+        self.sync_expander_prefs();
         self.sync_process_cache(cx);
         let prefs = self.prefs.clone();
         self.run_bg(

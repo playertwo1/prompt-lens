@@ -799,6 +799,71 @@ impl PasteMode {
     }
 }
 
+/// Executáveis de gerenciadores de senha e diálogos de credencial no Windows onde a expansão
+/// automática de gatilhos é sempre ignorada por segurança.
+pub const BUILTIN_TRIGGER_BLOCKED_APPS: &[&str] = &[
+    "1password.exe",
+    "bitwarden.exe",
+    "keepass.exe",
+    "keepassxc.exe",
+    "dashlane.exe",
+    "lastpass.exe",
+    "nordpass.exe",
+    "enpass.exe",
+    "roboform.exe",
+    "protonpass.exe",
+    "keeperpasswordmanager.exe",
+    "credentialuibroker.exe",
+    "consent.exe",
+    "lockapp.exe",
+];
+
+/// Retorna `true` se o executável alvo está na lista padrão de aplicativos sensíveis ou na lista
+/// personalizada de bloqueio configurada pelo usuário (comparação case-insensitive por nome-base).
+pub fn is_trigger_app_blocked(target_exe: Option<&str>, custom_blocked_apps: &[String]) -> bool {
+    let Some(target) = target_exe.and_then(normalize_executable_basename) else {
+        return false;
+    };
+    let is_builtin = BUILTIN_TRIGGER_BLOCKED_APPS
+        .iter()
+        .any(|app| target.eq_ignore_ascii_case(app));
+    if is_builtin {
+        return true;
+    }
+    custom_blocked_apps
+        .iter()
+        .filter_map(|raw| normalize_executable_basename(raw))
+        .any(|app| target.eq_ignore_ascii_case(app))
+}
+
+/// Erro ao instalar ou encerrar o hook de teclado de baixo nível (`WH_KEYBOARD_LL`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyboardHookError {
+    ThreadSpawnFailed { detail: Option<String> },
+    InstallFailed { detail: Option<String> },
+}
+
+impl fmt::Display for KeyboardHookError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ThreadSpawnFailed { detail: Some(d) } => {
+                write!(f, "could not spawn keyboard hook thread: {d}")
+            }
+            Self::ThreadSpawnFailed { detail: None } => {
+                write!(f, "could not spawn keyboard hook thread")
+            }
+            Self::InstallFailed { detail: Some(d) } => {
+                write!(f, "SetWindowsHookExW(WH_KEYBOARD_LL) failed: {d}")
+            }
+            Self::InstallFailed { detail: None } => {
+                write!(f, "SetWindowsHookExW(WH_KEYBOARD_LL) failed")
+            }
+        }
+    }
+}
+
+impl std::error::Error for KeyboardHookError {}
+
 /// O Windows (UIPI) bloqueia entrada simulada de um processo comum para uma janela elevada.
 pub fn uipi_blocks(target_elevated: bool, self_elevated: bool) -> bool {
     target_elevated && !self_elevated
@@ -1229,5 +1294,26 @@ mod tests {
             "myterm.exe, Custom.EXE, foo.exe"
         );
         assert!(parse_paste_override_apps(" , ; \n ").is_empty());
+    }
+
+    #[test]
+    fn trigger_app_blocklist_matches_builtin_and_custom_apps_case_insensitively() {
+        assert!(is_trigger_app_blocked(Some("1Password.exe"), &[]));
+        assert!(is_trigger_app_blocked(
+            Some(r"C:\Program Files\KeePassXC\KeePassXC.exe"),
+            &[]
+        ));
+        assert!(is_trigger_app_blocked(Some("bitwarden.exe"), &[]));
+        assert!(is_trigger_app_blocked(Some("CredentialUIBroker.exe"), &[]));
+        assert!(!is_trigger_app_blocked(Some("Code.exe"), &[]));
+        assert!(!is_trigger_app_blocked(None, &[]));
+
+        let custom = vec!["myvault.exe".to_string(), r"C:\Apps\SecretPad.EXE".into()];
+        assert!(is_trigger_app_blocked(Some("MYVAULT.EXE"), &custom));
+        assert!(is_trigger_app_blocked(
+            Some(r"D:\Tools\secretpad.exe"),
+            &custom
+        ));
+        assert!(!is_trigger_app_blocked(Some("notepad.exe"), &custom));
     }
 }

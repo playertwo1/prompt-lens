@@ -1,12 +1,5 @@
 package io.github.playertwo1.promptlens.codex
 
-import java.io.IOException
-import java.io.InputStream
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -17,6 +10,13 @@ import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import org.junit.Test
+import java.io.IOException
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * Prova do cancelamento no servidor: um servidor TCP cru escreve o stream devagar e registra quando a
@@ -45,8 +45,10 @@ class CancelStreamTest {
                         readHeaders(socket.getInputStream())
                         val out = socket.getOutputStream()
                         out.write(
-                            ("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
-                                "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n").toByteArray(),
+                            (
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+                                    "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                                ).toByteArray(),
                         )
                         out.flush()
                         val event = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n"

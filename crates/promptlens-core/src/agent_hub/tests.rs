@@ -1036,3 +1036,100 @@ fn s16_private_mode_never_writes_to_disk_and_corrupt_or_newer_file_stays_intact(
     );
     assert_eq!(std::fs::read(&newer_path).unwrap(), newer_bytes);
 }
+
+#[test]
+fn streaming_chunks_notify_ui_without_flushing_sqlite_every_debounce() {
+    use crate::storage::agent_history::{AgentHistoryStore, FILE_NAME};
+
+    struct ChunkedModel {
+        chunks: Vec<&'static str>,
+        final_reply: &'static str,
+        gate: Arc<Notify>,
+    }
+
+    impl Completer for ChunkedModel {
+        fn complete<'a>(
+            &'a self,
+            _profile: &'a Profile,
+            _key: Option<&'a str>,
+            _req: &'a CompletionRequest,
+            _limit: Duration,
+            cancel: &'a CancellationToken,
+            stream: Option<&'a StreamSender>,
+        ) -> BoxFuture<'a, Result<CompletionOutput, LlmError>> {
+            Box::pin(async move {
+                for chunk in &self.chunks {
+                    if let Some(stream) = stream {
+                        let _ = stream.send(StreamEvent::Delta((*chunk).into()));
+                    }
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                tokio::select! {
+                    () = self.gate.notified() => {}
+                    () = cancel.cancelled() => {
+                        return Err(LlmError::new(ErrorCode::Cancelled, "error.cancelled"));
+                    }
+                }
+                Ok(CompletionOutput::complete(self.final_reply.to_string()))
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Arc::new(Notify::new());
+    let completer: Arc<dyn Completer> = Arc::new(ChunkedModel {
+        chunks: vec!["um ", "dois ", "tres ", "quatro ", "cinco ", "seis "],
+        final_reply: "um dois tres quatro cinco seis fim",
+        gate: Arc::clone(&gate),
+    });
+    let hub = AgentHub::open(
+        HubDeps {
+            dir: dir.path().to_path_buf(),
+            completer,
+            keys: Arc::new(|_| Some("chave".into())),
+            remote: RemoteConfig::default(),
+            vault: Arc::new(MemoryVault::default()),
+            cipher: Arc::new(XorCipher),
+            random: Arc::new(CountingRandom::default()),
+        },
+        config(true),
+    );
+    let id = hub.chat().create(new_chat(&hub));
+    let ui = hub.subscribe();
+    let ui_before = *ui.borrow();
+
+    shared().block_on(hub.send(&id, "Oi")).unwrap();
+    wait_for("todos os trechos em memória", || {
+        hub.chat().get(&id).unwrap().turns[1].text == "um dois tres quatro cinco seis "
+    });
+    // UI recebeu notificações imediatas para cada trecho.
+    assert!(*ui.borrow() >= ui_before + 6);
+
+    // Mesmo após passar o DEBOUNCE de 750 ms, o streaming não grava o trecho parcial no SQLite.
+    std::thread::sleep(Duration::from_millis(200));
+    let disk = AgentHistoryStore::open(&dir.path().join(FILE_NAME)).unwrap();
+    let saved_mid_stream = disk.load(&id).unwrap();
+    assert!(
+        saved_mid_stream.turns[1].text.is_empty(),
+        "esperava que o trecho parcial não fosse gravado a cada 750 ms, mas veio {:?}",
+        saved_mid_stream.turns[1].text
+    );
+
+    // Ao concluir, o turno completo é persistido imediatamente pelo `run`.
+    gate.notify_one();
+    assert_eq!(settle(&hub, &id), TurnState::Completed);
+    let started = std::time::Instant::now();
+    wait_for("persistência imediata na conclusão", || {
+        disk.load(&id)
+            .is_ok_and(|c| c.turns[1].state == TurnState::Completed)
+    });
+    assert!(
+        started.elapsed() < Duration::from_millis(600),
+        "conclusão deveria persistir imediatamente sem aguardar o debounce"
+    );
+    assert_eq!(
+        disk.load(&id).unwrap().turns[1].text,
+        "um dois tres quatro cinco seis fim"
+    );
+    assert!(!hub.has_unsaved_history());
+}

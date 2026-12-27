@@ -147,8 +147,7 @@ sealed interface RestoreBackupResult {
     data class AccessRevoked(val reason: String) : RestoreBackupResult
 }
 
-class ProjectAccessRevokedException(message: String, cause: Throwable? = null) :
-    SecurityException(message, cause)
+class ProjectAccessRevokedException(message: String, cause: Throwable? = null) : SecurityException(message, cause)
 
 class ProjectReadOnlyException(message: String) : IllegalStateException(message)
 

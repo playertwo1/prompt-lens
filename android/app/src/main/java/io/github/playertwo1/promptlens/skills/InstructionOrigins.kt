@@ -83,8 +83,7 @@ data class InstructionOrigin(
     /** Verdadeiro somente quando a fonte foi confirmada e entrou no envio. */
     val active: Boolean get() = source != OriginSource.Indisponivel
 
-    override fun toString(): String =
-        "InstructionOrigin(id=$id, kind=${kind.wire}, source=${source.wire}, revision=$revision, reason=$reason, discarded=${discarded.size})"
+    override fun toString(): String = "InstructionOrigin(id=$id, kind=${kind.wire}, source=${source.wire}, revision=$revision, reason=$reason, discarded=${discarded.size})"
 }
 
 /** Projeto ativo passado ao montador do editor (sem expor URI ou caminho absoluto no registro). */
@@ -137,13 +136,12 @@ fun sanitizeProjectLabel(raw: String?, mask: (String) -> String = { it }): Strin
     return clean.ifEmpty { null }
 }
 
-private fun looksLikePathOrUri(value: String): Boolean =
-    WINDOWS_DRIVE_PREFIX.containsMatchIn(value) ||
-        URI_SCHEME_PREFIX.containsMatchIn(value) ||
-        value.startsWith("/") ||
-        value.startsWith("\\\\") ||
-        value.contains('/') ||
-        value.contains('\\')
+private fun looksLikePathOrUri(value: String): Boolean = WINDOWS_DRIVE_PREFIX.containsMatchIn(value) ||
+    URI_SCHEME_PREFIX.containsMatchIn(value) ||
+    value.startsWith("/") ||
+    value.startsWith("\\\\") ||
+    value.contains('/') ||
+    value.contains('\\')
 
 private fun stripPathAndScheme(value: String): String {
     var s = value
@@ -178,15 +176,20 @@ object InstructionOriginCodec {
         put("revision", origin.revision)
         origin.project?.takeIf { it.isNotBlank() }?.let { put("project", it) }
         put("reason", origin.reason)
-        put("discarded", buildJsonArray {
-            origin.discarded.forEach { d ->
-                add(buildJsonObject {
-                    put("id", d.id)
-                    put("source", d.source.wire)
-                    put("reason", d.reason)
-                })
-            }
-        })
+        put(
+            "discarded",
+            buildJsonArray {
+                origin.discarded.forEach { d ->
+                    add(
+                        buildJsonObject {
+                            put("id", d.id)
+                            put("source", d.source.wire)
+                            put("reason", d.reason)
+                        },
+                    )
+                }
+            },
+        )
     }
 
     fun decode(array: JsonArray): List<InstructionOrigin> = array.map { decodeOne(it as JsonObject) }

@@ -12,5 +12,4 @@ private const val SHORT_WINDOW_DP = 540
 /** Verdadeiro com o teclado aberto numa janela baixa (celular deitado): cabeçalhos dão lugar ao campo. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun keyboardFillsWindow(): Boolean =
-    WindowInsets.isImeVisible && LocalConfiguration.current.screenHeightDp < SHORT_WINDOW_DP
+internal fun keyboardFillsWindow(): Boolean = WindowInsets.isImeVisible && LocalConfiguration.current.screenHeightDp < SHORT_WINDOW_DP

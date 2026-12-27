@@ -120,7 +120,10 @@ impl PromptLens {
                 self.set_tab(Tab::Agent, window, cx);
                 true
             }
-            Tab::Models => self.models_account.take().is_some(),
+            Tab::Models if self.models_account.is_some() => {
+                self.select_models_account(None, window, cx);
+                true
+            }
             _ => false,
         }
     }

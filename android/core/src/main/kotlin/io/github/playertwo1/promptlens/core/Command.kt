@@ -102,8 +102,7 @@ internal fun stripLeadCommand(command: String, text: String): String? {
     return if (tail.isEmpty() || isRustWhitespace(tail.codePointAt(0))) tail else null
 }
 
-internal fun hasLeadCommand(command: String, text: String): Boolean =
-    stripLeadCommand(command, text) != null
+internal fun hasLeadCommand(command: String, text: String): Boolean = stripLeadCommand(command, text) != null
 
 /** `restoreLeadCommand`: devolve o comando na frente, sem duplicar se o modelo o repetiu. */
 internal fun restoreLeadCommand(command: String, enhanced: String): String {
@@ -171,9 +170,10 @@ private fun isValidOverlap(overlap: String, suffixRest: String): Boolean {
     if (trimmed.isEmpty()) return false
     if (trimmed.codePoints().anyMatch(::isRustWhitespace)) return true
     val charLen = trimmed.charCount()
-    val restStartsBoundary = suffixRest.isEmpty() || suffixRest.codePointAt(0).let {
-        isRustWhitespace(it) || isAsciiPunctuation(it)
-    }
+    val restStartsBoundary = suffixRest.isEmpty() ||
+        suffixRest.codePointAt(0).let {
+            isRustWhitespace(it) || isAsciiPunctuation(it)
+        }
     return (charLen >= 3 && restStartsBoundary) || charLen >= 5
 }
 
@@ -181,7 +181,9 @@ private fun isValidOverlap(overlap: String, suffixRest: String): Boolean {
 private fun findOverlapLen(prefix: String, suffix: String): Int {
     if (prefix.isEmpty() || suffix.isEmpty()) return 0
     var pos = maxOf(0, prefix.length - suffix.length)
-    while (pos < prefix.length && Character.isLowSurrogate(prefix[pos]) && pos > 0 &&
+    while (pos < prefix.length &&
+        Character.isLowSurrogate(prefix[pos]) &&
+        pos > 0 &&
         Character.isHighSurrogate(prefix[pos - 1])
     ) {
         pos++

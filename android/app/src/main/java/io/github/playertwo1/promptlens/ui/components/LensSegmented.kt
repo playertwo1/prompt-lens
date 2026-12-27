@@ -16,8 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -141,7 +141,7 @@ private fun Segment(
             .heightIn(min = SegmentHeight)
             .clip(shape)
             // Selecionado: fundo tangerina translúcido (referência V2), não cinza.
-            .background(if (selected) colors.accent.copy(alpha = SelectedAlpha) else Color.Transparent)
+            .background(if (selected) colors.accent.copy(alpha = SELECTED_ALPHA) else Color.Transparent)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = if (wrap) 6.dp else 0.dp),
         contentAlignment = Alignment.Center,
@@ -173,7 +173,7 @@ private fun Segment(
 
 private const val WRAP_COLUMNS = 2
 private val SegmentHeight = 48.dp
-private const val SelectedAlpha = 0.16f
+private const val SELECTED_ALPHA = 0.16f
 private val MinEqualSegment = 76.dp
 private val FixedSegment = 84.dp
 

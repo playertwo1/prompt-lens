@@ -309,6 +309,15 @@ pub struct ClarifyState {
 }
 
 impl ClarifyState {
+    /// Só pergunta onde o cartão aparece; nas outras telas (Mini) o Melhorar segue direto.
+    pub fn card_visible(mode: Mode, tab: Tab) -> bool {
+        match mode {
+            Mode::Floating => true,
+            Mode::Workbench => tab == Tab::Improve,
+            Mode::Mini => false,
+        }
+    }
+
     pub fn clear_if_text_changed(&mut self, current: &str) {
         if !self.questions.is_empty() && self.text != current {
             self.questions.clear();
@@ -375,6 +384,7 @@ pub struct AppState {
     pub excluded: HashSet<String>,
     pub context_export_format: ContextFormat,
     pub context_export_line_numbers: bool,
+    pub context_compress_code: bool,
     pub capabilities: Vec<Capability>,
     pub ignore_files: IgnoreFilesInfo,
     pub project_files: Vec<String>,
@@ -774,6 +784,7 @@ impl AppState {
             excluded: HashSet::new(),
             context_export_format: ContextFormat::Xml,
             context_export_line_numbers: false,
+            context_compress_code: false,
             capabilities: Vec::new(),
             ignore_files: IgnoreFilesInfo::default(),
             project_files: Vec::new(),
