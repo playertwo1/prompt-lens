@@ -427,12 +427,12 @@ impl PromptLens {
                 c.enabled,
                 c.request.clone(),
                 c.must_keep.join(", "),
-                c.forbidden_patterns.join(", "),
+                format_forbidden_regex_lines(&c.forbidden_patterns),
                 c.expected_lead_command.clone().unwrap_or_default(),
                 c.language.clone(),
                 c.max_chars.map(|n| n.to_string()).unwrap_or_default(),
                 c.output_assertions.contains.join(", "),
-                c.output_assertions.forbidden_regex.join(", "),
+                format_forbidden_regex_lines(&c.output_assertions.forbidden_regex),
                 c.output_assertions.required_sections.join(", "),
                 c.output_assertions
                     .max_chars
@@ -600,37 +600,25 @@ impl PromptLens {
             .is_empty()
             .then_some("rules.eval_err_request_required");
 
-        let forbidden_patterns: Vec<String> = forbidden_raw
-            .split([',', '\n'])
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty())
-            .collect();
-        let mut regex_error = None;
-        for pat in &forbidden_patterns {
-            if let Err(err) = validate_forbidden_pattern(pat) {
-                regex_error = Some(l.f(
+        let forbidden_patterns = parse_forbidden_regex_lines(&forbidden_raw);
+        let regex_error = validate_forbidden_regex_list(&forbidden_patterns)
+            .err()
+            .map(|(pat, err)| {
+                l.f(
                     "rules.eval_err_invalid_regex",
-                    &[("pattern", pat), ("error", &err)],
-                ));
-                break;
-            }
-        }
+                    &[("pattern", &pat), ("error", &err)],
+                )
+            });
 
-        let out_forbidden_patterns: Vec<String> = out_forbidden_raw
-            .split([',', '\n'])
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty())
-            .collect();
-        let mut out_regex_error = None;
-        for pat in &out_forbidden_patterns {
-            if let Err(err) = validate_forbidden_pattern(pat) {
-                out_regex_error = Some(l.f(
+        let out_forbidden_patterns = parse_forbidden_regex_lines(&out_forbidden_raw);
+        let out_regex_error = validate_forbidden_regex_list(&out_forbidden_patterns)
+            .err()
+            .map(|(pat, err)| {
+                l.f(
                     "rules.eval_err_invalid_regex",
-                    &[("pattern", pat), ("error", &err)],
-                ));
-                break;
-            }
-        }
+                    &[("pattern", &pat), ("error", &err)],
+                )
+            });
 
         let (max_chars, max_chars_error) = if max_raw.is_empty() {
             (None, None)
@@ -1637,12 +1625,18 @@ fn structures_list(
                             .flex_1()
                             .min_w(px(200.))
                             .child(ui.field_label(ui.l.t("rules.eval_case_regex_label")))
-                            .child(framed_input_state(
-                                ui,
-                                ui.l.t("rules.eval_case_regex_label"),
-                                &this.inp.eval_case_forbidden,
-                                edit.regex_error.is_some(),
-                            )),
+                            .child(
+                                ui.field_frame_state(edit.regex_error.is_some())
+                                    .child(crate::widgets::reveal_input(
+                                        &this.inp.eval_case_forbidden,
+                                    ))
+                                    .child(
+                                        Textarea::new(&this.inp.eval_case_forbidden)
+                                            .aria_label(ui.l.t("rules.eval_case_regex_label"))
+                                            .appearance(false)
+                                            .bordered(false),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -1711,12 +1705,18 @@ fn structures_list(
                             .flex_1()
                             .min_w(px(180.))
                             .child(ui.field_label(ui.l.t("rules.eval_out_forbidden_label")))
-                            .child(framed_input_state(
-                                ui,
-                                ui.l.t("rules.eval_out_forbidden_label"),
-                                &this.inp.eval_case_out_forbidden,
-                                edit.out_regex_error.is_some(),
-                            )),
+                            .child(
+                                ui.field_frame_state(edit.out_regex_error.is_some())
+                                    .child(crate::widgets::reveal_input(
+                                        &this.inp.eval_case_out_forbidden,
+                                    ))
+                                    .child(
+                                        Textarea::new(&this.inp.eval_case_out_forbidden)
+                                            .aria_label(ui.l.t("rules.eval_out_forbidden_label"))
+                                            .appearance(false)
+                                            .bordered(false),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -2712,10 +2712,33 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
     .into_any_element()
 }
 
+pub(crate) fn format_forbidden_regex_lines(patterns: &[String]) -> String {
+    patterns.join("\n")
+}
+
+pub(crate) fn parse_forbidden_regex_lines(raw: &str) -> Vec<String> {
+    raw.lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+pub(crate) fn validate_forbidden_regex_list(patterns: &[String]) -> Result<(), (String, String)> {
+    for pat in patterns {
+        if let Err(err) = validate_forbidden_pattern(pat) {
+            return Err((pat.clone(), err));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::eval_run_disabled_hint;
-    use promptlens_core::eval_structure::EvalCase;
+    use super::{
+        eval_run_disabled_hint, format_forbidden_regex_lines, parse_forbidden_regex_lines,
+        validate_forbidden_regex_list,
+    };
+    use promptlens_core::eval_structure::{EvalCase, OutputAssertions, evaluate_output_assertions};
 
     fn sample_case(id: &str, enabled: bool) -> EvalCase {
         EvalCase {
@@ -2768,5 +2791,40 @@ mod tests {
         let mixed = [sample_case("c1", false), sample_case("c2", true)];
         let enabled_mixed = mixed.iter().filter(|c| c.enabled).count();
         assert_eq!(eval_run_disabled_hint(true, true, enabled_mixed), None);
+    }
+
+    #[test]
+    fn forbidden_regex_round_trip_preserves_quantifiers_commas_and_handles_crlf() {
+        let original = vec![
+            r"\d{2,4}".to_string(),
+            r"(?m)^#{1,4}".to_string(),
+            r"foo,bar".to_string(),
+        ];
+        let joined = format_forbidden_regex_lines(&original);
+        assert_eq!(joined, "\\d{2,4}\n(?m)^#{1,4}\nfoo,bar");
+        let parsed = parse_forbidden_regex_lines(&joined);
+        assert_eq!(parsed, original);
+        assert!(validate_forbidden_regex_list(&parsed).is_ok());
+
+        // Windows CRLF, blank lines, and surrounding whitespace are handled cleanly.
+        let crlf_input = "  \\d{2,4}  \r\n\r\n   \r\n(?m)^#{1,4}\r\nfoo,bar\r\n";
+        let crlf_parsed = parse_forbidden_regex_lines(crlf_input);
+        assert_eq!(crlf_parsed, original);
+
+        // Output assertions evaluate the parsed regexes without syntax errors.
+        let assertions = OutputAssertions {
+            forbidden_regex: crlf_parsed,
+            ..Default::default()
+        };
+        let report = evaluate_output_assertions("plain output without matches", 10, &assertions);
+        assert!(report.passed());
+    }
+
+    #[test]
+    fn forbidden_regex_validation_rejects_invalid_pattern() {
+        let parsed = parse_forbidden_regex_lines("\\d{2,4}\n[unclosed\nfoo,bar");
+        let err = validate_forbidden_regex_list(&parsed).expect_err("invalid regex must fail");
+        assert_eq!(err.0, "[unclosed");
+        assert!(!err.1.is_empty());
     }
 }

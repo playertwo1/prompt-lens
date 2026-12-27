@@ -5,6 +5,7 @@
 //! sem executar agentes nem chamar modelos.
 
 use crate::remote::SourceAttachmentId;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 /// Agrupamento exibido na lista lateral de modelos.
@@ -17,7 +18,7 @@ pub enum SwarmTemplateGroup {
 }
 
 /// Os 7 tipos oficiais de prompt multiagente.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SwarmTemplateId {
     SwarmParallelImpl,
     SwarmCrossModel,
@@ -81,7 +82,7 @@ impl SwarmTemplateId {
 }
 
 /// Destino oficial para o qual o prompt multiagente é gerado.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum SwarmTarget {
     #[default]
     Antigravity,
@@ -117,7 +118,7 @@ impl SwarmTarget {
 }
 
 /// Caminho de execução oficial do `/teamwork`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum TeamworkPath {
     #[default]
     DistributedCoding,
@@ -145,7 +146,7 @@ impl TeamworkPath {
 }
 
 /// Isolamento de workspace para workers que editam código.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum WorkspaceIsolation {
     #[default]
     Shared,
@@ -303,7 +304,8 @@ pub fn all_swarm_template_specs() -> &'static [SwarmPromptSpec] {
 }
 
 /// Contrato de uma fatia de trabalho. Só `owns` é obrigatório.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WorkerSlice {
     pub name: String,
     pub owns: String,
@@ -337,7 +339,8 @@ pub struct SwarmContextNote {
 }
 
 /// Rascunho editável do Criador de Prompts de Enxame.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SwarmPromptDraft {
     pub template: SwarmTemplateId,
     pub target: SwarmTarget,
@@ -352,8 +355,33 @@ pub struct SwarmPromptDraft {
     pub teamwork_keep: String,
     pub teamwork_check: String,
     pub subagent_target: String,
+    #[serde(skip)]
     pub context_notes: Vec<SwarmContextNote>,
     pub lean_mode: bool,
+}
+
+impl SwarmPromptDraft {
+    /// Cópia segura para persistência local, sem notas de contexto nem anexos privados.
+    pub fn without_context_notes(&self) -> Self {
+        let mut copy = self.clone();
+        copy.context_notes.clear();
+        copy
+    }
+
+    /// Verdadeiro quando o rascunho não difere do estado padrão vazio (ignorando `context_notes`).
+    pub fn is_effectively_empty(&self) -> bool {
+        self.without_context_notes() == Self::default()
+    }
+}
+
+/// Modo de renderização do Criador de Prompts de Enxame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SwarmRenderMode {
+    /// Texto pronto para copiar ou abrir no editor (placeholders estáticos).
+    #[default]
+    PlainCopy,
+    /// Template reutilizável para Quick Prompts com placeholders interativos (`{{textarea:...}}`, `{{input?:...}}`).
+    QuickTemplate,
 }
 
 impl Default for SwarmPromptDraft {
@@ -747,15 +775,25 @@ fn subagent_return_body(subagent_target: &str, pt: bool) -> &'static str {
 
 /// Renderiza um prompt reutilizável pronto para colar/usar. Nunca executa tarefas nem agentes.
 pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
+    render_swarm_prompt_with_mode(draft, lang, SwarmRenderMode::PlainCopy)
+}
+
+/// Renderiza um prompt do Criador de Enxame no modo escolhido (`PlainCopy` ou `QuickTemplate`).
+pub fn render_swarm_prompt_with_mode(
+    draft: &SwarmPromptDraft,
+    lang: &str,
+    mode: SwarmRenderMode,
+) -> String {
     let pt = is_pt(lang);
     let spec = swarm_template_spec(draft.template);
 
     let goal_text = draft.goal.trim();
     let goal = if goal_text.is_empty() {
-        if pt {
-            "[Descreva o objetivo...]"
-        } else {
-            "[Describe the goal...]"
+        match (mode, pt) {
+            (SwarmRenderMode::QuickTemplate, true) => "{{textarea:objetivo}}",
+            (SwarmRenderMode::QuickTemplate, false) => "{{textarea:goal}}",
+            (SwarmRenderMode::PlainCopy, true) => "[Descreva o objetivo...]",
+            (SwarmRenderMode::PlainCopy, false) => "[Describe the goal...]",
         }
     } else {
         goal_text
@@ -1118,11 +1156,32 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
                     });
                 }
                 if scope_lines.is_empty() {
-                    scope_lines.push(if pt {
-                    "Defina o quê entregar (não prescreva o como): pergunte apenas decisões bloqueantes antes de iniciar os marcos.".to_string()
-                } else {
-                    "Specify what to deliver (not how to implement it): interview only for blocking decisions before starting milestones.".to_string()
-                });
+                    match (mode, pt) {
+                        (SwarmRenderMode::QuickTemplate, true) => {
+                            scope_lines
+                                .push("- Pronto quando: {{input?:pronto_quando}}".to_string());
+                            scope_lines.push("- Manter / não mudar: {{input?:manter}}".to_string());
+                            scope_lines
+                                .push("- Como verificar: {{input?:como_verificar}}".to_string());
+                        }
+                        (SwarmRenderMode::QuickTemplate, false) => {
+                            scope_lines.push("- Done when: {{input?:done_when}}".to_string());
+                            scope_lines.push("- Keep / do not change: {{input?:keep}}".to_string());
+                            scope_lines.push("- How to check: {{input?:how_to_check}}".to_string());
+                        }
+                        (SwarmRenderMode::PlainCopy, true) => {
+                            scope_lines.push(
+                                "Defina o quê entregar (não prescreva o como): pergunte apenas decisões bloqueantes antes de iniciar os marcos."
+                                    .to_string(),
+                            );
+                        }
+                        (SwarmRenderMode::PlainCopy, false) => {
+                            scope_lines.push(
+                                "Specify what to deliver (not how to implement it): interview only for blocking decisions before starting milestones."
+                                    .to_string(),
+                            );
+                        }
+                    }
                 }
                 push_section(
                     &mut out,
@@ -1260,7 +1319,11 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
         }
     };
     let mut verify_body = if verification.is_empty() {
-        default_verify
+        match (mode, pt) {
+            (SwarmRenderMode::QuickTemplate, true) => "{{input?:verificacao}}",
+            (SwarmRenderMode::QuickTemplate, false) => "{{input?:verification}}",
+            (SwarmRenderMode::PlainCopy, _) => default_verify,
+        }
     } else {
         verification
     }
@@ -1706,5 +1769,106 @@ mod tests {
             assert!(!pt.contains("/teamwork"));
             assert!(!pt.contains("@subagent"));
         }
+    }
+
+    #[test]
+    fn quick_template_mode_emits_interactive_placeholders_across_all_templates_and_targets() {
+        let targets = [
+            SwarmTarget::Antigravity,
+            SwarmTarget::CodexSubagents,
+            SwarmTarget::ClaudeSubagents,
+            SwarmTarget::ClaudeAgentTeams,
+        ];
+        for id in SwarmTemplateId::ALL {
+            for target in targets {
+                let mut draft = SwarmPromptDraft::for_template(id);
+                draft.target = target;
+
+                let plain_pt =
+                    render_swarm_prompt_with_mode(&draft, "pt-BR", SwarmRenderMode::PlainCopy);
+                let plain_en =
+                    render_swarm_prompt_with_mode(&draft, "en", SwarmRenderMode::PlainCopy);
+                assert!(plain_pt.contains("[Descreva o objetivo...]"));
+                assert!(plain_en.contains("[Describe the goal...]"));
+                assert!(!plain_pt.contains("{{textarea:objetivo}}"));
+                assert!(!plain_en.contains("{{textarea:goal}}"));
+
+                let quick_pt =
+                    render_swarm_prompt_with_mode(&draft, "pt-BR", SwarmRenderMode::QuickTemplate);
+                let quick_en =
+                    render_swarm_prompt_with_mode(&draft, "en", SwarmRenderMode::QuickTemplate);
+                assert!(
+                    quick_pt.contains("{{textarea:objetivo}}"),
+                    "missing pt goal placeholder for {id:?}/{target:?}: {quick_pt}"
+                );
+                assert!(
+                    quick_en.contains("{{textarea:goal}}"),
+                    "missing en goal placeholder for {id:?}/{target:?}: {quick_en}"
+                );
+                assert!(
+                    quick_pt.contains("{{input?:verificacao}}"),
+                    "missing pt verification placeholder for {id:?}/{target:?}: {quick_pt}"
+                );
+                assert!(
+                    quick_en.contains("{{input?:verification}}"),
+                    "missing en verification placeholder for {id:?}/{target:?}: {quick_en}"
+                );
+                assert!(!quick_pt.contains("[Descreva o objetivo...]"));
+                assert!(!quick_en.contains("[Describe the goal...]"));
+
+                if id == SwarmTemplateId::Teamwork && target == SwarmTarget::Antigravity {
+                    assert!(quick_pt.contains("- Pronto quando: {{input?:pronto_quando}}"));
+                    assert!(quick_pt.contains("- Manter / não mudar: {{input?:manter}}"));
+                    assert!(quick_pt.contains("- Como verificar: {{input?:como_verificar}}"));
+                    assert!(quick_en.contains("- Done when: {{input?:done_when}}"));
+                    assert!(quick_en.contains("- Keep / do not change: {{input?:keep}}"));
+                    assert!(quick_en.contains("- How to check: {{input?:how_to_check}}"));
+                }
+            }
+        }
+
+        // Filled fields are preserved verbatim even in QuickTemplate mode.
+        let mut filled = SwarmPromptDraft::for_template(SwarmTemplateId::Teamwork);
+        filled.goal = "Ship v2".into();
+        filled.verification = "cargo test".into();
+        filled.teamwork_done = "All green".into();
+        let quick = render_swarm_prompt_with_mode(&filled, "en", SwarmRenderMode::QuickTemplate);
+        assert!(quick.contains("/teamwork Ship v2"));
+        assert!(quick.contains("cargo test"));
+        assert!(quick.contains("- Done when: All green"));
+        assert!(!quick.contains("{{textarea:goal}}"));
+        assert!(!quick.contains("{{input?:verification}}"));
+        assert!(!quick.contains("{{input?:done_when}}"));
+    }
+
+    #[test]
+    fn quick_template_swarm_prompt_exports_valid_espanso_form_with_multiline() {
+        let draft = SwarmPromptDraft::for_template(SwarmTemplateId::SwarmParallelImpl);
+        let body = render_swarm_prompt_with_mode(&draft, "en", SwarmRenderMode::QuickTemplate);
+        let prompt = crate::quick::QuickPrompt::new("swarm-1", "Swarm Parallel", body, 100);
+        let lib = crate::quick::QuickLibrary {
+            folders: vec![],
+            prompts: vec![prompt],
+        };
+        let exported = crate::quick::export_espanso_yaml(&lib);
+        assert_eq!(exported.exported, 1);
+        assert_eq!(exported.skipped_secrets, 0);
+        assert!(
+            exported.content.contains("form: |-"),
+            "expected Espanso form output:\n{}",
+            exported.content
+        );
+        assert!(
+            exported.content.contains("form_fields:"),
+            "expected form_fields block:\n{}",
+            exported.content
+        );
+        assert!(
+            exported.content.contains("multiline: true"),
+            "expected multiline: true for textarea goal:\n{}",
+            exported.content
+        );
+        assert!(exported.content.contains("[[goal]]"));
+        assert!(exported.content.contains("[[verification]]"));
     }
 }

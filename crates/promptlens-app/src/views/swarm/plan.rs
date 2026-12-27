@@ -208,6 +208,7 @@ pub fn render_main(
                 this.areas.swarm.draft_mut().target = target;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
+                super::persist_draft(this, cx);
                 cx.notify();
             }),
         );
@@ -258,6 +259,7 @@ pub fn render_main(
                 .on_activate(cx, move |this, _, cx| {
                     this.areas.swarm.draft_mut().workspace_isolation = ws;
                     this.areas.swarm.notice = None;
+                    super::persist_draft(this, cx);
                     cx.notify();
                 }),
             );
@@ -317,6 +319,7 @@ pub fn render_main(
                 this.areas.swarm.draft_mut().lean_mode = lean;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
+                super::persist_draft(this, cx);
                 cx.notify();
             })
             .child(switch_pill)
@@ -341,6 +344,7 @@ pub fn render_main(
                 .on_activate(cx, move |this, _, cx| {
                     this.areas.swarm.draft_mut().teamwork_path = path;
                     this.areas.swarm.notice = None;
+                    super::persist_draft(this, cx);
                     cx.notify();
                 }),
             );

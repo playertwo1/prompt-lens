@@ -55,6 +55,7 @@ import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
 import io.github.playertwo1.promptlens.sources.SourceStore
 import io.github.playertwo1.promptlens.swarm.SwarmHub
+import io.github.playertwo1.promptlens.swarm.SwarmPromptDraftStore
 import io.github.playertwo1.promptlens.swarm.SwarmRunStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -168,6 +169,7 @@ class AppGraph(
         isRetired = sessions::isModelRetired,
         sourceGate = sourceGate,
         redact = { redactSecretsDetailed(it).text },
+        promptDraftStore = SwarmPromptDraftStore(File(context.noBackupFilesDir, "swarm-prompt-draft.json")),
     )
 
     /** De onde veio o plano em montagem: voltar à mesma origem reaproveita o que já foi digitado. */

@@ -432,4 +432,52 @@ class SwarmTemplatesTest {
             assertFalse(pt.contains("@subagent"))
         }
     }
+
+    @Test
+    fun quickTemplateModeEmitsInteractivePlaceholdersAcrossAllTemplatesAndTargets() {
+        for (id in SwarmTemplateId.entries) {
+            for (target in SwarmTarget.entries) {
+                val draft = SwarmPromptDraft(template = id, target = target)
+
+                val plainPt = renderSwarmPrompt(draft, "pt-BR", SwarmRenderMode.PlainCopy)
+                val plainEn = renderSwarmPrompt(draft, "en", SwarmRenderMode.PlainCopy)
+                assertTrue(plainPt.contains("[Descreva o objetivo...]"))
+                assertTrue(plainEn.contains("[Describe the goal...]"))
+                assertFalse(plainPt.contains("{{textarea:objetivo}}"))
+                assertFalse(plainEn.contains("{{textarea:goal}}"))
+
+                val quickPt = renderSwarmPrompt(draft, "pt-BR", SwarmRenderMode.QuickTemplate)
+                val quickEn = renderSwarmPrompt(draft, "en", SwarmRenderMode.QuickTemplate)
+                assertTrue("pt goal $id/$target: $quickPt", quickPt.contains("{{textarea:objetivo}}"))
+                assertTrue("en goal $id/$target: $quickEn", quickEn.contains("{{textarea:goal}}"))
+                assertTrue("pt verify $id/$target: $quickPt", quickPt.contains("{{input?:verificacao}}"))
+                assertTrue("en verify $id/$target: $quickEn", quickEn.contains("{{input?:verification}}"))
+                assertFalse(quickPt.contains("[Descreva o objetivo...]"))
+                assertFalse(quickEn.contains("[Describe the goal...]"))
+
+                if (id == SwarmTemplateId.Teamwork && target == SwarmTarget.Antigravity) {
+                    assertTrue(quickPt.contains("- Pronto quando: {{input?:pronto_quando}}"))
+                    assertTrue(quickPt.contains("- Manter / não mudar: {{input?:manter}}"))
+                    assertTrue(quickPt.contains("- Como verificar: {{input?:como_verificar}}"))
+                    assertTrue(quickEn.contains("- Done when: {{input?:done_when}}"))
+                    assertTrue(quickEn.contains("- Keep / do not change: {{input?:keep}}"))
+                    assertTrue(quickEn.contains("- How to check: {{input?:how_to_check}}"))
+                }
+            }
+        }
+
+        val filled = SwarmPromptDraft(
+            template = SwarmTemplateId.Teamwork,
+            goal = "Ship v2",
+            verification = "gradle test",
+            teamworkDone = "All green",
+        )
+        val quick = renderSwarmPrompt(filled, "en", SwarmRenderMode.QuickTemplate)
+        assertTrue(quick.contains("/teamwork Ship v2"))
+        assertTrue(quick.contains("gradle test"))
+        assertTrue(quick.contains("- Done when: All green"))
+        assertFalse(quick.contains("{{textarea:goal}}"))
+        assertFalse(quick.contains("{{input?:verification}}"))
+        assertFalse(quick.contains("{{input?:done_when}}"))
+    }
 }

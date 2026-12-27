@@ -1256,7 +1256,10 @@ impl AppState {
     /// Edição do rascunho: o texto do resultado muda, o original e o desfazer continuam.
     pub fn set_result_text(&mut self, text: String, cx: &mut Context<Self>) {
         if let Some(result) = &mut self.result {
-            result.text = text;
+            if result.text != text {
+                result.text = text;
+                self.fresh_reader.clear();
+            }
             cx.notify();
         }
     }
@@ -1276,6 +1279,7 @@ impl AppState {
     }
 
     pub(crate) fn switch_result_version_state(&mut self, next: Enhanced) {
+        self.fresh_reader.clear();
         if let Some(current) = self.result.replace(next) {
             self.push_undo(UndoEntry {
                 text: current.original.clone(),
@@ -1298,6 +1302,7 @@ impl AppState {
         if current.text == text {
             return false;
         }
+        self.fresh_reader.clear();
         self.push_undo(UndoEntry {
             text: current.original.clone(),
             result: Some(current),

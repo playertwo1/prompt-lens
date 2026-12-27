@@ -1067,6 +1067,7 @@ pub fn build_continuation_prompt(lang: Lang, original: &str, partial: &str) -> S
 
 impl Drop for AppState {
     fn drop(&mut self) {
+        self.fresh_reader.clear();
         let _ = self.flush_pending_history_clear();
     }
 }
