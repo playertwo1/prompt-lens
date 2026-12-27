@@ -1,17 +1,23 @@
 package io.github.playertwo1.promptlens.sources
 
 import android.content.Intent
+import io.github.playertwo1.promptlens.agent.VaultKeys
 import io.github.playertwo1.promptlens.github.GitHubAccountStore
 import io.github.playertwo1.promptlens.github.GitHubProjectCache
 import io.github.playertwo1.promptlens.github.GitHubRepository
 import io.github.playertwo1.promptlens.github.InMemoryGitHubTokenStorage
 import io.github.playertwo1.promptlens.github.OkHttpGitHubApiClient
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
+import java.security.ProviderException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,6 +26,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -408,6 +415,110 @@ class GitHubSourcesTest {
         assertTrue(sources.unlink(source))
         assertTrue(sources.state.value.sources.isEmpty())
         assertTrue(hub.requests.isEmpty())
+    }
+
+    @Test
+    fun keystoreGitHubAccountsCachesReadsUpdatesImmediatelyAndRetriesAfterIoError() = runBlocking {
+        val vaultDir = File(dir, "gh-vault").apply { mkdirs() }
+        val keys = CountingKeys()
+        val first = GitHubSourceAccount("7", "equipe-atlas", listOf("repo"))
+        val second = GitHubSourceAccount("8", "outra", listOf("read:user"))
+        val third = GitHubSourceAccount("9", "falhou", emptyList())
+
+        KeystoreGitHubSourceAccounts(vaultDir, keys).save(first)
+        val reopened = KeystoreGitHubSourceAccounts(vaultDir, keys)
+        keys.resetCounts()
+
+        assertEquals(listOf(first), reopened.all())
+        assertEquals(listOf(first), reopened.all())
+        assertEquals(listOf(first), reopened.all())
+        assertEquals(1, keys.findCalls)
+
+        reopened.save(second)
+        assertEquals(listOf(first, second), reopened.all())
+        assertEquals(1, keys.findCalls)
+
+        keys.failCreate = ProviderException("keystore indisponível")
+        var writeFailed = false
+        try {
+            reopened.save(third)
+        } catch (_: IOException) {
+            writeFailed = true
+        }
+        assertTrue(writeFailed)
+        keys.failCreate = null
+        assertEquals(listOf(first, second), reopened.all())
+
+        reopened.remove(first.id)
+        assertEquals(listOf(second), reopened.all())
+        assertEquals(1, keys.findCalls)
+
+        val retryStore = KeystoreGitHubSourceAccounts(vaultDir, keys)
+        keys.failFind = ProviderException("keystore fora")
+        var readFailed = false
+        try {
+            retryStore.all()
+        } catch (_: IOException) {
+            readFailed = true
+        }
+        assertTrue(readFailed)
+
+        keys.failFind = null
+        keys.resetCounts()
+        assertEquals(listOf(second), retryStore.all())
+        assertEquals(listOf(second), retryStore.all())
+        assertEquals(1, keys.findCalls)
+    }
+
+    @Test
+    fun sharedOkHttpClientReusesConnectionsAcrossGitHubSourceClients() = runBlocking {
+        val localServer = MockWebServer().apply { start() }
+        val sharedClient = OkHttpClient()
+        try {
+            val repoJson = """{"id":42,"full_name":"atlas/mobile","default_branch":"main","private":true,"permissions":{"pull":true}}"""
+            localServer.enqueue(MockResponse().setBody(repoJson))
+            localServer.enqueue(MockResponse().setBody(repoJson))
+            val base = localServer.url("/").toString().trimEnd('/')
+
+            val firstClient = GitHubSourceClient({ "t-equipe" }, client = sharedClient, baseUrl = base)
+            val secondClient = GitHubSourceClient({ "t-equipe" }, client = sharedClient, baseUrl = base)
+
+            assertTrue(firstClient.repository(42) is RemoteResult.Ok)
+            assertTrue(secondClient.repository(42) is RemoteResult.Ok)
+
+            val firstReq = localServer.takeRequest(5, TimeUnit.SECONDS)!!
+            val secondReq = localServer.takeRequest(5, TimeUnit.SECONDS)!!
+            assertEquals(0, firstReq.sequenceNumber)
+            assertTrue("expected pooled connection reuse", secondReq.sequenceNumber > 0)
+        } finally {
+            sharedClient.dispatcher.executorService.shutdown()
+            sharedClient.connectionPool.evictAll()
+            localServer.shutdown()
+        }
+    }
+
+    private class CountingKeys : VaultKeys {
+        private var key: SecretKey? = null
+        private val findCount = AtomicInteger(0)
+        var failFind: Throwable? = null
+        var failCreate: Throwable? = null
+
+        val findCalls: Int get() = findCount.get()
+
+        fun resetCounts() {
+            findCount.set(0)
+        }
+
+        override fun find(): SecretKey? {
+            failFind?.let { throw it }
+            findCount.incrementAndGet()
+            return key
+        }
+
+        override fun findOrCreate(): SecretKey {
+            failCreate?.let { throw it }
+            return key ?: KeyGenerator.getInstance("AES").apply { init(256) }.generateKey().also { key = it }
+        }
     }
 
     private companion object {

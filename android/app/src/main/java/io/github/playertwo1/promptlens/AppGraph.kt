@@ -43,6 +43,7 @@ import io.github.playertwo1.promptlens.sources.DriveAuthorizer
 import io.github.playertwo1.promptlens.sources.DriveClient
 import io.github.playertwo1.promptlens.sources.GitHubAccess
 import io.github.playertwo1.promptlens.sources.GitHubLinker
+import io.github.playertwo1.promptlens.sources.GitHubSourceClient
 import io.github.playertwo1.promptlens.sources.GoogleDriveAuthorizer
 import io.github.playertwo1.promptlens.sources.KeystoreDriveAccounts
 import io.github.playertwo1.promptlens.sources.KeystoreGitHubSourceAccounts
@@ -61,6 +62,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 /**
  * Grafo de dependências manual. Editor, biblioteca e sessões vivem enquanto o processo viver, então
@@ -75,10 +77,11 @@ class AppGraph(
 ) {
     val settings: SettingsStore = SettingsStore(context)
     val projects: ProjectRepository = ProjectRepository(context, scope = appScope)
+    private val sharedHttpClient: OkHttpClient by lazy { OkHttpClient() }
     val github: GitHubRepository by lazy {
         GitHubRepository(
             accountStore = GitHubAccountStore(KeystoreGitHubTokenStorage(context)),
-            api = OkHttpGitHubApiClient(),
+            api = OkHttpGitHubApiClient(client = sharedHttpClient),
             cache = GitHubProjectCache(File(context.filesDir, "github_cache")),
             oauthClientId = BuildConfig.GITHUB_OAUTH_CLIENT_ID,
         )
@@ -109,7 +112,11 @@ class AppGraph(
         rules = { library.state.value.rules },
         sections = skillSections,
     )
-    private val githubAccess by lazy { GitHubAccess({ github }, KeystoreGitHubSourceAccounts(context.noBackupFilesDir)) }
+    private val githubAccess by lazy {
+        GitHubAccess({ github }, KeystoreGitHubSourceAccounts(context.noBackupFilesDir)) { token ->
+            GitHubSourceClient(token, client = sharedHttpClient)
+        }
+    }
     val githubLinker: GitHubLinker by lazy { GitHubLinker(appScope, githubAccess, sources) }
     /** Fontes remotas dos projetos. Criadas no primeiro uso; o portão de envio passa por elas. */
     val sources: ProjectSources by lazy {
@@ -120,7 +127,7 @@ class AppGraph(
             cache = SourceCache(File(dir, "cache"), KeystoreSourceCipher()),
             accounts = KeystoreDriveAccounts(context.noBackupFilesDir),
             authorizer = driveAuthorizer(context),
-            driveClient = { token -> DriveClient(token) },
+            driveClient = { token -> DriveClient(token, client = sharedHttpClient) },
             github = githubAccess,
             onBlocked = { ids ->
                 sessions.dropSources(ids)
