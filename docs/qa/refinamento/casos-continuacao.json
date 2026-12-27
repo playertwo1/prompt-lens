@@ -1,0 +1,139 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "roadmap-com-subagentes",
+      "name": "Continuar com divisão de trabalho",
+      "request": "continue com o roadmap do projeto, utilize subagentes baratos, voce audita e revisa",
+      "language": "pt",
+      "mustKeep": ["roadmap", "subagentes"],
+      "outputAssertions": { "contains": ["roadmap", "subagentes"] }
+    },
+    {
+      "id": "ordem-de-plataformas",
+      "name": "Continuar com ordem",
+      "request": "pode começar pelo windows e depois use o emulador no android",
+      "language": "pt",
+      "mustKeep": ["windows", "emulador", "android"],
+      "outputAssertions": { "contains": ["emulador"] }
+    },
+    {
+      "id": "seguir-e-publicar",
+      "name": "Continuar com entrega",
+      "request": "sim, segue com as fases que faltam, roda os testes no final e me manda um resumo do que mudou",
+      "language": "pt",
+      "mustKeep": ["fases", "testes", "resumo"],
+      "outputAssertions": { "contains": ["testes", "resumo"] }
+    },
+    {
+      "id": "en-continue-with-work",
+      "name": "Continue with work in English",
+      "request": "ok, keep going with the settings screen, do the dark mode next and leave the export for later",
+      "language": "en",
+      "mustKeep": ["settings screen", "dark mode", "export"],
+      "outputAssertions": { "contains": ["dark mode", "export"] }
+    },
+    {
+      "id": "resposta-curta",
+      "name": "Resposta curta",
+      "request": "sim, pode seguir",
+      "language": "pt",
+      "mustKeep": [],
+      "outputAssertions": { "maxChars": 300 }
+    },
+    {
+      "id": "escolha-de-opcao",
+      "name": "Escolha de opção",
+      "request": "ok, vai com a opção 2, mas mantém o nome salvarRascunho",
+      "language": "pt",
+      "mustKeep": ["opção 2", "salvarRascunho"],
+      "outputAssertions": { "contains": ["2", "salvarRascunho"], "maxChars": 400 }
+    },
+    {
+      "id": "n-api-antes-da-tela",
+      "name": "API antes da tela",
+      "request": "beleza, faz a api primeiro e so depois mexe na tela de clientes",
+      "language": "pt",
+      "mustKeep": [
+        "clientes"
+      ],
+      "outputAssertions": {
+        "contains": [
+          "clientes"
+        ]
+      }
+    },
+    {
+      "id": "n-dois-agentes",
+      "name": "Dois agentes",
+      "request": "pode usar dois agentes, um corrige os bugs e o outro escreve os testes",
+      "language": "pt",
+      "mustKeep": [
+        "bugs",
+        "testes"
+      ],
+      "outputAssertions": {
+        "contains": [
+          "bugs",
+          "testes"
+        ]
+      }
+    },
+    {
+      "id": "n-en-you-can-use",
+      "name": "You can use",
+      "request": "you can use the staging database for this, then write the migration notes",
+      "language": "en",
+      "mustKeep": [
+        "staging",
+        "migration notes"
+      ],
+      "outputAssertions": {
+        "contains": [
+          "staging",
+          "migration notes"
+        ]
+      }
+    },
+    {
+      "id": "n-revisa-commit",
+      "name": "Revisa e commita",
+      "request": "agora revisa tudo que voce fez, arruma o que achar e faz o commit",
+      "language": "pt",
+      "mustKeep": [
+        "commit"
+      ],
+      "outputAssertions": {
+        "contains": [
+          "commit"
+        ]
+      }
+    },
+    {
+      "id": "n-manda-ver",
+      "name": "Manda ver",
+      "request": "manda ver",
+      "language": "pt",
+      "mustKeep": [],
+      "outputAssertions": {
+        "contains": [],
+        "maxChars": 300
+      }
+    },
+    {
+      "id": "n-gostei-segunda",
+      "name": "Gostei da segunda",
+      "request": "gostei mais da segunda, pode fazer ela",
+      "language": "pt",
+      "mustKeep": [
+        "segunda"
+      ],
+      "outputAssertions": {
+        "contains": [
+          "segunda"
+        ],
+        "maxChars": 300
+      }
+    }
+  ]
+}

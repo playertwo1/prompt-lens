@@ -142,7 +142,10 @@ class OverlayBubbleTest {
         startBubbleOverHome()
         val lens = balaoWindows().single()
         shell("input tap ${(lens.left + lens.right) / 2} ${(lens.top + lens.bottom) / 2}")
-        val panel = waitValue(timeoutMs = 4_000) { balaoWindows().singleOrNull()?.takeIf { it.height > lens.height } }
+        waitUntil { balaoWindows().singleOrNull()?.let { it.height > lens.height } == true }
+        // Mede só depois que o painel para de crescer; antes disso o toque cai fora do campo.
+        waitBubbleReady()
+        val panel = balaoWindows().single()
         // Área de texto do campo, medida em dp a partir do topo do painel: alça, cabeçalho, chips e
         // espaçamentos (~136 dp) mais o rótulo interno do campo. Modo compacto não tem linha de modos.
         val density = context.resources.displayMetrics.density

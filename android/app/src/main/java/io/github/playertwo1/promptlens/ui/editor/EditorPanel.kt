@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -430,6 +431,7 @@ private fun ClarifyPanel(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(focusRequesters[index])
+                            .semantics { contentDescription = question.prompt }
                             .testTag("clarify_answer_$index"),
                         placeholder = { Text(stringResource(R.string.clarify_answer_ph)) },
                         singleLine = true,

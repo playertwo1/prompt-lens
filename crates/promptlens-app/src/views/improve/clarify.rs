@@ -52,9 +52,9 @@ pub(crate) fn panel(
                         .bg(p.surface())
                         .child(
                             Input::new(input)
-                                .aria_label(question.prompt.clone())
                                 .appearance(false)
-                                .bordered(false),
+                                .bordered(false)
+                                .aria_label(question.prompt.clone()),
                         ),
                 ),
         );
