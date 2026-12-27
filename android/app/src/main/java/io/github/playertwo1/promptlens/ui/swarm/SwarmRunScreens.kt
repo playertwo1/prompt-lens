@@ -323,7 +323,8 @@ private fun Problems(run: SwarmRun, actions: SwarmRunActions) {
     run.plan.tasks.filter { taskStatus(run, it.id) in problems || stoppedByLimit(run, it.id) }
         // No Teamwork, marco que só espera o anterior já tem o aviso próprio no corpo.
         .filterNot {
-            run.plan.mode == SwarmMode.Teamwork && taskStatus(run, it.id) == SwarmTaskStatus.Blocked &&
+            run.plan.mode == SwarmMode.Teamwork &&
+                taskStatus(run, it.id) == SwarmTaskStatus.Blocked &&
                 run.tasks[it.id]?.lastFailure == null
         }
         .forEach { spec ->

@@ -392,8 +392,12 @@ class ProjectStore(
 
         fun validateSingleSegmentName(name: String): String {
             val trimmed = name.trim()
-            if (trimmed.isEmpty() || trimmed == "." || trimmed == ".." ||
-                trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\u0000')
+            if (trimmed.isEmpty() ||
+                trimmed == "." ||
+                trimmed == ".." ||
+                trimmed.contains('/') ||
+                trimmed.contains('\\') ||
+                trimmed.contains('\u0000')
             ) {
                 throw ProjectPathTraversalException("Nome inválido: $name")
             }

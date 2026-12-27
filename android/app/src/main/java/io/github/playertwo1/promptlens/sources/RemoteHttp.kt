@@ -120,9 +120,7 @@ internal class RemoteHttp(
             for (suppressed in current.suppressed) {
                 if (!isOfflineFailure(suppressed, seen)) return false
             }
-            val next = current.cause ?: break
-            if (!seen.add(next)) break
-            current = next
+            current = current.cause?.takeIf { seen.add(it) }
         }
         return true
     }

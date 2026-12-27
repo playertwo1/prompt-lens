@@ -7,7 +7,6 @@
     <ID>ComplexCondition:AgentScreens.kt$(!interviewOpen &amp;&amp; !cramped) || showAutonomy || showSwitch</ID>
     <ID>ComplexCondition:AutonomyMatrixTest.kt$AutonomyMatrixTest$!available || kind == ActionKind.Unknown || (!inScope &amp;&amp; kind != ActionKind.ExpandScope)</ID>
     <ID>ComplexCondition:GitHubApiClient.kt$OkHttpGitHubApiClient$configuredApi != null &amp;&amp; parsed.scheme.equals(configuredApi.scheme, ignoreCase = true) &amp;&amp; parsed.host.equals(configuredApi.host, ignoreCase = true) &amp;&amp; parsed.port == configuredApi.port</ID>
-    <ID>ComplexCondition:GitHubApiClient.kt$OkHttpGitHubApiClient$message.contains("already exists", ignoreCase = true) || message.contains("conflict", ignoreCase = true) || message.contains("does not match", ignoreCase = true) || message.contains("fast forward", ignoreCase = true) || message.contains("fast-forward", ignoreCase = true)</ID>
     <ID>ComplexCondition:GitHubProjectCache.kt$GitHubProjectCache$parent != null &amp;&amp; !(parent.isDirectory || parent.mkdirs() || parent.isDirectory)</ID>
     <ID>ComplexCondition:Interview.kt$Interview$existing != null &amp;&amp; existing.status == DecisionStatus.Pending &amp;&amp; existing.answer == null &amp;&amp; !existing.skipped</ID>
     <ID>ComplexCondition:InterviewPanel.kt$onCustomizeSection != null &amp;&amp; host.skills.canCustomizeSection(session) &amp;&amp; view != SkillView.Decisions &amp;&amp; session.activeRequestId == null</ID>
@@ -20,11 +19,9 @@
     <ID>ComplexCondition:SkillProtocol.kt$SkillProtocol$next == null &amp;&amp; !done &amp;&amp; assessment == null &amp;&amp; findings.isEmpty() &amp;&amp; bug == null &amp;&amp; resolved.isEmpty()</ID>
     <ID>ComplexCondition:SourceCache.kt$SourceCache$parent != null &amp;&amp; !(parent.isDirectory || parent.mkdirs() || parent.isDirectory)</ID>
     <ID>ComplexCondition:SourceStore.kt$SourceStore$parent != null &amp;&amp; !(parent.isDirectory || parent.mkdirs() || parent.isDirectory)</ID>
-    <ID>ComplexCondition:StreamingRedactor.kt$StreamingRedactor.Companion$c == ' ' || c == '\t' || c == '\r' || c == '\n'</ID>
-    <ID>ComplexCondition:StreamingRedactor.kt$StreamingRedactor.Companion$endBefore &gt; 0 &amp;&amp; (text[endBefore - 1] == ' ' || text[endBefore - 1] == '\t' || text[endBefore - 1] == '\r')</ID>
     <ID>ComplexCondition:SwarmRoutineVariants.kt$routine.spec.id != resolvedSpec.id || routine.spec.version != resolvedSpec.version || routine.spec.steps != resolvedSpec.steps || routine.spec.inputs != resolvedSpec.inputs</ID>
     <ID>ComplexCondition:SwarmRoutines.kt$isolatedStepId == null &amp;&amp; maxCallsLimit != null &amp;&amp; maxCallsLimit &gt;= 1 &amp;&amp; totalCalls &gt; maxCallsLimit &amp;&amp; maxCallsLimit != spec.budget.maxCalls</ID>
-    <ID>CyclomaticComplexMethod:AgentImprover.kt$AgentImprover$private suspend fun sendSingleTurn( sessionId: String, system: String, user: String, ): ImprovedText</ID>
+    <ID>CyclomaticComplexMethod:AgentImprover.kt$AgentImprover$override suspend fun improve(payload: PreparedPayload): ImprovedText</ID>
     <ID>CyclomaticComplexMethod:AnthropicApiAdapter.kt$AnthropicApiAdapter$private suspend fun FlowCollector&lt;AgentEvent&gt;.readEvents(source: BufferedSource): AgentFailure?</ID>
     <ID>CyclomaticComplexMethod:GeminiApiAdapter.kt$GeminiApiAdapter$private suspend fun FlowCollector&lt;AgentEvent&gt;.streamSse(source: BufferedSource): Boolean</ID>
     <ID>CyclomaticComplexMethod:GitHubApiClient.kt$OkHttpGitHubApiClient$private suspend fun executeWithHeaders(request: Request, branch: String?): Pair&lt;String, String?&gt;</ID>
@@ -40,7 +37,6 @@
     <ID>CyclomaticComplexMethod:SessionStore.kt$SessionStore$suspend fun prepareSend(sessionId: String, rawText: String): PrepareOutcome</ID>
     <ID>CyclomaticComplexMethod:SkillProtocol.kt$SkillProtocol$fun systemPrompt(skill: Skill, interview: Interview?, mark: String): String</ID>
     <ID>CyclomaticComplexMethod:SkillSessions.kt$SkillSessions$fun updateBugReport( sessionId: String, version: String? = null, environment: String? = null, steps: String? = null, expected: String? = null, observed: String? = null, frequency: String? = null, ): SendOutcome</ID>
-    <ID>CyclomaticComplexMethod:StreamingRedactor.kt$StreamingRedactor.Companion$private fun findSafeSplit(text: String, maxSplit: Int): Int</ID>
     <ID>CyclomaticComplexMethod:SwarmEngine.kt$SwarmEngine$private fun invalidateDependents(run: SwarmRun, artifactId: String, newVersion: Int): SwarmRun</ID>
     <ID>CyclomaticComplexMethod:SwarmEngine.kt$SwarmEngine$private suspend fun callOnce( spec: SwarmTaskSpec, systemPrompt: String, userPrompt: String, inputRefs: List&lt;ArtifactRef&gt;, step: String, artifactIdOverride: String?, includePlanContext: Boolean, validateOutput: ((String) -&gt; Result&lt;String&gt;)?, ): CallResult</ID>
     <ID>CyclomaticComplexMethod:SwarmEngine.kt$SwarmEngine$private suspend fun runBoost(plan: SwarmPlan)</ID>
@@ -67,6 +63,7 @@
     <ID>InstanceOfCheckForException:SwarmHub.kt$SwarmHub$failure is kotlin.coroutines.cancellation.CancellationException</ID>
     <ID>LargeClass:GitHubApiClient.kt$OkHttpGitHubApiClient : GitHubApiClient</ID>
     <ID>LargeClass:GitHubFlowTest.kt$GitHubFlowTest</ID>
+    <ID>LargeClass:OAuthFallbackCoordinatorTest.kt$OAuthFallbackCoordinatorTest</ID>
     <ID>LargeClass:SessionStore.kt$SessionStore</ID>
     <ID>LargeClass:SwarmEngine.kt$SwarmEngine</ID>
     <ID>LargeClass:SwarmEngineTest.kt$SwarmEngineTest</ID>
@@ -90,7 +87,7 @@
     <ID>LongMethod:SwarmEngine.kt$SwarmEngine$private suspend fun runTeamwork(plan: SwarmPlan)</ID>
     <ID>LongMethod:SwarmModels.kt$SwarmCodec$fun decodeRun(root: JsonObject): Decoded&lt;SwarmRun&gt;</ID>
     <ID>LongMethod:SwarmModels.kt$SwarmCodec$fun encodeRun(run: SwarmRun): String</ID>
-    <ID>LongMethod:SwarmRoutes.kt$internal fun NavGraphBuilder.swarmRoutes( navController: NavHostController, graph: AppGraph, onOpenSettings: () -&gt; Unit, onOpenEditor: () -&gt; Unit, )</ID>
+    <ID>LongMethod:SwarmRoutes.kt$internal fun NavGraphBuilder.swarmRoutes( navController: NavHostController, graph: AppGraph, onOpenSettings: () -&gt; Unit, onOpenAccounts: () -&gt; Unit, onOpenEditor: () -&gt; Unit, )</ID>
     <ID>LongMethod:SwarmRoutineTest.kt$SwarmRoutineTest$@Test fun etapaIsoladaRodaUmaUnicaChamadaEPlanoAntigoSemRotinaContinuaAbrindo()</ID>
     <ID>LongMethod:SwarmRoutines.kt$private fun expandRoutine( routine: RoutineSpec, prefix: String, depth: Int, depthLimit: Int, callStack: List&lt;String&gt;, parentDeps: List&lt;String&gt;, inputBindings: Map&lt;String, RoutineInputSource&gt;, allRoutines: Map&lt;String, RoutineSpec&gt;, outSteps: MutableList&lt;CompiledRoutineStep&gt;, errors: MutableList&lt;RoutineValidationError&gt;, ): ExpandedStepResult</ID>
     <ID>LongParameterList:GitHubApiClient.kt$GitHubApiClient$( token: String, owner: String, repo: String, branch: String, path: String, content: String, message: String, existingFileSha: String?, )</ID>
@@ -102,7 +99,6 @@
     <ID>LoopWithTooManyJumpStatements:GitHubProjectCache.kt$GitHubProjectCache$for</ID>
     <ID>LoopWithTooManyJumpStatements:ProjectStore.kt$ProjectStore$for</ID>
     <ID>LoopWithTooManyJumpStatements:ProjectStore.kt$ProjectStore$while</ID>
-    <ID>LoopWithTooManyJumpStatements:RemoteHttp.kt$RemoteHttp$while</ID>
     <ID>LoopWithTooManyJumpStatements:SkillSections.kt$SkillSections$for</ID>
     <ID>LoopWithTooManyJumpStatements:SwarmEngine.kt$SwarmEngine$for</ID>
     <ID>LoopWithTooManyJumpStatements:SwarmEngine.kt$SwarmEngine$while</ID>
@@ -116,6 +112,7 @@
     <ID>MatchingDeclarationName:Previews.kt$LensPreviews</ID>
     <ID>MatchingDeclarationName:ResultContent.kt$ResultSection</ID>
     <ID>MatchingDeclarationName:Shape.kt$LensShapes</ID>
+    <ID>MatchingDeclarationName:SwarmPlanScreens.kt$SwarmAccount</ID>
     <ID>MatchingDeclarationName:SwarmPromptScreens.kt$SwarmPromptSaveStatus</ID>
     <ID>NestedBlockDepth:EditorSession.kt$EditorSession$private suspend fun execute( operationId: String, snapshot: Draft, previewed: List&lt;InstructionOrigin&gt;?, )</ID>
     <ID>NestedBlockDepth:SafProjectTreeBackend.kt$SafProjectTreeBackend$private fun resolveDocumentId(relativePath: String): String?</ID>
@@ -130,6 +127,7 @@
     <ID>ReturnCount:GeminiApiAdapter.kt$GeminiApiAdapter$suspend fun flushEvent(): Boolean</ID>
     <ID>ReturnCount:GitHubSourceClient.kt$GitHubSourceClient$private suspend fun locate(repoId: Long, path: String, commit: String): RemoteResult&lt;GitHubEntry&gt;</ID>
     <ID>ReturnCount:GitHubSourcesTest.kt$GitHubSourcesTest.FakeGitHub$override fun dispatch(request: RecordedRequest): MockResponse</ID>
+    <ID>ReturnCount:OAuthKmpAuthenticator.kt$OAuthKmpAuthenticator$private fun handleLoopbackSocket( socket: Socket, expectedState: String, onComplete: (String?, String?) -&gt; Unit, )</ID>
     <ID>ReturnCount:ProjectSources.kt$ProjectSources$private suspend fun granted(projectId: String, auth: DriveAuth.Granted, wanted: String?): DriveFlow</ID>
     <ID>ReturnCount:ProjectSourcesTest.kt$ProjectSourcesTest.FakeDrive$override fun dispatch(request: RecordedRequest): MockResponse</ID>
     <ID>ReturnCount:ProjectStore.kt$ProjectStore.Companion$fun shouldIgnoreEntry(relativePath: String, isDirectory: Boolean): Boolean</ID>
@@ -147,7 +145,6 @@
     <ID>ReturnCount:SkillSessions.kt$SkillSessions$fun openSpecificationFromAssessment(sessionId: String): String?</ID>
     <ID>ReturnCount:SkillSessions.kt$SkillSessions$fun updateBugReport( sessionId: String, version: String? = null, environment: String? = null, steps: String? = null, expected: String? = null, observed: String? = null, frequency: String? = null, ): SendOutcome</ID>
     <ID>ReturnCount:SourceReader.kt$SourceReader$private suspend fun readWithMetadata( reader: RemoteReader, source: SourceRef, meta: RemoteItem, startEpoch: Long, allowStale: Boolean, ): SourceReadResult</ID>
-    <ID>ReturnCount:SwarmEngine.kt$SwarmEngine$private suspend fun callOnce( spec: SwarmTaskSpec, systemPrompt: String, userPrompt: String, inputRefs: List&lt;ArtifactRef&gt;, step: String, artifactIdOverride: String?, includePlanContext: Boolean, validateOutput: ((String) -&gt; Result&lt;String&gt;)?, ): CallResult</ID>
     <ID>ReturnCount:SwarmHub.kt$SwarmHub$suspend fun saveRoutineVariant( base: RoutineSpec, variant: RoutineVariant, isPrivate: Boolean, subroutines: Map&lt;String, RoutineSpec&gt; = emptyMap(), maxCallsBudget: Int? = null, ): RoutineVariantApplication</ID>
     <ID>ReturnCount:SwarmHub.kt$SwarmHub$suspend fun start(): Result</ID>
     <ID>ReturnCount:SwarmRoutines.kt$private fun validateRoutineValue(value: JsonElement, expected: RoutineValueType): JsonElement?</ID>
@@ -209,7 +206,6 @@
     <ID>SwallowedException:SqliteSessionRepository.kt$SqliteSessionRepository$failure: SQLiteException</ID>
     <ID>SwallowedException:SwarmRunStore.kt$SwarmRunStore$failure: IOException</ID>
     <ID>SwallowedException:SwarmRunStore.kt$SwarmRunStore$unreadable: IOException</ID>
-    <ID>ThrowsCount:AgentImprover.kt$AgentImprover$private suspend fun sendSingleTurn( sessionId: String, system: String, user: String, ): ImprovedText</ID>
     <ID>ThrowsCount:GeminiApiAdapter.kt$GeminiApiAdapter$private fun fetchModels(key: String): List&lt;AgentModel&gt;</ID>
     <ID>ThrowsCount:GitHubApiClient.kt$OkHttpGitHubApiClient$private suspend fun executeWithHeaders(request: Request, branch: String?): Pair&lt;String, String?&gt;</ID>
     <ID>ThrowsCount:GitHubPublishService.kt$GitHubPublishService$fun prepareProposal( context: GitHubProjectContext, changeset: ProjectChangeset, workingBranch: String, commitMessage: String, ): GitHubCommitProposal</ID>
@@ -224,6 +220,7 @@
     <ID>ThrowsCount:GitHubRepository.kt$GitHubRepository$suspend fun selectRepository(repo: GitHubRepoSummary)</ID>
     <ID>ThrowsCount:GitHubRepository.kt$GitHubRepository$suspend fun startDeviceFlow(clientId: String = oauthClientId): GitHubDeviceCodePrompt</ID>
     <ID>ThrowsCount:ProjectStore.kt$ProjectStore.Companion$fun normalizeRelativePath(raw: String, allowEmpty: Boolean): String</ID>
+    <ID>ThrowsCount:ProviderOAuthFactories.kt$ProviderOAuthFactories$private fun executeTokenRequest( http: OkHttpClient, request: Request, clock: () -&gt; Long, ): TokenResponse</ID>
     <ID>ThrowsCount:SourceStore.kt$SourceStore$private fun decodeStore(root: JsonObject): Decoded&lt;List&lt;SourceRef&gt;&gt;</ID>
     <ID>ThrowsCount:SwarmRoutines.kt$RoutineCodec$fun decodeSpec(obj: JsonObject): RoutineSpec</ID>
     <ID>TooGenericExceptionCaught:AccountRestoration.kt$AccountRestoration$failure: Exception</ID>
@@ -237,6 +234,8 @@
     <ID>TooGenericExceptionCaught:LibraryStore.kt$LibraryCodec$invalid: Exception</ID>
     <ID>TooGenericExceptionCaught:LoginCoordinator.kt$LoginCoordinator$other: Exception</ID>
     <ID>TooGenericExceptionCaught:LoginCoordinator.kt$LoginCoordinator$refused: Exception</ID>
+    <ID>TooGenericExceptionCaught:OAuthFallbackCoordinator.kt$OAuthFallbackCoordinator$error: Throwable</ID>
+    <ID>TooGenericExceptionCaught:OAuthKmpAuthenticator.kt$OAuthKmpAuthenticator$error: Throwable</ID>
     <ID>TooGenericExceptionCaught:PayloadBuilder.kt$PayloadBuilder$failure: RuntimeException</ID>
     <ID>TooGenericExceptionCaught:ProjectStore.kt$ProjectStore$e: Exception</ID>
     <ID>TooGenericExceptionCaught:SessionCodec.kt$SessionCodec$invalid: Exception</ID>
@@ -252,6 +251,7 @@
     <ID>TooGenericExceptionCaught:SourceCache.kt$SourceCache$error: Throwable</ID>
     <ID>TooGenericExceptionCaught:SourceStore.kt$SourceStore$error: Throwable</ID>
     <ID>TooGenericExceptionCaught:SwarmHub.kt$SwarmHub$failure: Exception</ID>
+    <ID>TooGenericExceptionThrown:OAuthFallbackCoordinatorTest.kt$OAuthFallbackCoordinatorTest$throw RuntimeException( "token exchange failed access_token=$secretAccess email=$secretEmail url=https://auth.example.com/cb?code=abc", )</ID>
     <ID>TooGenericExceptionThrown:SessionAttachmentsTest.kt$SessionAttachmentsTest$throw RuntimeException("falha")</ID>
     <ID>TooManyFunctions:GitHubApiClient.kt$GitHubApiClient</ID>
     <ID>TooManyFunctions:SessionStore.kt$SessionStore</ID>
@@ -259,7 +259,18 @@
     <ID>TooManyFunctions:SwarmRunParts.kt$io.github.playertwo1.promptlens.ui.swarm.SwarmRunParts.kt</ID>
     <ID>UnusedParameter:EditorPresentation.kt$isDraftBlank: Boolean</ID>
     <ID>UnusedParameter:SwarmEngine.kt$SwarmEngine$plan: SwarmPlan</ID>
+    <ID>UnusedParameter:SwarmRoutes.kt$onOpenAccounts: () -&gt; Unit</ID>
+    <ID>UnusedPrivateMember:LensButtons.kt$@LensPreviews @Composable private fun LensButtonsPreview()</ID>
+    <ID>UnusedPrivateMember:LensCard.kt$@LensPreviews @Composable private fun LensCardPreview()</ID>
+    <ID>UnusedPrivateMember:LensChip.kt$@LensPreviews @Composable private fun LensChipPreview()</ID>
+    <ID>UnusedPrivateMember:LensEditorField.kt$@LensPreviews @Composable private fun LensEditorFieldPreview()</ID>
+    <ID>UnusedPrivateMember:LensHeader.kt$@LensPreviews @Composable private fun LensBrandHeaderPreview()</ID>
+    <ID>UnusedPrivateMember:LensIconButton.kt$@LensPreviews @Composable private fun LensIconButtonPreview()</ID>
+    <ID>UnusedPrivateMember:LensListRow.kt$@LensPreviews @Composable private fun LensListRowPreview()</ID>
+    <ID>UnusedPrivateMember:LensSegmented.kt$@LensPreviews @Composable private fun LensSegmentedPreview()</ID>
+    <ID>UnusedPrivateMember:PromptSlotPicker.kt$@LensPreviews @Composable private fun PromptSlotPickerPreview()</ID>
     <ID>UnusedPrivateMember:SwarmModels.kt$SwarmCodec$private fun normalizeRestoredStatus(status: SwarmTaskStatus): SwarmTaskStatus</ID>
+    <ID>UnusedPrivateProperty:ProviderOAuthFactories.kt$ProviderOAuthFactories$private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()</ID>
     <ID>UnusedPrivateProperty:ResultContent.kt$private const val TAB_EDIT = 2</ID>
     <ID>UseCheckOrError:EditorSessionTest.kt$EditorSessionTest.&lt;no name provided&gt;$throw IllegalStateException("falha sintética")</ID>
     <ID>UseCheckOrError:GitHubApiClient.kt$OkHttpGitHubApiClient$throw IllegalStateException("Missing JSON field: $key")</ID>

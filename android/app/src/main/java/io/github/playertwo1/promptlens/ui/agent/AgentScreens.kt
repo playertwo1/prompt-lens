@@ -67,6 +67,7 @@ import io.github.playertwo1.promptlens.agent.ModelsResult
 import io.github.playertwo1.promptlens.agent.SendOutcome
 import io.github.playertwo1.promptlens.agent.UnavailableProvider
 import io.github.playertwo1.promptlens.agent.anthropic.AnthropicApiAdapter
+import io.github.playertwo1.promptlens.agent.catalog.CatalogCapableAdapter
 import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
 import io.github.playertwo1.promptlens.agent.gemini.GeminiApiAdapter
 import io.github.playertwo1.promptlens.agent.history.HistoryStatus
@@ -547,6 +548,7 @@ private fun ProviderSection(
     // APIs da Anthropic e do Gemini conectam por chave, sem navegador nem LoginCoordinator.
     val keyAdapter = adapter as? AnthropicApiAdapter
     val geminiKeyAdapter = adapter as? GeminiApiAdapter
+    val catalogCapable = adapter is CatalogCapableAdapter
     val usesApiKey = keyAdapter != null || geminiKeyAdapter != null
     var enteringKey by rememberSaveable(adapter.providerId) { mutableStateOf(false) }
     val connect: (AccountRef?) -> Unit = if (usesApiKey) ({ enteringKey = true }) else onConnect
@@ -580,8 +582,9 @@ private fun ProviderSection(
     if (geminiKeyAdapter != null && enteringKey) {
         GeminiKeyCard(
             adapter = geminiKeyAdapter,
-            onConnected = {
+            onConnected = { ref ->
                 enteringKey = false
+                onOpenCatalog(ref)
             },
             onCancel = { enteringKey = false },
         )
@@ -612,8 +615,8 @@ private fun ProviderSection(
                 stringResource(R.string.contas_capabilities, capabilities),
             ).joinToString("\n"),
             leading = { LensTile(icon = R.drawable.ic_user) },
-            trailing = if (keyAdapter != null) ({ RowArrow() }) else null,
-            onClick = if (keyAdapter != null) ({ onOpenCatalog(account.ref) }) else null,
+            trailing = if (catalogCapable) ({ RowArrow() }) else null,
+            onClick = if (catalogCapable) ({ onOpenCatalog(account.ref) }) else null,
         )
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -647,20 +650,9 @@ internal fun selectAccountChoice(current: FunctionChoice, tapped: AccountRef): F
 private fun FunctionChoiceSection(useCases: AgentUseCases) {
     var function by rememberSaveable { mutableIntStateOf(0) }
     val improve = function == 1
-    val swarm = function == 2
-    val title = stringResource(
-        when {
-            improve -> R.string.contas_function_improve
-            swarm -> R.string.shortcut_swarm
-            else -> R.string.contas_function_agent
-        },
-    )
+    val title = stringResource(if (improve) R.string.contas_function_improve else R.string.contas_function_agent)
     val ready by useCases.readyAccounts().collectAsStateWithLifecycle(initialValue = emptyList())
-    val choiceFlow = when {
-        improve -> useCases.improveChoiceFlow()
-        swarm -> useCases.swarmChoiceFlow()
-        else -> useCases.conversationChoiceFlow()
-    }
+    val choiceFlow = if (improve) useCases.improveChoiceFlow() else useCases.conversationChoiceFlow()
     val choice by choiceFlow.collectAsStateWithLifecycle()
     var attempt by remember { mutableIntStateOf(0) }
     var models by remember { mutableStateOf<ModelsResult?>(null) }
@@ -671,20 +663,15 @@ private fun FunctionChoiceSection(useCases: AgentUseCases) {
     }
     // Valor, e não função local: o Compose guardava o toque com a aba antiga e gravava na função errada.
     val save: (FunctionChoice) -> Unit = { next ->
-        when {
-            improve -> useCases.setImproveChoice(next)
-            swarm -> useCases.setSwarmChoice(next)
-            else -> useCases.setConversationChoice(next)
-        }
+        if (improve) useCases.setImproveChoice(next) else useCases.setConversationChoice(next)
     }
 
     LensSegmented(
         options = listOf(
             stringResource(R.string.contas_segment_agent),
             stringResource(R.string.contas_segment_improve),
-            stringResource(R.string.shortcut_swarm),
         ),
-        selectedIndex = function,
+        selectedIndex = if (improve) 1 else 0,
         onSelect = { function = it },
     )
     LensSectionTitle(text = stringResource(R.string.contas_choose_account, title))

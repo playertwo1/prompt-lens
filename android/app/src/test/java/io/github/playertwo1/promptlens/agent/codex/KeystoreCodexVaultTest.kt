@@ -229,7 +229,7 @@ class KeystoreCodexVaultTest {
         val dir = folder.newFolder("nobackup")
         KeystoreCodexVault(dir, TestKeys()).save(account(), tokens())
 
-        assertTrue(!File(dir, "codex-vault.bin.tmp").exists())
+        assertTrue(dir.listFiles { f -> f.name.endsWith(".tmp") }.orEmpty().isEmpty())
     }
 
     @Test
@@ -278,11 +278,14 @@ class KeystoreCodexVaultTest {
         val keys = TestKeys()
         val vault = KeystoreCodexVault(dir, keys)
         vault.save(account(), tokens())
-        // Temporário da gravação atual não consegue ser criado: a troca atômica não acontece.
-        File(dir, "codex-vault.bin.tmp").mkdir()
-
-        expectIo { vault.clearTokens("conta-1") }
-        expectIo { vault.remove("conta-1") }
+        // Diretório somente leitura impede criar o temporário único: a troca atômica não acontece.
+        assertTrue(dir.setWritable(false), "não consegui tornar o diretório somente leitura")
+        try {
+            expectIo { vault.clearTokens("conta-1") }
+            expectIo { vault.remove("conta-1") }
+        } finally {
+            dir.setWritable(true)
+        }
 
         assertEquals(refreshToken, KeystoreCodexVault(dir, keys).load("conta-1")?.refresh)
     }

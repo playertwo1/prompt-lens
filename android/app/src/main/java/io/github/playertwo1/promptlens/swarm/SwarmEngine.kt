@@ -387,12 +387,13 @@ class SwarmEngine(
 
                 // A falha aparece no estado antes de a tarefa terminar de gravar: sem olhar aqui, um ramo que
                 // acaba nesse intervalo liberaria mais uma chamada.
-                stopDispatch = stopDispatch || runningJobs.keys.any { id ->
-                    when (snapshot.tasks[id]?.status) {
-                        SwarmTaskStatus.Failed, SwarmTaskStatus.Uncertain, SwarmTaskStatus.Blocked -> true
-                        else -> false
+                stopDispatch = stopDispatch ||
+                    runningJobs.keys.any { id ->
+                        when (snapshot.tasks[id]?.status) {
+                            SwarmTaskStatus.Failed, SwarmTaskStatus.Uncertain, SwarmTaskStatus.Blocked -> true
+                            else -> false
+                        }
                     }
-                }
                 val slots = plan.budget.maxConcurrency.coerceAtLeast(1)
                 val ready = if (stopDispatch) {
                     emptyList()
@@ -796,7 +797,8 @@ class SwarmEngine(
             if (snapshot.status != SwarmTaskStatus.Running || snapshot.paused) return
 
             val reviewer = plan.tasks.firstOrNull { candidate ->
-                candidate.id != executor.id && executor.id in candidate.dependsOn &&
+                candidate.id != executor.id &&
+                    executor.id in candidate.dependsOn &&
                     (candidate.role == SwarmRole.Reviewer || candidate.role == SwarmRole.Verifier)
             } ?: sharedReviewer
 
@@ -1137,12 +1139,10 @@ class SwarmEngine(
 
         try {
             // Grava obrigatoriamente antes de acionar a rede; sem gravar, nada foi enviado nem gasto.
-            if (!save()) {
-                return finishFailed(spec.id, prep.attemptId, "storage_unavailable", refund = true)
-            }
             val material = if (includePlanContext) _state.value?.plan?.context.orEmpty() else emptyList()
-            blocked(spec, material)?.let { reason ->
-                return finishFailed(spec.id, prep.attemptId, reason, refund = true)
+            val preflightFailure = if (!save()) "storage_unavailable" else blocked(spec, material)
+            if (preflightFailure != null) {
+                return finishFailed(spec.id, prep.attemptId, preflightFailure, refund = true)
             }
             // Pausa ou cancelamento durante a conferência: nada sai.
             currentCoroutineContext().ensureActive()
