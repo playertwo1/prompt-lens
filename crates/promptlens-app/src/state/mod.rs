@@ -299,6 +299,7 @@ impl FreshReaderUiState {
     }
 }
 
+#[derive(Default)]
 pub struct ClarifyState {
     pub text: String,
     pub questions: Vec<promptlens_core::clarify::ClarifyQuestion>,
@@ -315,18 +316,6 @@ impl ClarifyState {
         }
         if self.dismissed_for.as_deref() != Some(current) {
             self.dismissed_for = None;
-        }
-    }
-}
-
-impl Default for ClarifyState {
-    fn default() -> Self {
-        Self {
-            text: String::new(),
-            questions: Vec::new(),
-            dismissed_for: None,
-            clarify_offered: 0,
-            clarify_dismissed: 0,
         }
     }
 }

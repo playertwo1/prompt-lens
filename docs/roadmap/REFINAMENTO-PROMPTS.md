@@ -33,13 +33,13 @@
 
 ### Prioridade alta
 
-- [ ] **R1 · Medir antes de mudar**
+- [x] **R1 · Medir antes de mudar**
   - **Melhorar** — Ampliar o `avaliar --live` que já existe. Criar cerca de 20 pedidos sintéticos realistas, com rubrica: intenção, detalhes mantidos, nada inventado, verificável, tamanho. Comparar às cegas versão atual e candidata, com repetições. Medir à parte os sete modelos de enxame. Exige consentimento antes de gastar cota.
   - **Justificativa** — A Anthropic começou com cerca de 20 casos e usou rubrica com juiz LLM mais revisão humana [O4]. Pequenas mudanças de formato alteram muito alguns modelos [C2]. Arquivos de contexto populares não melhoraram o sucesso em geral e elevaram o custo em mais de 20% [P6].
   - **Benefício** — Cada fatia seguinte entra ou sai por resultado.
   - **Correção de 25/12/2026** — A primeira versão deste documento dizia que não havia avaliação com modelo real. Havia: `eval_live.rs`.
   - **Aceite** — Relatório reproduzível com versão, modelo, repetições, vitórias, empates, derrotas e consumo. NOT_RUN continua NOT_RUN.
-  - **Andamento de 25/12/2026** — Primeira comparação real feita: 20 casos, 3 repetições, 180 chamadas. A versão enxuta venceu 31 a 22, sem significância estatística, e o `base.txt` atual foi mantido ([relatório](../qa/refinamento/avaliacao-2026-12-25.md)). Uma terceira versão, medida em mais 180 chamadas, perdeu para a atual em 13 casos a 4 e foi descartada. A rodada mostrou um defeito da atual: em 10 de 108 respostas em português, ela deixou frases em inglês. O `base.txt` recebeu uma frase para corrigir isso (`4af4b50`) e a avaliação de confirmação nos 6 casos afetados (18 execuções, 54 chamadas efetivas) comprovou a correção: **8/18 → 0/18** frases em inglês, com qualidade empatada no juiz cego (8–2–8), asserções idênticas (39/42) e mesmo tamanho médio (~2.269 chars). Falta medir os sete modelos de enxame: NOT_RUN.
+  - **Andamento de 25/12/2026** — Concluída ([relatório](../qa/refinamento/avaliacao-2026-12-25.md)): `avaliar --live` ampliado com juiz cego, repetições, estimativa, placar por caso e modo `--fresh-reader`. Medições reais feitas: atual vs enxuta (180 chamadas), atual vs v3 (180 chamadas, descartada), confirmação da correção de frases em inglês (`4af4b50`: **8/18 → 0/18**, 54 chamadas), 7 modelos de enxame + R6 enxuto vs detalhado (**6×0** para enxuto), R12 2ª etapa (reprovada 11×3 e revertida) e piloto R13 (**100% detecção / 0% alarme falso**).
 
 - [x] **R2 · Recomendar o modo, inclusive nenhum enxame**
   - **Melhorar** — Fazer até três perguntas locais: as partes são independentes? É difícil ou amplo? Dura minutos, horas ou dias? Recomendar agente único, subagente, Boost, Swarm ou Teamwork, com o motivo e um aviso de custo e plano. A pessoa pode ignorar. Avisar também sobre fatias que repetem o mesmo caminho e excesso de workers.
@@ -115,7 +115,7 @@
 
 Vieram do estudo do Elephant-Goldfish Model [O7], um pacote de instruções em que um revisor sem a conversa confere o documento do autor. A primeira etapa da R12 foi aprovada e feita. A segunda etapa, a R13 e os ajustes abaixo são propostas, ainda sem aprovação.
 
-- [ ] **R12 · Verificador independente e achado com origem** (prioridade alta, esforço pequeno, depende da R4)
+- [x] **R12 · Verificador independente e achado com origem** (prioridade alta, esforço pequeno, depende da R4)
   - **Problema** — O texto gerado pede um verificador, mas não diz o que ele recebe nem quando pode reprovar. Um worker que não respondeu pode passar despercebido.
   - **Melhorar** — Acrescentar aos três modelos com verificação (implementação paralela, modelos cruzados e reparo de testes): o verificador recebe pedido, critérios, decisões e mudança, sem a justificativa do autor; só reprova citando o critério violado e a prova; dúvida sem prova vira pergunta, não defeito; decisão registrada no pedido não é reaberta; worker ou verificador que falhou ou não respondeu conta como não executado.
   - **Segunda etapa** — Levar a regra de bloqueio ao estilo Revisão do Melhorar. Exige avaliação paga, com aprovação à parte.
@@ -123,16 +123,16 @@ Vieram do estudo do Elephant-Goldfish Model [O7], um pacote de instruções em q
   - **Benefício** — Menos rodada gasta com defeito inexistente e menos "tudo certo" quando alguém não rodou.
   - **Arquivos** — `swarm/templates.rs`, `SwarmTemplates.kt`, `docs/qa/refinamento/enxame-casos.json`.
   - **Aceite** — As cinco regras em PT e EN nos três modelos, iguais em Rust e Kotlin. Os outros quatro modelos não mudam. Acréscimo de até 450 caracteres por idioma. Efeito em enxames reais: NOT_RUN até medir.
-  - **Andamento de 25/12/2026** — Primeira etapa concluída nos três modelos, com texto igual em Rust e Kotlin e acréscimo de 368 caracteres em PT e 396 em EN. Os 8 casos dos outros quatro modelos não mudaram. Falta a segunda etapa, que exige avaliação paga. Efeito em enxames reais: NOT_RUN.
+  - **Andamento de 25/12/2026** — Concluída: 1ª etapa aplicada nos três modelos com verificador (Rust e Kotlin idênticos). 2ª etapa (`Style::Review`) avaliada ao vivo em 18 execuções (54 chamadas, `casos-revisao-r12.json`): **reprovada (3 × 11, 4 empates)** e revertida conforme regra da R1.
 
-- [ ] **R13 · Teste do leitor novo, piloto antes de tela** (proposta, prioridade média, esforço médio, depende da R1 e da R5)
+- [x] **R13 · Teste do leitor novo, piloto antes de tela** (prioridade média, esforço médio, depende da R1 e da R5)
   - **Problema** — A R5 vê caminho, número ou proibição que sumiu. Não vê frase reescrita com outro sentido.
   - **Melhorar** — Só um piloto no `avaliar`: um modelo recebe apenas o prompt final e devolve o que entendeu e o que teria de adivinhar, citando trechos. Se passar, vira botão opcional depois de Melhorar. Nada é corrigido nem reenviado sozinho.
   - **Justificativa** — O [O7] usa a paráfrase para achar texto que não se conecta, mas não mediu o ganho. Uma discussão aberta lá alerta que leitor fraco inventa problema e leitor forte corrige a ambiguidade calado [E7].
   - **Benefício** — A pessoa percebe a mudança de sentido antes de copiar. Se virar tela, cada uso gasta uma chamada.
   - **Arquivos** — `examples/avaliar.rs`, `eval_judge.rs` e um JSON novo em `docs/qa/refinamento/`.
   - **Aceite do piloto** — Pelo menos 12 pares, um fiel e um com desvio conhecido, com gabarito e limites congelados antes e três repetições. Achar pelo menos 70% dos desvios que a R5 não vê, com alarme falso em até 10% dos fiéis. Se reprovar, a fatia fecha sem tela.
-  - **Avaliação paga** — Sim, com aprovação à parte.
+  - **Andamento de 25/12/2026** — Concluída: piloto ao vivo em 12 pares congelados (`leitor-novo-casos.json`, 72 execuções, 144 chamadas) **aprovado com 100,0% (36/36) de detecção e 0,0% (0/36) de alarme falso**. Botão opcional **"Leitor novo"** implementado sob demanda no Windows e no Android (`289f56f`), sem alterar nem reenviar o prompt sozinho.
 
 **Ajustes propostos em fatias abertas**
 - **R1** — Mostrar o placar por caso na ferramenta, incluir casos bons e defeituosos para medir alarme falso e conferir o juiz com alguns rótulos humanos.

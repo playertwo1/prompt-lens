@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -100,7 +101,7 @@ fun EditorPanel(
     var clarifyQuestions by remember { mutableStateOf<List<ClarifyQuestion>>(emptyList()) }
     var clarifyAnswers by remember { mutableStateOf<List<String>>(emptyList()) }
     var clarifyDismissedFor by remember { mutableStateOf<String?>(null) }
-    val localeTag = context.resources.configuration.locales[0]?.toLanguageTag() ?: "pt-BR"
+    val localeTag = LocalConfiguration.current.locales[0]?.toLanguageTag() ?: "pt-BR"
 
     LaunchedEffect(draft.text) {
         if (clarifyQuestions.isNotEmpty() && clarifyText != draft.text) {
