@@ -313,6 +313,15 @@ pub struct ClarifyState {
 }
 
 impl ClarifyState {
+    /// Só pergunta onde o cartão aparece; nas outras telas (Mini) o Melhorar segue direto.
+    pub fn card_visible(mode: Mode, tab: Tab) -> bool {
+        match mode {
+            Mode::Floating => true,
+            Mode::Workbench => tab == Tab::Improve,
+            Mode::Mini => false,
+        }
+    }
+
     pub fn clear_if_text_changed(&mut self, current: &str) {
         if !self.questions.is_empty() && self.text != current {
             self.questions.clear();

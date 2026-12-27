@@ -183,11 +183,11 @@ pub fn floating_height(s: &AppState, composer_lines: usize) -> f32 {
     if s.paste_recovery.is_some() {
         h += 52.0;
     }
+    if !s.clarify.questions.is_empty() {
+        return FLOATING_MAX_HEIGHT;
+    }
     if s.context.len() > 3 {
         h += 28.0;
-    }
-    if !s.clarify.questions.is_empty() {
-        h += 88.0 + s.clarify.questions.len() as f32 * 56.0;
     }
     h.clamp(FLOATING_SIZE.1, FLOATING_MAX_HEIGHT)
 }

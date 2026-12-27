@@ -88,6 +88,7 @@ impl PromptLens {
         self.draft_delivered = false;
         self.st.update(cx, |s, cx| {
             s.mini_review_pending = false;
+            s.clarify.questions.clear();
             s.enhance(text, cx);
         });
     }
@@ -199,7 +200,9 @@ impl PromptLens {
         }
         let questions = {
             let s = self.st.read(cx);
-            if s.clarify.dismissed_for.as_deref() == Some(text.as_str()) {
+            if s.clarify.dismissed_for.as_deref() == Some(text.as_str())
+                || !crate::state::ClarifyState::card_visible(s.mode, s.tab)
+            {
                 Vec::new()
             } else {
                 let lang_code = match s.lang {
