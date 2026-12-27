@@ -183,6 +183,9 @@ pub fn floating_height(s: &AppState, composer_lines: usize) -> f32 {
     if s.paste_recovery.is_some() {
         h += 52.0;
     }
+    if !s.clarify.questions.is_empty() {
+        return FLOATING_MAX_HEIGHT;
+    }
     if s.context.len() > 3 {
         h += 28.0;
     }
@@ -693,6 +696,17 @@ impl PromptLens {
                 _ => {}
             },
         ));
+        for answer in &inp.clarify_answers {
+            subs.push(cx.subscribe_in(
+                answer,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.submit_clarify_answers(window, cx);
+                    }
+                },
+            ));
+        }
         subs.push(cx.observe(&inp.composer, |this, _, cx| {
             this.sync_inline_triggers(cx);
         }));

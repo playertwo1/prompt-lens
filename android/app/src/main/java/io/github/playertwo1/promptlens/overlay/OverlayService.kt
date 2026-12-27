@@ -113,13 +113,17 @@ class OverlayService : Service() {
                     launch {
                         delay(1_000L)
                         var invisibleStreak = 0
+                        // Aparelho lento: o seletor só conta como visível depois de desenhado. Antes disso,
+                        // ausência não é abandono; o limite cobre quem saiu antes de ele aparecer.
+                        var seen = false
                         while (OverlayGate.pickerVisible.value) {
                             val activeTaskId = OverlayGate.currentActivePicker()?.taskId
                             if (OverlayPickerCleanup.isPickerTaskVisible(this@OverlayService, activeTaskId)) {
+                                seen = true
                                 invisibleStreak = 0
                             } else {
                                 invisibleStreak += 1
-                                if (invisibleStreak >= 2) {
+                                if (invisibleStreak >= if (seen) 2 else PICKER_OPEN_CHECKS) {
                                     OverlayPickerCleanup.abandonPicker(this@OverlayService, graph.sessions)
                                     break
                                 }
@@ -279,6 +283,9 @@ class OverlayService : Service() {
 
     companion object {
         private const val TAG = "PromptLensBalao"
+
+        /** Verificações (600 ms cada, cerca de 10 s) à espera do seletor que ainda não apareceu na tela. */
+        private const val PICKER_OPEN_CHECKS = 16
         private val runningFlow = MutableStateFlow(false)
 
         /** Verdadeiro entre onCreate e onDestroy. A tela Balão observa para mostrar ligar ou desligar. */
