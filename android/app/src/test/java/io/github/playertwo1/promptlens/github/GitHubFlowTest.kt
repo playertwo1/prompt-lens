@@ -3,13 +3,6 @@ package io.github.playertwo1.promptlens.github
 import io.github.playertwo1.promptlens.project.FileChange
 import io.github.playertwo1.promptlens.project.ProjectChangeset
 import io.github.playertwo1.promptlens.project.sha256Hex
-import java.io.File
-import java.util.Base64
-import java.util.Collections
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,6 +30,12 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.util.Base64
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class GitHubFlowTest {
 
@@ -1502,8 +1501,10 @@ class GitHubFlowTest {
 
             val deadline = System.currentTimeMillis() + 3_000L
             while (
-                (controller.workspaceState.value.activeContext?.repo != "repo-b" ||
-                    controller.workspaceState.value.isLoading) &&
+                (
+                    controller.workspaceState.value.activeContext?.repo != "repo-b" ||
+                        controller.workspaceState.value.isLoading
+                    ) &&
                 System.currentTimeMillis() < deadline
             ) {
                 Thread.sleep(20)

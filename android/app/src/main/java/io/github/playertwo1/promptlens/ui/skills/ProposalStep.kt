@@ -196,7 +196,11 @@ internal fun DiffLines(lines: List<DiffLine>) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = when (line.kind) { DiffKind.Added -> "+"; DiffKind.Removed -> "−"; DiffKind.Same -> " " },
+                    text = when (line.kind) {
+                        DiffKind.Added -> "+"
+                        DiffKind.Removed -> "−"
+                        DiffKind.Same -> " "
+                    },
                     style = LensTheme.type.code,
                     fontWeight = FontWeight.Bold,
                     color = if (line.kind == DiffKind.Added) colors.success else colors.error,

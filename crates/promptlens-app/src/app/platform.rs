@@ -221,6 +221,8 @@ pub struct QuickEdit {
     pub send: bool,
     pub error: Option<&'static str>,
     pub trigger_error: Option<&'static str>,
+    pub history_open: bool,
+    pub selected_revision: Option<usize>,
     pub initial: QuickEditSnapshot,
 }
 
@@ -306,6 +308,7 @@ pub struct Inputs {
     pub prov_key: Entity<InputState>,
     pub prov_model: Entity<InputState>,
     pub prov_model_search: Entity<InputState>,
+    pub account_model_search: Entity<InputState>,
     pub prov_url: Entity<InputState>,
     pub prov_cmd: Entity<InputState>,
     pub prov_args: Entity<InputState>,

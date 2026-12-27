@@ -1,7 +1,5 @@
 package io.github.playertwo1.promptlens.agent
 
-import io.github.playertwo1.promptlens.sources.SourceAttachmentId
-import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.agent.FakeAgent.Script
 import io.github.playertwo1.promptlens.agent.autonomy.ActionRequest
 import io.github.playertwo1.promptlens.agent.autonomy.AutonomyMode
@@ -12,13 +10,15 @@ import io.github.playertwo1.promptlens.editor.AttachmentKind
 import io.github.playertwo1.promptlens.editor.AttachmentReader
 import io.github.playertwo1.promptlens.editor.AttachmentSource
 import io.github.playertwo1.promptlens.editor.MAX_TOTAL_ATTACHMENT_BYTES
-import java.io.ByteArrayInputStream
-import java.util.concurrent.atomic.AtomicInteger
+import io.github.playertwo1.promptlens.sources.SourceAttachmentId
+import io.github.playertwo1.promptlens.sources.SourceCheck
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SessionAttachmentsTest {
@@ -39,13 +39,11 @@ class SessionAttachmentsTest {
         effectExecutor = effectExecutor,
     )
 
-    private fun SessionStore.open(account: AccountRef = REF): String =
-        createSession(account, "simulado-padrao", "Simulado padrão") ?: error("conta indisponível")
+    private fun SessionStore.open(account: AccountRef = REF): String = createSession(account, "simulado-padrao", "Simulado padrão") ?: error("conta indisponível")
 
     private fun SessionStore.session(id: String): ChatSession = sessions.value.first { it.id == id }
 
-    private fun doc(id: String = "a1", name: String = "notas.txt", text: String = "conteudo"): Attachment =
-        Attachment(id = id, name = name, kind = AttachmentKind.File, text = text)
+    private fun doc(id: String = "a1", name: String = "notas.txt", text: String = "conteudo"): Attachment = Attachment(id = id, name = name, kind = AttachmentKind.File, text = text)
 
     @Test
     fun attachMatchesSessionAndDraftRevisionAndDiscardsStaleOrDeleted() = runTest {

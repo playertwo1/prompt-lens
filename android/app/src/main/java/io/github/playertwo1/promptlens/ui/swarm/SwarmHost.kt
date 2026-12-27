@@ -25,6 +25,8 @@ import io.github.playertwo1.promptlens.ui.navigation.navigateToArea
 /** Portas de entrada do enxame para as telas do app. Nulo fora da navegação (balão). */
 class SwarmHost(
     val hub: SwarmHub,
+    /** Abre o criador de prompt de enxame sem objetivo inicial, mantendo o projeto ativo. */
+    val openStandalone: () -> Unit,
     /** O texto do editor vira o objetivo; os anexos dele, o contexto. */
     val openFromEditor: () -> Unit,
     /** A conversa vira o contexto do plano. Conversa privada gera execução que não é guardada. */
@@ -42,6 +44,17 @@ internal fun rememberSwarmHost(graph: AppGraph, navController: NavHostController
     return remember(graph, navController, resources) {
         SwarmHost(
             hub = graph.swarm,
+            openStandalone = {
+                val projectId = graph.agents.activeProjectId()
+                graph.openDraft(standaloneDraftSeed(projectId)) {
+                    newStandaloneDraft(
+                        id = graph.swarm.newId(),
+                        projectName = graph.agents.activeProjectName(),
+                        projectId = projectId,
+                    )
+                }
+                navController.navigate(LensRoutes.ENXAME_MODO) { launchSingleTop = true }
+            },
             openFromEditor = {
                 val draft = graph.editor.state.value.draft
                 val goal = draft.text.trim()
@@ -115,6 +128,21 @@ private fun AppGraph.openDraft(seed: String, create: () -> SwarmDraft) {
     }
 }
 
+internal fun standaloneDraftSeed(projectId: String?): String = "standalone|$projectId"
+
+internal fun newStandaloneDraft(
+    id: String,
+    projectName: String?,
+    projectId: String?,
+): SwarmDraft = newDraft(
+    id = id,
+    goal = "",
+    context = emptyList(),
+    attachments = emptyList(),
+    projectName = projectName,
+    projectId = projectId,
+)
+
 private fun newDraft(
     hub: SwarmHub,
     goal: String,
@@ -125,9 +153,31 @@ private fun newDraft(
     originAccount: AccountRef? = null,
     isPrivate: Boolean = false,
     contextOf: (Attachment) -> SwarmContext? = ::contextOf,
+) = newDraft(
+    id = hub.newId(),
+    goal = goal,
+    context = context,
+    attachments = attachments,
+    projectName = projectName,
+    projectId = projectId,
+    originAccount = originAccount,
+    isPrivate = isPrivate,
+    contextOf = contextOf,
+)
+
+private fun newDraft(
+    id: String,
+    goal: String,
+    context: List<SwarmContext>,
+    attachments: List<Attachment>,
+    projectName: String?,
+    projectId: String?,
+    originAccount: AccountRef? = null,
+    isPrivate: Boolean = false,
+    contextOf: (Attachment) -> SwarmContext? = ::contextOf,
 ) = SwarmDraft(
     plan = SwarmPlan(
-        id = hub.newId(),
+        id = id,
         version = 1,
         mode = SwarmMode.Parallel,
         goal = goal,

@@ -44,7 +44,9 @@ class SkillSectionsFlowTest {
     private class MemoryFile : LibraryFile {
         var bytes: ByteArray? = null
         override fun read(): ByteArray? = bytes
-        override fun write(bytes: ByteArray) { this.bytes = bytes }
+        override fun write(bytes: ByteArray) {
+            this.bytes = bytes
+        }
         override fun quarantine(): Boolean = false
     }
 

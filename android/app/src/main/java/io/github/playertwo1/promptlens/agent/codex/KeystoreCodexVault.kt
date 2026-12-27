@@ -15,8 +15,6 @@ import io.github.playertwo1.promptlens.codex.CodexAccountEntry
 import io.github.playertwo1.promptlens.codex.CodexAccountSnapshot
 import io.github.playertwo1.promptlens.codex.CodexTokens
 import io.github.playertwo1.promptlens.codex.CodexVault
-import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -25,6 +23,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
+import java.util.UUID
 
 /**
  * Cofre de contas do Codex. Delega a cifragem AES-256-GCM e a escrita atômica ao [KeystoreBlobStore];
@@ -49,30 +49,23 @@ class KeystoreCodexVault internal constructor(
     private val hostMutex = Mutex()
     private val hostFile = File(dir, HOST_FILE)
 
-    override suspend fun load(accountId: String): CodexTokens? =
-        store.read()?.firstOrNull { it.account.id == accountId }?.tokens
+    override suspend fun load(accountId: String): CodexTokens? = store.read()?.firstOrNull { it.account.id == accountId }?.tokens
 
-    override suspend fun loadEntry(accountId: String): CodexAccountEntry? =
-        store.read()?.firstOrNull { it.account.id == accountId }?.let {
-            CodexAccountEntry(account = it.account, tokens = it.tokens)
-        }
+    override suspend fun loadEntry(accountId: String): CodexAccountEntry? = store.read()?.firstOrNull { it.account.id == accountId }?.let {
+        CodexAccountEntry(account = it.account, tokens = it.tokens)
+    }
 
-    override suspend fun save(account: CodexAccount, tokens: CodexTokens) =
-        store.update { it.orEmpty().filterNot { e -> e.account.id == account.id } + Entry(account, tokens) }
+    override suspend fun save(account: CodexAccount, tokens: CodexTokens) = store.update { it.orEmpty().filterNot { e -> e.account.id == account.id } + Entry(account, tokens) }
 
-    override suspend fun clearTokens(accountId: String) =
-        store.updateIfPresent { entries -> entries.map { if (it.account.id == accountId) it.copy(tokens = null) else it } }
+    override suspend fun clearTokens(accountId: String) = store.updateIfPresent { entries -> entries.map { if (it.account.id == accountId) it.copy(tokens = null) else it } }
 
-    override suspend fun remove(accountId: String) =
-        store.updateIfPresent { entries -> entries.filterNot { it.account.id == accountId } }
+    override suspend fun remove(accountId: String) = store.updateIfPresent { entries -> entries.filterNot { it.account.id == accountId } }
 
-    override suspend fun accounts(): List<CodexAccount> =
-        store.read()?.map { it.account }.orEmpty()
+    override suspend fun accounts(): List<CodexAccount> = store.read()?.map { it.account }.orEmpty()
 
-    override suspend fun accountSnapshots(): List<CodexAccountSnapshot> =
-        store.read()?.map {
-            CodexAccountSnapshot(account = it.account, hasTokens = it.tokens != null)
-        }.orEmpty()
+    override suspend fun accountSnapshots(): List<CodexAccountSnapshot> = store.read()?.map {
+        CodexAccountSnapshot(account = it.account, hasTokens = it.tokens != null)
+    }.orEmpty()
 
     override suspend fun hostId(): String = hostMutex.withLock {
         withContext(dispatcher) {
@@ -100,12 +93,15 @@ class KeystoreCodexVault internal constructor(
             put("displayName", entry.account.displayName)
             put("email", entry.account.email)
             entry.tokens?.let { t ->
-                put("tokens", buildJsonObject {
-                    put("access", t.access)
-                    put("refresh", t.refresh)
-                    put("idToken", t.idToken)
-                    put("expiresAt", t.expiresAtEpochMs)
-                })
+                put(
+                    "tokens",
+                    buildJsonObject {
+                        put("access", t.access)
+                        put("refresh", t.refresh)
+                        put("idToken", t.idToken)
+                        put("expiresAt", t.expiresAtEpochMs)
+                    },
+                )
             }
         }
 

@@ -11,6 +11,12 @@ import io.github.playertwo1.promptlens.codex.CodexAccountSnapshot
 import io.github.playertwo1.promptlens.codex.CodexClock
 import io.github.playertwo1.promptlens.codex.CodexEndpoints
 import io.github.playertwo1.promptlens.codex.CodexTokens
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -19,12 +25,6 @@ import java.security.ProviderException
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import kotlinx.coroutines.runBlocking
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import org.junit.Rule
-import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
 /** Chave de teste no lugar do AndroidKeyStore. Mesmo algoritmo do cofre (AES-256-GCM). */
 private class TestKeys : VaultKeys {

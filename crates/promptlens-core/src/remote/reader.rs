@@ -2,7 +2,7 @@
 
 use super::cache::{CachedEntry, SourceCache};
 use super::drive::{DriveClient, RemoteItem, RemoteText};
-use super::github::GitHubClient;
+use super::github::{GitHubBatchCache, GitHubClient};
 use super::http::RemoteResult;
 use super::models::{AccountRef, SourceRef, SourceState};
 use super::store::SourceStore;
@@ -112,10 +112,14 @@ pub(super) enum RemoteReader {
 }
 
 impl RemoteReader {
-    async fn item(&self, source: &SourceRef) -> RemoteResult<RemoteItem> {
+    async fn item(
+        &self,
+        source: &SourceRef,
+        github_batch: Option<&GitHubBatchCache>,
+    ) -> RemoteResult<RemoteItem> {
         match self {
             Self::Drive(client) => client.metadata(&source.item_id).await,
-            Self::GitHub(client) => client.item(source).await,
+            Self::GitHub(client) => client.item(source, github_batch).await,
         }
     }
 
@@ -166,7 +170,7 @@ impl SourceReader {
             return SourceReadResult::empty(SourceState::Unsupported, source.clone());
         };
         let epoch = self.gate.epoch(&source.account);
-        let item = remote.item(source).await;
+        let item = remote.item(source, None).await;
         let (reader, link) = (self.clone(), source.clone());
         let item = match blocking(move || reader.after_item(link, item, epoch, allow_stale)).await {
             Next::Done(result) => return *result,
@@ -178,7 +182,11 @@ impl SourceReader {
     }
 
     /// Confirma na origem que a fonte ainda pode ser usada, sem baixar o conteúdo.
-    pub async fn check(&self, source: &SourceRef) -> SourceState {
+    pub async fn check(
+        &self,
+        source: &SourceRef,
+        github_batch: Option<Arc<GitHubBatchCache>>,
+    ) -> SourceState {
         if self.is_revoked(source).await {
             return SourceState::Revoked;
         }
@@ -186,7 +194,7 @@ impl SourceReader {
             return SourceState::Unsupported;
         };
         let epoch = self.gate.epoch(&source.account);
-        let state = match remote.item(source).await {
+        let state = match remote.item(source, github_batch.as_deref()).await {
             Ok(item) => state_of(&item),
             Err(state) => state,
         };

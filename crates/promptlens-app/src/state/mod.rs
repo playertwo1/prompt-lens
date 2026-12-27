@@ -85,10 +85,10 @@ use promptlens_core::prompts::{Style, stitch_continuation};
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
     QuickFolder, QuickImportReport, QuickImportWarning, QuickImportWarningKind, QuickLibrary,
-    QuickMergeReport, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT, assign_slot,
-    export_espanso_yaml, export_quick_library_json, merge_imported_library_with_report,
-    merge_starter_pack, parse_imported_snippets_with_report, resolve_slots, sanitize_library,
-    starter_pack,
+    QuickMergeReport, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT,
+    apply_quick_prompt_update, assign_slot, export_espanso_yaml, export_quick_library_json,
+    merge_imported_library_with_report, merge_starter_pack, parse_imported_snippets_with_report,
+    resolve_slots, restore_quick_revision, sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{
     Rule, Structure, applicable_rules, built_in_structures, find_structure, project_scope,
@@ -309,6 +309,15 @@ pub struct ClarifyState {
 }
 
 impl ClarifyState {
+    /// Só pergunta onde o cartão aparece; nas outras telas (Mini) o Melhorar segue direto.
+    pub fn card_visible(mode: Mode, tab: Tab) -> bool {
+        match mode {
+            Mode::Floating => true,
+            Mode::Workbench => tab == Tab::Improve,
+            Mode::Mini => false,
+        }
+    }
+
     pub fn clear_if_text_changed(&mut self, current: &str) {
         if !self.questions.is_empty() && self.text != current {
             self.questions.clear();

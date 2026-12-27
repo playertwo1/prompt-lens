@@ -1979,4 +1979,44 @@ mod tests {
         assert_eq!(c_filters.always_include, vec!["README.md"]);
         assert_eq!(c_filters.exclude_patterns, vec!["target/**"]);
     }
+
+    #[test]
+    fn quick_prompt_revisions_sync_and_block_secrets_in_older_revisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Storage::open(dir.path().join("a")).unwrap();
+        let b = Storage::open(dir.path().join("b")).unwrap();
+        let file = dir.path().join("sync.json");
+
+        let secret = concat!("sk", "-proj-", "abcdefghijklmnopqrstuvwxyz0123456789ABCD");
+        let mut clean = QuickPrompt::new("p-clean", "Clean v2", "Current safe body", 200);
+        clean.revisions.push(crate::quick::QuickPromptRevision {
+            saved_at: 100,
+            title: "Clean v1".into(),
+            text: "Earlier safe body".into(),
+        });
+        let mut leaky = QuickPrompt::new("p-leaky", "Leaky v2", "Safe current body", 200);
+        leaky.revisions.push(crate::quick::QuickPromptRevision {
+            saved_at: 100,
+            title: "Leaky v1".into(),
+            text: format!("api_key={secret}"),
+        });
+
+        a.save_quick(QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![clean.clone(), leaky],
+        })
+        .unwrap();
+
+        let push = a.sync_with_file_at(&file, 1_000).unwrap();
+        assert_eq!(push.quick_prompts.pushed, 1);
+        assert_eq!(push.quick_prompts.skipped_secrets, 1);
+
+        let pull = b.sync_with_file_at(&file, 2_000).unwrap();
+        assert_eq!(pull.quick_prompts.pulled, 1);
+        assert_eq!(pull.quick_prompts.skipped_secrets, 0);
+
+        let b_lib = b.quick().unwrap();
+        assert_eq!(b_lib.prompts.len(), 1);
+        assert_eq!(b_lib.prompts[0], clean);
+    }
 }
