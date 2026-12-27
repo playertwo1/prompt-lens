@@ -99,6 +99,7 @@
     <ID>LoopWithTooManyJumpStatements:GitHubProjectCache.kt$GitHubProjectCache$for</ID>
     <ID>LoopWithTooManyJumpStatements:ProjectStore.kt$ProjectStore$for</ID>
     <ID>LoopWithTooManyJumpStatements:ProjectStore.kt$ProjectStore$while</ID>
+    <ID>LoopWithTooManyJumpStatements:RemoteHttp.kt$RemoteHttp$while</ID>
     <ID>LoopWithTooManyJumpStatements:SkillSections.kt$SkillSections$for</ID>
     <ID>LoopWithTooManyJumpStatements:SwarmEngine.kt$SwarmEngine$for</ID>
     <ID>LoopWithTooManyJumpStatements:SwarmEngine.kt$SwarmEngine$while</ID>
