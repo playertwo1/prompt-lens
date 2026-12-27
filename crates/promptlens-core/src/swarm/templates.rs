@@ -4,6 +4,9 @@
 //! (sem `Debate`). Tudo aqui é puro: apenas monta texto pronto para colar/usar,
 //! sem executar agentes nem chamar modelos.
 
+use crate::remote::SourceAttachmentId;
+use std::collections::HashSet;
+
 /// Agrupamento exibido na lista lateral de modelos.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SwarmTemplateGroup {
@@ -325,6 +328,14 @@ impl From<&str> for WorkerSlice {
     }
 }
 
+/// Nota de contexto anexada ao rascunho do Criador de Prompts de Enxame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwarmContextNote {
+    pub label: String,
+    pub text: String,
+    pub source: Option<SourceAttachmentId>,
+}
+
 /// Rascunho editável do Criador de Prompts de Enxame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwarmPromptDraft {
@@ -341,7 +352,7 @@ pub struct SwarmPromptDraft {
     pub teamwork_keep: String,
     pub teamwork_check: String,
     pub subagent_target: String,
-    pub context_notes: Vec<(String, String)>,
+    pub context_notes: Vec<SwarmContextNote>,
     pub lean_mode: bool,
 }
 
@@ -373,6 +384,21 @@ impl SwarmPromptDraft {
             template,
             ..Default::default()
         }
+    }
+
+    /// Remove notas de contexto vinculadas às fontes revogadas. Retorna `true` se alguma saiu.
+    pub fn drop_sources(&mut self, source_ids: &HashSet<String>) -> bool {
+        if source_ids.is_empty() {
+            return false;
+        }
+        let before = self.context_notes.len();
+        self.context_notes.retain(|note| {
+            !note
+                .source
+                .as_ref()
+                .is_some_and(|src| source_ids.contains(&src.source_id))
+        });
+        self.context_notes.len() != before
     }
 }
 
@@ -1265,12 +1291,12 @@ pub fn render_swarm_prompt(draft: &SwarmPromptDraft, lang: &str) -> String {
         let notes = draft
             .context_notes
             .iter()
-            .filter_map(|(label, body)| {
-                let b = body.trim();
+            .filter_map(|note| {
+                let b = note.text.trim();
                 if b.is_empty() {
                     return None;
                 }
-                let l = label.trim();
+                let l = note.label.trim();
                 if l.is_empty() {
                     Some(format!("- {b}"))
                 } else {
@@ -1476,6 +1502,73 @@ mod tests {
             assert!(rendered.contains("Public API unchanged"));
             assert!(rendered.contains("cargo test --workspace"));
         }
+    }
+
+    #[test]
+    fn drop_sources_purges_revoked_remote_notes_and_preserves_local_edits() {
+        let remote_revoked = SourceAttachmentId {
+            source_id: "fonte-drive".to_string(),
+            stale_accepted: false,
+            nonce: "n1".to_string(),
+        };
+        let remote_other = SourceAttachmentId {
+            source_id: "fonte-notion".to_string(),
+            stale_accepted: true,
+            nonce: "n2".to_string(),
+        };
+        let mut draft = SwarmPromptDraft::for_template(SwarmTemplateId::SwarmCrossModel);
+        draft.goal = "Objetivo editado".to_string();
+        draft.slices = vec![WorkerSlice::from("modulo-a")];
+        draft.context_notes = vec![
+            SwarmContextNote {
+                label: "spec.md".to_string(),
+                text: "texto secreto do drive".to_string(),
+                source: Some(remote_revoked),
+            },
+            SwarmContextNote {
+                label: "notes.md".to_string(),
+                text: "texto de outra fonte".to_string(),
+                source: Some(remote_other.clone()),
+            },
+            SwarmContextNote {
+                label: "spec.md".to_string(),
+                text: "texto local permitido".to_string(),
+                source: None,
+            },
+        ];
+
+        let before = render_swarm_prompt(&draft, "pt-BR");
+        assert!(before.contains("texto secreto do drive"));
+        assert!(before.contains("texto de outra fonte"));
+        assert!(before.contains("texto local permitido"));
+
+        assert!(!draft.drop_sources(&HashSet::new()));
+        assert!(draft.drop_sources(&HashSet::from(["fonte-drive".to_string()])));
+        assert!(!draft.drop_sources(&HashSet::from(["fonte-drive".to_string()])));
+
+        assert_eq!(draft.template, SwarmTemplateId::SwarmCrossModel);
+        assert_eq!(draft.goal, "Objetivo editado");
+        assert_eq!(draft.slices, vec![WorkerSlice::from("modulo-a")]);
+        assert_eq!(
+            draft.context_notes,
+            vec![
+                SwarmContextNote {
+                    label: "notes.md".to_string(),
+                    text: "texto de outra fonte".to_string(),
+                    source: Some(remote_other),
+                },
+                SwarmContextNote {
+                    label: "spec.md".to_string(),
+                    text: "texto local permitido".to_string(),
+                    source: None,
+                },
+            ]
+        );
+
+        let after = render_swarm_prompt(&draft, "pt-BR");
+        assert!(!after.contains("texto secreto do drive"));
+        assert!(after.contains("texto de outra fonte"));
+        assert!(after.contains("texto local permitido"));
     }
 
     #[test]

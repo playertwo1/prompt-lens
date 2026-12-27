@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -118,15 +116,19 @@ fun ProjectSelectorSection(
                         icon = R.drawable.ic_file,
                     )
                 }
-                if (hasActiveProject && onOpenSources != null) LensSecondaryButton(
-                    text = stringResource(R.string.project_open_folder),
-                    onClick = onOpenFolder,
-                    fillMaxWidth = false,
-                ) else LensPrimaryButton(
-                    text = stringResource(R.string.project_open_folder),
-                    onClick = onOpenFolder,
-                    fillMaxWidth = !hasActiveProject,
-                )
+                if (hasActiveProject && onOpenSources != null) {
+                    LensSecondaryButton(
+                        text = stringResource(R.string.project_open_folder),
+                        onClick = onOpenFolder,
+                        fillMaxWidth = false,
+                    )
+                } else {
+                    LensPrimaryButton(
+                        text = stringResource(R.string.project_open_folder),
+                        onClick = onOpenFolder,
+                        fillMaxWidth = !hasActiveProject,
+                    )
+                }
                 if (onCreateProject != null) {
                     LensSecondaryButton(
                         text = stringResource(R.string.project_create),

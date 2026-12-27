@@ -4,7 +4,10 @@ import io.github.playertwo1.promptlens.core.BASE_PROMPT
 import io.github.playertwo1.promptlens.core.Capability
 import io.github.playertwo1.promptlens.core.ContextBlock
 import io.github.playertwo1.promptlens.core.EnhanceParams
+import io.github.playertwo1.promptlens.core.Rule
+import io.github.playertwo1.promptlens.core.Structure
 import io.github.playertwo1.promptlens.core.Style
+import io.github.playertwo1.promptlens.core.SystemPromptInput
 import io.github.playertwo1.promptlens.core.applicableRules
 import io.github.playertwo1.promptlens.core.asMaterial
 import io.github.playertwo1.promptlens.core.buildEnhanceInput
@@ -21,9 +24,6 @@ import io.github.playertwo1.promptlens.core.plainlyNotEnglish
 import io.github.playertwo1.promptlens.core.priority
 import io.github.playertwo1.promptlens.core.splitLeadCommand
 import io.github.playertwo1.promptlens.core.stitchContinuation
-import io.github.playertwo1.promptlens.core.SystemPromptInput
-import io.github.playertwo1.promptlens.core.Structure
-import io.github.playertwo1.promptlens.core.Rule
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -206,8 +206,7 @@ internal object PromptsFixture {
 
     /** Regras do exportador (`regras_exemplo`): entrada de `applicable_rules` e de `trecho`. */
     internal fun regrasExemplo(): List<Rule> {
-        fun r(id: String, texto: String, escopo: String, ativa: Boolean) =
-            Rule(id = id, text = texto, scope = escopo, enabled = ativa)
+        fun r(id: String, texto: String, escopo: String, ativa: Boolean) = Rule(id = id, text = texto, scope = escopo, enabled = ativa)
         return listOf(
             r("r1", "Responda em portugues.", "", true),
             r("r2", "Use cargo test --locked antes de concluir.", "project:fixture/proj-a", true),

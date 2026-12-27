@@ -114,40 +114,81 @@ pub(crate) fn should_check(phase: &Phase, truncated: bool, bypassed: bool) -> bo
     *phase == Phase::Done && !truncated && !bypassed
 }
 
-/// Junta o que foi enviado além do pedido, para não acusar como inventado o que veio do contexto.
-fn fidelity_context(block: &ContextBlock, extra: &[&str]) -> String {
-    let mut out = String::new();
-    for item in &block.items {
-        out.push_str(&item.label);
-        out.push('\n');
-        out.push_str(&item.content);
-        out.push('\n');
-    }
-    for text in extra {
-        out.push_str(text);
-        out.push('\n');
-    }
-    out
+/// Executa `check_fidelity` fora da thread de UI e aplica o relatório apenas se o estado atual
+/// continuar na mesma geração e com o mesmo texto de resultado.
+pub(super) async fn run_background_fidelity_check(
+    this: gpui::WeakEntity<AppState>,
+    cx: &mut gpui::AsyncApp,
+    generation: u64,
+    sent: String,
+    context: String,
+    result_text: String,
+) {
+    let expected_text = result_text.clone();
+    let report = cx
+        .background_executor()
+        .spawn(async move {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                check_fidelity(&sent, &context, &result_text)
+            }))
+            .ok()
+        })
+        .await;
+    let Some(report) = report else {
+        return;
+    };
+    let _ = this.update(cx, |state, cx| {
+        if state.apply_fidelity_report(generation, &expected_text, report) {
+            cx.notify();
+        }
+    });
 }
 
 impl AppState {
-    /// Só confere resultado completo do pedido atual; sem achado, nada é guardado.
-    pub(super) fn record_fidelity(&mut self, generation: u64, sent: &str, context: &str) {
-        let Some(result) = &self.result else { return };
+    /// Extrai os dados para a conferência de fidelidade fora da thread de UI quando o resultado
+    /// atual ainda pertence a `generation` e atende `should_check`.
+    pub(super) fn pending_fidelity_check(
+        &self,
+        generation: u64,
+        sent: String,
+        context: Option<String>,
+    ) -> Option<(String, String, String)> {
+        let result = self.result.as_ref()?;
         if self.enhance_gen != generation
             || !should_check(&self.phase, result.truncated, result.bypassed)
         {
-            return;
+            return None;
         }
-        let report = check_fidelity(sent, context, &result.text);
+        let context = context?;
+        Some((sent, context, result.text.clone()))
+    }
+
+    /// Aplica o relatório de fidelidade calculado em segundo plano apenas se o pedido e o texto
+    /// do resultado continuarem atuais; sem achados, nada é guardado.
+    pub(super) fn apply_fidelity_report(
+        &mut self,
+        generation: u64,
+        expected_text: &str,
+        report: FidelityReport,
+    ) -> bool {
+        let Some(result) = &self.result else {
+            return false;
+        };
+        if self.enhance_gen != generation
+            || !should_check(&self.phase, result.truncated, result.bypassed)
+            || result.text != expected_text
+        {
+            return false;
+        }
         if report.missing.is_empty() && report.added.is_empty() {
-            return;
+            return false;
         }
         self.fidelity = Some(Fidelity {
             text: result.text.clone(),
             report,
             open: false,
         });
+        true
     }
 
     /// Achados que ainda valem para o resultado visível.
@@ -768,35 +809,6 @@ impl AppState {
             let rules = expand_all(&rules, &vars);
             let structure = structure.map(|s| expand_structure(&s, &vars));
             let expanded_refinement = refinement.map(|instr| expand(&instr, &vars));
-            let text_files: Vec<PathBuf> = attachments
-                .iter()
-                .filter(|a| !a.is_image())
-                .map(|a| a.path.clone())
-                .collect();
-            let file_texts = cx
-                .background_executor()
-                .spawn(async move {
-                    text_files
-                        .iter()
-                        .filter_map(|path| std::fs::read_to_string(path).ok())
-                        .collect::<Vec<_>>()
-                })
-                .await;
-            let mut sent_extra: Vec<&str> = rules.iter().map(String::as_str).collect();
-            sent_extra.push(&custom_instructions);
-            sent_extra.extend(file_texts.iter().map(String::as_str));
-            sent_extra.extend(attachments.iter().map(|a| a.name.as_str()));
-            if let Some(structure) = &structure {
-                sent_extra.push(&structure.label);
-                sent_extra.extend(structure.sections.iter().map(String::as_str));
-            }
-            // O texto de correção cita o que foi acrescentado: não pode servir de origem.
-            sent_extra.extend(
-                expanded_refinement
-                    .as_deref()
-                    .filter(|text| !crate::views::improve::fidelity::is_correction(text)),
-            );
-            let origin = fidelity_context(&block, &sent_extra);
             let job = RunJob {
                 backend: backend.clone(),
                 prompt: expand(&prompt, &vars),
@@ -863,19 +875,35 @@ impl AppState {
             })
             .detach();
             let outcome = handle.await;
-            let _ = this.update(cx, |state, cx| match outcome {
-                Ok(outcome) => {
-                    let sent = outcome.sent_prompt.clone();
-                    state.finish_enhance(generation, outcome, block, original_prompt, quick, cx);
-                    state.record_fidelity(generation, &sent, &origin);
-                }
-                Err(error) => {
-                    if state.apply_join_error_for_gen(generation, error.to_string()) {
-                        cx.emit(StateEvent::EnhanceFinished);
-                        cx.notify();
+            let fidelity_job = this
+                .update(cx, |state, cx| match outcome {
+                    Ok(mut outcome) => {
+                        let sent = outcome.sent_prompt.clone();
+                        let fidelity_context = outcome.fidelity_context.take();
+                        state.finish_enhance(
+                            generation,
+                            outcome,
+                            block,
+                            original_prompt,
+                            quick,
+                            cx,
+                        );
+                        state.pending_fidelity_check(generation, sent, fidelity_context)
                     }
-                }
-            });
+                    Err(error) => {
+                        if state.apply_join_error_for_gen(generation, error.to_string()) {
+                            cx.emit(StateEvent::EnhanceFinished);
+                            cx.notify();
+                        }
+                        None
+                    }
+                })
+                .ok()
+                .flatten();
+            if let Some((sent, context, result_text)) = fidelity_job {
+                run_background_fidelity_check(this, cx, generation, sent, context, result_text)
+                    .await;
+            }
         })
         .detach();
     }

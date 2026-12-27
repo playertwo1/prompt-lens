@@ -3,9 +3,6 @@ package io.github.playertwo1.promptlens.swarm
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentEvent
 import io.github.playertwo1.promptlens.core.redactSecretsDetailed
-import java.util.Collections
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,13 +23,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SwarmStreamingTest {
     private val accountA = AccountRef("simulado", "conta-a", null)
 
-    private fun TestScope.newEngineScope(): CoroutineScope =
-        CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
+    private fun TestScope.newEngineScope(): CoroutineScope = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
 
     private fun singleTaskPlan(id: String = "A") = SwarmPlan(
         id = "plan-1",
@@ -48,7 +47,7 @@ class SwarmStreamingTest {
                 instructions = "Responder",
                 account = accountA,
                 modelId = "modelo-a",
-            )
+            ),
         ),
     )
 

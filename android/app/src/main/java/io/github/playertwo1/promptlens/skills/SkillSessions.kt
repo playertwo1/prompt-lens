@@ -88,8 +88,7 @@ class SkillSessions(
     private fun session(id: String): ChatSession? = store.sessions.value.firstOrNull { it.id == id }
 
     /** Só a skill Planejar em uma conversa com identificador de projeto (nunca nome) aceita personalização (S16). */
-    fun canCustomizeSection(session: ChatSession): Boolean =
-        session.skill?.id == SkillSections.ALLOWED_BASE && !session.projectId.isNullOrBlank()
+    fun canCustomizeSection(session: ChatSession): Boolean = session.skill?.id == SkillSections.ALLOWED_BASE && !session.projectId.isNullOrBlank()
 
     /** Personalização guardada para a sessão atual, se existir. */
     fun sectionOverrideFor(session: ChatSession): SkillSectionOverride? {
@@ -137,14 +136,13 @@ class SkillSessions(
     }
 
     /** Descarta a personalização e restaura a seção original do roteiro (ou só na sessão se privada). */
-    suspend fun restoreSectionOriginal(session: ChatSession): SectionSaveOutcome =
-        sections.removeForSession(
-            sessionId = session.id,
-            isPrivate = session.isPrivate,
-            base = SkillSections.ALLOWED_BASE,
-            anchor = SkillSections.ALLOWED_ANCHOR,
-            projectId = session.projectId,
-        )
+    suspend fun restoreSectionOriginal(session: ChatSession): SectionSaveOutcome = sections.removeForSession(
+        sessionId = session.id,
+        isPrivate = session.isPrivate,
+        base = SkillSections.ALLOWED_BASE,
+        anchor = SkillSections.ALLOWED_ANCHOR,
+        projectId = session.projectId,
+    )
 
     /**
      * Começa ou troca a skill de entrevista ou de documento. Em uma conversa que já tem decisões, elas seguem
@@ -161,7 +159,8 @@ class SkillSessions(
         val changed = store.updateInterview(sessionId) { old ->
             old?.copy(skill = skill.ref, status = InterviewStatus.Active, currentId = null, exhausted = false, cycle = null)
                 ?: Interview(skill = skill.ref, goal = masked)
-        } && store.setSkill(sessionId, skill.ref)
+        } &&
+            store.setSkill(sessionId, skill.ref)
         if (!changed) return SendOutcome.Busy
         return advance(sessionId, turn.ifBlank { goal })
     }
@@ -176,8 +175,7 @@ class SkillSessions(
     fun stopGuiding(sessionId: String): Boolean = store.setSkill(sessionId, null)
 
     /** Volta à conversa comum. As decisões ficam guardadas e podem ser retomadas. */
-    fun leave(sessionId: String): Boolean =
-        store.updateInterview(sessionId) { it?.copy(status = InterviewStatus.Paused) } && store.setSkill(sessionId, null)
+    fun leave(sessionId: String): Boolean = store.updateInterview(sessionId) { it?.copy(status = InterviewStatus.Paused) } && store.setSkill(sessionId, null)
 
     fun pause(sessionId: String): Boolean = store.updateInterview(sessionId) { it?.copy(status = InterviewStatus.Paused) }
 
@@ -455,8 +453,7 @@ class SkillSessions(
     /** Gera o prompt de correção limitado ao caso e à regressão, somente após aprovação explícita (S14). */
     fun bugFixPrompt(sessionId: String): String? = session(sessionId)?.interview?.bugFixPrompt()
 
-    fun revisit(sessionId: String, decisionId: String): Boolean =
-        store.updateInterview(sessionId) { it?.revisit(decisionId) }
+    fun revisit(sessionId: String, decisionId: String): Boolean = store.updateInterview(sessionId) { it?.revisit(decisionId) }
 
     /** Pede a próxima pergunta. Toque explícito, depois de uma falha ou de uma retomada. */
     fun askNext(sessionId: String, turn: String): SendOutcome = advance(sessionId, turn)

@@ -89,12 +89,20 @@ internal class StreamingRedactor {
             }
             if (bound <= 0) return 0
 
+            findNonAssignmentNewline(text, bound)?.let { return it }
+            for (i in bound - 1 downTo 0) {
+                if (isAsciiWhitespace(text[i])) return i + 1
+            }
+            return bound
+        }
+
+        private fun findNonAssignmentNewline(text: String, bound: Int): Int? {
             var searchEnd = bound
             while (searchEnd > 0) {
                 val nl = text.lastIndexOf('\n', searchEnd - 1)
-                if (nl < 0) break
+                if (nl < 0) return null
                 var endBefore = nl
-                while (endBefore > 0 && (text[endBefore - 1] == ' ' || text[endBefore - 1] == '\t' || text[endBefore - 1] == '\r')) {
+                while (endBefore > 0 && isInlineWhitespace(text[endBefore - 1])) {
                     endBefore--
                 }
                 val lastChar = if (endBefore > 0) text[endBefore - 1] else '\u0000'
@@ -103,15 +111,11 @@ internal class StreamingRedactor {
                 }
                 searchEnd = nl
             }
-
-            for (i in bound - 1 downTo 0) {
-                val c = text[i]
-                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-                    return i + 1
-                }
-            }
-
-            return bound
+            return null
         }
+
+        private fun isInlineWhitespace(c: Char): Boolean = c == ' ' || c == '\t' || c == '\r'
+
+        private fun isAsciiWhitespace(c: Char): Boolean = isInlineWhitespace(c) || c == '\n'
     }
 }

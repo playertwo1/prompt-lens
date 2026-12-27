@@ -25,8 +25,7 @@ import org.junit.Test
 class SwarmRunViewTest {
     private val account = AccountRef("simulado", "conta", null)
 
-    private fun task(id: String, role: SwarmRole) =
-        SwarmTaskSpec(id = id, title = id, role = role, account = account, modelId = "m")
+    private fun task(id: String, role: SwarmRole) = SwarmTaskSpec(id = id, title = id, role = role, account = account, modelId = "m")
 
     private fun run(
         mode: SwarmMode,
@@ -66,20 +65,17 @@ class SwarmRunViewTest {
         assertEquals(listOf("planejar", "revisar"), countedTasks(routine).map { it.id })
     }
 
-    private fun artifact(id: String, version: Int, step: String, content: String = "texto $id $version") =
-        SwarmArtifact(id, version, id, SwarmRole.Worker, account, "m", content, createdAt = 0, step = step)
+    private fun artifact(id: String, version: Int, step: String, content: String = "texto $id $version") = SwarmArtifact(id, version, id, SwarmRole.Worker, account, "m", content, createdAt = 0, step = step)
 
-    private fun review(response: SwarmArtifact, target: SwarmArtifact, verdict: Verdict, objections: List<String> = emptyList()) =
-        SwarmReview(
-            "${response.id}@${response.version}", response.taskId, SwarmRole.Reviewer, account, "m",
-            target.id, target.version, verdict, objections, createdAt = 0,
-        )
+    private fun review(response: SwarmArtifact, target: SwarmArtifact, verdict: Verdict, objections: List<String> = emptyList()) = SwarmReview(
+        "${response.id}@${response.version}", response.taskId, SwarmRole.Reviewer, account, "m",
+        target.id, target.version, verdict, objections, createdAt = 0,
+    )
 
     @Test
     fun estadoGeralCombinaStatusResultadoEPausa() {
         val tasks = listOf(task("a", SwarmRole.Worker))
-        fun state(status: SwarmTaskStatus, outcome: SwarmOutcome?, summary: String? = "x") =
-            runState(run(SwarmMode.Parallel, tasks, status, outcome, summary = summary))
+        fun state(status: SwarmTaskStatus, outcome: SwarmOutcome?, summary: String? = "x") = runState(run(SwarmMode.Parallel, tasks, status, outcome, summary = summary))
 
         assertEquals(RunState.Running, state(SwarmTaskStatus.Running, null))
         assertEquals(RunState.Complete, state(SwarmTaskStatus.Completed, SwarmOutcome.Complete))
@@ -102,7 +98,9 @@ class SwarmRunViewTest {
         val final = artifact("i", 1, "")
         fun refusing(verdict: Verdict, invalidated: Boolean = false) = refusingReview(
             run(
-                SwarmMode.Parallel, tasks, artifacts = listOf(final),
+                SwarmMode.Parallel,
+                tasks,
+                artifacts = listOf(final),
                 reviews = listOf(
                     review(artifact("v", 1, ""), final, verdict, listOf("falta o motivo"))
                         .copy(reviewerRole = SwarmRole.Verifier, invalidated = invalidated),
@@ -174,7 +172,9 @@ class SwarmRunViewTest {
         val v2 = artifact("a", 2, "execute:a:2")
         val response = artifact("r", 1, "review:a:2")
         val accepted = run(
-            SwarmMode.Teamwork, tasks, artifacts = listOf(v1, v2, response),
+            SwarmMode.Teamwork,
+            tasks,
+            artifacts = listOf(v1, v2, response),
             reviews = listOf(review(response, v2, Verdict.Approve)),
         )
 
@@ -193,7 +193,8 @@ class SwarmRunViewTest {
         val first = artifact("r", 1, "review:a:2")
         val second = artifact("r", 2, "review:b:1")
         val done = run(
-            SwarmMode.Teamwork, tasks,
+            SwarmMode.Teamwork,
+            tasks,
             artifacts = listOf(artifact("a", 1, "execute:a:1").copy(invalidated = true), a2, b1, first, second),
             reviews = listOf(review(first, a2, Verdict.Approve), review(second, b1, Verdict.Approve)),
         )
@@ -221,7 +222,8 @@ class SwarmRunViewTest {
             asked(3, 3, 3, Verdict.Approve),
         )
         val done = run(
-            SwarmMode.Teamwork, listOf(task("a", SwarmRole.Executor), task("r", SwarmRole.Reviewer)),
+            SwarmMode.Teamwork,
+            listOf(task("a", SwarmRole.Executor), task("r", SwarmRole.Reviewer)),
             artifacts = (1..3).map { artifact("a", it, "execute:a:$it").copy(invalidated = it < 3) } + answers.map { it.first },
             reviews = answers.map { it.second },
         )
@@ -244,9 +246,13 @@ class SwarmRunViewTest {
         val counter = artifact("d", 1, "challenge:1")
         val rejected = review(counter, first, Verdict.Reject, listOf("falha"))
         val running = run(
-            SwarmMode.Boost, tasks, SwarmTaskStatus.Running, null,
+            SwarmMode.Boost,
+            tasks,
+            SwarmTaskStatus.Running,
+            null,
             states = mapOf("c" to SwarmTaskStatus.Running),
-            artifacts = listOf(first, counter), reviews = listOf(rejected),
+            artifacts = listOf(first, counter),
+            reviews = listOf(rejected),
         ).copy(iterationsUsed = 2)
 
         val stages = boostStages(running)

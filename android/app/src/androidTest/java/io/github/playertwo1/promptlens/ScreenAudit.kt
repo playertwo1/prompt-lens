@@ -9,8 +9,8 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.unit.dp
-import java.io.File
 import org.junit.Assert.assertTrue
+import java.io.File
 
 /** Arquivos e preferências só do teste; o app instalado não é tocado. */
 internal class IsolatedContext(base: Context, private val name: String) : ContextWrapper(base) {
@@ -34,10 +34,9 @@ internal class IsolatedContext(base: Context, private val name: String) : Contex
     }
 }
 
-internal fun SemanticsNode.spokenNames(): List<String> =
-    config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
-        config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
-        listOfNotNull(config.getOrNull(SemanticsProperties.EditableText)?.text)
+internal fun SemanticsNode.spokenNames(): List<String> = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+    config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
+    listOfNotNull(config.getOrNull(SemanticsProperties.EditableText)?.text)
 
 /** O que o leitor de tela anuncia: todo controle tem nome e, se não estiver cortado pela rolagem, 48 dp de toque. */
 internal fun ComposeTestRule.auditControls() {

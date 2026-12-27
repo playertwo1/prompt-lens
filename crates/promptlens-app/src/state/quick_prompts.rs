@@ -56,12 +56,30 @@ impl AppState {
         let (id, slot) = (prompt.id.clone(), prompt.pin_slot);
         let mut lib = self.quick_lib.clone();
         match lib.prompts.iter_mut().find(|p| p.id == prompt.id) {
-            Some(existing) => *existing = prompt,
+            Some(existing) => *existing = apply_quick_prompt_update(existing, prompt),
             None => lib.prompts.push(prompt),
         }
         assign_slot(&mut lib.prompts, &id, slot, now);
         self.resolve_quick_import_warnings_for_saved(&saved_prompt);
         self.persist_quick(lib, cx);
+    }
+
+    /// Restaura uma revisão anterior de um Quick Prompt de forma não destrutiva (anexando o
+    /// estado atual ao histórico antes de aplicar a revisão selecionada).
+    pub fn restore_quick_prompt_revision(
+        &mut self,
+        id: &str,
+        revision_index: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<QuickPrompt> {
+        let now = now_ms();
+        let mut lib = self.quick_lib.clone();
+        let existing = lib.prompts.iter_mut().find(|p| p.id == id)?;
+        let restored = restore_quick_revision(existing, revision_index, now)?;
+        *existing = restored.clone();
+        self.resolve_quick_import_warnings_for_saved(&restored);
+        self.persist_quick(lib, cx);
+        self.find_quick(id).or(Some(restored))
     }
 
     pub fn delete_quick_prompt(&mut self, id: &str, cx: &mut Context<Self>) {

@@ -15,8 +15,7 @@ class FidelityPanelTest {
         added = listOf(Finding(FindingKind.Url, "https://exemplo.test")),
     )
 
-    private fun result(fidelity: FidelityReport?) =
-        ImproveResult("d", 1, "texto", ResultSource.Synthetic, fidelity = fidelity)
+    private fun result(fidelity: FidelityReport?) = ImproveResult("d", 1, "texto", ResultSource.Synthetic, fidelity = fidelity)
 
     @Test
     fun showsOnlyFindingsOfTheCheckedText() {
