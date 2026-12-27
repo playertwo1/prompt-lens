@@ -38,18 +38,17 @@ internal object Rx {
     /** `\s*` do Rust em forma portátil. */
     const val SPS = "$SP*"
 
-    fun compile(pattern: String, caseInsensitive: Boolean = false): Pattern =
-        if (caseInsensitive) {
-            Pattern.compile(pattern, Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE)
-        } else {
-            Pattern.compile(pattern)
-        }
+    fun compile(pattern: String, caseInsensitive: Boolean = false): Pattern = if (caseInsensitive) {
+        Pattern.compile(pattern, Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE)
+    } else {
+        Pattern.compile(pattern)
+    }
 }
 
 /** `find()` sobre o texto inteiro. */
 internal fun Pattern.hits(text: CharSequence): Boolean = matcher(text).find()
 
-/** `lookingAt()` a partir de `from` (equivale a casar em `&s[from..]` com `\A` no Rust). */
+/** `lookingAt()` a partir de `from` (equivale a casar a fatia a partir de `from` com `\A` no Rust). */
 internal fun Pattern.lookingAtFrom(text: String, from: Int): Matcher? {
     val m = matcher(text)
     m.region(from, text.length)
@@ -76,10 +75,17 @@ internal inline fun Pattern.replaceEach(text: String, replacement: (Matcher) -> 
 // ---------------------------------------------------------------------------
 
 /** `char::is_whitespace` do Rust (White_Space). */
-internal fun isRustWhitespace(cp: Int): Boolean =
-    cp in 9..13 || cp == 32 || cp == 0x85 || cp == 0xA0 || cp == 0x1680 ||
-        cp in 0x2000..0x200A || cp == 0x2028 || cp == 0x2029 || cp == 0x202F ||
-        cp == 0x205F || cp == 0x3000
+internal fun isRustWhitespace(cp: Int): Boolean = cp in 9..13 ||
+    cp == 32 ||
+    cp == 0x85 ||
+    cp == 0xA0 ||
+    cp == 0x1680 ||
+    cp in 0x2000..0x200A ||
+    cp == 0x2028 ||
+    cp == 0x2029 ||
+    cp == 0x202F ||
+    cp == 0x205F ||
+    cp == 0x3000
 
 /** `char::is_alphanumeric` do Rust (Alphabetic ou Numeric). */
 internal fun isRustAlphanumeric(cp: Int): Boolean {
@@ -91,18 +97,16 @@ internal fun isRustAlphanumeric(cp: Int): Boolean {
 }
 
 /** `char::is_ascii_punctuation` do Rust. */
-internal fun isAsciiPunctuation(cp: Int): Boolean =
-    cp in 33..47 || cp in 58..64 || cp in 91..96 || cp in 123..126
+internal fun isAsciiPunctuation(cp: Int): Boolean = cp in 33..47 || cp in 58..64 || cp in 91..96 || cp in 123..126
 
 /** Letra ou marca Unicode (`\p{L}` ou `\p{M}`). */
-internal fun isLetterOrMark(cp: Int): Boolean {
-    return when (Character.getType(cp)) {
-        Character.UPPERCASE_LETTER.toInt(), Character.LOWERCASE_LETTER.toInt(),
-        Character.TITLECASE_LETTER.toInt(), Character.MODIFIER_LETTER.toInt(),
-        Character.OTHER_LETTER.toInt(), Character.NON_SPACING_MARK.toInt(),
-        Character.COMBINING_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt() -> true
-        else -> false
-    }
+internal fun isLetterOrMark(cp: Int): Boolean = when (Character.getType(cp)) {
+    Character.UPPERCASE_LETTER.toInt(), Character.LOWERCASE_LETTER.toInt(),
+    Character.TITLECASE_LETTER.toInt(), Character.MODIFIER_LETTER.toInt(),
+    Character.OTHER_LETTER.toInt(), Character.NON_SPACING_MARK.toInt(),
+    Character.COMBINING_SPACING_MARK.toInt(), Character.ENCLOSING_MARK.toInt(),
+    -> true
+    else -> false
 }
 
 internal fun isAsciiAlnum(c: Char): Boolean = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9'

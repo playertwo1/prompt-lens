@@ -6,15 +6,12 @@ import io.github.playertwo1.promptlens.agent.AgentFailure
 import io.github.playertwo1.promptlens.agent.AgentRequest
 import io.github.playertwo1.promptlens.agent.history.Decoded
 import io.github.playertwo1.promptlens.agent.history.SessionCodec
-import java.io.File
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -30,6 +27,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 /** S17 (CPS17): rotinas com validação prévia, isolamento de campos, retomada e falha paralela. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -98,7 +97,10 @@ class SwarmRoutineTest {
             val calls = AtomicInteger(0)
             val scope = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
             val engine = SwarmEngine(
-                send = { calls.incrementAndGet(); flowOf(AgentEvent.Completed("{}")) },
+                send = {
+                    calls.incrementAndGet()
+                    flowOf(AgentEvent.Completed("{}"))
+                },
                 scope = scope,
                 ids = { "id-${calls.get()}" },
                 clock = { 100L },
@@ -437,7 +439,10 @@ class SwarmRoutineTest {
         val emptyCalls = AtomicInteger(0)
         val emptyScope = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
         val emptyEngine = SwarmEngine(
-            send = { emptyCalls.incrementAndGet(); flowOf(AgentEvent.Completed("{}")) },
+            send = {
+                emptyCalls.incrementAndGet()
+                flowOf(AgentEvent.Completed("{}"))
+            },
             scope = emptyScope,
             ids = { "empty-${emptyCalls.get()}" },
             clock = { 890L },

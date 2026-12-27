@@ -129,12 +129,11 @@ class LoginKeepAliveService : Service() {
             context.getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID + 1, notification)
         }
 
-        private fun waitingNotification(context: Context): Notification =
-            baseBuilder(context)
-                .setContentTitle(context.getString(R.string.login_title))
-                .setContentText(context.getString(R.string.login_waiting_body))
-                .setOngoing(true)
-                .build()
+        private fun waitingNotification(context: Context): Notification = baseBuilder(context)
+            .setContentTitle(context.getString(R.string.login_title))
+            .setContentText(context.getString(R.string.login_waiting_body))
+            .setOngoing(true)
+            .build()
 
         private fun baseBuilder(context: Context): NotificationCompat.Builder {
             val open = PendingIntent.getActivity(

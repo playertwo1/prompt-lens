@@ -161,26 +161,23 @@ private fun hasConcreteReference(text: String): Boolean {
     }
 }
 
-private fun isIdentifierWord(word: String): Boolean =
-    word !in TARGET_STOPWORDS && word.count { it.isLetterOrDigit() } >= 2
+private fun isIdentifierWord(word: String): Boolean = word !in TARGET_STOPWORDS && word.count { it.isLetterOrDigit() } >= 2
+
+private fun hasNamedTargetAt(words: List<String>, index: Int): Boolean {
+    if (words[index] !in TARGET_NOUNS) return false
+    val next = words.getOrNull(index + 1) ?: return false
+    return isIdentifierWord(next) ||
+        (next in TARGET_CONNECTORS && words.getOrNull(index + 2)?.let(::isIdentifierWord) == true)
+}
 
 private fun hasNamedTarget(text: String): Boolean {
     val words = text.splitWhitespace()
         .map { trimEdge(it).lowercase() }
         .filter { it.isNotEmpty() }
-    for (i in words.indices) {
-        if (words[i] !in TARGET_NOUNS) continue
-        val next = words.getOrNull(i + 1) ?: continue
-        if (isIdentifierWord(next)) return true
-        if (next in TARGET_CONNECTORS && words.getOrNull(i + 2)?.let(::isIdentifierWord) == true) {
-            return true
-        }
-    }
-    return false
+    return words.indices.any { hasNamedTargetAt(words, it) }
 }
 
-private fun String.splitWhitespace(): List<String> =
-    trim().let { if (it.isEmpty()) emptyList() else it.split(Regex("\\s+")).filter(String::isNotEmpty) }
+private fun String.splitWhitespace(): List<String> = trim().let { if (it.isEmpty()) emptyList() else it.split(Regex("\\s+")).filter(String::isNotEmpty) }
 
 private fun hasAny(lower: String, keywords: List<String>): Boolean = keywords.any { it in lower }
 
@@ -242,7 +239,8 @@ fun clarifyQuestions(prompt: String, isContinuation: Boolean, lang: String): Lis
     val wordCount = trimmed.splitWhitespace().size
     val segments = sentenceOrLineCount(trimmed)
 
-    if (hasRef && (doneOk || (wordCount >= 28 && segments >= 2))) return emptyList()
+    val isDetailed = wordCount >= 28 && segments >= 2
+    if (hasRef && (doneOk || isDetailed)) return emptyList()
 
     val pt = isPt(lang)
     val targetOk = hasRef || hasNamedTarget(trimmed)

@@ -1,6 +1,5 @@
 package io.github.playertwo1.promptlens.core
 
-import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -11,14 +10,14 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /** Paridade byte a byte com Rust: mesmos casos de `docs/qa/refinamento/enxame-casos.json`. */
 class SwarmContractFixtureTest {
-    private fun fixture(): File =
-        listOf("../../docs/qa/refinamento", "../docs/qa/refinamento", "docs/qa/refinamento")
-            .map { File(it, "enxame-casos.json") }
-            .firstOrNull { it.isFile }
-            ?: error("Fixture enxame-casos.json não encontrada a partir de ${File(".").absolutePath}")
+    private fun fixture(): File = listOf("../../docs/qa/refinamento", "../docs/qa/refinamento", "docs/qa/refinamento")
+        .map { File(it, "enxame-casos.json") }
+        .firstOrNull { it.isFile }
+        ?: error("Fixture enxame-casos.json não encontrada a partir de ${File(".").absolutePath}")
 
     private fun JsonObject.text(key: String): String = this[key]?.jsonPrimitive?.content.orEmpty()
 

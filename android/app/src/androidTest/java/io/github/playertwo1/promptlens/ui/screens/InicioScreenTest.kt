@@ -185,8 +185,7 @@ class InicioScreenTest {
 
         val improver = object : PromptImprover {
             override val source: ResultSource = ResultSource.Synthetic
-            override suspend fun improve(payload: PreparedPayload): ImprovedText =
-                ImprovedText("Prompt melhorado para envio.", source)
+            override suspend fun improve(payload: PreparedPayload): ImprovedText = ImprovedText("Prompt melhorado para envio.", source)
         }
         val session = EditorSession(scope = testScope, improver = improver)
         session.updateText("melhorar este pedido")

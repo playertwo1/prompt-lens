@@ -3,7 +3,6 @@ package io.github.playertwo1.promptlens.ui.agent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertContentDescriptionContains
@@ -23,7 +22,6 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import io.github.playertwo1.promptlens.clickWhenSettled
 import io.github.playertwo1.promptlens.MainActivity
 import io.github.playertwo1.promptlens.PromptLensApp
 import io.github.playertwo1.promptlens.R
@@ -37,6 +35,12 @@ import io.github.playertwo1.promptlens.agent.autonomy.ActionPresentation
 import io.github.playertwo1.promptlens.agent.autonomy.ActionRequest
 import io.github.playertwo1.promptlens.agent.autonomy.AutonomyMode
 import io.github.playertwo1.promptlens.agent.autonomy.EffectState
+import io.github.playertwo1.promptlens.clickWhenSettled
+import io.github.playertwo1.promptlens.editor.EditorSession
+import io.github.playertwo1.promptlens.editor.ImprovedText
+import io.github.playertwo1.promptlens.editor.PreparedPayload
+import io.github.playertwo1.promptlens.editor.PromptImprover
+import io.github.playertwo1.promptlens.editor.ResultSource
 import io.github.playertwo1.promptlens.overlay.OverlayPrefs
 import io.github.playertwo1.promptlens.overlay.OverlayTab
 import io.github.playertwo1.promptlens.overlay.OverlayWindowController
@@ -46,11 +50,6 @@ import io.github.playertwo1.promptlens.simulatedRequests
 import io.github.playertwo1.promptlens.ui.overlay.OverlayScreen
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
-import io.github.playertwo1.promptlens.editor.EditorSession
-import io.github.playertwo1.promptlens.editor.ImprovedText
-import io.github.playertwo1.promptlens.editor.PreparedPayload
-import io.github.playertwo1.promptlens.editor.PromptImprover
-import io.github.playertwo1.promptlens.editor.ResultSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

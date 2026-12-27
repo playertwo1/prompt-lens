@@ -41,10 +41,10 @@ fun estimateCalls(plan: SwarmPlan): Int {
     }
 }
 
-fun canAddRound(run: SwarmRun): Boolean =
-    (run.plan.mode == SwarmMode.Boost || run.plan.mode == SwarmMode.Teamwork) &&
-        run.status == SwarmTaskStatus.Completed && run.outcome == SwarmOutcome.Partial &&
-        (run.openObjections().isNotEmpty() || run.plan.tasks.any { run.discardedReview(it.id) != null })
+fun canAddRound(run: SwarmRun): Boolean = (run.plan.mode == SwarmMode.Boost || run.plan.mode == SwarmMode.Teamwork) &&
+    run.status == SwarmTaskStatus.Completed &&
+    run.outcome == SwarmOutcome.Partial &&
+    (run.openObjections().isNotEmpty() || run.plan.tasks.any { run.discardedReview(it.id) != null })
 
 /** Contas que recebem o contexto do plano. */
 fun SwarmPlan.accounts(): Set<AccountRef> = tasks.mapTo(LinkedHashSet()) { it.account }
@@ -92,8 +92,7 @@ fun SwarmPlan.withoutDelivery(id: String): SwarmPlan {
     return copy(tasks = tasks.filter { it.id != id }).relinked()
 }
 
-fun SwarmPlan.edit(id: String, change: (SwarmTaskSpec) -> SwarmTaskSpec): SwarmPlan =
-    copy(tasks = tasks.map { if (it.id == id) change(it) else it }).relinked()
+fun SwarmPlan.edit(id: String, change: (SwarmTaskSpec) -> SwarmTaskSpec): SwarmPlan = copy(tasks = tasks.map { if (it.id == id) change(it) else it }).relinked()
 
 /** Conta e modelo escolhidos para um papel, com os nomes que a tela mostra. */
 data class SwarmSeat(
@@ -121,8 +120,13 @@ fun crewPlan(base: SwarmPlan, mode: SwarmMode, seat: SwarmSeat, newId: () -> Str
         val number = (count[role] ?: 0) + 1
         count[role] = number
         SwarmTaskSpec(
-            id = newId(), title = title(role, number), role = role, account = seat.account, modelId = seat.modelId,
-            accountName = seat.accountName, modelName = seat.modelName,
+            id = newId(),
+            title = title(role, number),
+            role = role,
+            account = seat.account,
+            modelId = seat.modelId,
+            accountName = seat.accountName,
+            modelName = seat.modelName,
         )
     }
     val plan = base.copy(mode = mode, tasks = tasks, budget = SwarmBudget(1, 2, 2)).relinked()

@@ -1,9 +1,5 @@
 package io.github.playertwo1.promptlens.sources
 
-import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.io.InputStream
-import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -15,6 +11,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Response
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.net.URLEncoder
 
 /** Identidade da conta Google no Drive. O e-mail só serve para renovar o acesso e fica no cofre. */
 data class DriveUser(val id: String, val name: String, val email: String) {
@@ -46,8 +46,7 @@ class DriveClient(
 
     override suspend fun item(source: SourceRef): RemoteResult<RemoteItem> = metadata(source.itemId)
 
-    override suspend fun text(source: SourceRef, item: RemoteItem): RemoteResult<RemoteText> =
-        readText(source.itemId, item.mimeType.ifBlank { source.mimeType })
+    override suspend fun text(source: SourceRef, item: RemoteItem): RemoteResult<RemoteText> = readText(source.itemId, item.mimeType.ifBlank { source.mimeType })
 
     /** Conta que concedeu o token. `about.get` aceita `drive.file`, então não é preciso pedir outro escopo. */
     suspend fun user(): RemoteResult<DriveUser> = withContext(Dispatchers.IO) {
@@ -179,8 +178,7 @@ class DriveClient(
         null
     }
 
-    private fun JsonObject.optStr(key: String): String? =
-        this[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
+    private fun JsonObject.optStr(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
 
     companion object {
         const val DEFAULT_BASE_URL = "https://www.googleapis.com/drive/v3"

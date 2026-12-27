@@ -3,7 +3,6 @@ package io.github.playertwo1.promptlens.agent.anthropic
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AccountStatus
 import io.github.playertwo1.promptlens.agent.AgentAccount
-import io.github.playertwo1.promptlens.agent.AgentAdapter
 import io.github.playertwo1.promptlens.agent.AgentEvent
 import io.github.playertwo1.promptlens.agent.AgentFailure
 import io.github.playertwo1.promptlens.agent.AgentFunction
@@ -14,13 +13,13 @@ import io.github.playertwo1.promptlens.agent.Capability
 import io.github.playertwo1.promptlens.agent.ConnectResult
 import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.ModelsUnavailableException
+import io.github.playertwo1.promptlens.agent.catalog.CatalogCapableAdapter
+import io.github.playertwo1.promptlens.agent.catalog.CatalogFailure
+import io.github.playertwo1.promptlens.agent.catalog.CatalogModel
+import io.github.playertwo1.promptlens.agent.catalog.CatalogState
+import io.github.playertwo1.promptlens.agent.catalog.ModelCatalog
+import io.github.playertwo1.promptlens.agent.catalog.ModelPage
 import io.github.playertwo1.promptlens.agent.history.SessionCodec
-import java.io.File
-import java.io.IOException
-import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -59,6 +58,12 @@ import okhttp3.RequestBody
 import okhttp3.Response
 import okio.BufferedSink
 import okio.BufferedSource
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * API oficial da Anthropic com chave do próprio usuário (`x-api-key`). Não se apresenta como outro
@@ -74,7 +79,7 @@ class AnthropicApiAdapter(
     private val baseUrl: String = BASE_URL,
     clock: () -> Long = { System.currentTimeMillis() },
     catalogTtlMs: Long = ModelCatalog.DEFAULT_TTL_MS,
-) : AgentAdapter {
+) : CatalogCapableAdapter {
     override val providerId: String = PROVIDER_ID
     override val displayName: String = "Claude (API)"
 
@@ -113,8 +118,7 @@ class AnthropicApiAdapter(
         vault.accounts().forEach { catalog.load(it.ref) }
     }
 
-    override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult =
-        ConnectResult.Failed(AgentFailure.Unexpected)
+    override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult = ConnectResult.Failed(AgentFailure.Unexpected)
 
     /**
      * Valida a chave com `GET /v1/models` e só então guarda. A mesma chave mantém o mesmo accountId;
@@ -129,17 +133,19 @@ class AnthropicApiAdapter(
         try {
             val found = ModelCatalog.discover { fetchPage(secret, it) }
             // Validada a chave, cofre, catálogo e lista mudam juntos mesmo que a tela feche agora.
-            withContext(NonCancellable) { changes.withLock {
-                val account = AnthropicAccount(accountId(vault.salt(), secret), secret.takeLast(4), found.organizationId)
-                val previous = vault.accounts().firstOrNull { it.id == account.id }
-                vault.save(account, secret)
-                if (previous != null && previous.ref != account.ref) catalog.invalidate(previous.ref)
-                catalog.put(account.ref, found.models)
-                rejected.remove(account.id)
-                running.remove(account.id)
-                reload()
-                ConnectResult.Connected(toAgentAccount(account))
-            } }
+            withContext(NonCancellable) {
+                changes.withLock {
+                    val account = AnthropicAccount(accountId(vault.salt(), secret), secret.takeLast(4), found.organizationId)
+                    val previous = vault.accounts().firstOrNull { it.id == account.id }
+                    vault.save(account, secret)
+                    if (previous != null && previous.ref != account.ref) catalog.invalidate(previous.ref)
+                    catalog.put(account.ref, found.models)
+                    rejected.remove(account.id)
+                    running.remove(account.id)
+                    reload()
+                    ConnectResult.Connected(toAgentAccount(account))
+                }
+            }
         } catch (failure: CatalogFailure) {
             ConnectResult.Failed(failure.failure)
         } catch (storage: IOException) {
@@ -176,18 +182,16 @@ class AnthropicApiAdapter(
     }
 
     /** Estado do catálogo da conta, para a tela mostrar carregando, vazio, sem rede ou vencido. */
-    fun catalogState(ref: AccountRef): StateFlow<CatalogState> = catalog.state(ref)
+    override fun catalogState(ref: AccountRef): StateFlow<CatalogState> = catalog.state(ref)
 
     /** Atualização pedida pelo usuário. */
-    suspend fun refreshModels(ref: AccountRef): CatalogState = refresh(ref, force = true)
+    override suspend fun refreshModels(ref: AccountRef): CatalogState = refresh(ref, force = true)
 
-    private suspend fun refresh(ref: AccountRef, force: Boolean): CatalogState =
-        catalog.refresh(ref, force).also {
-            if (it == CatalogState.Failed(AgentFailure.ReauthRequired)) markReauthRequired(ref)
-        }
+    private suspend fun refresh(ref: AccountRef, force: Boolean): CatalogState = catalog.refresh(ref, force).also {
+        if (it == CatalogState.Failed(AgentFailure.ReauthRequired)) markReauthRequired(ref)
+    }
 
-    override fun supportedEfforts(ref: AccountRef, modelId: String, function: AgentFunction): List<String> =
-        catalog.cached(ref)?.models?.firstOrNull { it.id == modelId }?.efforts.orEmpty()
+    override fun supportedEfforts(ref: AccountRef, modelId: String, function: AgentFunction): List<String> = catalog.cached(ref)?.models?.firstOrNull { it.id == modelId }?.efforts.orEmpty()
 
     override fun send(request: AgentRequest): Flow<AgentEvent> = flow {
         if (request.account.providerId != providerId) {
@@ -247,21 +251,25 @@ class AnthropicApiAdapter(
         }
     }
 
-    private suspend fun storedKey(ref: AccountRef): String? =
-        vault.accounts().firstOrNull { it.ref == ref }?.let { vault.key(it.id) }
+    private suspend fun storedKey(ref: AccountRef): String? = vault.accounts().firstOrNull { it.ref == ref }?.let { vault.key(it.id) }
 
     private fun requestJson(request: AgentRequest, model: CatalogModel): String = buildJsonObject {
         put("model", request.model)
         put("max_tokens", model.maxTokens?.coerceIn(1, MAX_TOKENS_CEILING) ?: FALLBACK_MAX_TOKENS)
         request.system?.takeIf { it.isNotBlank() }?.let { put("system", it) }
-        put("messages", buildJsonArray {
-            request.history.forEach { message ->
-                add(buildJsonObject {
-                    put("role", if (message.role == AgentRole.User) "user" else "assistant")
-                    put("content", message.text)
-                })
-            }
-        })
+        put(
+            "messages",
+            buildJsonArray {
+                request.history.forEach { message ->
+                    add(
+                        buildJsonObject {
+                            put("role", if (message.role == AgentRole.User) "user" else "assistant")
+                            put("content", message.text)
+                        },
+                    )
+                }
+            },
+        )
         request.effort?.takeIf { it in model.efforts }?.let { effort ->
             put("output_config", buildJsonObject { put("effort", effort) })
         }
@@ -327,7 +335,9 @@ class AnthropicApiAdapter(
                 "message_delta" -> (event["delta"] as? JsonObject)?.text("stop_reason")?.let { stopReason = it }
                 "message_stop" -> return when (stopReason) {
                     // Resposta vazia não entra no histórico: a API recusa turnos sem texto nos pedidos seguintes.
-                    "end_turn", "stop_sequence" -> if (text.isBlank()) AgentFailure.Unexpected else {
+                    "end_turn", "stop_sequence" -> if (text.isBlank()) {
+                        AgentFailure.Unexpected
+                    } else {
                         emit(AgentEvent.Completed(text.toString()))
                         null
                     }
