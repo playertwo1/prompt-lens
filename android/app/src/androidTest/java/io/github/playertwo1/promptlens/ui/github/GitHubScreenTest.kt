@@ -1,5 +1,6 @@
 package io.github.playertwo1.promptlens.ui.github
 
+import android.content.ClipboardManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.playertwo1.promptlens.R
@@ -117,6 +119,109 @@ class GitHubScreenTest {
 
         rule.onNode(hasText(str(R.string.github_device_open_browser))).assertIsEnabled().performClick()
         assertEquals("https://github.com/login/device", openedUrl)
+    }
+
+    @Test
+    fun deviceCodeCopyButtonAndTapCopyCodeToClipboard() {
+        val accountState = GitHubAccountState(
+            deviceCodePrompt = GitHubDeviceCodePrompt(
+                deviceCode = "dev-code",
+                userCode = "WXYZ-5678",
+                verificationUri = "https://github.com/login/device",
+                expiresInSeconds = 900,
+                intervalSeconds = 5,
+            ),
+        )
+
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                GitHubPanel(
+                    accountState = accountState,
+                    workspaceState = GitHubWorkspaceState(),
+                    onConnectToken = {},
+                    onDisconnect = {},
+                    onSelectRepo = {},
+                    onApproveAndPublish = { _, _, _, _ -> },
+                    onCancelProposal = {},
+                    deviceFlowEnabled = true,
+                    onStartDeviceFlow = {},
+                    onOpenBrowser = { true },
+                )
+            }
+        }
+
+        rule.onNode(hasText("WXYZ-5678")).assertIsDisplayed().performClick()
+        rule.onNode(hasText(str(R.string.github_device_code_copied))).assertIsDisplayed()
+        val clipboard = rule.activity.getSystemService(ClipboardManager::class.java)
+        assertEquals("WXYZ-5678", clipboard?.primaryClip?.getItemAt(0)?.text?.toString())
+    }
+
+    @Test
+    fun openBrowserFailureShowsInlineBrowserError() {
+        val accountState = GitHubAccountState(
+            deviceCodePrompt = GitHubDeviceCodePrompt(
+                deviceCode = "dev-code",
+                userCode = "ABCD-1234",
+                verificationUri = "https://github.com/login/device",
+                expiresInSeconds = 900,
+                intervalSeconds = 5,
+            ),
+        )
+
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                GitHubPanel(
+                    accountState = accountState,
+                    workspaceState = GitHubWorkspaceState(),
+                    onConnectToken = {},
+                    onDisconnect = {},
+                    onSelectRepo = {},
+                    onApproveAndPublish = { _, _, _, _ -> },
+                    onCancelProposal = {},
+                    deviceFlowEnabled = true,
+                    onStartDeviceFlow = {},
+                    onOpenBrowser = { false },
+                )
+            }
+        }
+
+        rule.onNode(hasText(str(R.string.github_device_open_browser))).assertIsEnabled().performClick()
+        rule.onNode(hasText(str(R.string.failure_browser))).assertIsDisplayed()
+    }
+
+    @Test
+    fun patInputSubmitsOnImeDoneAndResetsVisibilityToMasked() {
+        val submittedTokens = mutableListOf<String>()
+        val testToken = "pat_" + "ime_done_secret"
+
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                GitHubPanel(
+                    accountState = GitHubAccountState(),
+                    workspaceState = GitHubWorkspaceState(),
+                    onConnectToken = { submittedTokens += it },
+                    onDisconnect = {},
+                    onSelectRepo = {},
+                    onApproveAndPublish = { _, _, _, _ -> },
+                    onCancelProposal = {},
+                    deviceFlowEnabled = false,
+                )
+            }
+        }
+
+        val input = rule.onNode(hasSetTextAction())
+        // Blank input does not submit on IME Done
+        input.performImeAction()
+        assertTrue(submittedTokens.isEmpty())
+
+        input.performTextInput(testToken)
+        rule.onNode(hasContentDescription(str(R.string.github_token_show_cd))).performClick()
+        rule.onNode(hasContentDescription(str(R.string.github_token_hide_cd))).assertIsDisplayed()
+
+        input.performImeAction()
+        assertEquals(listOf(testToken), submittedTokens)
+        input.assertTextContains("")
+        rule.onNode(hasContentDescription(str(R.string.github_token_show_cd))).assertIsDisplayed()
     }
 
     @Test
