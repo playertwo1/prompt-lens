@@ -80,6 +80,7 @@ impl AppState {
 
     pub fn set_quick_lib(&mut self, lib: QuickLibrary) {
         self.quick_search_index = QuickSearchIndex::new(&lib);
+        crate::app::sync_expander(crate::app::ExpanderSync::QuickPrompts(lib.prompts.clone()));
         self.quick_lib = lib;
     }
 

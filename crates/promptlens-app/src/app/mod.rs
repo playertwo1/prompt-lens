@@ -269,6 +269,8 @@ pub struct PromptLens {
     pub style_query: String,
     pub quick_pop_scope: QuickScopeFilter,
     pub quick_form: Option<crate::views::quick::PendingForm>,
+    /// ID de Quick Prompt disparado por gatilho externo aguardando carregamento inicial para abrir o overlay.
+    pub pending_external_trigger: Option<String>,
     pub inline_triggers: InlineTriggerState,
     pub comparing: bool,
     pub ab_panel_open: bool,
@@ -585,6 +587,9 @@ impl PromptLens {
         });
         self.inp.paste_ctrl_shift_apps.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.paste_custom_apps_placeholder"), window, cx)
+        });
+        self.inp.trigger_blocked_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.trigger_blocked_apps_placeholder"), window, cx)
         });
         self.inp.custom_style_name.update(cx, |i, cx| {
             i.set_placeholder(l.t("style.custom_name_placeholder"), window, cx)
