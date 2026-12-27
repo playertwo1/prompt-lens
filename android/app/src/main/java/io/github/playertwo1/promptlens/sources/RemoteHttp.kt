@@ -4,6 +4,8 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.UnknownHostException
+import java.util.Collections
+import java.util.IdentityHashMap
 import kotlinx.coroutines.runInterruptible
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -33,6 +35,7 @@ internal class RemoteHttp(
     private val httpClient: OkHttpClient = client.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
         .build()
 
     suspend fun <T> get(
@@ -42,7 +45,7 @@ internal class RemoteHttp(
     ): RemoteResult<T> = try {
         fetch(url, headers + extraHeaders, onSuccess)
     } catch (error: IOException) {
-        if (isOfflineOnly(error)) {
+        if (isOfflineFailure(error)) {
             RemoteResult.Failure(SourceState.Offline(copiaDe = null))
         } else {
             failed(reason = NETWORK)
@@ -101,18 +104,27 @@ internal class RemoteHttp(
         return failed(reason = "too_many_redirects")
     }
 
-    private fun isOfflineOnly(error: Throwable): Boolean =
-        isOfflineException(error) && !hasNonOfflineSuppressed(error)
-
-    private fun hasNonOfflineSuppressed(
+    /**
+     * Só considera falta de rede quando a falha final e todas as tentativas suprimidas pelo OkHttp
+     * são de conexão/DNS. Se uma tentativa anterior chegou a falar com o servidor (ex.: queda ou
+     * timeout) antes de o OkHttp tentar outro endereço IP, não é offline.
+     */
+    private fun isOfflineFailure(
         error: Throwable,
-        visited: MutableSet<Throwable> = mutableSetOf(),
+        seen: MutableSet<Throwable> = Collections.newSetFromMap(IdentityHashMap()),
     ): Boolean {
-        if (!visited.add(error)) return false
-        if (error.suppressed.any { !isOfflineException(it) || hasNonOfflineSuppressed(it, visited) }) {
-            return true
+        if (!seen.add(error)) return true
+        if (!isOfflineException(error)) return false
+        var current: Throwable? = error
+        while (current != null) {
+            for (suppressed in current.suppressed) {
+                if (!isOfflineFailure(suppressed, seen)) return false
+            }
+            val next = current.cause ?: break
+            if (!seen.add(next)) break
+            current = next
         }
-        return error.cause?.let { hasNonOfflineSuppressed(it, visited) } ?: false
+        return true
     }
 
     private fun isOfflineException(error: Throwable): Boolean =

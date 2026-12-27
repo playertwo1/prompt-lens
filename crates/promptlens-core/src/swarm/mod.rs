@@ -7,6 +7,7 @@
 //! - [`agent`]: a única porta para o modelo;
 //! - [`engine`]: uma execução; [`hub`]: todas elas e o plano em montagem.
 
+pub mod advisor;
 pub mod agent;
 pub mod codec;
 pub mod engine;
@@ -17,6 +18,7 @@ mod prompts;
 pub mod routine;
 pub mod run;
 pub mod store;
+pub mod templates;
 pub mod variant;
 
 #[cfg(test)]
@@ -31,6 +33,11 @@ pub use plan::*;
 pub use routine::*;
 pub use run::*;
 pub use store::{SwarmFileStore, SwarmLoad, SwarmStore};
+pub use templates::{
+    SwarmPromptDraft, SwarmPromptSpec, SwarmTarget, SwarmTemplateGroup, SwarmTemplateId,
+    TeamworkPath, WorkerSlice, WorkspaceIsolation, all_swarm_template_specs, render_swarm_prompt,
+    sanitize_subagent_target, swarm_template_spec,
+};
 pub use variant::*;
 
 /// `Debug` só com os campos listados: conteúdo da pessoa ou do modelo nunca chega a um log.

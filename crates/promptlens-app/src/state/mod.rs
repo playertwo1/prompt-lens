@@ -13,6 +13,9 @@ mod background;
 mod bootstrap;
 mod context_preview;
 mod enhance;
+pub use enhance::Fidelity;
+#[cfg(test)]
+pub(crate) use enhance::should_check;
 mod history;
 mod history_clear;
 mod models;
@@ -72,6 +75,7 @@ use promptlens_core::eval_structure::{
 use promptlens_core::fallback::{
     Attempt, ErrorClass, FallbackOn, StreamEvent, Telemetry, classify_error,
 };
+use promptlens_core::fidelity::{FidelityReport, check_fidelity};
 use promptlens_core::pipeline::EnhanceOutput;
 use promptlens_core::presets::{
     KeySource, PRESETS, Profile, ProviderKind, detect_present_env_vars, preset_or_custom,
@@ -271,6 +275,51 @@ pub struct PendingHistoryClear {
     pub prev_pinned_only: bool,
 }
 
+/// Estado em memória do cartão opcional "Leitor novo" (R13). Nunca é persistido.
+#[derive(Debug, Clone, Default)]
+pub struct FreshReaderUiState {
+    pub busy: bool,
+    pub output: Option<String>,
+    pub error: Option<String>,
+    pub for_text: String,
+    pub(crate) generation: u64,
+}
+
+impl FreshReaderUiState {
+    pub fn clear(&mut self) {
+        self.busy = false;
+        self.output = None;
+        self.error = None;
+        self.for_text.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub fn has_content(&self) -> bool {
+        self.busy || self.output.is_some() || self.error.is_some()
+    }
+}
+
+#[derive(Default)]
+pub struct ClarifyState {
+    pub text: String,
+    pub questions: Vec<promptlens_core::clarify::ClarifyQuestion>,
+    pub dismissed_for: Option<String>,
+    pub clarify_offered: u32,
+    pub clarify_dismissed: u32,
+}
+
+impl ClarifyState {
+    pub fn clear_if_text_changed(&mut self, current: &str) {
+        if !self.questions.is_empty() && self.text != current {
+            self.questions.clear();
+            self.text.clear();
+        }
+        if self.dismissed_for.as_deref() != Some(current) {
+            self.dismissed_for = None;
+        }
+    }
+}
+
 pub struct AppState {
     pub lang: Lang,
     pub theme: ThemePref,
@@ -345,6 +394,9 @@ pub struct AppState {
     pub stream: Option<StreamingState>,
     stream_continuation: Option<(String, String)>,
     pub result: Option<Enhanced>,
+    pub fidelity: Option<Fidelity>,
+    pub fresh_reader: FreshReaderUiState,
+    pub clarify: ClarifyState,
     pub undo: VecDeque<UndoEntry>,
     pub(crate) enhance_gen: u64,
     enhance_active_turn: Option<ActiveTurnHandle>,
@@ -740,6 +792,9 @@ impl AppState {
             stream: None,
             stream_continuation: None,
             result: None,
+            fidelity: None,
+            fresh_reader: FreshReaderUiState::default(),
+            clarify: ClarifyState::default(),
             undo: VecDeque::new(),
             enhance_gen: 0,
             enhance_active_turn: None,

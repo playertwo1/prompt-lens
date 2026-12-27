@@ -63,10 +63,13 @@ private fun isKnown(command: String, known: List<String>): Boolean {
     }
 }
 
+private val BUILTIN_SWARM_COMMANDS = setOf("/swarm", "/boost", "/teamwork")
+
 /**
  * `splitLeadCommand`. [listRead] = a lista de comandos do projeto foi lida de fato; nesse caso só
- * comandos conhecidos valem. Sem lista, `/` aceita nomes de ferramentas conhecidas ou `ns:nome`,
- * desde que não pareçam arquivos.
+ * comandos conhecidos valem. Comandos embutidos `/swarm`, `/boost` e `/teamwork` são sempre
+ * reconhecidos. Sem lista, `/` aceita nomes de ferramentas conhecidas ou `ns:nome`, desde que não
+ * pareçam arquivos.
  */
 fun splitLeadCommand(prompt: String, knownTriggers: List<String>, listRead: Boolean): LeadCommand? {
     val trimmed = prompt.rustTrim()
@@ -74,6 +77,7 @@ fun splitLeadCommand(prompt: String, knownTriggers: List<String>, listRead: Bool
     if (!m.matches()) return null
     val command = m.group(1)
     val lead = LeadCommand(command, m.group(2) ?: "")
+    if (command.lowercase() in BUILTIN_SWARM_COMMANDS) return lead
     if (isKnown(command, knownTriggers)) return lead
     if (listRead || !command.startsWith("/")) return null
     val name = command.substring(1)

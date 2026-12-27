@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="swarm_tpl_screen_title">Build swarm prompt</string>
+    <string name="swarm_tpl_screen_subtitle">Choose one of the 7 official patterns to build a ready-to-use reusable prompt. Nothing runs automatically.</string>
+    <string name="swarm_tpl_group_swarm">Swarms (/swarm)</string>
+    <string name="swarm_tpl_group_multiagent">Other multi-agent patterns</string>
+
+    <string name="swarm_tpl_parallel_title">Parallel file implementation</string>
+    <string name="swarm_tpl_parallel_when">When to use: split independent changes across files or modules with no overlap.</string>
+    <string name="swarm_tpl_parallel_coord">Coordination: 1 named worker per module/file, tests alongside, and @verifier reviewing diffs.</string>
+    <string name="swarm_tpl_parallel_verify">Verification: @verifier reviews diffs, integration, and runs the relevant suite.</string>
+
+    <string name="swarm_tpl_cross_model_title">Cross-model coding and verification</string>
+    <string name="swarm_tpl_cross_model_when">When to use: sensitive changes that benefit from an independent audit by another model.</string>
+    <string name="swarm_tpl_cross_model_coord">Coordination: workers implement in disjoint modules; @verifier on another model audits everything.</string>
+    <string name="swarm_tpl_cross_model_verify">Verification: @verifier checks race conditions, regressions, and test integrity.</string>
+
+    <string name="swarm_tpl_investigation_title">Parallel code investigation</string>
+    <string name="swarm_tpl_investigation_when">When to use: debug a hard issue or map a subsystem without editing files.</string>
+    <string name="swarm_tpl_investigation_coord">Coordination: read-only workers investigate hypotheses in parallel and cross-check evidence on the board.</string>
+    <string name="swarm_tpl_investigation_verify">Verification: ranked root-cause list with file:line and recommended fixes.</string>
+
+    <string name="swarm_tpl_test_repair_title">Multi-package test repair</string>
+    <string name="swarm_tpl_test_repair_when">When to use: multiple packages failing tests at the same time.</string>
+    <string name="swarm_tpl_test_repair_coord">Coordination: 1 worker per broken package without removing or weakening assertions.</string>
+    <string name="swarm_tpl_test_repair_verify">Verification: @verifier re-runs the full suite until green.</string>
+
+    <string name="swarm_tpl_boost_title">Boost (deep reasoning)</string>
+    <string name="swarm_tpl_boost_when">When to use: hard or narrow problem (race conditions, algorithms, tightly coupled refactor).</string>
+    <string name="swarm_tpl_boost_coord">Coordination: initial attempt → challenge rounds trying to break it → final check.</string>
+    <string name="swarm_tpl_boost_verify">Verification: orchestrator independently verifies the final result.</string>
+
+    <string name="swarm_tpl_teamwork_title">Teamwork (multi-milestone project)</string>
+    <string name="swarm_tpl_teamwork_when">When to use: long-horizon delivery with multiple milestones and clear criteria.</string>
+    <string name="swarm_tpl_teamwork_coord">Coordination: Sentinel, Project Orchestrator, Explorers, Workers, and adversarial gates.</string>
+    <string name="swarm_tpl_teamwork_verify">Verification: Critic, Challenger, Auditor, and Success Auditor approve before completion.</string>
+
+    <string name="swarm_tpl_subagents_title">Background subagents</string>
+    <string name="swarm_tpl_subagents_when">When to use: delegate a self-contained task in isolated context without cluttering the main chat.</string>
+    <string name="swarm_tpl_subagents_coord">Coordination: dispatches isolated context to the target subagent (research, browser, self, or custom).</string>
+    <string name="swarm_tpl_subagents_verify">Verification: concise report with evidence returned to the main agent.</string>
+
+    <string name="swarm_tpl_continue">Build prompt</string>
+    <string name="swarm_tpl_builder_title">Prompt builder</string>
+    <string name="swarm_tpl_builder_note">Builds a ready-to-use prompt to copy, improve in the editor, or save. Requires no account and runs no agents.</string>
+    <string name="swarm_tpl_badge_readonly">Read-only</string>
+    <string name="swarm_tpl_target_label">Target</string>
+    <string name="swarm_tpl_target_antigravity">Antigravity</string>
+    <string name="swarm_tpl_target_codex_subagents">Codex (subagents)</string>
+    <string name="swarm_tpl_target_claude_subagents">Claude (subagents)</string>
+    <string name="swarm_tpl_target_claude_agent_teams">Claude (Agent Teams · exp.)</string>
+    <string name="swarm_tpl_field_goal">Goal</string>
+    <string name="swarm_tpl_field_goal_hint">Describe what the prompt should ask for</string>
+    <string name="swarm_tpl_field_slices">Slices (one per line)</string>
+    <string name="swarm_tpl_field_slices_parallel_hint">Files or modules (one per line)</string>
+    <string name="swarm_tpl_field_slices_investigation_hint">Hypotheses or areas to investigate (one per line)</string>
+    <string name="swarm_tpl_field_slices_test_hint">Broken packages or suites (one per line)</string>
+    <string name="swarm_tpl_field_slices_teamwork_hint">Key milestones (one per line)</string>
+    <string name="swarm_tpl_field_slices_subagents_hint">Sub-tasks or isolated scope (one per line)</string>
+    <string name="swarm_tpl_field_constraints">Constraints (one per line)</string>
+    <string name="swarm_tpl_field_constraints_hint">What not to change, limits, or rules</string>
+    <string name="swarm_tpl_field_verification">Verification / expected return</string>
+    <string name="swarm_tpl_field_verification_hint">Test command, output format, or acceptance checks</string>
+
+    <string name="swarm_tpl_workspace_label">Workspace isolation</string>
+    <string name="swarm_tpl_workspace_shared">Shared (disjoint files)</string>
+    <string name="swarm_tpl_workspace_copy">Per-worker copy (worktree/branch)</string>
+
+    <string name="swarm_tpl_verifier_model_label">@verifier model (optional)</string>
+    <string name="swarm_tpl_verifier_model_hint">e.g. Claude Opus, GPT-5, Gemini Pro</string>
+
+    <string name="swarm_tpl_teamwork_path_label">Execution path</string>
+    <string name="swarm_tpl_lean_mode">Lean format (no internal roles/steps)</string>
+    <string name="swarm_tpl_path_distributed">Distributed coding</string>
+    <string name="swarm_tpl_path_iterative">Iterative coding (keep it small)</string>
+    <string name="swarm_tpl_path_document">Document review</string>
+    <string name="swarm_tpl_path_math">Math / formal proof</string>
+    <string name="swarm_tpl_teamwork_scope_title">Scope (what, not how)</string>
+    <string name="swarm_tpl_teamwork_done">When is it done?</string>
+    <string name="swarm_tpl_teamwork_keep">What must stay unchanged?</string>
+    <string name="swarm_tpl_teamwork_check">How will success be checked?</string>
+
+    <string name="swarm_tpl_subagent_target_label">Target subagent</string>
+    <string name="swarm_tpl_subagent_target_hint">research, browser, self, or custom name</string>
+
+    <string name="swarm_tpl_preview_title">Ready-to-use prompt preview</string>
+    <string name="swarm_tpl_action_copy">Copy prompt</string>
+    <string name="swarm_tpl_action_copied">Prompt copied</string>
+    <string name="swarm_tpl_action_editor">Open in Editor / Improve</string>
+    <string name="swarm_tpl_action_save">Save to Quick Prompts</string>
+    <string name="swarm_tpl_action_saved">Saved to Quick Prompts</string>
+    <string name="swarm_tpl_action_save_too_long">The prompt exceeds the Quick Prompts limit.</string>
+    <string name="swarm_tpl_action_save_failed">Could not save to Quick Prompts.</string>
+    <string name="swarm_mode_advisor_title">Which mode should I use?</string>
+    <string name="swarm_refine_show">Optional. Tap to open</string>
+    <string name="swarm_refine_hide">Tap to close</string>
+    <string name="swarm_mode_q_split">Are the parts independent, connected, or is it a side task?</string>
+    <string name="swarm_mode_q_nature">Is it routine, hard or broad?</string>
+    <string name="swarm_mode_q_horizon">Does it take minutes, hours or days?</string>
+    <string name="swarm_mode_q_goal">What do you want to get?</string>
+    <string name="swarm_mode_split_independent">Independent</string>
+    <string name="swarm_mode_split_coupled">Connected</string>
+    <string name="swarm_mode_split_side">Side task</string>
+    <string name="swarm_mode_nature_routine">Routine</string>
+    <string name="swarm_mode_nature_hard">Hard</string>
+    <string name="swarm_mode_nature_broad">Broad</string>
+    <string name="swarm_mode_horizon_minutes">Minutes</string>
+    <string name="swarm_mode_horizon_hours">Hours</string>
+    <string name="swarm_mode_horizon_days">Days</string>
+    <string name="swarm_mode_goal_build">Build</string>
+    <string name="swarm_mode_goal_investigate">Investigate</string>
+    <string name="swarm_mode_goal_tests">Fix tests</string>
+    <string name="swarm_mode_recommended">Recommended mode: %1$s</string>
+    <string name="swarm_mode_single">Single agent</string>
+    <string name="swarm_mode_single_note">One agent is enough: no template from here is needed.</string>
+    <string name="swarm_mode_use_template">Use this template</string>
+    <string name="swarm_slice_same">Same path in two slices: %1$s and %2$s.</string>
+    <string name="swarm_slice_nested">Slice %1$s is inside %2$s.</string>
+    <string name="swarm_slice_too_many">%1$d slices is a lot; consider merging some.</string>
+    <string name="swarm_contract_show">Show optional fields</string>
+    <string name="swarm_contract_hide">Hide optional fields</string>
+    <string name="swarm_contract_name">Worker name</string>
+    <string name="swarm_contract_avoid">Do not touch</string>
+    <string name="swarm_contract_depends">Depends on</string>
+    <string name="swarm_contract_done">Done when</string>
+    <string name="swarm_contract_returns">Returns</string>
+</resources>

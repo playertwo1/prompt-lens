@@ -11,8 +11,9 @@ pub use assemble::{
     EnhanceInput, EnhanceParams, build_enhance_input, finish_continuation_output, finish_output,
 };
 pub use command::{
-    LeadCommand, clean_continuation_suffix, clean_output, is_bare_command, restore_lead_command,
-    split_lead_command, stitch_continuation, strip_think,
+    LeadCommand, clean_continuation_suffix, clean_output, is_bare_command,
+    is_built_in_swarm_command, restore_lead_command, split_lead_command, stitch_continuation,
+    strip_think,
 };
 pub use language::{detect_language, language_name, plainly_not_english, prose_words};
 
@@ -127,25 +128,109 @@ impl Style {
     }
 }
 
-static AGENT_HINTS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    [
-        (r"(?i)claude", "Target is Claude Code: write sections as Markdown headings (do not mix in XML tags) and state the exact verification command. Leave how it plans and tracks the work to it."),
-        (r"(?i)codex", "Target is OpenAI Codex CLI: prefer short imperative bullet points, explicit file paths and the exact test/lint command to run; avoid long prose."),
-        (r"(?i)gemini", "Target is Gemini CLI: clear numbered steps, explicit file paths, and what to verify at the end."),
-        (r"(?i)aider", "Target is Aider: name the files to add to the chat first, then the change; keep it concise."),
-        (r"(?i)opencode|amp|cursor|droid|pi\b|qwen|kimi|goose|cline", "Target is a terminal coding agent: explicit file paths, clear steps, exact verification command."),
-    ]
-    .into_iter()
-    .map(|(re, hint)| (Regex::new(re).unwrap(), hint))
-    .collect()
+/// Entrada estruturada de dica por destino (com fonte e data de verificação).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentHintEntry {
+    pub target: &'static str,
+    pub pattern: &'static str,
+    pub model_pattern: Option<&'static str>,
+    pub hint: &'static str,
+    pub source: &'static str,
+    pub verified_at: &'static str,
+}
+
+const AGENT_HINT_TABLE: &[AgentHintEntry] = &[
+    AgentHintEntry {
+        target: "antigravity",
+        pattern: r"antigravity|\bagy\b",
+        model_pattern: None,
+        hint: "Target is Google Antigravity: state what you want, explicit constraints, and how to verify; leave planning, task splitting, and worker coordination to Antigravity.",
+        source: "https://antigravity.google/docs/swarm/",
+        verified_at: "2026-12-25",
+    },
+    AgentHintEntry {
+        target: "claude",
+        pattern: r"claude",
+        model_pattern: None,
+        hint: "Target is Claude Code: write sections as Markdown headings (do not mix in XML tags) and state the exact verification command. Leave how it plans and tracks the work to it.",
+        source: "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices",
+        verified_at: "2026-12-25",
+    },
+    AgentHintEntry {
+        target: "codex",
+        pattern: r"codex",
+        model_pattern: None,
+        hint: "Target is OpenAI Codex CLI: prefer short imperative bullet points, explicit file paths and the exact test/lint command to run; avoid long prose.",
+        source: "https://developers.openai.com/codex/subagents",
+        verified_at: "2026-12-25",
+    },
+    AgentHintEntry {
+        target: "gemini",
+        pattern: r"gemini",
+        model_pattern: None,
+        hint: "Target is Gemini CLI: clear numbered steps, explicit file paths, and what to verify at the end.",
+        source: "https://ai.google.dev/gemini-api/docs/prompting-strategies",
+        verified_at: "2026-12-25",
+    },
+    AgentHintEntry {
+        target: "aider",
+        pattern: r"aider",
+        model_pattern: None,
+        hint: "Target is Aider: name the files to add to the chat first, then the change; keep it concise.",
+        source: "https://aider.chat/docs/usage/tips.html",
+        verified_at: "2026-12-25",
+    },
+    AgentHintEntry {
+        target: "terminal-agent",
+        pattern: r"opencode|amp|cursor|droid|pi\b|qwen|kimi|goose|cline",
+        model_pattern: None,
+        hint: "Target is a terminal coding agent: explicit file paths, clear steps, exact verification command.",
+        source: "internal:promptlens-default",
+        verified_at: "2026-12-25",
+    },
+];
+
+static AGENT_HINT_REGEXES: LazyLock<Vec<(Regex, Option<Regex>)>> = LazyLock::new(|| {
+    AGENT_HINT_TABLE
+        .iter()
+        .map(|entry| {
+            let re = Regex::new(&format!("(?i){}", entry.pattern)).unwrap();
+            let model_re = entry
+                .model_pattern
+                .map(|p| Regex::new(&format!("(?i){p}")).unwrap());
+            (re, model_re)
+        })
+        .collect()
 });
+
+/// Tabela ordenada de dicas por destino.
+pub fn agent_hint_table() -> &'static [AgentHintEntry] {
+    AGENT_HINT_TABLE
+}
+
+/// Busca a entrada de dica mais específica para o agente e modelo informados.
+pub fn agent_hint_for(agent: &str, model: Option<&str>) -> Option<&'static AgentHintEntry> {
+    if let Some(m) = model.filter(|s| !s.trim().is_empty())
+        && let Some((entry, _)) =
+            AGENT_HINT_TABLE
+                .iter()
+                .zip(AGENT_HINT_REGEXES.iter())
+                .find(|(_, (re, model_re))| {
+                    re.is_match(agent) && model_re.as_ref().is_some_and(|mr| mr.is_match(m))
+                })
+    {
+        return Some(entry);
+    }
+    AGENT_HINT_TABLE
+        .iter()
+        .zip(AGENT_HINT_REGEXES.iter())
+        .find(|(entry, (re, _))| entry.model_pattern.is_none() && re.is_match(agent))
+        .map(|(entry, _)| entry)
+}
 
 /// Dica específica do agente alvo (primeira regra que casa).
 pub fn agent_hint(agent: &str) -> Option<&'static str> {
-    AGENT_HINTS
-        .iter()
-        .find(|(re, _)| re.is_match(agent))
-        .map(|(_, hint)| *hint)
+    agent_hint_for(agent, None).map(|e| e.hint)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -411,6 +496,22 @@ fn command_guidance(command: &str) -> String {
     )
 }
 
+fn swarm_command_guidance(command: Option<&str>) -> Option<&'static str> {
+    let lower = command?.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "/swarm" => Some(
+            "This prompt targets `/swarm` multi-agent coordination. Preserve the swarm workflow, named worker ownership (no concurrent edits on the same file), shared board or workspace isolation, and `@verifier` step. Never execute the described task or simulate agents—return only the ready-to-use prompt.",
+        ),
+        "/boost" => Some(
+            "This prompt targets `/boost` iterative deep-reasoning pipeline. Preserve the boost workflow: initial investigation/implementation, challenge/refinement rounds trying to break the prior attempt, and independent verification by the orchestrator. Never execute the described task or simulate agents—return only the ready-to-use prompt.",
+        ),
+        "/teamwork" => Some(
+            "This prompt targets `/teamwork` multi-milestone coordination. Preserve the teamwork path, roles and adversarial gates (Sentinel, Project Orchestrator, Explorers, Workers, Critic, Challenger, Auditor, Success Auditor), and what-not-how scope. Never execute the described task or simulate agents—return only the ready-to-use prompt.",
+        ),
+        _ => None,
+    }
+}
+
 const SKILLS_CATALOG_GUIDANCE: &str = "The project context lists installed skills and slash commands available to the agent. Treat them as capabilities the agent already has: do not spell out procedures a listed skill already covers, and name a command or skill only when the request directly asks for that workflow.";
 
 fn language_rule(language: &str, request_for_lang: &str) -> String {
@@ -455,6 +556,9 @@ pub fn build_system_prompt(input: &SystemPromptInput<'_>) -> String {
         parts.push(command_guidance(cmd));
     } else if input.has_skills_catalog {
         parts.push(SKILLS_CATALOG_GUIDANCE.to_string());
+    }
+    if let Some(hint) = swarm_command_guidance(input.active_command) {
+        parts.push(hint.to_string());
     }
     if let Some(hint) = sdd_phase_hint(input.active_command, input.structure.map(|s| s.id.as_str()))
     {
@@ -596,6 +700,29 @@ mod tests {
         );
         assert_eq!(sdd_phase_hint(Some("/tdd"), None), None);
         assert_eq!(sdd_phase_hint(None, None), None);
+    }
+
+    #[test]
+    fn swarm_command_guidance_is_prompt_only() {
+        for (cmd, expected) in [
+            ("/swarm", "`/swarm`"),
+            ("/boost", "`/boost`"),
+            ("/teamwork", "`/teamwork`"),
+            ("/SWARM", "`/swarm`"),
+        ] {
+            let prompt = build_system_prompt(&SystemPromptInput {
+                active_command: Some(cmd),
+                request_for_lang: "refactor modules",
+                ..Default::default()
+            });
+            assert!(prompt.contains(expected), "{cmd}: {prompt}");
+            assert!(
+                prompt.contains("Never execute the described task or simulate agents"),
+                "{cmd}: {prompt}"
+            );
+        }
+        assert_eq!(swarm_command_guidance(Some("/tdd")), None);
+        assert_eq!(swarm_command_guidance(None), None);
     }
 
     #[test]
@@ -789,5 +916,66 @@ mod tests {
         );
         let unknown = language_rule("auto", "café résumé naïve façade");
         assert!(unknown.contains("translate each of them"), "{unknown}");
+    }
+
+    #[test]
+    fn agent_hint_table_metadata_invariants() {
+        let date_re = Regex::new(r"^\d{4}-\d{2}-\d{2}$").unwrap();
+        let table = agent_hint_table();
+        assert!(!table.is_empty());
+        for entry in table {
+            assert!(!entry.target.trim().is_empty(), "target vazio");
+            assert!(!entry.pattern.trim().is_empty(), "pattern vazio");
+            assert!(!entry.hint.trim().is_empty(), "hint vazio");
+            assert!(!entry.source.trim().is_empty(), "source vazio");
+            assert!(
+                date_re.is_match(entry.verified_at),
+                "verified_at inválido para {}: {}",
+                entry.target,
+                entry.verified_at
+            );
+            assert_eq!(
+                entry.model_pattern, None,
+                "nenhuma dica por modelo sem medição R1: {}",
+                entry.target
+            );
+        }
+    }
+
+    #[test]
+    fn agent_hint_fixture_parity() {
+        let raw = include_str!("../../../../docs/qa/refinamento/dicas-destino.json");
+        let cases: serde_json::Value =
+            serde_json::from_str(raw).expect("dicas-destino.json válido");
+        let list = cases.as_array().expect("lista de casos");
+        assert!(!list.is_empty());
+        for case in list {
+            let agent = case["agent"].as_str().unwrap();
+            let model = case["model"].as_str();
+            let entry = agent_hint_for(agent, model);
+            assert_eq!(
+                entry.map(|e| e.target),
+                case["target"].as_str(),
+                "target divergente para agent={agent:?}, model={model:?}"
+            );
+            assert_eq!(
+                entry.map(|e| e.hint),
+                case["hint"].as_str(),
+                "hint divergente para agent={agent:?}, model={model:?}"
+            );
+            assert_eq!(
+                entry.map(|e| e.source),
+                case["source"].as_str(),
+                "source divergente para agent={agent:?}, model={model:?}"
+            );
+            assert_eq!(
+                entry.map(|e| e.verified_at),
+                case["verifiedAt"].as_str(),
+                "verifiedAt divergente para agent={agent:?}, model={model:?}"
+            );
+            if model.is_none() {
+                assert_eq!(agent_hint(agent), case["hint"].as_str());
+            }
+        }
     }
 }

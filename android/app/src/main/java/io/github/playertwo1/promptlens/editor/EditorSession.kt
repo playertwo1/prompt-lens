@@ -1,6 +1,8 @@
 package io.github.playertwo1.promptlens.editor
 
+import io.github.playertwo1.promptlens.core.FidelityReport
 import io.github.playertwo1.promptlens.core.appendToDraft
+import io.github.playertwo1.promptlens.core.checkFidelity
 import io.github.playertwo1.promptlens.core.finishOutput
 import io.github.playertwo1.promptlens.skills.InstructionOrigin
 import io.github.playertwo1.promptlens.skills.OriginKind
@@ -50,6 +52,7 @@ class EditorSession(
 ) {
     private val lock = Any()
     private var job: Job? = null
+    private var freshReaderJob: Job? = null
 
     /** Origens que a pessoa viu na última prévia. O envio recusa uma vez se elas mudaram depois. */
     private var previewedOrigins: List<InstructionOrigin>? = null
@@ -191,11 +194,14 @@ class EditorSession(
             if (unresolvedVariables(s.draft.text, clock()).isNotEmpty()) return
             val operationId = newId()
             val snapshot = s.draft
+            freshReaderJob?.cancel()
+            freshReaderJob = null
             _state.value = s.copy(
                 operation = ImproveState.Running(operationId),
                 resultEdit = null,
                 resultPresented = false,
                 notice = null,
+                freshReader = FreshReaderState(),
             )
             runningDraft = snapshot
             job = scope.launch { execute(operationId, snapshot, previewedOrigins) }
@@ -218,7 +224,14 @@ class EditorSession(
         synchronized(lock) {
             val s = _state.value
             if (s.operation !is ImproveState.Done) return
-            _state.value = s.copy(resultEdit = text)
+            if (s.freshReader.forText != text) {
+                freshReaderJob?.cancel()
+                freshReaderJob = null
+            }
+            _state.value = s.copy(
+                resultEdit = text,
+                freshReader = if (s.freshReader.forText == text) s.freshReader else FreshReaderState(),
+            )
         }
     }
 
@@ -227,7 +240,14 @@ class EditorSession(
         synchronized(lock) {
             val s = _state.value
             if (s.operation !is ImproveState.Done) return
-            _state.value = s.copy(operation = ImproveState.Idle, resultEdit = null, resultPresented = false)
+            freshReaderJob?.cancel()
+            freshReaderJob = null
+            _state.value = s.copy(
+                operation = ImproveState.Idle,
+                resultEdit = null,
+                resultPresented = false,
+                freshReader = FreshReaderState(),
+            )
         }
     }
 
@@ -238,6 +258,8 @@ class EditorSession(
             val done = s.operation as? ImproveState.Done ?: return
             val accepted = s.resultEdit ?: done.result.text
             val previous = s.draft.text
+            freshReaderJob?.cancel()
+            freshReaderJob = null
             _state.value = s.copy(
                 draft = s.draft.copy(text = accepted, revision = s.draft.revision + 1),
                 operation = ImproveState.Idle,
@@ -245,7 +267,56 @@ class EditorSession(
                 resultPresented = false,
                 undo = UndoPoint(previousText = previous, acceptedText = accepted),
                 notice = null,
+                freshReader = FreshReaderState(),
             )
+        }
+    }
+
+    /**
+     * Executa manualmente o teste opcional do leitor novo (R13).
+     * Envia apenas o prompt final melhorado, nunca o pedido original nem o histórico.
+     */
+    fun runFreshReader() {
+        val candidate = synchronized(lock) {
+            val s = _state.value
+            val done = s.operation as? ImproveState.Done ?: return
+            if (s.freshReader.busy) return
+            val text = s.resultEdit ?: done.result.text
+            if (text.isBlank()) return
+            _state.value = s.copy(
+                freshReader = FreshReaderState(busy = true, forText = text),
+            )
+            text
+        }
+        freshReaderJob = scope.launch {
+            val outcome = try {
+                Result.success(improver.runFreshReader(candidate))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+            synchronized(lock) {
+                val s = _state.value
+                val done = s.operation as? ImproveState.Done ?: return@synchronized
+                val currentText = s.resultEdit ?: done.result.text
+                if (currentText != candidate || !s.freshReader.busy) return@synchronized
+                freshReaderJob = null
+                _state.value = s.copy(
+                    freshReader = outcome.fold(
+                        onSuccess = {
+                            FreshReaderState(busy = false, output = it.trim(), forText = candidate)
+                        },
+                        onFailure = {
+                            FreshReaderState(
+                                busy = false,
+                                error = it.message ?: "Erro ao consultar leitor novo.",
+                                forText = candidate,
+                            )
+                        },
+                    ),
+                )
+            }
         }
     }
 
@@ -360,7 +431,9 @@ class EditorSession(
                         if (text.isNullOrBlank()) {
                             Outcome.Failure(FailureReason.Unexpected)
                         } else {
-                            Outcome.Success(text, source = origin, sensitive = payload.maskedSecrets > 0)
+                            // O que o motor não escreveu (comando sozinho) não é conferido.
+                            val fidelity = if (bypass != null) null else fidelityOf(payload, text)
+                            Outcome.Success(text, origin, sensitive = payload.maskedSecrets > 0, fidelity = fidelity)
                         }
                     }
                 }
@@ -376,6 +449,15 @@ class EditorSession(
         }
         complete(operationId, snapshot, outcome)
     }
+
+    /** Uma falha da conferência nunca derruba um resultado pronto. Nada dela vai para log. */
+    private suspend fun fidelityOf(payload: PreparedPayload, improved: String): FidelityReport? =
+        withContext(payloadDispatcher) {
+            runCatching {
+                val context = listOf(payload.activeCommand.orEmpty(), payload.user) + payload.systemContext
+                checkFidelity(payload.request, context.joinToString("\n"), improved)
+            }.getOrNull()
+        }
 
     private fun complete(operationId: String, snapshot: Draft, outcome: Outcome) {
         synchronized(lock) {
@@ -398,6 +480,7 @@ class EditorSession(
                             text = outcome.text,
                             source = outcome.source,
                             sensitive = outcome.sensitive,
+                            fidelity = outcome.fidelity,
                         ),
                     )
                     is Outcome.Failure -> ImproveState.Failed(outcome.reason)
@@ -423,16 +506,26 @@ class EditorSession(
     /** Resultado e aviso dependem do rascunho; qualquer mudança os descarta. Operação em curso continua. */
     private fun invalidate(s: EditorUiState): EditorUiState {
         val keepRunning = s.operation is ImproveState.Running
+        if (!keepRunning) {
+            freshReaderJob?.cancel()
+            freshReaderJob = null
+        }
         return s.copy(
             operation = if (keepRunning) s.operation else ImproveState.Idle,
             resultEdit = null,
             resultPresented = false,
             notice = null,
+            freshReader = if (keepRunning) s.freshReader else FreshReaderState(),
         )
     }
 
     private sealed interface Outcome {
-        data class Success(val text: String, val source: ResultSource, val sensitive: Boolean) : Outcome
+        data class Success(
+            val text: String,
+            val source: ResultSource,
+            val sensitive: Boolean,
+            val fidelity: FidelityReport?,
+        ) : Outcome
         data class Failure(val reason: FailureReason) : Outcome
     }
 }

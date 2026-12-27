@@ -6,8 +6,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -26,7 +24,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentAdapter
 import io.github.playertwo1.promptlens.agent.FakeAgent
-import io.github.playertwo1.promptlens.agent.FunctionChoice
 import io.github.playertwo1.promptlens.agent.MessageState
 import io.github.playertwo1.promptlens.agent.ProviderRegistry
 import io.github.playertwo1.promptlens.swarm.SwarmContext
@@ -37,8 +34,11 @@ import io.github.playertwo1.promptlens.swarm.SwarmPlan
 import io.github.playertwo1.promptlens.swarm.SwarmRole
 import io.github.playertwo1.promptlens.swarm.SwarmRun
 import io.github.playertwo1.promptlens.swarm.SwarmSeat
+import io.github.playertwo1.promptlens.swarm.SwarmStart
 import io.github.playertwo1.promptlens.swarm.SwarmTaskStatus
 import io.github.playertwo1.promptlens.swarm.crewPlan
+import io.github.playertwo1.promptlens.swarm.pilotRoutine
+import io.github.playertwo1.promptlens.swarm.routinePlan
 import io.github.playertwo1.promptlens.ui.navigation.LensApp
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
@@ -151,50 +151,51 @@ class SwarmFlowTest {
     private val approve = """{"verdict":"approve","summary":"Cobre o pedido."}"""
 
     @Test
-    fun editorToRunAndInsert() {
+    fun editorGoalReachesTheBuilderAndReturnsToTheEditor() {
         val app = open(agent)
-        agent.enqueue(reply("Requisitos"), reply("Riscos"), reply("Resultado integrado"), reply(approve))
         rule.onNode(hasSetTextAction()).performTextInput("Plano de busca")
         click(str(R.string.shortcut_swarm))
-        tap("swarm_mode_parallel")
+        tap("swarm_mode_swarm_parallel_impl")
         tap("swarm_define")
-        waitTag("swarm_start")
-        rule.waitUntil(WAIT) { app.swarm.draft.value?.plan?.tasks?.isNotEmpty() == true }
+        waitTag("swarm_goal")
         // Voltar guarda o plano em montagem.
         rule.onNode(hasContentDescription(str(R.string.action_back))).performClick()
         tap("swarm_define")
         assertEquals("Plano de busca", app.swarm.draft.value?.plan?.goal)
-        tap("swarm_start")
-        waitTag("swarm_run")
-        waitDone(app)
-        waitTag("swarm_insert")
-        assertEquals("Resultado integrado", app.run().finalSummary)
-        assertEquals(4, agent.requestCount.get())
-        tap("swarm_insert")
-        rule.waitUntil(WAIT) { app.editor.state.value.draft.text == "Resultado integrado" }
-        waitText("Resultado integrado")
+        tap("swarm_open_editor")
+        rule.waitUntil(WAIT) { app.editor.state.value.draft.text.startsWith("/swarm Plano de busca") }
+        assertEquals(0, agent.requestCount.get())
     }
 
     @Test
     fun conversationBecomesContextWithConsent() {
         val other = Other()
         val app = open(agent, other)
-        app.agentPreferences.setSwarm(FunctionChoice(Other.REF, "simulado-padrao"))
         converse(app, private = false)
         rule.onNode(hasContentDescription(str(R.string.conversa_swarm))).performClick()
         tap("swarm_define")
         rule.onNodeWithTag("swarm_goal").performScrollTo().performTextInput("Revisar a resposta")
-        rule.waitUntil(WAIT) { app.swarm.draft.value?.plan?.tasks?.isNotEmpty() == true }
-        val draft = app.swarm.draft.value!!
-        assertTrue(draft.plan.tasks.all { it.account == Other.REF && it.modelId == "simulado-padrao" })
+        val draft = checkNotNull(app.swarm.draft.value)
         assertEquals(1, draft.plan.context.size)
         assertTrue("Como salvar os filtros?" in draft.plan.context.single().text)
         assertEquals(AccountRef(ProviderRegistry.SIMULATED_PROVIDER_ID, FakeAgent.ACCOUNT_ID), draft.originAccount)
-        rule.onNodeWithTag("swarm_start").performScrollTo().assertIsNotEnabled()
-        tap("swarm_consent")
-        rule.onNodeWithTag("swarm_start").performScrollTo().assertIsEnabled()
-        tap("swarm_start")
-        waitTag("swarm_run")
+
+        // O Criador só gera texto; o consentimento continua valendo para quem inicia uma execução.
+        val crew = crewPlan(
+            draft.plan.copy(goal = "Revisar a resposta"), SwarmMode.Parallel,
+            SwarmSeat(Other.REF, "simulado-padrao", "Outra", "Simulado padrão"), app.swarm::newId,
+        ) { role, number -> "${role.wireName} $number" }
+        val refused = runBlocking(Dispatchers.Main) {
+            app.swarm.setDraft(draft.copy(plan = crew))
+            app.swarm.start()
+        }
+        assertEquals(SwarmHub.Result.Refused(SwarmStart.NeedsConsent), refused)
+        assertEquals(0, other.inner.requestCount.get())
+        val started = runBlocking(Dispatchers.Main) {
+            app.swarm.editDraft { it.copy(consented = it.transfers()) }
+            app.swarm.start()
+        }
+        assertTrue("$started", started is SwarmHub.Result.Started)
         waitDone(app)
         assertEquals(4, other.inner.requestCount.get())
     }
@@ -206,17 +207,24 @@ class SwarmFlowTest {
         rule.onNode(hasContentDescription(str(R.string.conversa_swarm))).performClick()
         tap("swarm_define")
         rule.onNodeWithTag("swarm_goal").performScrollTo().performTextInput("Segredo do plano")
-        tap("swarm_start")
-        waitTag("swarm_run")
+        val draft = checkNotNull(app.swarm.draft.value)
+        assertTrue(draft.isPrivate)
+        start(app, draft.copy(plan = plan(app, SwarmMode.Parallel, "Segredo do plano")))
         waitDone(app)
+        // Interface nova sobre o mesmo aplicativo, para abrir a execução pela lista.
+        rule.runOnIdle { graph = null }
+        rule.runOnIdle { graph = app }
+        openFromList("Segredo do plano")
         waitTag("swarm_insert")
         assertTrue(app.swarm.isPrivate(app.run().id))
         assertTrue(rule.onAllNodes(hasText(str(R.string.swarm_run_continue))).fetchSemanticsNodes().isEmpty())
         rule.waitForIdle()
         assertTrue(stored().isEmpty())
         // Aparece em Agentes enquanto o processo vive.
-        repeat(2) { rule.onNode(hasContentDescription(str(R.string.action_back))).performClick() }
-        openFromList("Segredo do plano")
+        rule.onNode(hasContentDescription(str(R.string.action_back))).performClick()
+        waitText("Segredo do plano")
+        rule.onNodeWithText("Segredo do plano").performClick()
+        waitTag("swarm_run")
     }
 
     @Test
@@ -271,11 +279,18 @@ class SwarmFlowTest {
     fun routineRunsInOrderAndReadsAsText() {
         val app = open(agent)
         agent.enqueue(reply(CLARIFIED), reply(PLANNED), reply(REVIEWED))
-        chooseRoutine("Busca salva")
-        audit()
-        tap("swarm_start")
-        waitTag("swarm_run")
+        start(
+            app,
+            routinePlan(
+                plan(app, SwarmMode.Parallel, "Busca salva"), pilotRoutine(),
+                SwarmSeat(
+                    AccountRef(ProviderRegistry.SIMULATED_PROVIDER_ID, FakeAgent.ACCOUNT_ID),
+                    "simulado-rapido", "Simulado", "Simulado rápido",
+                ),
+            ),
+        )
         waitDone(app)
+        openFromList("Busca salva")
         waitTag("swarm_insert")
         assertEquals(listOf("esclarecer", "planejar", "revisar"), app.run().artifacts.map { it.taskId.substringAfterLast('/') })
         assertEquals(3, agent.requestCount.get())
@@ -303,60 +318,6 @@ class SwarmFlowTest {
         rule.waitUntil(WAIT) { app.editor.state.value.draft.text == expected }
     }
 
-    @Test
-    fun routineVariantStaysInItsProject() {
-        val app = open(agent)
-        project(app, "alpha")
-        val alpha = checkNotNull(app.projects.state.value.activeProject).id
-        chooseRoutine("Busca salva")
-        fun steps() = app.swarm.draft.value?.plan?.tasks?.size
-        assertEquals(3, steps())
-        tap("swarm_variant_offer")
-        waitText(str(R.string.swarm_variant_cost_compare, 3, 4))
-        audit()
-        shot("S18-previa")
-        assertEquals(3, steps())
-        tap("swarm_variant_apply")
-        rule.waitUntil(WAIT) { steps() == 4 }
-        waitText(str(R.string.swarm_variant_active_note, "alpha"))
-        shot("S18-ativa")
-
-        project(app, "beta")
-        rule.waitUntil(WAIT) { steps() == 3 }
-        waitTag("swarm_variant_offer")
-        rule.runOnIdle { app.projects.selectRecentProject(alpha) }
-        rule.waitUntil(WAIT) { steps() == 4 }
-        tap("swarm_variant_undo")
-        rule.waitUntil(WAIT) { steps() == 3 && app.swarm.variants.value.isEmpty() }
-
-        tap("swarm_variant_offer")
-        tap("swarm_variant_apply")
-        rule.waitUntil(WAIT) { steps() == 4 }
-        assertEquals(0, agent.requestCount.get())
-        agent.enqueue(reply(CLARIFIED), reply(PLANNED), reply(REVIEWED), reply(REVIEWED))
-        tap("swarm_start")
-        waitTag("swarm_run")
-        waitDone(app)
-        assertEquals(4, agent.requestCount.get())
-        assertEquals(SwarmTaskStatus.Completed, app.run().status)
-    }
-
-    /** Do editor ao plano da rotina pronta, só com toques. */
-    private fun chooseRoutine(goal: String) {
-        rule.onNode(hasSetTextAction()).performTextInput(goal)
-        click(str(R.string.shortcut_swarm))
-        tap("swarm_routine_pilot")
-        audit()
-        tap("swarm_define")
-        waitTag("swarm_start")
-        rule.waitUntil(WAIT) { rule.onAllNodes(hasText("revisar")).fetchSemanticsNodes().isNotEmpty() }
-    }
-
-    private fun project(app: AppGraph, name: String) {
-        rule.runOnIdle { app.projects.createProject(name) }
-        rule.waitUntil(WAIT) { app.projects.state.value.activeProject?.name == name }
-    }
-
     private fun assertNoText(text: String) =
         assertTrue(text, rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isEmpty())
 
@@ -376,7 +337,7 @@ class SwarmFlowTest {
         }
         shot("A14")
         tap("swarm_define")
-        waitTag("swarm_start")
+        waitTag("swarm_goal")
         shot("A14-plano")
 
         // Cada modo num aplicativo limpo, como na referência: uma execução por tela.
@@ -456,9 +417,11 @@ class SwarmFlowTest {
         return crewPlan(empty, mode, seat, graph.swarm::newId) { role, number -> "${role.wireName} $number" }
     }
 
-    private fun start(graph: AppGraph, plan: SwarmPlan) {
+    private fun start(graph: AppGraph, plan: SwarmPlan) = start(graph, SwarmDraft(plan))
+
+    private fun start(graph: AppGraph, draft: SwarmDraft) {
         val result = runBlocking(Dispatchers.Main) {
-            graph.swarm.setDraft(SwarmDraft(plan))
+            graph.swarm.setDraft(draft)
             graph.swarm.start()
         }
         assertTrue("$result", result is SwarmHub.Result.Started)

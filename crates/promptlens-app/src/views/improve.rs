@@ -1408,13 +1408,16 @@ fn left_column(
         .when(ab_bar_visible, |d| {
             d.child(ab_model_pair_bar(this, ui, s, cx))
         })
+        .children(clarify::panel(this, ui, s, cx))
         .children(deepen::strip(this, ui, s, cx))
         .child(options_row(this, ui, s, viewport_w, cx))
         .child(context_checklist(this, ui, s, stacked, cx))
 }
 
+pub(crate) mod clarify;
 pub(crate) mod comparison;
 mod deepen;
+pub(crate) mod fidelity;
 
 pub(crate) fn right_pane_width(viewport_w: f32, stacked: bool) -> f32 {
     let content_w = (viewport_w - SIDEBAR_WIDTH).max(0.0);
@@ -1446,6 +1449,7 @@ fn right_column(
             .into_iter()
             .flatten(),
         );
+        banners.extend(fidelity::panel(this, ui, s, cx));
     }
     let body: AnyElement = if let Some(ab) = &s.ab_compare {
         div()

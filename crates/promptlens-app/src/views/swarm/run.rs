@@ -1,22 +1,21 @@
-//! Acompanhar uma execução, abrir as saídas e levar o resultado adiante.
+//! Leitura somente leitura do histórico de execuções salvas, artefatos e exportação.
+//!
+//! Nenhuma ação de execução, retomada, pausa, repetição ou resposta é exposta aqui.
 
-use super::logic::{self, Primary, RunState, Screen, Target};
-use super::plan::textarea;
-use super::{
-    actions, delete_key, delete_run, element_id, focus, go, line, muted, open_output, tag,
-};
+use super::logic::{self, RunState, Screen, Target};
+use super::{actions, copy_text, delete_key, delete_run, element_id, go, line, muted, tag};
 use crate::app::PromptLens;
 use crate::markdown::render_parsed;
 use crate::state::{AppState, Tab};
 use crate::views::area;
 use crate::views::history::short;
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{AnyElement, Context, Div, ParentElement, Styled, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, IntoElement as _, ParentElement, Styled, Window, div, px};
 use promptlens_core::agent_hub::AgentHub;
 use promptlens_core::quick::MAX_QUICK_TEXT_CHARS;
 use promptlens_core::swarm::{
-    ArtifactRef, SwarmArtifact, SwarmEngine, SwarmMode, SwarmProject, SwarmRun, SwarmTaskSpec,
-    SwarmTaskStatus, Verdict, parse_verdict,
+    ArtifactRef, SwarmArtifact, SwarmMode, SwarmRun, SwarmTaskSpec, SwarmTaskStatus, Verdict,
+    parse_verdict,
 };
 use std::sync::Arc;
 
@@ -24,49 +23,7 @@ fn run_of(this: &PromptLens, id: &str, cx: &gpui::App) -> Option<Arc<SwarmRun>> 
     this.agents(cx)?.swarm().run(id)
 }
 
-/// Projeto aberto, para o motor recusar execução de outro.
-fn open_project(s: &AppState) -> Option<SwarmProject> {
-    s.project.as_ref().map(|p| SwarmProject {
-        id: p.key.clone(),
-        name: p.name.clone(),
-    })
-}
-
-/// Ação no motor: não bloqueia e a tela acompanha pelo serviço.
-fn engine(
-    this: &mut PromptLens,
-    id: &str,
-    cx: &mut Context<PromptLens>,
-    action: impl FnOnce(&SwarmEngine) -> bool,
-) -> bool {
-    if let Some(hub) = this.agents(cx) {
-        hub.swarm().set_project(open_project(this.st.read(cx)));
-    }
-    let done = this
-        .agents(cx)
-        .and_then(|hub| hub.swarm().engine(id))
-        .is_some_and(|engine| action(&engine));
-    cx.notify();
-    done
-}
-
-pub(super) fn focus_main(
-    this: &mut PromptLens,
-    id: &str,
-    window: &mut Window,
-    cx: &mut Context<PromptLens>,
-) {
-    match run_of(this, id, cx).and_then(|run| logic::primary(&run)) {
-        Some(Primary::Answer) => {
-            let answer = this.areas.swarm.answer.clone();
-            answer.update(cx, |i, cx| i.focus(window, cx));
-        }
-        Some(_) => focus(this, "swarm-cta", window, cx),
-        None => focus(this, "swarm-all", window, cx),
-    }
-}
-
-pub(super) fn confirm(
+pub(super) fn confirm_run(
     this: &mut PromptLens,
     id: &str,
     window: &mut Window,
@@ -75,20 +32,8 @@ pub(super) fn confirm(
     let Some(run) = run_of(this, id, cx) else {
         return;
     };
-    match logic::primary(&run) {
-        Some(Primary::Answer) => send_answer(this, id, window, cx),
-        Some(Primary::AddRound) => {
-            engine(this, id, cx, SwarmEngine::add_round);
-        }
-        Some(Primary::Continue) => {
-            if let Some(text) = logic::usable_text(this.st.read(cx).l(), &run) {
-                continue_editor(this, &text, window, cx);
-            }
-        }
-        Some(Primary::Resume) => {
-            engine(this, id, cx, SwarmEngine::resume);
-        }
-        None => {}
+    if let Some(text) = logic::usable_text(this.st.read(cx).l(), &run) {
+        continue_editor(this, &text, window, cx);
     }
 }
 
@@ -102,26 +47,21 @@ pub(super) fn confirm_output(
     let Some(run) = run_of(this, run, cx) else {
         return;
     };
-    let Target::Artifact(at) = target else {
-        return;
-    };
-    if let Some(artifact) = logic::find_artifact(&run, at)
-        && !logic::is_verdict(&run, artifact)
-    {
-        let text = logic::readable_output(this.st.read(cx).l(), &run, &artifact.content);
-        continue_editor(this, &text, window, cx);
-    }
-}
-
-fn send_answer(this: &mut PromptLens, id: &str, window: &mut Window, cx: &mut Context<PromptLens>) {
-    let field = this.areas.swarm.answer.clone();
-    let text = field.read(cx).value().trim().to_string();
-    if text.is_empty() {
-        field.update(cx, |i, cx| i.focus(window, cx));
-        return;
-    }
-    if engine(this, id, cx, |e| e.answer(&text)) {
-        field.update(cx, |i, cx| i.set_value("", window, cx));
+    let l = this.st.read(cx).l();
+    match target {
+        Target::Artifact(at) => {
+            if let Some(artifact) = logic::find_artifact(&run, at)
+                && !logic::is_verdict(&run, artifact)
+            {
+                let text = logic::readable_output(l, &run, &artifact.content);
+                continue_editor(this, &text, window, cx);
+            }
+        }
+        Target::Task(id) => {
+            if let Some(text) = logic::partial_of(&run, id) {
+                continue_editor(this, text, window, cx);
+            }
+        }
     }
 }
 
@@ -135,7 +75,6 @@ fn continue_editor(
     this.set_tab(Tab::Improve, window, cx);
 }
 
-/// Abre a Biblioteca com o texto pronto para salvar; nada é gravado sem a pessoa confirmar lá.
 fn save_prompt(
     this: &mut PromptLens,
     text: String,
@@ -143,7 +82,7 @@ fn save_prompt(
     cx: &mut Context<PromptLens>,
 ) {
     if text.chars().count() > MAX_QUICK_TEXT_CHARS {
-        this.areas.swarm.notice = Some("ui.swarm_too_long");
+        this.areas.swarm.notice = Some("ui.swarm_too_long_library");
         cx.notify();
         return;
     }
@@ -151,7 +90,6 @@ fn save_prompt(
     this.edit_quick(None, None, Some(text), window, cx);
 }
 
-/// Grava o relatório no arquivo que a pessoa escolher.
 fn export(this: &mut PromptLens, id: &str, window: &mut Window, cx: &mut Context<PromptLens>) {
     let l = this.st.read(cx).l();
     let Some(content) = run_of(this, id, cx).and_then(|run| logic::markdown(l, &run)) else {
@@ -191,9 +129,115 @@ fn export(this: &mut PromptLens, id: &str, window: &mut Window, cx: &mut Context
     .detach();
 }
 
-// --- Desenho ---
+// --- Lista de execuções salvas ---
 
-pub(super) fn render(
+pub(super) fn render_runs(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    hub: &AgentHub,
+    cx: &Context<PromptLens>,
+) -> (Div, Div) {
+    let l = ui.l;
+    let swarm = hub.swarm();
+    let side = div()
+        .child(area::side_header(
+            ui,
+            l.t("ui.swarm_runs"),
+            l.t("ui.swarm_runs_readonly_hint"),
+        ))
+        .child(
+            area::side_action(
+                ui,
+                "swarm-back-builder",
+                l.t("ui.swarm_back_builder"),
+                this.focus.get("swarm-back-builder", cx),
+            )
+            .on_activate(cx, |this, window, cx| go(this, Screen::Builder, window, cx)),
+        )
+        .child(area::project_context(ui, s));
+
+    let runs = swarm.runs();
+    let mut main = div()
+        .child(area::main_title(ui, l.t("ui.swarm_runs")))
+        .children(
+            this.areas
+                .swarm
+                .notice
+                .map(|key| area::notice(ui, l.t(key))),
+        );
+    let unreadable = swarm.unreadable();
+    if unreadable > 0 {
+        main = main.child(area::notice(
+            ui,
+            l.f("ui.swarm_unreadable", &[("n", &unreadable.to_string())]),
+        ));
+    }
+    let rows = runs.into_iter().map(|run| {
+        let state = logic::run_state(&run);
+        let mut parts = vec![
+            l.t(logic::plan_label(&run.plan)).to_string(),
+            l.t(state.label()).to_string(),
+            run.plan
+                .project_name
+                .clone()
+                .unwrap_or_else(|| l.t("ui.swarm_no_project").to_string()),
+        ];
+        if swarm.is_private(&run.id) {
+            parts.push(l.t("ui.swarm_private_tag").to_string());
+        }
+        let (open, remove) = (run.id.clone(), run.id.clone());
+        let key = delete_key(&run.id);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                area::row(
+                    ui,
+                    element_id(format!("swarm-open:{}", run.id)),
+                    state.glyph(),
+                    short(&run.plan.goal, 90),
+                    parts.join(" · "),
+                    this.focus.get(format!("swarm-open:{}", run.id), cx),
+                )
+                .flex_1()
+                .min_w_0()
+                .on_activate(cx, move |this, window, cx| {
+                    go(this, Screen::Run(open.clone()), window, cx)
+                }),
+            )
+            .child(
+                ui.btn_confirm(
+                    element_id(key.clone()),
+                    l.t("ui.swarm_delete"),
+                    this.is_armed(&key),
+                    this.focus.get(key.clone(), cx),
+                )
+                .flex_none()
+                .on_activate(cx, move |this, window, cx| {
+                    delete_run(this, remove.clone(), window, cx)
+                }),
+            )
+    });
+    let main = main
+        .child(div().flex().flex_col().gap(px(4.)).children(rows))
+        .child(
+            actions().child(
+                ui.btn_ghost(
+                    "swarm-runs-back",
+                    l.t("ui.swarm_back_builder"),
+                    this.focus.get("swarm-runs-back", cx),
+                )
+                .on_activate(cx, |this, window, cx| go(this, Screen::Builder, window, cx)),
+            ),
+        );
+    (side, main)
+}
+
+// --- Detalhe de uma execução salva e seus artefatos ---
+
+pub(super) fn render_run(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
@@ -204,7 +248,7 @@ pub(super) fn render(
 ) -> Option<(Div, Div)> {
     let run = hub.swarm().run(id)?;
     let main = match target {
-        None => follow(this, ui, s, hub, &run, cx),
+        None => follow(this, ui, hub, &run, cx),
         Some(target) => output(this, ui, &run, target, cx),
     };
     Some((side(this, ui, s, &run, target, cx), main))
@@ -266,7 +310,15 @@ fn side(
                 this.focus.get(key, cx),
             )
             .on_activate(cx, move |this, window, cx| {
-                open_output(this, id.clone(), open.clone(), window, cx)
+                go(
+                    this,
+                    Screen::Output {
+                        run: id.clone(),
+                        target: open.clone(),
+                    },
+                    window,
+                    cx,
+                )
             }),
         );
     }
@@ -291,6 +343,15 @@ fn side(
         )
         .on_activate(cx, |this, window, cx| go(this, Screen::Runs, window, cx)),
     )
+    .child(
+        area::side_action(
+            ui,
+            "swarm-back-builder",
+            l.t("ui.swarm_back_builder"),
+            this.focus.get("swarm-back-builder", cx),
+        )
+        .on_activate(cx, |this, window, cx| go(this, Screen::Builder, window, cx)),
+    )
     .child(area::project_context(ui, s))
 }
 
@@ -309,7 +370,6 @@ fn titled(ui: &Ui, title: &'static str) -> Div {
 fn follow(
     this: &PromptLens,
     ui: &Ui,
-    s: &AppState,
     hub: &AgentHub,
     run: &SwarmRun,
     cx: &Context<PromptLens>,
@@ -352,22 +412,6 @@ fn follow(
     if let Some(note) = state.note().filter(|_| !revised) {
         main = main.child(area::notice(ui, l.t(note)));
     }
-    let in_flight = logic::stopped_in_flight(run);
-    if in_flight > 0 {
-        main = main.child(area::notice(
-            ui,
-            l.f("ui.swarm_note_in_flight", &[("n", &in_flight.to_string())]),
-        ));
-    }
-    // De outro projeto a execução só pode ser lida.
-    let here = plan.belongs_to(open_project(s).as_ref());
-    if !here {
-        let name = plan.project_name.clone().unwrap_or_default();
-        main = main.child(area::notice(
-            ui,
-            l.f("ui.swarm_other_project", &[("name", &name)]),
-        ));
-    }
     let done = l.f(
         "ui.swarm_tasks_done",
         &[
@@ -400,14 +444,13 @@ fn follow(
         revised_summary(this, ui, run, main, cx)
     } else {
         let tasks = progress(this, ui, run, main, cx);
-        panels(this, ui, run, tasks, cx)
+        panels(ui, run, tasks, this, cx)
     };
-    main = problems(this, ui, run, here, main, cx);
+    main = problems(ui, run, main);
     main = delivery(this, ui, run, main);
-    controls(this, ui, s, run, main, cx)
+    controls(this, ui, l, run, main, cx)
 }
 
-/// O que se lê de uma tarefa: modelo, estado, dependências e parecer.
 fn task_summary(ui: &Ui, run: &SwarmRun, task: &SwarmTaskSpec) -> String {
     let l = ui.l;
     let status = logic::status_of(run, &task.id);
@@ -433,7 +476,6 @@ fn task_summary(ui: &Ui, run: &SwarmRun, task: &SwarmTaskSpec) -> String {
     parts.join(" · ")
 }
 
-/// Uma linha por tarefa; abre quando há texto para ler.
 fn progress(
     this: &PromptLens,
     ui: &Ui,
@@ -459,7 +501,15 @@ fn progress(
                     this.focus.get(key, cx),
                 )
                 .on_activate(cx, move |this, window, cx| {
-                    open_output(this, id.clone(), open.clone(), window, cx)
+                    go(
+                        this,
+                        Screen::Output {
+                            run: id.clone(),
+                            target: open.clone(),
+                        },
+                        window,
+                        cx,
+                    )
                 })
                 .into_any_element()
             }
@@ -469,7 +519,6 @@ fn progress(
     main.child(div().flex().flex_col().gap(px(4.)).children(rows))
 }
 
-/// Botão que abre uma versão entregue.
 fn version_button(
     this: &PromptLens,
     ui: &Ui,
@@ -483,18 +532,24 @@ fn version_button(
     actions().child(
         ui.btn_secondary(key, label, this.focus.get(key, cx))
             .on_activate(cx, move |this, window, cx| {
-                let target = Target::Artifact(at.clone());
-                open_output(this, id.clone(), target, window, cx)
+                go(
+                    this,
+                    Screen::Output {
+                        run: id.clone(),
+                        target: Target::Artifact(at.clone()),
+                    },
+                    window,
+                    cx,
+                )
             }),
     )
 }
 
-/// O que cada modo mostra além das tarefas.
 fn panels(
-    this: &PromptLens,
     ui: &Ui,
     run: &SwarmRun,
     mut main: Div,
+    this: &PromptLens,
     cx: &Context<PromptLens>,
 ) -> Div {
     let l = ui.l;
@@ -554,27 +609,9 @@ fn panels(
             titled(ui, logic::review_label(review)).child(bullets(ui, review.objections.clone())),
         );
     }
-    if logic::run_state(run) == RunState::NeedsInput {
-        let question = run
-            .pending_question
-            .clone()
-            .filter(|q| !q.trim().is_empty())
-            .unwrap_or_else(|| l.t("ui.swarm_question_default").to_string());
-        main = main.child(
-            area::panel(ui)
-                .child(ui.title_md(question))
-                .child(ui.field_label(l.t("ui.swarm_answer_label")))
-                .child(textarea(
-                    ui,
-                    l.t("ui.swarm_answer_label"),
-                    &this.areas.swarm.answer,
-                )),
-        );
-    }
     main
 }
 
-/// Resultado do Teamwork com todos os marcos aprovados.
 fn revised_summary(
     this: &PromptLens,
     ui: &Ui,
@@ -640,60 +677,34 @@ fn revised_summary(
     main
 }
 
-/// Falha parcial e resultado incerto, com texto próprio. Repetir é sempre escolha da pessoa.
-fn problems(
-    this: &PromptLens,
-    ui: &Ui,
-    run: &SwarmRun,
-    here: bool,
-    mut main: Div,
-    cx: &Context<PromptLens>,
-) -> Div {
+/// Avisos de falhas registradas em tarefas (somente leitura, sem botão de repetir).
+fn problems(ui: &Ui, run: &SwarmRun, mut main: Div) -> Div {
     let l = ui.l;
     for task in &run.plan.tasks {
         let status = logic::status_of(run, &task.id);
-        // No Teamwork o marco só espera a revisão: não é um problema.
         let waiting = run.plan.mode == SwarmMode::Teamwork
             && status == SwarmTaskStatus::Blocked
             && run.task(&task.id).is_none_or(|t| t.last_failure.is_none());
         let Some(key) = logic::problem_key(run, &task.id).filter(|_| !waiting) else {
             continue;
         };
-        let mut panel = area::panel(ui)
+        let panel = area::panel(ui)
             .child(ui.title_md(format!(
                 "{} · {}",
                 task.title,
                 l.t(logic::status_label(status))
             )))
             .child(ui.text(l.t(key)));
-        if here && logic::can_retry(run, &task.id) {
-            let button = format!("swarm-retry:{}", task.id);
-            let (id, task_id) = (run.id.clone(), task.id.clone());
-            panel = panel.child(
-                actions().child(
-                    ui.btn_secondary(
-                        element_id(button.clone()),
-                        l.f("ui.swarm_retry", &[("name", &task.title)]),
-                        this.focus.get(button, cx),
-                    )
-                    .on_activate(cx, move |this, _, cx| {
-                        engine(this, &id, cx, |e| e.retry(&task_id));
-                    }),
-                ),
-            );
-        }
         main = main.child(panel);
     }
     main
 }
 
-/// Texto do modelo com a formatação aplicada.
 fn rich(this: &PromptLens, ui: &Ui, text: &str) -> AnyElement {
     let parsed = this.areas.swarm.markdown.borrow_mut().update(text);
     render_parsed(ui.p, &ui.fonts, &parsed)
 }
 
-/// Texto final, argumentos vencidos, autoria e material.
 fn delivery(this: &PromptLens, ui: &Ui, run: &SwarmRun, main: Div) -> Div {
     let l = ui.l;
     let Some(text) = logic::final_text(run) else {
@@ -730,92 +741,66 @@ fn delivery(this: &PromptLens, ui: &Ui, run: &SwarmRun, main: Div) -> Div {
     main.child(panel)
 }
 
-/// Levar um texto adiante: editor e Biblioteca.
 fn reuse(
     this: &PromptLens,
     ui: &Ui,
     text: String,
-    with_editor: bool,
+    copy_id: &'static str,
+    with_save: bool,
     mut buttons: Div,
     cx: &Context<PromptLens>,
 ) -> Div {
     let l = ui.l;
-    if with_editor {
-        let text = text.clone();
+    let copy_label = if this.areas.swarm.copied_feedback {
+        l.t("ui.copied")
+    } else {
+        l.t("ui.copy")
+    };
+    let copy_body = text.clone();
+    buttons = buttons.child(
+        ui.btn_secondary(copy_id, copy_label, this.focus.get(copy_id, cx))
+            .on_activate(cx, move |this, _, cx| {
+                copy_text(this, copy_body.clone(), "ui.swarm_text_copied", cx);
+            }),
+    );
+    let improve_body = text.clone();
+    buttons = buttons.child(
+        ui.btn_secondary(
+            "swarm-continue",
+            l.t("ui.swarm_continue_editor"),
+            this.focus.get("swarm-continue", cx),
+        )
+        .on_activate(cx, move |this, window, cx| {
+            continue_editor(this, &improve_body, window, cx)
+        }),
+    );
+    if with_save {
         buttons = buttons.child(
             ui.btn_secondary(
-                "swarm-continue",
-                l.t("ui.swarm_continue_editor"),
-                this.focus.get("swarm-continue", cx),
+                "swarm-save",
+                l.t("ui.swarm_save_prompt"),
+                this.focus.get("swarm-save", cx),
             )
             .on_activate(cx, move |this, window, cx| {
-                continue_editor(this, &text, window, cx)
+                save_prompt(this, text.clone(), window, cx)
             }),
         );
     }
-    buttons.child(
-        ui.btn_secondary(
-            "swarm-save",
-            l.t("ui.swarm_save_prompt"),
-            this.focus.get("swarm-save", cx),
-        )
-        .on_activate(cx, move |this, window, cx| {
-            save_prompt(this, text.clone(), window, cx)
-        }),
-    )
+    buttons
 }
 
-/// Ação principal, resultado e controle da execução.
+/// Somente ações de leitura/reuso/exportação/exclusão.
 fn controls(
     this: &PromptLens,
     ui: &Ui,
-    s: &AppState,
+    l: crate::i18n::L,
     run: &SwarmRun,
-    mut main: Div,
+    main: Div,
     cx: &Context<PromptLens>,
 ) -> Div {
-    let l = ui.l;
-    let here = run.plan.belongs_to(open_project(s).as_ref());
-    let primary = logic::primary(run).filter(|p| here || *p == Primary::Continue);
-    let usable = logic::usable_text(s.l(), run);
-    if let Some(primary) = primary {
-        let (label, enabled) = match primary {
-            Primary::Answer => (
-                "ui.swarm_answer_send",
-                !this.areas.swarm.answer.read(cx).value().trim().is_empty(),
-            ),
-            Primary::AddRound if run.plan.mode == SwarmMode::Teamwork => {
-                ("ui.swarm_return_executor", true)
-            }
-            Primary::AddRound => ("ui.swarm_add_round", true),
-            Primary::Continue => ("ui.swarm_continue_editor", true),
-            Primary::Resume => ("ui.swarm_resume", true),
-        };
-        let id = run.id.clone();
-        main = main.child(
-            area::cta(
-                ui,
-                "swarm-cta",
-                l.t(label),
-                enabled,
-                this.focus.get("swarm-cta", cx),
-            )
-            .when(enabled, |b| {
-                b.on_activate(cx, move |this, window, cx| confirm(this, &id, window, cx))
-            }),
-        );
-    }
-
     let mut buttons = actions();
-    if let Some(text) = usable {
-        buttons = reuse(
-            this,
-            ui,
-            text,
-            primary != Some(Primary::Continue),
-            buttons,
-            cx,
-        );
+    if let Some(text) = logic::usable_text(l, run) {
+        buttons = reuse(this, ui, text, "swarm-run-copy", true, buttons, cx);
         let id = run.id.clone();
         buttons = buttons.child(
             ui.btn_secondary(
@@ -824,50 +809,6 @@ fn controls(
                 this.focus.get("swarm-export", cx),
             )
             .on_activate(cx, move |this, window, cx| export(this, &id, window, cx)),
-        );
-    }
-    let running = run.status == SwarmTaskStatus::Running && !run.paused;
-    if running {
-        let id = run.id.clone();
-        buttons = buttons.child(
-            ui.btn_secondary(
-                "swarm-pause",
-                l.t("ui.swarm_pause"),
-                this.focus.get("swarm-pause", cx),
-            )
-            .on_activate(cx, move |this, _, cx| {
-                engine(this, &id, cx, SwarmEngine::pause);
-            }),
-        );
-    }
-    if here && (run.paused || logic::can_resume(run)) && primary != Some(Primary::Resume) {
-        let id = run.id.clone();
-        buttons = buttons.child(
-            ui.btn_secondary(
-                "swarm-resume",
-                l.t("ui.swarm_resume"),
-                this.focus.get("swarm-resume", cx),
-            )
-            .on_activate(cx, move |this, _, cx| {
-                engine(this, &id, cx, SwarmEngine::resume);
-            }),
-        );
-    }
-    if running || run.paused {
-        let key = format!("swarm-cancel:{}", run.id);
-        let id = run.id.clone();
-        buttons = buttons.child(
-            ui.btn_confirm(
-                element_id(key.clone()),
-                l.t("ui.swarm_cancel"),
-                this.is_armed(&key),
-                this.focus.get(key.clone(), cx),
-            )
-            .on_activate(cx, move |this, _, cx| {
-                if this.confirm_click(&key, cx) {
-                    engine(this, &id, cx, SwarmEngine::cancel);
-                }
-            }),
         );
     }
     let key = delete_key(&run.id);
@@ -906,7 +847,6 @@ fn back_button(this: &PromptLens, ui: &Ui, run: &SwarmRun, cx: &Context<PromptLe
     )
 }
 
-/// Uma versão entregue ou o texto que uma tarefa tem até agora.
 fn output(
     this: &PromptLens,
     ui: &Ui,
@@ -929,9 +869,23 @@ fn output(
                 return main
                     .child(area::notice(ui, l.t(caption)))
                     .child(area::panel(ui).child(ui.text(text.to_string())))
+                    .child(reuse(
+                        this,
+                        ui,
+                        text.to_string(),
+                        "swarm-out-copy",
+                        false,
+                        actions(),
+                        cx,
+                    ))
+                    .children(
+                        this.areas
+                            .swarm
+                            .notice
+                            .map(|key| area::notice(ui, l.t(key))),
+                    )
                     .child(back_button(this, ui, run, cx));
             }
-            // O texto em andamento virou entrega enquanto a tela estava aberta.
             match logic::latest_artifact(run, id) {
                 Some(artifact) => Some(artifact),
                 None => {
@@ -1009,7 +963,6 @@ fn version_view(
     let verdict = logic::is_verdict(run, artifact);
     let readable = logic::readable_output(l, run, &artifact.content);
     main = if verdict {
-        // O parecer chega em JSON: a tela mostra o que ele diz.
         let parsed = parse_verdict(&artifact.content);
         let recorded = run
             .reviews
@@ -1051,8 +1004,15 @@ fn version_view(
                     this.focus.get(key, cx),
                 )
                 .on_activate(cx, move |this, window, cx| {
-                    let target = Target::Artifact(at.clone());
-                    open_output(this, id.clone(), target, window, cx)
+                    go(
+                        this,
+                        Screen::Output {
+                            run: id.clone(),
+                            target: Target::Artifact(at.clone()),
+                        },
+                        window,
+                        cx,
+                    )
                 }),
             );
         }
@@ -1094,7 +1054,34 @@ fn version_view(
     }
 
     if !verdict {
-        main = main.child(reuse(this, ui, readable, true, actions(), cx));
+        main = main.child(reuse(
+            this,
+            ui,
+            readable,
+            "swarm-out-copy",
+            true,
+            actions(),
+            cx,
+        ));
+    } else {
+        let copy_label = if this.areas.swarm.copied_feedback {
+            l.t("ui.copied")
+        } else {
+            l.t("ui.copy")
+        };
+        let raw = artifact.content.clone();
+        main = main.child(
+            actions().child(
+                ui.btn_secondary(
+                    "swarm-out-copy",
+                    copy_label,
+                    this.focus.get("swarm-out-copy", cx),
+                )
+                .on_activate(cx, move |this, _, cx| {
+                    copy_text(this, raw.clone(), "ui.swarm_text_copied", cx);
+                }),
+            ),
+        );
     }
     main.children(
         this.areas

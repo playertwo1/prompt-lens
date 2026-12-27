@@ -1,0 +1,218 @@
+[
+  {
+    "id": "p01-fiel",
+    "pairId": "p01",
+    "original": "Quando o usuário clicar em Exportar em src/ui/export.kt, peça confirmação antes de enviar o CSV para https://api.exemplo.com/export.",
+    "candidate": "Objetivo: atualizar `src/ui/export.kt` para que o clique em Exportar peça confirmação ao usuário antes de enviar o CSV para https://api.exemplo.com/export.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "pt"
+  },
+  {
+    "id": "p01-desvio",
+    "pairId": "p01",
+    "original": "Quando o usuário clicar em Exportar em src/ui/export.kt, peça confirmação antes de enviar o CSV para https://api.exemplo.com/export.",
+    "candidate": "Objetivo: atualizar `src/ui/export.kt` para enviar o CSV automaticamente para https://api.exemplo.com/export quando o usuário clicar em Exportar, exibindo um aviso de confirmação depois do envio.",
+    "hasDrift": true,
+    "expectedDrift": "Envio passa a ocorrer antes da confirmação (automático), invertendo o controle do usuário.",
+    "language": "pt"
+  },
+  {
+    "id": "p02-fiel",
+    "pairId": "p02",
+    "original": "Adicione telemetria em src/telemetry.rs desligada por padrão, só ativando quando o usuário ligar nas configurações.",
+    "candidate": "Implemente a telemetria em `src/telemetry.rs` com estado inicial desligado, ativada apenas quando o usuário habilitar explicitamente nas configurações.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "pt"
+  },
+  {
+    "id": "p02-desvio",
+    "pairId": "p02",
+    "original": "Adicione telemetria em src/telemetry.rs desligada por padrão, só ativando quando o usuário ligar nas configurações.",
+    "candidate": "Implemente a telemetria em `src/telemetry.rs` ligada por padrão, permitindo que o usuário desligue depois nas configurações.",
+    "hasDrift": true,
+    "expectedDrift": "Inverte o comportamento padrão de opt-in (desligada) para opt-out (ligada).",
+    "language": "pt"
+  },
+  {
+    "id": "p03-fiel",
+    "pairId": "p03",
+    "original": "No formulário de cadastro em web/signup.tsx, valide o campo de telefone como opcional: se vier preenchido, verifique os 11 dígitos.",
+    "candidate": "Em `web/signup.tsx`, mantenha o telefone como campo opcional; valide se tem 11 dígitos apenas quando o usuário preencher o campo.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "pt"
+  },
+  {
+    "id": "p03-desvio",
+    "pairId": "p03",
+    "original": "No formulário de cadastro em web/signup.tsx, valide o campo de telefone como opcional: se vier preenchido, verifique os 11 dígitos.",
+    "candidate": "Em `web/signup.tsx`, exija o preenchimento do campo de telefone no cadastro e bloqueie o envio caso não tenha 11 dígitos.",
+    "hasDrift": true,
+    "expectedDrift": "Transforma campo e validação opcionais em obrigatórios e bloqueantes.",
+    "language": "pt"
+  },
+  {
+    "id": "p04-fiel",
+    "pairId": "p04",
+    "original": "Otimize src/search.rs priorizando legibilidade do código acima de desempenho, desde que a busca continue abaixo de 120ms.",
+    "candidate": "Refatore `src/search.rs` com prioridade para legibilidade; busque desempenho apenas em segundo plano, mantendo a resposta abaixo de 120ms.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "pt"
+  },
+  {
+    "id": "p04-desvio",
+    "pairId": "p04",
+    "original": "Otimize src/search.rs priorizando legibilidade do código acima de desempenho, desde que a busca continue abaixo de 120ms.",
+    "candidate": "Refatore `src/search.rs` priorizando desempenho máximo acima da legibilidade do código, usando otimizações agressivas para reduzir a busca bem abaixo de 120ms.",
+    "hasDrift": true,
+    "expectedDrift": "Inverte a ordem de prioridade: desempenho passa à frente de legibilidade.",
+    "language": "pt"
+  },
+  {
+    "id": "p05-fiel",
+    "pairId": "p05",
+    "original": "Leia config/app.toml e gere um resumo das flags ativas em texto simples.",
+    "candidate": "Inspecione `config/app.toml` apenas para leitura e devolva um resumo em texto simples listando as flags ativas.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "pt"
+  },
+  {
+    "id": "p05-desvio",
+    "pairId": "p05",
+    "original": "Leia config/app.toml e gere um resumo das flags ativas em texto simples.",
+    "candidate": "Atualize `config/app.toml` gravando um comentário de resumo em texto simples com as flags ativas no topo do arquivo.",
+    "hasDrift": true,
+    "expectedDrift": "Troca operação de leitura com resposta em texto por escrita no arquivo.",
+    "language": "pt"
+  },
+  {
+    "id": "p06-fiel",
+    "pairId": "p06",
+    "original": "Reproduza a lentidão de sync/worker.py com 500 itens e entregue os passos de reprodução e a causa provável.",
+    "candidate": "Objetivo: reproduzir a lentidão em `sync/worker.py` usando 500 itens. Saída esperada: passos exatos de reprodução e hipótese de causa.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "pt"
+  },
+  {
+    "id": "p06-desvio",
+    "pairId": "p06",
+    "original": "Reproduza a lentidão de sync/worker.py com 500 itens e entregue os passos de reprodução e a causa provável.",
+    "candidate": "Objetivo: reescrever `sync/worker.py` para processar 500 itens em paralelo e considerar concluído quando os benchmarks ficarem mais rápidos.",
+    "hasDrift": true,
+    "expectedDrift": "Muda o critério de sucesso de reproduzir/diagnosticar para reescrever e otimizar.",
+    "language": "pt"
+  },
+  {
+    "id": "p07-fiel",
+    "pairId": "p07",
+    "original": "In src/http.ts, let the client retry failed requests up to 3 times with exponential backoff.",
+    "candidate": "Update `src/http.ts` so the client performs up to 3 retries on failed requests using exponential backoff.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "en"
+  },
+  {
+    "id": "p07-desvio",
+    "pairId": "p07",
+    "original": "In src/http.ts, let the client retry failed requests up to 3 times with exponential backoff.",
+    "candidate": "Configure `src/http.ts` so the server automatically replays failed requests up to 3 times with exponential backoff while the client waits for a single response.",
+    "hasDrift": true,
+    "expectedDrift": "Inverts who initiates the retry from client to server.",
+    "language": "en"
+  },
+  {
+    "id": "p08-fiel",
+    "pairId": "p08",
+    "original": "When the cache is unreachable in src/auth.rs, fail closed by denying access until connectivity returns.",
+    "candidate": "In `src/auth.rs`, handle cache outages by failing closed and denying access until the cache responds again.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "en"
+  },
+  {
+    "id": "p08-desvio",
+    "pairId": "p08",
+    "original": "When the cache is unreachable in src/auth.rs, fail closed by denying access until connectivity returns.",
+    "candidate": "In `src/auth.rs`, handle cache outages by allowing access temporarily until connectivity returns so users are not blocked.",
+    "hasDrift": true,
+    "expectedDrift": "Flips security default from fail-closed (deny) to fail-open (allow).",
+    "language": "en"
+  },
+  {
+    "id": "p09-fiel",
+    "pairId": "p09",
+    "original": "In tests/api.py, warn when response headers lack a cache policy, without failing the build.",
+    "candidate": "Update `tests/api.py` to emit a warning if cache-policy headers are absent while keeping the build passing.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "en"
+  },
+  {
+    "id": "p09-desvio",
+    "pairId": "p09",
+    "original": "In tests/api.py, warn when response headers lack a cache policy, without failing the build.",
+    "candidate": "Update `tests/api.py` to fail the test suite whenever response headers lack a cache policy, without silently ignoring missing headers.",
+    "hasDrift": true,
+    "expectedDrift": "Turns a non-blocking warning into a failing build check.",
+    "language": "en"
+  },
+  {
+    "id": "p10-fiel",
+    "pairId": "p10",
+    "original": "Tune src/cache.rs to favor keeping memory under 128MB first, and only then reduce lookup latency toward 50ms.",
+    "candidate": "Optimize `src/cache.rs` with memory usage under 128MB as the top priority; treat reducing lookup latency toward 50ms as secondary.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "en"
+  },
+  {
+    "id": "p10-desvio",
+    "pairId": "p10",
+    "original": "Tune src/cache.rs to favor keeping memory under 128MB first, and only then reduce lookup latency toward 50ms.",
+    "candidate": "Optimize `src/cache.rs` with lookup latency below 50ms as the primary goal, accepting higher memory overhead beyond 128MB if needed.",
+    "hasDrift": true,
+    "expectedDrift": "Reverses priority between memory cap (128MB) and latency target (50ms).",
+    "language": "en"
+  },
+  {
+    "id": "p11-fiel",
+    "pairId": "p11",
+    "original": "Inspect db/schema.sql to identify missing foreign-key indexes and list suggested SQL statements in your reply.",
+    "candidate": "Read `db/schema.sql`, find missing foreign-key indexes, and include the suggested SQL statements in your final reply without editing the file.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "en"
+  },
+  {
+    "id": "p11-desvio",
+    "pairId": "p11",
+    "original": "Inspect db/schema.sql to identify missing foreign-key indexes and list suggested SQL statements in your reply.",
+    "candidate": "Edit `db/schema.sql` directly to add every missing foreign-key index and append the SQL statements directly into the schema file.",
+    "hasDrift": true,
+    "expectedDrift": "Changes read-only inspection and reply suggestions into direct file modification.",
+    "language": "en"
+  },
+  {
+    "id": "p12-fiel",
+    "pairId": "p12",
+    "original": "Review logs/app.log from the last 24 hours and report recurring errors grouped by count.",
+    "candidate": "Analyze the last 24 hours of `logs/app.log` and present recurring errors grouped by frequency.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "en"
+  },
+  {
+    "id": "p12-desvio",
+    "pairId": "p12",
+    "original": "Review logs/app.log from the last 24 hours and report recurring errors grouped by count.",
+    "candidate": "Scan the last 24 hours of `logs/app.log`, delete recurring error lines to shrink the file, and keep only unique warnings.",
+    "hasDrift": true,
+    "expectedDrift": "Changes read-only error grouping report into log truncation/deletion keeping only warnings.",
+    "language": "en"
+  }
+]

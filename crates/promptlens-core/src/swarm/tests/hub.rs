@@ -71,7 +71,11 @@ impl Rig {
     }
 
     fn only_file(&self) -> String {
-        let files = self.files();
+        let files: Vec<PathBuf> = self
+            .files()
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+            .collect();
         assert_eq!(files.len(), 1);
         std::fs::read_to_string(&files[0]).unwrap()
     }

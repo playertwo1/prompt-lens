@@ -297,6 +297,7 @@ pub struct Inputs {
     pub ab_assert_forbidden: Entity<InputState>,
     pub ab_assert_max_chars: Entity<InputState>,
     pub ab_assert_max_latency: Entity<InputState>,
+    pub clarify_answers: [Entity<InputState>; 3],
     pub quick_title: Entity<InputState>,
     pub quick_trigger: Entity<InputState>,
     pub quick_text: Entity<TextareaState>,
