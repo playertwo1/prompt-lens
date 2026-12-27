@@ -56,5 +56,6 @@ style:
     active: true
     ignoreAnnotated:
       - Preview
+      - LensPreviews
   WildcardImport:
     active: true

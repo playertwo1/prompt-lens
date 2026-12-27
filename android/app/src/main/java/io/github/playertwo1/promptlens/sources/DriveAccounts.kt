@@ -55,6 +55,7 @@ class KeystoreDriveAccounts internal constructor(
         },
         decode = { text -> decodeVaultAccounts(text) { DriveAccount(it.str("id"), it.str("name"), it.str("email")) } },
         dispatcher = dispatcher,
+        cacheInMemory = true,
     )
 
     override suspend fun all(): List<DriveAccount> = blob.read().orEmpty()
