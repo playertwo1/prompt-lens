@@ -5,8 +5,8 @@ use promptlens_core::i18n::Lang;
 use promptlens_core::swarm::templates::WorkerSlice;
 use promptlens_core::swarm::{
     ArtifactRef, SwarmArtifact, SwarmMode, SwarmPlan, SwarmPromptDraft, SwarmReview, SwarmRole,
-    SwarmRun, SwarmTaskSpec, SwarmTaskStatus, SwarmTemplateGroup, SwarmTemplateId, TeamworkPath,
-    Verdict, WorkspaceIsolation, render_swarm_prompt,
+    SwarmRun, SwarmTarget, SwarmTaskSpec, SwarmTaskStatus, SwarmTemplateGroup, SwarmTemplateId,
+    TeamworkPath, Verdict, WorkspaceIsolation, render_swarm_prompt,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -151,6 +151,15 @@ pub fn group_label_key(group: SwarmTemplateGroup) -> &'static str {
     match group {
         SwarmTemplateGroup::Swarm => "ui.swarm_group_swarm",
         SwarmTemplateGroup::MultiAgent => "ui.swarm_group_multi_agent",
+    }
+}
+
+pub fn target_label_key(target: SwarmTarget) -> &'static str {
+    match target {
+        SwarmTarget::Antigravity => "ui.swarm_target_antigravity",
+        SwarmTarget::CodexSubagents => "ui.swarm_target_codex_subagents",
+        SwarmTarget::ClaudeSubagents => "ui.swarm_target_claude_subagents",
+        SwarmTarget::ClaudeAgentTeams => "ui.swarm_target_claude_agent_teams",
     }
 }
 

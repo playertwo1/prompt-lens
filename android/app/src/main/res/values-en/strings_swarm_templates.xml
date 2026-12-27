@@ -44,6 +44,11 @@
     <string name="swarm_tpl_builder_title">Prompt builder</string>
     <string name="swarm_tpl_builder_note">Builds a ready-to-use prompt to copy, improve in the editor, or save. Requires no account and runs no agents.</string>
     <string name="swarm_tpl_badge_readonly">Read-only</string>
+    <string name="swarm_tpl_target_label">Target</string>
+    <string name="swarm_tpl_target_antigravity">Antigravity</string>
+    <string name="swarm_tpl_target_codex_subagents">Codex (subagents)</string>
+    <string name="swarm_tpl_target_claude_subagents">Claude (subagents)</string>
+    <string name="swarm_tpl_target_claude_agent_teams">Claude (Agent Teams · exp.)</string>
     <string name="swarm_tpl_field_goal">Goal</string>
     <string name="swarm_tpl_field_goal_hint">Describe what the prompt should ask for</string>
     <string name="swarm_tpl_field_slices">Slices (one per line)</string>
@@ -65,6 +70,7 @@
     <string name="swarm_tpl_verifier_model_hint">e.g. Claude Opus, GPT-5, Gemini Pro</string>
 
     <string name="swarm_tpl_teamwork_path_label">Execution path</string>
+    <string name="swarm_tpl_lean_mode">Lean format (no internal roles/steps)</string>
     <string name="swarm_tpl_path_distributed">Distributed coding</string>
     <string name="swarm_tpl_path_iterative">Iterative coding (keep it small)</string>
     <string name="swarm_tpl_path_document">Document review</string>

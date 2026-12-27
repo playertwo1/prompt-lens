@@ -184,19 +184,23 @@ fun AgentesContent(
         LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 showSwarms -> {
-                    if (unreadable > 0) item {
-                        LensNote(
-                            text = pluralStringResource(R.plurals.agents_swarms_unreadable, unreadable, unreadable),
-                            modifier = Modifier.padding(top = 12.dp),
-                            borderColor = LensTheme.colors.approval,
-                        )
+                    if (unreadable > 0) {
+                        item {
+                            LensNote(
+                                text = pluralStringResource(R.plurals.agents_swarms_unreadable, unreadable, unreadable),
+                                modifier = Modifier.padding(top = 12.dp),
+                                borderColor = LensTheme.colors.approval,
+                            )
+                        }
                     }
-                    if (visibleRuns.isEmpty() && runs.isNotEmpty()) item {
-                        LensEmptyState(
-                            icon = R.drawable.ic_search,
-                            title = stringResource(R.string.agents_filter_empty_title),
-                            body = stringResource(R.string.agents_filter_empty_body),
-                        )
+                    if (visibleRuns.isEmpty() && runs.isNotEmpty()) {
+                        item {
+                            LensEmptyState(
+                                icon = R.drawable.ic_search,
+                                title = stringResource(R.string.agents_filter_empty_title),
+                                body = stringResource(R.string.agents_filter_empty_body),
+                            )
+                        }
                     }
                     items(visibleRuns, key = { it.id }) { run ->
                         SwarmRunRow(run = run, onClick = { swarm?.openRun(run.id) })
@@ -258,6 +262,13 @@ fun AgentesContent(
                     text = stringResource(R.string.agents_new_private),
                     icon = R.drawable.ic_lock,
                     onClick = { start(isPrivate = true) },
+                )
+            }
+            swarm?.openStandalone?.let { openSwarm ->
+                LensSecondaryButton(
+                    text = stringResource(R.string.agents_create_swarm_prompt),
+                    icon = R.drawable.ic_grid,
+                    onClick = openSwarm,
                 )
             }
         }

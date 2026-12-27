@@ -2,6 +2,7 @@
 //! `ContentCache`, contagem paralela de acertos e pontuação/montagem de snippets.
 
 use super::cache::RedactedContent;
+use super::compress;
 use super::pipeline::{PoolContext, RelevanceInputs};
 use super::{
     CancellationToken, Cancelled, FileStamp, Item, RelevantCaches, file_stamp_from_meta, files,
@@ -530,6 +531,7 @@ pub(super) fn score_and_build_items(
 
     let top: Vec<_> = scored.into_iter().take(cap_n).collect();
     let mask_secrets = inputs.req.options.mask_secrets;
+    let compress_code = inputs.req.options.compress_code;
 
     let mut top_meta: Vec<(Option<FileStamp>, Option<std::fs::Metadata>, Option<usize>)> =
         Vec::with_capacity(top.len());
@@ -563,6 +565,7 @@ pub(super) fn score_and_build_items(
     }
 
     let mut slots: Vec<Option<PreparedFile>> = (0..top.len()).map(|_| None).collect();
+    let mut slot_stamps: Vec<Option<FileStamp>> = vec![None; top.len()];
     let mut misses: Vec<MissWork> = Vec::new();
     {
         let mut cc = inputs
@@ -571,6 +574,7 @@ pub(super) fn score_and_build_items(
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         for (slot_idx, (s, (stamp, meta, pool_idx))) in top.iter().zip(top_meta).enumerate() {
+            slot_stamps[slot_idx] = stamp;
             if mask_secrets {
                 if let Some(st) = stamp
                     && let Some(red) = cc.get_redacted(&s.path, st)
@@ -727,28 +731,61 @@ pub(super) fn score_and_build_items(
 
     let mut items = Vec::new();
     let mut masked = 0usize;
-    for (s, prepared) in top.into_iter().zip(slots) {
+    let max_snippet_chars = inputs.level.snippet_chars();
+    for ((s, prepared), stamp) in top.into_iter().zip(slots).zip(slot_stamps) {
         inputs.cancel.check()?;
         let Some(prepared) = prepared else {
             continue;
         };
-        let (body, m, entries) = match prepared {
-            PreparedFile::Redacted(red) => (
-                snippet_from_text(&red.text, snippet_matcher, inputs.level.snippet_chars()),
-                red.count,
-                red.entries.to_vec(),
-            ),
-            PreparedFile::Raw(raw) => (
-                snippet_from_text(&raw, snippet_matcher, inputs.level.snippet_chars()),
-                0,
-                Vec::new(),
-            ),
+        let (full_text, m, entries, is_redacted): (Arc<str>, usize, Vec<_>, bool) = match prepared {
+            PreparedFile::Redacted(red) => (red.text, red.count, red.entries.to_vec(), true),
+            PreparedFile::Raw(raw) => (raw, 0, Vec::new(), false),
+        };
+        let (body, did_compress) = if compress_code {
+            let cached = stamp.and_then(|st| {
+                let mut cc = inputs
+                    .caches
+                    .contents
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                cc.get_compressed(&s.path, st, is_redacted)
+            });
+            let compressed_full = match cached {
+                Some(hit) => hit,
+                None => {
+                    inputs.cancel.check()?;
+                    let computed: Option<Arc<str>> =
+                        compress::compress_full(&s.path, &full_text).map(Arc::from);
+                    if let Some(st) = stamp {
+                        let mut cc = inputs
+                            .caches
+                            .contents
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        cc.upsert_compressed(&s.path, st, is_redacted, computed.clone());
+                    }
+                    computed
+                }
+            };
+            match compressed_full {
+                Some(comp) => (compress::clip_compressed(&comp, max_snippet_chars), true),
+                None => (
+                    snippet_from_text(&full_text, snippet_matcher, max_snippet_chars),
+                    false,
+                ),
+            }
+        } else {
+            (
+                snippet_from_text(&full_text, snippet_matcher, max_snippet_chars),
+                false,
+            )
         };
         masked += m;
-        let note = if inputs.changed.contains(&s.path) {
-            "changed file"
-        } else {
-            "keyword match"
+        let note = match (inputs.changed.contains(&s.path), did_compress) {
+            (true, true) => "changed file, compressed",
+            (true, false) => "changed file",
+            (false, true) => "keyword match, compressed",
+            (false, false) => "keyword match",
         };
         items.push(
             Item::new(&format!("file:{}", s.path), "file", &s.path, body)

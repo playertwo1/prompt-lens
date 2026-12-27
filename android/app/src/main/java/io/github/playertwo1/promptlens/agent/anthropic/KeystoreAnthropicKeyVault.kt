@@ -5,10 +5,10 @@ import io.github.playertwo1.promptlens.agent.KeystoreSaltedKeyVault
 import io.github.playertwo1.promptlens.agent.VaultKeys
 import io.github.playertwo1.promptlens.agent.optStr
 import io.github.playertwo1.promptlens.agent.str
-import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.put
+import java.io.File
 
 /**
  * Cofre das chaves da API em [dir] (`noBackupFilesDir`), cifrado com Android Keystore AES-256-GCM

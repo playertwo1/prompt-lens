@@ -1,0 +1,195 @@
+[
+  {
+    "id": "vazio",
+    "prompt": "   \n\t  ",
+    "is_continuation": false,
+    "lang": "pt-BR",
+    "expected": []
+  },
+  {
+    "id": "continuacao",
+    "prompt": "melhora isso",
+    "is_continuation": true,
+    "lang": "pt-BR",
+    "expected": []
+  },
+  {
+    "id": "comando-bare",
+    "prompt": "/speckit.implement",
+    "is_continuation": false,
+    "lang": "pt-BR",
+    "expected": []
+  },
+  {
+    "id": "comando-swarm",
+    "prompt": "/swarm revisa o módulo de autenticação",
+    "is_continuation": false,
+    "lang": "pt-BR",
+    "expected": []
+  },
+  {
+    "id": "comando-sdd-com-texto",
+    "prompt": "/speckit.specify criar tela de login",
+    "is_continuation": false,
+    "lang": "pt-BR",
+    "expected": []
+  },
+  {
+    "id": "pedido-claro-arquivo-e-teste",
+    "prompt": "Corrige o timeout em src/client.rs e roda os testes de integração.",
+    "is_continuation": false,
+    "lang": "pt-BR",
+    "expected": []
+  },
+  {
+    "id": "pedido-claro-extensao-longo",
+    "prompt": "Atualize o comportamento do parser em parser.rs para aceitar comentários inline com barra dupla sem quebrar o restante da árvore sintática.\nAdicione casos cobrindo strings com barra dupla dentro de aspas e blocos vazios com recuo variado.",
+    "is_continuation": false,
+    "lang": "pt-BR",
+    "expected": []
+  },
+  {
+    "id": "vago-pt",
+    "prompt": "adiciona um botão",
+    "is_continuation": false,
+    "lang": "pt-BR",
+    "expected": [
+      {
+        "kind": "target",
+        "prompt": "Onde exatamente mexer (arquivo, tela ou módulo)?"
+      },
+      {
+        "kind": "expected_or_done",
+        "prompt": "Como você vai conferir que está pronto (teste, comando ou comportamento)?"
+      },
+      {
+        "kind": "scope_boundary",
+        "prompt": "Há algo que não pode mudar (API, comportamento ou arquivos fora do escopo)?"
+      }
+    ]
+  },
+  {
+    "id": "vago-en",
+    "prompt": "add a button",
+    "is_continuation": false,
+    "lang": "en",
+    "expected": [
+      {
+        "kind": "target",
+        "prompt": "Where exactly should this change happen (file, screen, or module)?"
+      },
+      {
+        "kind": "expected_or_done",
+        "prompt": "How will you verify it is done (test, command, or behavior)?"
+      },
+      {
+        "kind": "scope_boundary",
+        "prompt": "Is there anything that must not change (API, behavior, or out-of-scope files)?"
+      }
+    ]
+  },
+  {
+    "id": "bug-vago-pt",
+    "prompt": "corrige o erro de login",
+    "is_continuation": false,
+    "lang": "pt-BR",
+    "expected": [
+      {
+        "kind": "target",
+        "prompt": "Onde exatamente mexer (arquivo, tela ou módulo)?"
+      },
+      {
+        "kind": "expected_or_done",
+        "prompt": "O que acontece hoje e qual deveria ser o comportamento esperado?"
+      },
+      {
+        "kind": "scope_boundary",
+        "prompt": "Há algo que não pode mudar (API, comportamento ou arquivos fora do escopo)?"
+      }
+    ]
+  },
+  {
+    "id": "refatoracao-sem-limite-com-alvo",
+    "prompt": "Refatorar a função parse_header em `parser.rs`",
+    "is_continuation": false,
+    "lang": "pt-BR",
+    "expected": [
+      {
+        "kind": "expected_or_done",
+        "prompt": "Como você vai conferir que está pronto (teste, comando ou comportamento)?"
+      },
+      {
+        "kind": "scope_boundary",
+        "prompt": "Há algo que não pode mudar (API, comportamento ou arquivos fora do escopo)?"
+      }
+    ]
+  },
+  {
+    "id": "bug-en-com-restricao",
+    "prompt": "fix crash in auth module without changing public API",
+    "is_continuation": false,
+    "lang": "en",
+    "expected": [
+      {
+        "kind": "target",
+        "prompt": "Where exactly should this change happen (file, screen, or module)?"
+      },
+      {
+        "kind": "expected_or_done",
+        "prompt": "What happens today, and what should happen instead?"
+      }
+    ]
+  },
+  {
+    "id": "apply-sem-respostas",
+    "kind_test": "apply",
+    "original": "adiciona um botão",
+    "lang": "pt-BR",
+    "answers": [
+      {
+        "kind": "target",
+        "prompt": "Onde exatamente mexer (arquivo, tela ou módulo)?",
+        "answer": "   "
+      }
+    ],
+    "expected_applied": "adiciona um botão"
+  },
+  {
+    "id": "apply-com-respostas-pt",
+    "kind_test": "apply",
+    "original": "adiciona um botão",
+    "lang": "pt-BR",
+    "answers": [
+      {
+        "kind": "target",
+        "prompt": "Onde exatamente mexer (arquivo, tela ou módulo)?",
+        "answer": "Na tela de perfil"
+      },
+      {
+        "kind": "expected_or_done",
+        "prompt": "Como você vai conferir que está pronto (teste, comando ou comportamento)?",
+        "answer": ""
+      },
+      {
+        "kind": "scope_boundary",
+        "prompt": "Há algo que não pode mudar (API, comportamento ou arquivos fora do escopo)?",
+        "answer": "Não alterar o layout do cabeçalho"
+      }
+    ],
+    "expected_applied": "adiciona um botão\n\nEsclarecimentos:\n- Onde exatamente mexer (arquivo, tela ou módulo)?: Na tela de perfil\n- Há algo que não pode mudar (API, comportamento ou arquivos fora do escopo)?: Não alterar o layout do cabeçalho"
+  },
+  {
+    "id": "apply-com-respostas-en",
+    "kind_test": "apply",
+    "original": "add a button",
+    "lang": "en",
+    "answers": [
+      {
+        "kind": "target",
+        "prompt": "Where exactly should this change happen (file, screen, or module)?",
+        "answer": "Settings screen"
+      }
+    ],
+    "expected_applied": "add a button\n\nClarifications:\n- Where exactly should this change happen (file, screen, or module)?: Settings screen"
+  }
+]

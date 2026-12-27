@@ -1030,45 +1030,15 @@ async fn read_all<R: tokio::io::AsyncRead + Unpin>(r: R, max_bytes: usize) -> (V
     (buf, truncated)
 }
 
-async fn read_stderr_watching<R: tokio::io::AsyncRead + Unpin>(
-    mut r: R,
-    max_bytes: usize,
-    auth_watch: Option<&AuthPromptWatch>,
-) -> (Vec<u8>, bool) {
-    let Some(watch) = auth_watch else {
-        return read_all(r, max_bytes).await;
-    };
-    let mut out = Vec::new();
-    let mut truncated = false;
-    let mut chunk = [0u8; 4096];
-    loop {
-        match r.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                let remaining = max_bytes.saturating_sub(out.len());
-                let take = n.min(remaining);
-                if take > 0 {
-                    let prev_len = out.len();
-                    let slice = &chunk[..take];
-                    out.extend_from_slice(slice);
-                    watch.inspect(&out, prev_len);
-                }
-                if n > remaining {
-                    truncated = true;
-                    break;
-                }
-            }
-        }
-    }
-    (out, truncated)
-}
-
-async fn read_stdout_streaming<R: tokio::io::AsyncRead + Unpin>(
+async fn read_bounded_stream<R: tokio::io::AsyncRead + Unpin>(
     mut r: R,
     stream: Option<&StreamSender>,
     max_bytes: usize,
     auth_watch: Option<&AuthPromptWatch>,
 ) -> (Vec<u8>, bool) {
+    if stream.is_none() && auth_watch.is_none() {
+        return read_all(r, max_bytes).await;
+    }
     let mut out = Vec::new();
     let mut truncated = false;
     let mut chunk = [0u8; 4096];
@@ -1235,8 +1205,8 @@ pub async fn run_cli_streaming(
             };
             let (_, (out, out_truncated), (err, _err_truncated)) = tokio::join!(
                 write,
-                read_stdout_streaming(stdout, stream, MAX_CLI_STDOUT_BYTES, auth_ref),
-                read_stderr_watching(stderr, MAX_CLI_STDERR_BYTES, auth_ref)
+                read_bounded_stream(stdout, stream, MAX_CLI_STDOUT_BYTES, auth_ref),
+                read_bounded_stream(stderr, None, MAX_CLI_STDERR_BYTES, auth_ref)
             );
             let status = child.wait().await;
             RunStop::Finished {
@@ -2610,8 +2580,13 @@ mod tests {
         assert_eq!(exact_bytes.len(), 128);
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let (stream_bytes, stream_truncated) =
-            read_stdout_streaming(std::io::Cursor::new(oversized), Some(&tx), 128, None).await;
+        let (stream_bytes, stream_truncated) = read_bounded_stream(
+            std::io::Cursor::new(oversized.clone()),
+            Some(&tx),
+            128,
+            None,
+        )
+        .await;
         drop(tx);
         assert!(stream_truncated);
         assert_eq!(stream_bytes.len(), 128);
@@ -2623,11 +2598,29 @@ mod tests {
         }
         assert_eq!(streamed.len(), 128);
 
-        // Verify exact-limit streaming input is not marked truncated.
+        // Verify exact-limit fast-path input is not marked truncated.
         let (exact_stream, exact_stream_truncated) =
-            read_stdout_streaming(std::io::Cursor::new(vec![b'z'; 128]), None, 128, None).await;
+            read_bounded_stream(std::io::Cursor::new(vec![b'z'; 128]), None, 128, None).await;
         assert!(!exact_stream_truncated);
         assert_eq!(exact_stream.len(), 128);
+
+        // Verify byte caps on the non-streaming loop path when auth_watch is active.
+        let watch = AuthPromptWatch::new();
+        let (watched_bytes, watched_truncated) =
+            read_bounded_stream(std::io::Cursor::new(oversized), None, 128, Some(&watch)).await;
+        assert!(watched_truncated);
+        assert_eq!(watched_bytes.len(), 128);
+
+        let exact_watch = AuthPromptWatch::new();
+        let (exact_watched_bytes, exact_watched_truncated) = read_bounded_stream(
+            std::io::Cursor::new(vec![b'w'; 128]),
+            None,
+            128,
+            Some(&exact_watch),
+        )
+        .await;
+        assert!(!exact_watched_truncated);
+        assert_eq!(exact_watched_bytes.len(), 128);
     }
 
     struct ChunkedReader {
@@ -2793,10 +2786,10 @@ mod tests {
             "expected linear scan <= {expected_max}, got {total_scanned}"
         );
 
-        // Verify read_stdout_streaming and read_stderr_watching detect prompts split across reads.
+        // Verify read_bounded_stream detects prompts split across reads for stdout and stderr.
         let stdout_watch = AuthPromptWatch::new();
         let stdout_payload = b"stdout header\nWaiting for authentication now\n".to_vec();
-        let _ = read_stdout_streaming(
+        let _ = read_bounded_stream(
             ChunkedReader::new(stdout_payload, 5),
             None,
             MAX_CLI_STDOUT_BYTES,
@@ -2808,8 +2801,9 @@ mod tests {
 
         let stderr_watch = AuthPromptWatch::new();
         let stderr_payload = b"\n  stderr notice  \nAuthentication required\n".to_vec();
-        let _ = read_stderr_watching(
+        let _ = read_bounded_stream(
             ChunkedReader::new(stderr_payload, 1),
+            None,
             MAX_CLI_STDERR_BYTES,
             Some(&stderr_watch),
         )

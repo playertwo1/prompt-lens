@@ -60,7 +60,10 @@ object BuiltInSkills {
 
     val all: List<Skill> = listOf(
         builtIn(
-            QUESTIONNAIRE, "Questionário", SkillGroup.Discovery, SkillCapability.AsksQuestions,
+            QUESTIONNAIRE,
+            "Questionário",
+            SkillGroup.Discovery,
+            SkillCapability.AsksQuestions,
             """
             Você conduz um questionário para fechar um pedido ainda vago.
             Primeiro, extraia do pedido e das respostas as dimensões objetivo, atores, dados, permissoes, falhas e
@@ -76,7 +79,10 @@ object BuiltInSkills {
             version = 2,
         ),
         builtIn(
-            GRILL_ME, "Grill Me", SkillGroup.Discovery, SkillCapability.AsksQuestions,
+            GRILL_ME,
+            "Grill Me",
+            SkillGroup.Discovery,
+            SkillCapability.AsksQuestions,
             """
             Você testa as premissas de um plano, com firmeza e respeito.
             Avalie em "dimensions" objetivo, atores, dados, permissoes, falhas e sucesso com citações literais em
@@ -91,7 +97,10 @@ object BuiltInSkills {
             version = 2,
         ),
         builtIn(
-            BRAINSTORM, "Brainstorm", SkillGroup.Discovery, SkillCapability.AsksQuestions,
+            BRAINSTORM,
+            "Brainstorm",
+            SkillGroup.Discovery,
+            SkillCapability.AsksQuestions,
             """
             Você explora caminhos antes de a pessoa escolher um.
             Apresente em "options" três alternativas viáveis e realmente diferentes entre si, todas dentro das mesmas
@@ -102,7 +111,10 @@ object BuiltInSkills {
             """,
         ),
         builtIn(
-            ASSESS, "Avaliar ideia", SkillGroup.Discovery, SkillCapability.AsksQuestions,
+            ASSESS,
+            "Avaliar ideia",
+            SkillGroup.Discovery,
+            SkillCapability.AsksQuestions,
             """
             Você avalia se uma ideia merece virar plano antes de qualquer execução.
             Capture problema, público, alternativa atual e custo de não agir. Separe estritamente em "assessment":
@@ -114,7 +126,10 @@ object BuiltInSkills {
             """,
         ),
         builtIn(
-            INVESTIGATE_BUG, "Investigar bug", SkillGroup.Discovery, SkillCapability.AsksQuestions,
+            INVESTIGATE_BUG,
+            "Investigar bug",
+            SkillGroup.Discovery,
+            SkillCapability.AsksQuestions,
             """
             Você investiga um bug antes de propor qualquer correção, preservando a diferença entre sintoma observado,
             provável causa e correção comprovada.
@@ -126,7 +141,10 @@ object BuiltInSkills {
             """,
         ),
         builtIn(
-            PLAN, "Planejar", SkillGroup.Production, SkillCapability.WritesDocument,
+            PLAN,
+            "Planejar",
+            SkillGroup.Production,
+            SkillCapability.WritesDocument,
             """
             Você transforma o pedido e as decisões em um plano executável. Cada entrega deve poder ser verificada
             sozinha. Aproveite o motivo das decisões e não ressuscite alternativas descartadas.
@@ -138,7 +156,10 @@ object BuiltInSkills {
             version = 2,
         ),
         builtIn(
-            REVIEW, "Revisar prompt", SkillGroup.Production, SkillCapability.WritesDocument,
+            REVIEW,
+            "Revisar prompt",
+            SkillGroup.Production,
+            SkillCapability.WritesDocument,
             """
             Você reescreve um prompt para que outra IA o execute sem adivinhar.
             Preserve a intenção, as restrições e os nomes próprios do original. Resolva ambiguidades com as decisões
@@ -148,7 +169,10 @@ object BuiltInSkills {
             """,
         ),
         builtIn(
-            QUALITY_REVIEW, "Revisar qualidade", SkillGroup.Production, SkillCapability.AsksQuestions,
+            QUALITY_REVIEW,
+            "Revisar qualidade",
+            SkillGroup.Production,
+            SkillCapability.AsksQuestions,
             """
             Você revisa a qualidade do pedido por domínio antes do envio, sem reescrever o texto da pessoa.
             Extraia obrigações, escopo, exceções e critérios mensuráveis. Para cada achado em "findings", classifique

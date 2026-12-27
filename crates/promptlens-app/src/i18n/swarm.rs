@@ -290,6 +290,23 @@ pub const TABLE: &[super::Entry] = &[
         "Final report includes direct evidence (paths, excerpts, and conclusions).",
     ),
     // --- formulário ---
+    ("ui.swarm_target_label", "Destino", "Target"),
+    ("ui.swarm_target_antigravity", "Antigravity", "Antigravity"),
+    (
+        "ui.swarm_target_codex_subagents",
+        "Codex (subagentes)",
+        "Codex (subagents)",
+    ),
+    (
+        "ui.swarm_target_claude_subagents",
+        "Claude (subagentes)",
+        "Claude (subagents)",
+    ),
+    (
+        "ui.swarm_target_claude_agent_teams",
+        "Claude (Agent Teams · exp.)",
+        "Claude (Agent Teams · exp.)",
+    ),
     ("ui.swarm_goal", "Objetivo", "Goal"),
     (
         "ui.swarm_goal_hint",
@@ -391,6 +408,11 @@ pub const TABLE: &[super::Entry] = &[
         "ui.swarm_tw_path_label",
         "Caminho do Teamwork",
         "Teamwork path",
+    ),
+    (
+        "ui.swarm_lean_mode",
+        "Formato enxuto (sem papéis/etapas internas)",
+        "Lean format (no internal roles/steps)",
     ),
     (
         "ui.swarm_tw_distributed",

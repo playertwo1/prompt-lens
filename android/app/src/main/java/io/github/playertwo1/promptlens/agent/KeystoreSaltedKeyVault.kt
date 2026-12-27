@@ -1,8 +1,5 @@
 package io.github.playertwo1.promptlens.agent
 
-import java.io.File
-import java.security.SecureRandom
-import java.util.Base64
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
@@ -13,6 +10,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import java.io.File
+import java.security.SecureRandom
+import java.util.Base64
 
 /**
  * Cofre genérico para chaves de API cifrado via [KeystoreBlobStore], com sal aleatório de 32 bytes
@@ -38,11 +38,9 @@ internal class KeystoreSaltedKeyVault<A>(
         dispatcher = dispatcher,
     )
 
-    suspend fun accounts(): List<A> =
-        store.read()?.entries?.map { it.account }.orEmpty()
+    suspend fun accounts(): List<A> = store.read()?.entries?.map { it.account }.orEmpty()
 
-    suspend fun key(accountId: String): String? =
-        store.read()?.entries?.firstOrNull { this.accountId(it.account) == accountId }?.key
+    suspend fun key(accountId: String): String? = store.read()?.entries?.firstOrNull { this.accountId(it.account) == accountId }?.key
 
     suspend fun salt(): ByteArray {
         store.read()?.let { return it.salt }
@@ -71,14 +69,19 @@ internal class KeystoreSaltedKeyVault<A>(
     private fun encodeState(state: State<A>): String = buildJsonObject {
         put("v", 1)
         put("salt", Base64.getEncoder().encodeToString(state.salt))
-        put("accounts", buildJsonArray {
-            state.entries.forEach { entry ->
-                add(buildJsonObject {
-                    encodeAccount(entry.account)
-                    put("key", entry.key)
-                })
-            }
-        })
+        put(
+            "accounts",
+            buildJsonArray {
+                state.entries.forEach { entry ->
+                    add(
+                        buildJsonObject {
+                            encodeAccount(entry.account)
+                            put("key", entry.key)
+                        },
+                    )
+                }
+            },
+        )
     }.toString()
 
     private fun decodeState(text: String): State<A> {

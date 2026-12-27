@@ -24,7 +24,8 @@ class SafProjectTreeBackend(
     private val contentResolver: ContentResolver,
     private val treeUri: Uri,
     override val projectId: String = treeUri.toString(),
-) : ProjectTreeBackend, RootProbingBackend {
+) : ProjectTreeBackend,
+    RootProbingBackend {
 
     private val rootDocumentId: String by lazy {
         DocumentsContract.getTreeDocumentId(treeUri)
