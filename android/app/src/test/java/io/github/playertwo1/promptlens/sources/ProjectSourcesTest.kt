@@ -22,6 +22,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.net.InetAddress
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -106,7 +107,7 @@ class ProjectSourcesTest {
         dir = Files.createTempDirectory("project-sources-").toFile()
         server = MockWebServer().apply {
             dispatcher = drive
-            start()
+            start(InetAddress.getByName("127.0.0.1"), 0)
         }
         drive.valid += "t1"
         drive.docs["docA"] = Doc(12, "Primeiro parágrafo.\n\nSegundo parágrafo.")
@@ -122,7 +123,7 @@ class ProjectSourcesTest {
 
     /** Uma instância nova sobre os mesmos arquivos equivale a reabrir o aplicativo. */
     private fun open(): ProjectSources {
-        val base = server.url("/drive/v3").toString()
+        val base = "http://127.0.0.1:${server.port}/drive/v3"
         return ProjectSources(
             scope = scope,
             store = SourceStore(File(dir, "sources.json")),
