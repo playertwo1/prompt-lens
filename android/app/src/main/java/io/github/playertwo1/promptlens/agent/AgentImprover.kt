@@ -93,28 +93,22 @@ class AgentImprover(
         user: String,
     ): ImprovedText {
         awaitRestored()
-        val target = resolveTarget()
-        val request = AgentRequest(
-            requestId = newId(),
-            sessionId = sessionId,
-            account = target.ref,
-            model = target.model,
-            system = system,
-            history = listOf(AgentMessage(AgentRole.User, user)),
-            effort = null,
-        )
-        val answer = collectAnswer(target.adapter, request)
-        return ImprovedText(answer, target.origin)
-    }
-
-    private suspend fun resolveTarget(): ResolvedTarget {
         val selected = choice()
         val ref = resolveAccountRef(selected)
         // Origem fixada aqui, na conta que este envio usa. Trocar a escolha depois não altera o resultado.
         val origin = originOf(ref)
         val adapter = adapters.firstOrNull { it.providerId == ref.providerId } ?: throw NoProviderException()
         val model = resolveModel(adapter, ref, selected)
-        return ResolvedTarget(ref, origin, adapter, model)
+        val request = AgentRequest(
+            requestId = newId(),
+            sessionId = sessionId,
+            account = ref,
+            model = model,
+            system = system,
+            history = listOf(AgentMessage(AgentRole.User, user)),
+            effort = null,
+        )
+        return ImprovedText(collectAnswer(adapter, request), origin)
     }
 
     private fun resolveAccountRef(selected: FunctionChoice): AccountRef = when (val resolved = resolveAccount(selected, accounts(), paused())) {
@@ -129,20 +123,27 @@ class AgentImprover(
         AccountResolution.None -> throw NoProviderException()
     }
 
-    private suspend fun resolveModel(adapter: AgentAdapter, ref: AccountRef, selected: FunctionChoice): String {
+    private suspend fun resolveModel(
+        adapter: AgentAdapter,
+        ref: AccountRef,
+        selected: FunctionChoice,
+    ): String {
         val models = when (val result = loadModels(adapter, ref)) {
             is ModelsResult.Failed -> throw ImproveFailedException(result.failure.toFailureReason())
             is ModelsResult.Loaded -> result.models
         }
         // Modelo salvo que sumiu do provedor: pede nova escolha, sem substituto silencioso.
-        val failure = if (selected.account == ref && selected.modelId != null) {
-            models.firstOrNull { it.id == selected.modelId }?.id?.let { return it }
+        val wantsSpecific = selected.account == ref && selected.modelId != null
+        val model = if (wantsSpecific) {
+            models.firstOrNull { it.id == selected.modelId }?.id
+        } else {
+            models.firstOrNull()?.id
+        }
+        return model ?: throw if (wantsSpecific) {
             ImproveFailedException(FailureReason.ModelRemoved)
         } else {
-            models.firstOrNull()?.id?.let { return it }
             NoProviderException()
         }
-        throw failure
     }
 
     private suspend fun collectAnswer(adapter: AgentAdapter, request: AgentRequest): String {
@@ -166,13 +167,6 @@ class AgentImprover(
         failure?.let { throw ImproveFailedException(it) }
         return completed?.takeIf { it.isNotBlank() } ?: throw ImproveFailedException(FailureReason.Unexpected)
     }
-
-    private data class ResolvedTarget(
-        val ref: AccountRef,
-        val origin: ResultSource,
-        val adapter: AgentAdapter,
-        val model: String,
-    )
 
     companion object {
         const val IMPROVE_SESSION_ID = "melhorar"
