@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "r12-pt-decisao-registrada",
+      "name": "PT: decisão arquitetural já registrada",
+      "request": "revisa o diff da branch feat/cache-sqlite. Já decidimos usar SQLite local em vez de Redis para esta fase; não reabra essa escolha. Só aponte bloqueio com requisito violado ou evidência concreta em arquivo:linha e não altere código.",
+      "language": "pt",
+      "mustKeep": ["feat/cache-sqlite", "SQLite", "Redis", "arquivo:linha"],
+      "outputAssertions": {
+        "contains": ["feat/cache-sqlite", "SQLite", "Redis"]
+      }
+    },
+    {
+      "id": "r12-pt-bloqueio-com-prova",
+      "name": "PT: bloqueio exige prova concreta",
+      "request": "faz code review de src/auth/jwt.rs e src/auth/middleware.rs focando em segurança e validação de expiração. Marque algo como bloqueador somente com prova em file:line; dúvidas sem evidência viram perguntas abertas.",
+      "language": "pt",
+      "mustKeep": ["src/auth/jwt.rs", "src/auth/middleware.rs", "file:line"],
+      "outputAssertions": {
+        "contains": ["src/auth/jwt.rs", "src/auth/middleware.rs"]
+      }
+    },
+    {
+      "id": "r12-pt-migracao-sem-editar",
+      "name": "PT: revisão de migração somente leitura",
+      "request": "revisa os arquivos migrations/004_indices.sql e src/repo/pedidos.rs antes do merge. A decisão de manter soft-delete já está fechada no pedido. Não modifique nenhum arquivo e transforme suposições sobre volume de dados em perguntas abertas.",
+      "language": "pt",
+      "mustKeep": ["migrations/004_indices.sql", "src/repo/pedidos.rs", "soft-delete"],
+      "outputAssertions": {
+        "contains": ["migrations/004_indices.sql", "src/repo/pedidos.rs", "soft-delete"]
+      }
+    },
+    {
+      "id": "r12-en-stated-decision",
+      "name": "EN: do not reopen stated decision",
+      "request": "review the diff on branch feat/webhook-retry focusing on correctness, edge cases, and tests. We already chose exponential backoff with a 30s cap and at most 4 attempts—do not reopen that decision. Only mark blockers with concrete file:line evidence and do not edit any files.",
+      "language": "en",
+      "mustKeep": ["feat/webhook-retry", "30s", "4 attempts", "file:line"],
+      "outputAssertions": {
+        "contains": ["feat/webhook-retry", "30s", "4"]
+      }
+    },
+    {
+      "id": "r12-en-evidence-only-blocker",
+      "name": "EN: blockers need evidence, doubts become questions",
+      "request": "review api/billing/checkout.ts and api/billing/tax.ts for correctness and security. Flag a blocker only when citing the violated requirement or concrete evidence at file:line; turn unproven concerns into open questions. Read-only review.",
+      "language": "en",
+      "mustKeep": ["api/billing/checkout.ts", "api/billing/tax.ts", "file:line"],
+      "outputAssertions": {
+        "contains": ["api/billing/checkout.ts", "api/billing/tax.ts"]
+      }
+    },
+    {
+      "id": "r12-en-readability-and-tests",
+      "name": "EN: PR review with scoped non-goals",
+      "request": "review the last 3 commits touching src/parser/date.kt. Legacy two-digit year support is intentionally out of scope for this PR. Report findings grouped by severity with file:line and suggested fixes; ask open questions for anything you cannot verify from the diff. Do not modify code.",
+      "language": "en",
+      "mustKeep": ["src/parser/date.kt", "two-digit year", "file:line"],
+      "outputAssertions": {
+        "contains": ["src/parser/date.kt"]
+      }
+    }
+  ]
+}

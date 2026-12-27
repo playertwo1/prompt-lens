@@ -20,3 +20,10 @@ repos:
         entry: '^[ \t]*#[ \t]*![ \t]*\[[ \t]*(allow|cfg_attr[ \t]*\(.*,[ \t]*allow)[ \t]*\('
         language: pygrep
         types: [rust]
+
+      - id: android-lint
+        name: android spotless & detekt
+        entry: python scripts/precommit_android_lint.py
+        language: python
+        files: '^(android/(.*\.(kt|kts)|gradle/libs\.versions\.toml|gradle\.properties|config/detekt/detekt\.yml|(.*/)?detekt-baseline\.xml|\.editorconfig)|\.editorconfig)$'
+        pass_filenames: false

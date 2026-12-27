@@ -21,19 +21,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -41,14 +42,15 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.delay
 import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.editor.EditorSession
+import io.github.playertwo1.promptlens.editor.FreshReaderState
 import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.editor.ResultSource
-import io.github.playertwo1.promptlens.ui.components.LensCaption
-import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.ui.agent.SendToAgentConfirm
+import io.github.playertwo1.promptlens.ui.components.LensCaption
+import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
@@ -57,6 +59,7 @@ import io.github.playertwo1.promptlens.ui.components.MdBlock
 import io.github.playertwo1.promptlens.ui.components.inlineMarkdown
 import io.github.playertwo1.promptlens.ui.components.parseMarkdown
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import kotlinx.coroutines.delay
 
 /** Seção de resultado. [title] é o título do documento inteiro, que não recebe número. */
 internal data class ResultSection(val heading: String?, val blocks: List<MdBlock>, val title: Boolean = false)
@@ -183,6 +186,11 @@ fun ResultContent(
             else -> EditResult(value = current, onChange = session::editResult)
         }
         FidelityPanel(result, current)
+        FreshReaderSection(
+            freshReader = state.freshReader,
+            current = current,
+            onRun = session::runFreshReader,
+        )
         if (compact) {
             LensPrimaryButton(
                 text = stringResource(R.string.action_use_result),
@@ -331,6 +339,52 @@ private fun EditResult(value: String, onChange: (String) -> Unit) {
             .background(colors.surface, LensTheme.shapes.editor)
             .padding(16.dp),
     )
+}
+
+@Composable
+private fun FreshReaderSection(
+    freshReader: FreshReaderState,
+    current: String,
+    onRun: () -> Unit,
+) {
+    val active = freshReader.forText == current &&
+        (freshReader.busy || freshReader.output != null || freshReader.error != null)
+    LensSecondaryButton(
+        text = stringResource(R.string.fresh_reader_btn),
+        onClick = onRun,
+        enabled = !freshReader.busy && current.isNotBlank(),
+        modifier = Modifier.testTag("fresh_reader_btn"),
+    )
+    if (active) {
+        LensCard(modifier = Modifier.fillMaxWidth().testTag("fresh_reader_card")) {
+            Text(
+                text = stringResource(R.string.fresh_reader_title),
+                style = LensTheme.type.action,
+                color = LensTheme.colors.text,
+            )
+            LensCaption(stringResource(R.string.fresh_reader_hint))
+            when {
+                freshReader.busy -> Text(
+                    text = stringResource(R.string.fresh_reader_loading),
+                    style = LensTheme.type.body,
+                    color = LensTheme.colors.textSecondary,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                freshReader.error != null -> Text(
+                    text = freshReader.error,
+                    style = LensTheme.type.body,
+                    color = LensTheme.colors.activity,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                freshReader.output != null -> Text(
+                    text = freshReader.output,
+                    style = LensTheme.type.body,
+                    color = LensTheme.colors.textSecondary,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
+    }
 }
 
 private const val TAB_RESULT = 0

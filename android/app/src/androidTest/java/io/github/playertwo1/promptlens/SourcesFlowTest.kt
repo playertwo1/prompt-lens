@@ -16,16 +16,15 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.hasScrollToIndexAction
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -57,7 +56,6 @@ import io.github.playertwo1.promptlens.ui.project.SourcePreviewContent
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
-import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -75,6 +73,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 
 /**
  * Telas A08 a A12 no aparelho, com Keystore, HTTP e arquivos reais. Só o Google e o GitHub são locais: a
@@ -90,6 +89,7 @@ class SourcesFlowTest {
     private val dir = File(context.cacheDir, "sources-flow-test")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val server = MockWebServer()
+
     @Volatile private var granted = true
     private var openSource by mutableStateOf<String?>(null)
     private var theme by mutableStateOf(ThemeMode.Dark)
@@ -100,8 +100,7 @@ class SourcesFlowTest {
     private val authorizer = object : DriveAuthorizer {
         override suspend fun pick(email: String?, fileIds: List<String>): DriveAuth = finish(null)
         override fun finish(data: Intent?): DriveAuth = DriveAuth.Granted("t", listOf("briefing", "reuniao", "foto"))
-        override suspend fun silent(email: String): DriveAuth =
-            if (granted) DriveAuth.Granted("t") else DriveAuth.NeedsUser(ConsentPrompt(null))
+        override suspend fun silent(email: String): DriveAuth = if (granted) DriveAuth.Granted("t") else DriveAuth.NeedsUser(ConsentPrompt(null))
         override suspend fun clear(token: String) = Unit
         override suspend fun revoke(email: String): Boolean = true
     }
@@ -153,15 +152,13 @@ class SourcesFlowTest {
         dir.deleteRecursively()
     }
 
-    private fun meta(name: String, mime: String) =
-        MockResponse().setBody("""{"id":"x","name":"$name","mimeType":"$mime","version":"12","capabilities":{"canDownload":true}}""")
+    private fun meta(name: String, mime: String) = MockResponse().setBody("""{"id":"x","name":"$name","mimeType":"$mime","version":"12","capabilities":{"canDownload":true}}""")
 
     private fun str(id: Int, vararg args: Any): String = context.getString(id, *args)
 
     private fun plural(id: Int, n: Int): String = context.resources.getQuantityString(id, n, n)
 
-    private fun waitText(text: String, millis: Long = 10_000) =
-        rule.waitUntil(millis) { rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
+    private fun waitText(text: String, millis: Long = 10_000) = rule.waitUntil(millis) { rule.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty() }
 
     /** Guarda a tela nos dois temas para comparar com a referência. */
     private fun shot(name: String) {

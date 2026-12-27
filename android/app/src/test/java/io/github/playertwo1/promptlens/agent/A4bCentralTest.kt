@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -12,6 +13,26 @@ class A4bCentralTest {
     private val accA1 = AccountRef("provA", "u1", organizationId = "org1")
     private val accA2 = AccountRef("provA", "u2", organizationId = "org1")
     private val accB1 = AccountRef("provB", "u3")
+
+    @Test
+    fun `forgetAccount safely cleans up previously stored legacy swarm keys`() {
+        val ctx = inMemoryContext()
+        val rawPrefs = ctx.getSharedPreferences("promptlens_agentes", Context.MODE_PRIVATE)
+        rawPrefs.edit()
+            .putString("swarm.account", "provA|u1|org1")
+            .putString("swarm.model", "legacy-model")
+            .putString("swarm.effort", "high")
+            .apply()
+
+        val prefs = AgentPreferences(ctx)
+        prefs.forgetAccount(accA2)
+        assertTrue(rawPrefs.contains("swarm.account"))
+
+        prefs.forgetAccount(accA1)
+        assertFalse(rawPrefs.contains("swarm.account"))
+        assertFalse(rawPrefs.contains("swarm.model"))
+        assertFalse(rawPrefs.contains("swarm.effort"))
+    }
 
     @Test
     fun `precedence session over project over global and disconnect does not affect other accounts`() {
@@ -47,9 +68,9 @@ class A4bCentralTest {
         val sp = object : SharedPreferences {
             override fun getAll(): MutableMap<String, *> = map
             override fun getString(key: String?, defValue: String?) = map[key] as? String ?: defValue
+
             @Suppress("UNCHECKED_CAST")
-            override fun getStringSet(key: String?, defValues: MutableSet<String>?) =
-                (map[key] as? MutableSet<String>) ?: defValues
+            override fun getStringSet(key: String?, defValues: MutableSet<String>?) = (map[key] as? MutableSet<String>) ?: defValues
             override fun getInt(key: String?, defValue: Int) = map[key] as? Int ?: defValue
             override fun getLong(key: String?, defValue: Long) = map[key] as? Long ?: defValue
             override fun getFloat(key: String?, defValue: Float) = map[key] as? Float ?: defValue

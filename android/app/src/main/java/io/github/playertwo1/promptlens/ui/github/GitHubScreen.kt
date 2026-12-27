@@ -1,16 +1,11 @@
 package io.github.playertwo1.promptlens.ui.github
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -21,24 +16,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.BuildConfig
 import io.github.playertwo1.promptlens.R
-import io.github.playertwo1.promptlens.agent.LoginFlow
 import io.github.playertwo1.promptlens.github.GitHubAccountState
 import io.github.playertwo1.promptlens.github.GitHubDeviceFlowError
 import io.github.playertwo1.promptlens.github.GitHubProjectContext
 import io.github.playertwo1.promptlens.github.GitHubRepoSummary
 import io.github.playertwo1.promptlens.github.GitHubWorkspaceState
+import io.github.playertwo1.promptlens.ui.components.GitHubDeviceCodeCard
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
@@ -49,6 +39,7 @@ import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.components.LineField
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 @Composable
@@ -79,24 +70,15 @@ fun GitHubPanel(
     onOpenBrowser: ((String) -> Boolean)? = null,
     onRefreshRepos: (() -> Unit)? = null,
 ) {
-    val context = LocalContext.current
     val colors = LensTheme.colors
     var tokenInput by remember { mutableStateOf("") }
-    var tokenVisible by remember { mutableStateOf(false) }
     var prTitleInput by remember { mutableStateOf("") }
     var prBodyInput by remember { mutableStateOf("") }
     var showPatFallback by remember { mutableStateOf(false) }
     var showDisconnectDialog by remember { mutableStateOf(false) }
-    var codeCopied by remember { mutableStateOf(false) }
-    var browserErrorRes by remember { mutableStateOf<Int?>(null) }
 
     val activePrompt = accountState.deviceCodePrompt
     val isBusy = accountState.isConnecting || accountState.isRefreshingRepos || workspaceState.isLoading
-
-    LaunchedEffect(activePrompt?.userCode) {
-        codeCopied = false
-        browserErrorRes = null
-    }
 
     LaunchedEffect(workspaceState.pendingProposal?.pushApprovalBindingHash) {
         prTitleInput = ""
@@ -110,8 +92,6 @@ fun GitHubPanel(
     }
 
     val canUseDeviceFlow = deviceFlowEnabled && onStartDeviceFlow != null
-    val copyCodeLabel = stringResource(R.string.github_device_copy_code)
-    val openBrowserAction: (String) -> Boolean = onOpenBrowser ?: { url -> LoginFlow.openBrowser(context, url) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -124,77 +104,11 @@ fun GitHubPanel(
         val account = accountState.account
         if (account == null) {
             if (activePrompt != null) {
-                val isSafeVerificationUrl = LoginFlow.isAllowedLoginUrl(activePrompt.verificationUri)
-                val copyUserCode = {
-                    val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    clipboard?.setPrimaryClip(ClipData.newPlainText(copyCodeLabel, activePrompt.userCode))
-                    codeCopied = true
-                }
-                LensCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = stringResource(R.string.github_device_code_instructions),
-                            style = LensTheme.type.body,
-                            color = colors.text,
-                        )
-                        Text(
-                            text = activePrompt.userCode,
-                            style = LensTheme.type.title.copy(fontFamily = FontFamily.Monospace),
-                            color = colors.text,
-                            modifier = Modifier.clickable(onClick = copyUserCode),
-                        )
-                        LensCaption(
-                            text = stringResource(R.string.github_device_url_label, activePrompt.verificationUri),
-                        )
-                        LensCaption(
-                            text = stringResource(R.string.github_device_code_waiting),
-                        )
-                        if (!isSafeVerificationUrl) {
-                            LensNote(
-                                text = stringResource(R.string.github_device_invalid_url),
-                                borderColor = colors.error,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            LensSecondaryButton(
-                                text = stringResource(
-                                    if (codeCopied) {
-                                        R.string.github_device_code_copied
-                                    } else {
-                                        R.string.github_device_copy_code
-                                    },
-                                ),
-                                onClick = copyUserCode,
-                                fillMaxWidth = false,
-                                modifier = Modifier.weight(1f),
-                            )
-                            LensPrimaryButton(
-                                text = stringResource(R.string.github_device_open_browser),
-                                onClick = {
-                                    if (!isSafeVerificationUrl) {
-                                        browserErrorRes = R.string.github_device_invalid_url
-                                    } else {
-                                        val opened = openBrowserAction(activePrompt.verificationUri)
-                                        browserErrorRes = if (opened) null else R.string.failure_browser
-                                    }
-                                },
-                                // isConnecting stays true while waiting for the authorization made in the browser.
-                                enabled = isSafeVerificationUrl,
-                                fillMaxWidth = false,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        TextButton(onClick = onCancelDeviceFlow) {
-                            Text(
-                                text = stringResource(R.string.github_device_cancel),
-                                color = colors.textSecondary,
-                            )
-                        }
-                    }
-                }
+                GitHubDeviceCodeCard(
+                    prompt = activePrompt,
+                    onCancel = onCancelDeviceFlow,
+                    onOpenBrowser = onOpenBrowser,
+                )
             } else if (canUseDeviceFlow) {
                 LensPrimaryButton(
                     text = stringResource(R.string.github_sign_in_browser),
@@ -214,14 +128,11 @@ fun GitHubPanel(
                     PatTokenInput(
                         tokenInput = tokenInput,
                         onTokenChange = { tokenInput = it },
-                        tokenVisible = tokenVisible,
-                        onToggleVisibility = { tokenVisible = !tokenVisible },
                         enabled = !isBusy,
                         primarySubmit = false,
                         onSubmit = {
                             val submitted = tokenInput
                             tokenInput = ""
-                            tokenVisible = false
                             onConnectToken(submitted)
                         },
                     )
@@ -230,14 +141,11 @@ fun GitHubPanel(
                 PatTokenInput(
                     tokenInput = tokenInput,
                     onTokenChange = { tokenInput = it },
-                    tokenVisible = tokenVisible,
-                    onToggleVisibility = { tokenVisible = !tokenVisible },
                     enabled = !isBusy,
                     primarySubmit = true,
                     onSubmit = {
                         val submitted = tokenInput
                         tokenInput = ""
-                        tokenVisible = false
                         onConnectToken(submitted)
                     },
                 )
@@ -321,7 +229,9 @@ fun GitHubPanel(
                         } else {
                             null
                         },
-                        onClick = if (isBusy) null else {
+                        onClick = if (isBusy) {
+                            null
+                        } else {
                             { onSelectRepo(repo) }
                         },
                         horizontalPadding = 0.dp,
@@ -455,7 +365,7 @@ fun GitHubPanel(
             GitHubDeviceFlowError.DENIED -> stringResource(R.string.github_device_denied)
             null -> accountState.lastError
         }
-        val error = workspaceState.lastError ?: browserErrorRes?.let { stringResource(it) } ?: accountError
+        val error = workspaceState.lastError ?: accountError
         if (error != null) {
             LensNote(
                 text = error,
@@ -469,51 +379,37 @@ fun GitHubPanel(
 private fun PatTokenInput(
     tokenInput: String,
     onTokenChange: (String) -> Unit,
-    tokenVisible: Boolean,
-    onToggleVisibility: () -> Unit,
     enabled: Boolean,
     primarySubmit: Boolean,
     onSubmit: () -> Unit,
 ) {
-    val colors = LensTheme.colors
+    val canSubmit = tokenInput.isNotBlank() && enabled
+    val submit = {
+        if (canSubmit) {
+            onSubmit()
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
+        LineField(
             value = tokenInput,
-            onValueChange = onTokenChange,
-            label = { Text(stringResource(R.string.github_connect_pat)) },
-            singleLine = true,
+            onChange = onTokenChange,
+            label = stringResource(R.string.github_connect_pat),
+            secret = true,
             enabled = enabled,
-            visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Password,
-                autoCorrectEnabled = false,
-            ),
-            trailingIcon = {
-                IconButton(onClick = onToggleVisibility, enabled = enabled) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_eye),
-                        contentDescription = stringResource(
-                            if (tokenVisible) R.string.github_token_hide_cd else R.string.github_token_show_cd,
-                        ),
-                        tint = if (tokenVisible) colors.accent else colors.textSecondary,
-                    )
-                }
-            },
-            modifier = Modifier.fillMaxWidth(),
+            onDone = submit,
         )
         if (primarySubmit) {
             LensPrimaryButton(
                 text = stringResource(R.string.github_connect_pat),
-                onClick = onSubmit,
-                enabled = tokenInput.isNotBlank() && enabled,
+                onClick = submit,
+                enabled = canSubmit,
             )
         } else {
             LensSecondaryButton(
                 text = stringResource(R.string.github_connect_pat),
-                onClick = onSubmit,
-                enabled = tokenInput.isNotBlank() && enabled,
+                onClick = submit,
+                enabled = canSubmit,
             )
         }
     }
 }
-

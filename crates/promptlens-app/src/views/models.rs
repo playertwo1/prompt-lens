@@ -234,6 +234,28 @@ fn cli_section(
 /// Limite de linhas renderizadas por frame no seletor inline de modelos.
 pub const MODEL_PICKER_MAX_VISIBLE: usize = 50;
 
+/// Próximo limite de linhas visíveis ao acionar "Mostrar mais" no catálogo da conta.
+pub fn next_account_catalog_limit(current: usize) -> usize {
+    current
+        .max(MODEL_PICKER_MAX_VISIBLE)
+        .saturating_add(MODEL_PICKER_MAX_VISIBLE)
+}
+
+/// Atualiza a conta selecionada em Modelos; quando a conta muda (ou é fechada),
+/// reinicia o limite de paginação para `MODEL_PICKER_MAX_VISIBLE` e retorna `true`.
+pub fn apply_models_account_selection(
+    current: &mut Option<String>,
+    visible_limit: &mut usize,
+    next: Option<String>,
+) -> bool {
+    if *current == next {
+        return false;
+    }
+    *current = next;
+    *visible_limit = MODEL_PICKER_MAX_VISIBLE;
+    true
+}
+
 /// Resultado filtrado e ranqueado do seletor inline de modelos.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RankedModels<'a> {
@@ -374,12 +396,13 @@ pub fn cached_ranked_models_in(
 /// 3) correspondências por prefixo (quando há busca),
 /// 4) correspondências por substring em ordem alfabética.
 ///
-/// Limita as linhas visíveis a `MODEL_PICKER_MAX_VISIBLE` para manter a UI leve.
-pub fn filter_and_rank_models<'a>(
+/// Limita as linhas visíveis a `max_visible` para manter a UI leve e permitir paginação incremental.
+pub fn filter_and_rank_models_with_limit<'a>(
     models: &'a [ModelInfo],
     query: &str,
     active_model: &str,
     preset_default: &str,
+    max_visible: usize,
 ) -> RankedModels<'a> {
     let total_count = models.len();
     let q = query.trim().to_lowercase();
@@ -413,9 +436,11 @@ pub fn filter_and_rank_models<'a>(
             .then_with(|| a.1.cmp(&b.1))
             .then_with(|| a.2.id.cmp(&b.2.id))
     };
-    if ranked.len() > MODEL_PICKER_MAX_VISIBLE {
-        ranked.select_nth_unstable_by(MODEL_PICKER_MAX_VISIBLE, cmp_key);
-        ranked.truncate(MODEL_PICKER_MAX_VISIBLE);
+    if max_visible == 0 {
+        ranked.clear();
+    } else if ranked.len() > max_visible {
+        ranked.select_nth_unstable_by(max_visible, cmp_key);
+        ranked.truncate(max_visible);
     }
     ranked.sort_by(cmp_key);
 
@@ -427,6 +452,23 @@ pub fn filter_and_rank_models<'a>(
         total_count,
         remaining_count,
     }
+}
+
+/// Filtra `models` e limita as linhas visíveis a `MODEL_PICKER_MAX_VISIBLE`.
+#[cfg(test)]
+pub fn filter_and_rank_models<'a>(
+    models: &'a [ModelInfo],
+    query: &str,
+    active_model: &str,
+    preset_default: &str,
+) -> RankedModels<'a> {
+    filter_and_rank_models_with_limit(
+        models,
+        query,
+        active_model,
+        preset_default,
+        MODEL_PICKER_MAX_VISIBLE,
+    )
 }
 
 /// Move o índice destacado no seletor inline de modelos com wrap-around.
@@ -570,12 +612,18 @@ fn model_controls(
         );
     }
     if custom_active {
-        models = models.child(ui.pill(
-            ("mchip", index * 16 + 14),
-            current.clone(),
-            true,
-            this.focus.get(format!("mchip:{}:active", profile.id), cx),
-        ));
+        let edit_active = edit_profile.clone();
+        models = models.child(
+            ui.pill(
+                ("mchip", index * 16 + 14),
+                current.clone(),
+                true,
+                this.focus.get(format!("mchip:{}:active", profile.id), cx),
+            )
+            .on_activate(cx, move |this, window, cx| {
+                this.open_provider_modal(Some(edit_active.clone()), window, cx)
+            }),
+        );
     }
     models = models.child(
         ui.pill(
@@ -3387,5 +3435,157 @@ mod tests {
             "openai/model-002",
         );
         assert!(!Rc::ptr_eq(&by_default, &by_rev));
+    }
+
+    #[test]
+    fn filter_and_rank_models_with_limit_paginates_past_50_and_filters_tail_models() {
+        let models: Vec<ModelInfo> = (0..120)
+            .map(|i| ModelInfo {
+                id: format!("provider/model-{i:03}"),
+                name: format!("Catalog Model {i:03}"),
+            })
+            .collect();
+
+        // First page: 50 visible, 70 remaining.
+        let page1 =
+            filter_and_rank_models_with_limit(&models, "", "", "", MODEL_PICKER_MAX_VISIBLE);
+        assert_eq!(page1.visible.len(), 50);
+        assert_eq!(page1.remaining_count, 70);
+
+        // Second page: 100 visible, 20 remaining.
+        let limit2 = next_account_catalog_limit(MODEL_PICKER_MAX_VISIBLE);
+        assert_eq!(limit2, 100);
+        let page2 = filter_and_rank_models_with_limit(&models, "", "", "", limit2);
+        assert_eq!(page2.visible.len(), 100);
+        assert_eq!(page2.remaining_count, 20);
+        assert_eq!(page2.visible[99].id, "provider/model-099");
+
+        // Third page: all 120 visible, 0 remaining.
+        let limit3 = next_account_catalog_limit(limit2);
+        assert_eq!(limit3, 150);
+        let page3 = filter_and_rank_models_with_limit(&models, "", "", "", limit3);
+        assert_eq!(page3.visible.len(), 120);
+        assert_eq!(page3.remaining_count, 0);
+        assert_eq!(page3.visible[119].id, "provider/model-119");
+
+        // Searching finds models ranked past index 50 immediately on page 1.
+        let tail_search = filter_and_rank_models_with_limit(
+            &models,
+            "model-115",
+            "",
+            "",
+            MODEL_PICKER_MAX_VISIBLE,
+        );
+        assert_eq!(tail_search.visible.len(), 1);
+        assert_eq!(tail_search.visible[0].id, "provider/model-115");
+        assert_eq!(tail_search.remaining_count, 0);
+
+        // Unmatched query returns empty visible list and zero remaining.
+        let no_match = filter_and_rank_models_with_limit(
+            &models,
+            "nonexistent-xyz",
+            "",
+            "",
+            MODEL_PICKER_MAX_VISIBLE,
+        );
+        assert!(no_match.visible.is_empty());
+        assert_eq!(no_match.matched_count, 0);
+        assert_eq!(no_match.remaining_count, 0);
+    }
+
+    #[test]
+    fn sidebar_labels_disambiguate_colliding_base_prefixes_and_shorten_unique_ones() {
+        let mut p1 = Profile::from_preset("p-1", "claude-code");
+        p1.label = "Claude Code (subscription)".to_string();
+        let mut p2 = Profile::from_preset("p-2", "claude-code");
+        p2.label = "Claude Code (work)".to_string();
+        let mut p3 = Profile::from_preset("p-3", "openai");
+        p3.label = "OpenAI (personal)".to_string();
+        let mut p4 = Profile::from_preset("p-4", "deepseek");
+        p4.label = "DeepSeek".to_string();
+
+        // Unique profile with parenthetical qualifier is shortened.
+        assert_eq!(
+            account::sidebar_labels(std::slice::from_ref(&p1)),
+            vec!["Claude Code".to_string()]
+        );
+
+        // Colliding base prefixes keep full labels while unique profiles remain compact.
+        assert_eq!(
+            account::sidebar_labels(&[p1, p2, p3, p4]),
+            vec![
+                "Claude Code (subscription)".to_string(),
+                "Claude Code (work)".to_string(),
+                "OpenAI".to_string(),
+                "DeepSeek".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn models_account_selection_resets_pagination_on_switch_and_escape() {
+        let mut selected: Option<String> = None;
+        let mut visible_limit = MODEL_PICKER_MAX_VISIBLE;
+
+        // Opening an account changes selection and keeps the initial 50-row limit.
+        assert!(apply_models_account_selection(
+            &mut selected,
+            &mut visible_limit,
+            Some("acc-1".to_string()),
+        ));
+        assert_eq!(selected.as_deref(), Some("acc-1"));
+        assert_eq!(visible_limit, MODEL_PICKER_MAX_VISIBLE);
+
+        // Show-more advances the page limit by 50 each activation.
+        visible_limit = next_account_catalog_limit(visible_limit);
+        visible_limit = next_account_catalog_limit(visible_limit);
+        assert_eq!(visible_limit, MODEL_PICKER_MAX_VISIBLE * 3);
+
+        // Re-selecting the same account does not reset pagination.
+        assert!(!apply_models_account_selection(
+            &mut selected,
+            &mut visible_limit,
+            Some("acc-1".to_string()),
+        ));
+        assert_eq!(visible_limit, MODEL_PICKER_MAX_VISIBLE * 3);
+
+        // Switching to a different account resets pagination back to 50.
+        assert!(apply_models_account_selection(
+            &mut selected,
+            &mut visible_limit,
+            Some("acc-2".to_string()),
+        ));
+        assert_eq!(selected.as_deref(), Some("acc-2"));
+        assert_eq!(visible_limit, MODEL_PICKER_MAX_VISIBLE);
+
+        // Paginate again, then exit via Escape (None) and confirm reset back to 50.
+        visible_limit = next_account_catalog_limit(visible_limit);
+        assert_eq!(visible_limit, MODEL_PICKER_MAX_VISIBLE * 2);
+        assert!(apply_models_account_selection(
+            &mut selected,
+            &mut visible_limit,
+            None,
+        ));
+        assert_eq!(selected, None);
+        assert_eq!(visible_limit, MODEL_PICKER_MAX_VISIBLE);
+    }
+
+    #[test]
+    fn account_catalog_i18n_keys_localize_show_more_and_search_placeholder() {
+        for lang in [crate::i18n::Lang::PtBr, crate::i18n::Lang::En] {
+            let l = L(lang);
+            let ph = l.t("ui.models_search_placeholder");
+            assert_ne!(ph, "ui.models_search_placeholder");
+            assert!(!ph.is_empty());
+
+            let remaining = l.f("ui.models_remaining", &[("n", "42")]);
+            assert!(remaining.contains("42"));
+            assert!(!remaining.contains('{') && !remaining.contains('}'));
+            assert!(
+                !remaining.to_lowercase().contains("edit")
+                    && !remaining.to_lowercase().contains("edite"),
+                "ui.models_remaining should not direct users to edit the account: {remaining}"
+            );
+        }
     }
 }

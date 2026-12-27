@@ -1,14 +1,14 @@
-# E6 — Orquestração Android
+# E6 — Enxame no Android (substituída pelo criador de prompts)
 
-**Estado** · Código pronto, [aceite real BLOCKED](../../qa/evolucao-v1/E6.md) · **Checkpoint** CPE6 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
+**Estado** · Fluxo de criação convertido para **criador de prompts de enxame** ([Refinamento R2–R4, R9, R11–R12](../REFINAMENTO-PROMPTS.md)) · Histórico de execuções anteriores preservado somente leitura · [Registro histórico da execução (BLOCKED)](../../qa/evolucao-v1/E6.md) · **Checkpoint** CPE6 · [Índice](../EVOLUCAO-V1.md) · [Decisões e fontes](BASE.md)
 
-**Resultado esperado** — Executar quatro modos com passagem explícita de resultados.
+> **Alinhamento de escopo (25/12/2026 · R11)** — O PromptLens só cria prompts; quem executa e coordena os agentes é a ferramenta que recebe o texto. As entradas de enxame no editor e na conversa agora abrem o **criador de prompts** (`SwarmPromptScreens.kt` + `SwarmRefinePanels.kt`) com os sete modelos oficiais (implementação paralela, modelos cruzados, reparo de testes, investigação com hipóteses rivais, Boost, Teamwork e subagente), conselheiro de modo (R2), contrato completo por worker (R3) e verificação proporcional e independente (R4/R12), gerando o prompt para copiar, abrir no editor ou salvar na biblioteca — sem disparar chamadas de enxame dentro do app. As telas `SwarmRunContent` e `SwarmArtifactContent` permanecem apenas para abrir execuções antigas já salvas no aparelho; as antigas telas de criação de execução (`SwarmPlanScreens.kt`) foram removidas.
 
-**Pré-requisito** — CPE5 aprovado com evidência.
+**Resultado atual** — Gerar prompts estruturados de enxame (7 modelos oficiais) no Android e no Windows, sem executar agentes dentro do app.
 
-**Onde trabalhar** — `swarm/` (motor, planos, armazenamento) e `ui/swarm/` (telas). Os módulos SwarmScheduler, QuotaStore e EffectBarrier previstos aqui já não existiam. [Painel ativo](../../design/android/escuro/09.png) · [Auditoria](../../design/android/escuro/11.png) · [Animação](../../design/android/enxame.gif).
+**Onde trabalhar** — `core/SwarmTemplates.kt` / `crates/promptlens-core/src/swarm/` (modelos, conselheiro e contrato), `ui/swarm/SwarmPromptScreens.kt` e `ui/swarm/SwarmRefinePanels.kt` (telas de criação de prompt), e `ui/swarm/SwarmRunScreens.kt` (leitura de histórico antigo).
 
-## Fatias em ordem
+## Registro histórico da E6 original (motor de execução)
 
 - [x] **E6.1 · Plano editável** — Escolher modo no editor ou na sessão. Exibir objetivo, entregas, papéis, fontes, conta, modelo, estimativa de chamadas e limites. Permitir edição antes de executar. Validar ciclos, dependências, capacidade e transferência de contexto antes de reservar cota.
 

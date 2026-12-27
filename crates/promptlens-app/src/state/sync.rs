@@ -26,6 +26,7 @@ impl AppState {
             return false;
         }
         self.live_vars = vars;
+        crate::app::sync_expander(crate::app::ExpanderSync::LiveVars(self.live_vars.clone()));
         true
     }
 

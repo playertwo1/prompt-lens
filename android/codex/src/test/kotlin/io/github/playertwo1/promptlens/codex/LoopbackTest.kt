@@ -1,13 +1,13 @@
 package io.github.playertwo1.promptlens.codex
 
-import java.net.HttpURLConnection
-import java.net.Socket
-import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Test
+import java.net.HttpURLConnection
+import java.net.Socket
+import java.net.URL
 
 class LoopbackTest {
     private fun get(port: Int, path: String, acceptLanguage: String? = null): Pair<Int, HttpURLConnection> {

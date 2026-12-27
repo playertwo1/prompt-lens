@@ -1,10 +1,5 @@
 package io.github.playertwo1.promptlens.codex
 
-import java.net.ConnectException
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.util.concurrent.CopyOnWriteArrayList
-import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -16,6 +11,11 @@ import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
+import java.net.ConnectException
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
 
 class LoginTest {
     private val clock = FakeClock()
@@ -34,8 +34,7 @@ class LoginTest {
         fake.close()
     }
 
-    private fun login(timeoutMs: Long = 10_000, openBrowser: (String) -> Unit = ::browserCompletes): SignInResult =
-        runBlocking { CodexLogin(fake.endpoints(), vault, http, clock).signIn(openBrowser, timeoutMs) }
+    private fun login(timeoutMs: Long = 10_000, openBrowser: (String) -> Unit = ::browserCompletes): SignInResult = runBlocking { CodexLogin(fake.endpoints(), vault, http, clock).signIn(openBrowser, timeoutMs) }
 
     private fun browserCompletes(url: String) {
         thread { Browser.completeLogin(url) }

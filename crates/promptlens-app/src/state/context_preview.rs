@@ -340,6 +340,7 @@ impl AppState {
             .unwrap_or_default();
         req.agent = self.settings.agent.clone();
         req.options.mask_secrets = self.prefs.mask_secrets;
+        req.options.compress_code = self.context_compress_code;
         let filters = self.active_project_filters();
         req.options.always_include = filters.always_include;
         req.options.exclude_patterns = self.effective_exclude_patterns();
@@ -355,6 +356,15 @@ impl AppState {
         if let Some(backend) = &self.backend {
             backend.engine.clear_cache();
         }
+        self.refresh_context(prompt, cx);
+        cx.notify();
+    }
+
+    pub fn set_context_compress_code(&mut self, on: bool, prompt: String, cx: &mut Context<Self>) {
+        if self.context_compress_code == on {
+            return;
+        }
+        self.context_compress_code = on;
         self.refresh_context(prompt, cx);
         cx.notify();
     }

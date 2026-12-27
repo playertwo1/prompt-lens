@@ -11,6 +11,9 @@ import io.github.playertwo1.promptlens.agent.ConnectResult
 import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.LoginBrowserUnavailable
 import io.github.playertwo1.promptlens.agent.ModelsUnavailableException
+import io.github.playertwo1.promptlens.agent.assertEquals
+import io.github.playertwo1.promptlens.agent.assertFailsWith
+import io.github.playertwo1.promptlens.agent.assertTrue
 import io.github.playertwo1.promptlens.codex.CodexAccount
 import io.github.playertwo1.promptlens.codex.CodexEndpoints
 import io.github.playertwo1.promptlens.codex.CodexError
@@ -24,9 +27,6 @@ import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
-import io.github.playertwo1.promptlens.agent.assertEquals
-import io.github.playertwo1.promptlens.agent.assertFailsWith
-import io.github.playertwo1.promptlens.agent.assertTrue
 
 /** Cofre em memória para os testes do adaptador. Nenhum arquivo, nenhuma chave real. */
 internal class MemoryVault : CodexVault {
@@ -170,9 +170,11 @@ class CodexAdapterTest {
         signedInAccount()
         // Primeira tentativa 401, refresh aceito, nova tentativa 401 de novo: reautenticação.
         server.enqueue(MockResponse().setResponseCode(401))
-        server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(
-            """{"access_token":"acesso-2","refresh_token":"refresh-2","expires_in":3600}""",
-        ))
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "application/json").setBody(
+                """{"access_token":"acesso-2","refresh_token":"refresh-2","expires_in":3600}""",
+            ),
+        )
         server.enqueue(MockResponse().setResponseCode(401))
 
         val error = assertFailsWith<ModelsUnavailableException> { adapter.models(ref) }
@@ -245,9 +247,11 @@ class CodexAdapterTest {
     fun rejectedTokenInTheStreamNeedsReauthAndUpdatesTheStatus() = runBlocking {
         signedInAccount()
         server.enqueue(MockResponse().setResponseCode(401))
-        server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(
-            """{"access_token":"acesso-2","refresh_token":"refresh-2","expires_in":3600}""",
-        ))
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "application/json").setBody(
+                """{"access_token":"acesso-2","refresh_token":"refresh-2","expires_in":3600}""",
+            ),
+        )
         server.enqueue(MockResponse().setResponseCode(401))
 
         val events = adapter.send(request()).toList()

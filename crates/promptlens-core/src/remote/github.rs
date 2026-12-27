@@ -8,14 +8,18 @@ use super::http::{
     Body, ErrorMapper, INVALID_JSON, RemoteHttp, RemoteResult, TokenSource, api_url, header_number,
     retry_after, text_of,
 };
-use super::models::{SourceRef, SourceState};
+use super::lock;
+use super::models::{AccountRef, SourceRef, SourceState};
 use crate::context::files;
 use reqwest::header::{HeaderMap, LINK};
 use reqwest::{Client, Url};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::Arc;
+use std::future::Future;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::OnceCell;
 
 const PAGE_SIZE: &str = "50";
 const JSON_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -166,6 +170,61 @@ pub(super) fn is_linkable_path(path: &str) -> bool {
     is_safe_path(path) && !is_protected(path, false)
 }
 
+type RepoCacheKey = (AccountRef, u64);
+type TreeCacheKey = (AccountRef, u64, String, bool);
+type RepoCell = Arc<OnceCell<RemoteResult<GitHubRepo>>>;
+type TreeCell = Arc<OnceCell<RemoteResult<Arc<GitHubFolder>>>>;
+
+/// Cache por lote de verificação: compartilha pedidos de repositório e árvore dentro de uma única
+/// chamada de `ProjectSources::check` e é descartado ao final dela.
+#[derive(Default)]
+pub(super) struct GitHubBatchCache {
+    repos: Mutex<HashMap<RepoCacheKey, RepoCell>>,
+    trees: Mutex<HashMap<TreeCacheKey, TreeCell>>,
+}
+
+impl GitHubBatchCache {
+    async fn repo<F, Fut>(
+        &self,
+        account: &AccountRef,
+        repo_id: u64,
+        fetch: F,
+    ) -> RemoteResult<GitHubRepo>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = RemoteResult<GitHubRepo>>,
+    {
+        let cell = {
+            let mut map = lock(&self.repos);
+            map.entry((account.clone(), repo_id))
+                .or_insert_with(|| Arc::new(OnceCell::new()))
+                .clone()
+        };
+        cell.get_or_init(fetch).await.clone()
+    }
+
+    async fn tree<F, Fut>(
+        &self,
+        account: &AccountRef,
+        repo_id: u64,
+        treeish: &str,
+        recursive: bool,
+        fetch: F,
+    ) -> RemoteResult<Arc<GitHubFolder>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = RemoteResult<Arc<GitHubFolder>>>,
+    {
+        let cell = {
+            let mut map = lock(&self.trees);
+            map.entry((account.clone(), repo_id, treeish.to_string(), recursive))
+                .or_insert_with(|| Arc::new(OnceCell::new()))
+                .clone()
+        };
+        cell.get_or_init(fetch).await.clone()
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct GitHubClient {
     http: RemoteHttp,
@@ -257,10 +316,23 @@ impl GitHubClient {
         treeish: &str,
         parent: &str,
     ) -> RemoteResult<GitHubFolder> {
+        self.tree(repo_id, treeish, parent, false).await
+    }
+
+    async fn tree(
+        &self,
+        repo_id: u64,
+        treeish: &str,
+        parent: &str,
+        recursive: bool,
+    ) -> RemoteResult<GitHubFolder> {
         if !is_sha(treeish) {
             return Err(SourceState::failed("invalid_sha"));
         }
-        let url = self.repo_url(repo_id, ["git", "trees", treeish])?;
+        let mut url = self.repo_url(repo_id, ["git", "trees", treeish])?;
+        if recursive {
+            url.query_pairs_mut().append_pair("recursive", "1");
+        }
         let body = self.http.get(url, TREE_MAX_BYTES).await?.json()?;
         let tree = body
             .get("tree")
@@ -268,24 +340,71 @@ impl GitHubClient {
             .ok_or(INVALID_JSON)?;
         let mut entries: Vec<GitHubEntry> =
             tree.iter().filter_map(|item| entry(item, parent)).collect();
-        entries.sort_by_cached_key(|entry| {
-            (
-                entry.kind != GitHubEntryKind::Folder,
-                entry.name().to_lowercase(),
-            )
-        });
+        if !recursive {
+            entries.sort_by_cached_key(|entry| {
+                (
+                    entry.kind != GitHubEntryKind::Folder,
+                    entry.name().to_lowercase(),
+                )
+            });
+        }
         Ok(GitHubFolder {
             entries,
             truncated: flag(&body, "truncated").unwrap_or(false),
         })
     }
 
+    async fn repository_cached(
+        &self,
+        account: &AccountRef,
+        id: u64,
+        batch: Option<&GitHubBatchCache>,
+    ) -> RemoteResult<GitHubRepo> {
+        match batch {
+            Some(cache) => cache.repo(account, id, || self.repository(id)).await,
+            None => self.repository(id).await,
+        }
+    }
+
+    async fn tree_cached(
+        &self,
+        account: Option<&AccountRef>,
+        repo_id: u64,
+        treeish: &str,
+        recursive: bool,
+        batch: Option<&GitHubBatchCache>,
+    ) -> RemoteResult<Arc<GitHubFolder>> {
+        match (batch, account) {
+            (Some(cache), Some(account)) => {
+                cache
+                    .tree(account, repo_id, treeish, recursive, || async {
+                        self.tree(repo_id, treeish, "", recursive)
+                            .await
+                            .map(Arc::new)
+                    })
+                    .await
+            }
+            _ => self
+                .tree(repo_id, treeish, "", recursive)
+                .await
+                .map(Arc::new),
+        }
+    }
+
     /// Confirma o repositório e o arquivo na revisão aprovada: ver o repositório não prova acesso ao conteúdo.
-    pub async fn item(&self, source: &SourceRef) -> RemoteResult<RemoteItem> {
+    pub async fn item(
+        &self,
+        source: &SourceRef,
+        batch: Option<&GitHubBatchCache>,
+    ) -> RemoteResult<RemoteItem> {
         let (id, path) = target(source)?;
-        let repo = self.repository(id).await?;
+        let repo = self.repository_cached(&source.account, id, batch).await?;
         let content_id = if repo.can_read {
-            Some(self.locate(id, path, &source.revision).await?.sha)
+            Some(
+                self.locate(Some(&source.account), id, path, &source.revision, batch)
+                    .await?
+                    .sha,
+            )
         } else {
             None
         };
@@ -312,40 +431,102 @@ impl GitHubClient {
 
     /// Texto de `path` em `commit`. Arquivo ausente nessa revisão é [`SourceState::Removed`].
     pub async fn file(&self, repo_id: u64, path: &str, commit: &str) -> RemoteResult<RemoteText> {
-        let found = self.locate(repo_id, path, commit).await?;
+        let found = self.locate(None, repo_id, path, commit, None).await?;
         self.blob(repo_id, &found.sha).await
     }
 
-    async fn locate(&self, repo_id: u64, path: &str, commit: &str) -> RemoteResult<GitHubEntry> {
+    async fn locate(
+        &self,
+        account: Option<&AccountRef>,
+        repo_id: u64,
+        path: &str,
+        commit: &str,
+        batch: Option<&GitHubBatchCache>,
+    ) -> RemoteResult<GitHubEntry> {
         if !is_safe_path(path) {
             return Err(SourceState::Unsupported);
         }
+        match self
+            .tree_cached(account, repo_id, commit, true, batch)
+            .await
+        {
+            Ok(folder) => {
+                if let Some(found) = folder.entries.iter().find(|entry| entry.path == path) {
+                    if path
+                        .rsplit_once('/')
+                        .is_some_and(|(parent, _)| is_protected(parent, true))
+                    {
+                        return Err(SourceState::Removed);
+                    }
+                    return if found.kind == GitHubEntryKind::File {
+                        Ok(found.clone())
+                    } else {
+                        Err(SourceState::Unsupported)
+                    };
+                }
+                if !folder.truncated {
+                    return Err(SourceState::Removed);
+                }
+            }
+            Err(SourceState::TooLarge) => {}
+            Err(state) => return Err(state),
+        }
+        self.locate_by_segments(account, repo_id, path, commit, batch)
+            .await
+    }
+
+    async fn locate_by_segments(
+        &self,
+        account: Option<&AccountRef>,
+        repo_id: u64,
+        path: &str,
+        commit: &str,
+        batch: Option<&GitHubBatchCache>,
+    ) -> RemoteResult<GitHubEntry> {
         let mut treeish = commit.to_string();
         let mut parent = String::new();
         let mut segments = path.split('/').peekable();
         while let Some(segment) = segments.next() {
-            let folder = self.folder(repo_id, &treeish, &parent).await?;
+            let folder = self
+                .tree_cached(account, repo_id, &treeish, false, batch)
+                .await?;
             let truncated = folder.truncated;
             let found = folder
                 .entries
-                .into_iter()
+                .iter()
                 .find(|entry| entry.name() == segment)
                 .ok_or(if truncated {
                     SourceState::TooLarge
                 } else {
                     SourceState::Removed
                 })?;
+            let full_path = if parent.is_empty() {
+                found.path.clone()
+            } else {
+                format!("{parent}/{}", found.path)
+            };
+            let is_folder = found.kind == GitHubEntryKind::Folder;
+            let kind = if is_protected(&full_path, is_folder) {
+                GitHubEntryKind::Protected
+            } else {
+                found.kind
+            };
             if segments.peek().is_none() {
-                return if found.kind == GitHubEntryKind::File {
-                    Ok(found)
+                return if kind == GitHubEntryKind::File {
+                    Ok(GitHubEntry {
+                        path: full_path,
+                        sha: found.sha.clone(),
+                        kind,
+                        size: found.size,
+                    })
                 } else {
                     Err(SourceState::Unsupported)
                 };
             }
-            if found.kind != GitHubEntryKind::Folder {
+            if kind != GitHubEntryKind::Folder {
                 return Err(SourceState::Removed);
             }
-            (treeish, parent) = (found.sha, found.path);
+            (treeish, parent) = (found.sha.clone(), full_path);
         }
         Err(SourceState::Removed)
     }

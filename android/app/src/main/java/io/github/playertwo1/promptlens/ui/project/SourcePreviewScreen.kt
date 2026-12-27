@@ -71,13 +71,13 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 private val MASKED = Regex("""\[REDACTED[^\]\n]*]""")
 private val READ_AT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
@@ -222,8 +222,7 @@ internal fun SourcePreviewContent(
 }
 
 /** Quando o conteúdo mostrado saiu da origem: agora, ou na data da cópia aceita sem rede. */
-private fun readTime(result: SourceReadResult): Long =
-    (result.state as? SourceState.Offline)?.copiaDe ?: result.source.readAt ?: System.currentTimeMillis()
+private fun readTime(result: SourceReadResult): Long = (result.state as? SourceState.Offline)?.copiaDe ?: result.source.readAt ?: System.currentTimeMillis()
 
 @Composable
 private fun ReadNotes(result: SourceReadResult) {
