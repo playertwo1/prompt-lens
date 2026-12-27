@@ -1334,6 +1334,73 @@ pub async fn run_job(
     outcome
 }
 
+/// Parâmetros para uma chamada opcional do leitor novo (R13).
+/// Envia apenas `candidate`, sem o pedido original, contexto ou histórico.
+pub struct FreshReaderJob {
+    pub backend: Arc<Backend>,
+    pub candidate: String,
+    pub profiles: Vec<Profile>,
+    pub clis: Vec<DetectedCli>,
+    pub preferred: Option<String>,
+    pub fallback: bool,
+    pub fallback_on: FallbackOn,
+    pub timeout_s: u64,
+    pub allow_env: bool,
+}
+
+/// Executa o teste do leitor novo (R13) usando a cadeia ativa de provedores de Melhorar.
+pub async fn run_fresh_reader_job(
+    job: FreshReaderJob,
+    cancel: CancellationToken,
+) -> Result<String, String> {
+    let (profiles, _labels) = resolve_profiles_and_labels(job.profiles, &job.clis, job.allow_env);
+    let selected = candidates(&profiles, job.preferred.as_deref(), job.fallback);
+    if selected.is_empty() {
+        return Err("Nenhum provedor configurado.".into());
+    }
+    let env = EnvKeyFallback::new(job.allow_env);
+    let mut chain = Vec::with_capacity(selected.len());
+    for profile in selected {
+        if cancel.is_cancelled() {
+            return Err("Cancelado.".into());
+        }
+        let key = resolve_key(
+            &profile,
+            |k| job.backend.secrets.get(k).ok().flatten(),
+            |v| env.get(v),
+            job.allow_env,
+        )
+        .key;
+        chain.push(ChainProfile { profile, key });
+    }
+    let completer = job
+        .backend
+        .http_client()
+        .map(DefaultCompleter::with_client)
+        .map_err(|e| e.message)?;
+    let (system, user) = promptlens_core::eval_judge::fresh_reader_prompt(&job.candidate);
+    let req = promptlens_core::fallback::CompletionRequest {
+        system: system.to_string(),
+        user,
+        ..Default::default()
+    };
+    let opts = build_chain_options(job.timeout_s, job.fallback_on);
+    let outcome =
+        promptlens_core::fallback::run_chain(&chain, &completer, &req, &opts, &cancel, None, None)
+            .await;
+    match outcome.result {
+        Ok(out) => {
+            let text = out.text.trim().to_string();
+            if text.is_empty() {
+                Err("Resposta vazia.".into())
+            } else {
+                Ok(text)
+            }
+        }
+        Err(err) => Err(err.message),
+    }
+}
+
 /// Resultado de `test_connection`: latência, catálogo de modelos e flag quando o catálogo online
 /// foi ignorado por `prefs.online_models == false` em um provedor remoto.
 #[derive(Debug, Clone, PartialEq, Eq)]

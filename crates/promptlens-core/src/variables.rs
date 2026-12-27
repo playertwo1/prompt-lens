@@ -72,6 +72,15 @@ impl Variables {
     }
 }
 
+/// Retorna `true` se o texto mencionar `{{clipboard}}` (ignorando maiúsculas e espaços).
+pub fn mentions_clipboard(text: &str) -> bool {
+    text.contains("{{")
+        && text
+            .to_ascii_lowercase()
+            .replace(' ', "")
+            .contains("{{clipboard}}")
+}
+
 /// Retorna `(date, time, datetime)` no formato `YYYY-MM-DD`, `HH:MM` e `YYYY-MM-DD HH:MM`.
 pub fn current_date_time() -> (String, String, String) {
     format_date_time_parts(current_date_time_parts())

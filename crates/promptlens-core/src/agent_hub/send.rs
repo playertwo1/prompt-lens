@@ -13,7 +13,11 @@ use crate::skills::sections;
 use crate::skills::session::{SkillError, SkillState, Step};
 use crate::storage::new_id;
 use crate::swarm::{SwarmCallError, call_profile};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Intervalo mínimo entre notificações de gravação em disco durante o streaming.
+const STREAM_CHECKPOINT: Duration = Duration::from_secs(10);
 
 /// Por que nada foi enviado. O texto e os anexos continuam no rascunho.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,8 +296,14 @@ impl AgentHub {
                 };
             }
         }
-        self.touch();
-        let _ = tokio::task::spawn_blocking(move || self.save_now()).await;
+        self.ring();
+        let hub = Arc::clone(&self);
+        let saved = tokio::task::spawn_blocking(move || hub.save_now())
+            .await
+            .unwrap_or(false);
+        if !saved {
+            self.touch();
+        }
     }
 
     async fn call(
@@ -325,6 +335,7 @@ impl AgentHub {
         if cancel.is_cancelled() {
             return Err(SwarmCallError::OutcomeUnknown);
         }
+        let last_checkpoint = Mutex::new(Instant::now());
         let timeout = self.accounts.config().timeout;
         call_profile(
             self.completer.as_ref(),
@@ -334,7 +345,13 @@ impl AgentHub {
             cancel,
             &|chunk| {
                 if self.chat.append(&ticket, chunk) {
-                    self.touch();
+                    self.ring();
+                    let mut last = lock(&last_checkpoint);
+                    if last.elapsed() >= STREAM_CHECKPOINT {
+                        *last = Instant::now();
+                        drop(last);
+                        self.dirty.notify_one();
+                    }
                 }
             },
         )

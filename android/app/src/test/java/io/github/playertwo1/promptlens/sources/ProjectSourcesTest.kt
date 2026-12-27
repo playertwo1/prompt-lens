@@ -1,17 +1,17 @@
 package io.github.playertwo1.promptlens.sources
 
 import android.content.Intent
-import java.io.File
-import java.nio.file.Files
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
+import io.github.playertwo1.promptlens.agent.AccountRef
+import io.github.playertwo1.promptlens.agent.VaultKeys
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -25,6 +25,18 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.nio.file.Files
+import java.security.ProviderException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 
 /** Jornada das fontes do Drive contra um servidor HTTP local: a rede e o cliente são os de produção. */
 class ProjectSourcesTest {
@@ -38,11 +50,16 @@ class ProjectSourcesTest {
         var cut = false
         val downloads = CopyOnWriteArrayList<String>()
 
+        @Volatile var onMetadata: (() -> Unit)? = null
+
         override fun dispatch(request: RecordedRequest): MockResponse {
             if (cut) return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
             val token = request.getHeader("Authorization").orEmpty().removePrefix("Bearer ")
-            if (token !in valid) return MockResponse().setResponseCode(401)
             val path = request.requestUrl!!.encodedPath
+            if (path.contains("/files/") && !path.endsWith("/export")) {
+                onMetadata?.invoke()
+            }
+            if (token !in valid) return MockResponse().setResponseCode(401)
             if (path.endsWith("/about")) {
                 return MockResponse().setBody("""{"user":{"permissionId":"$user","displayName":"Trabalho","emailAddress":"teste@example.com"}}""")
             }
@@ -67,7 +84,9 @@ class ProjectSourcesTest {
         override suspend fun pick(email: String?, fileIds: List<String>): DriveAuth = onPick.also { picks += email to fileIds }
         override fun finish(data: Intent?): DriveAuth = onFinish
         override suspend fun silent(email: String): DriveAuth = onSilent
-        override suspend fun clear(token: String) { cleared += token }
+        override suspend fun clear(token: String) {
+            cleared += token
+        }
         override suspend fun revoke(email: String): Boolean {
             revoked = email
             return true
@@ -81,7 +100,9 @@ class ProjectSourcesTest {
             list.removeAll { it.id == account.id }
             list += account
         }
-        override suspend fun remove(id: String) { list.removeAll { it.id == id } }
+        override suspend fun remove(id: String) {
+            list.removeAll { it.id == id }
+        }
     }
 
     private val cipher = object : SourceCipher {
@@ -100,7 +121,10 @@ class ProjectSourcesTest {
     @Before
     fun setUp() {
         dir = Files.createTempDirectory("project-sources-").toFile()
-        server = MockWebServer().apply { dispatcher = drive; start() }
+        server = MockWebServer().apply {
+            dispatcher = drive
+            start(InetAddress.getByName("127.0.0.1"), 0)
+        }
         drive.valid += "t1"
         drive.docs["docA"] = Doc(12, "Primeiro parágrafo.\n\nSegundo parágrafo.")
         auth.onFinish = DriveAuth.Granted("t1", listOf("docA"))
@@ -114,8 +138,8 @@ class ProjectSourcesTest {
     }
 
     /** Uma instância nova sobre os mesmos arquivos equivale a reabrir o aplicativo. */
-    private fun open(): ProjectSources {
-        val base = server.url("/drive/v3").toString()
+    private fun open(github: GitHubAccess? = null): ProjectSources {
+        val base = "http://127.0.0.1:${server.port}/drive/v3"
         return ProjectSources(
             scope = scope,
             store = SourceStore(File(dir, "sources.json")),
@@ -123,12 +147,12 @@ class ProjectSourcesTest {
             accounts = accounts,
             authorizer = auth,
             driveClient = { token -> DriveClient(token, baseUrl = base) },
+            github = github,
             onBlocked = { blocked += it },
         )
     }
 
-    private suspend inline fun <reified T : DriveFlow> ProjectSources.await(): T =
-        withTimeout(10_000) { flow.first { it is T } as T }
+    private suspend inline fun <reified T : DriveFlow> ProjectSources.await(): T = withTimeout(10_000) { flow.first { it is T } as T }
 
     private fun ProjectSources.ticket(): String? = (flow.value as? DriveFlow.Working)?.ticket
 
@@ -329,5 +353,317 @@ class ProjectSourcesTest {
         sources.connect("atlas")
         sources.await<DriveFlow.Idle>()
         assertTrue(sources.state.value.sources.isEmpty())
+    }
+
+    @Test
+    fun keystoreDriveAccountsCachesReadsUpdatesImmediatelyAndRetriesAfterIoError() = runBlocking {
+        val vaultDir = File(dir, "drive-vault").apply { mkdirs() }
+        val keys = CountingKeys()
+        val first = DriveAccount("conta-1", "Trabalho", "um@example.com")
+        val second = DriveAccount("conta-2", "Pessoal", "dois@example.com")
+        val third = DriveAccount("conta-3", "Falhou", "tres@example.com")
+
+        KeystoreDriveAccounts(vaultDir, keys).save(first)
+        val reopened = KeystoreDriveAccounts(vaultDir, keys)
+        keys.resetCounts()
+
+        assertEquals(listOf(first), reopened.all())
+        assertEquals(listOf(first), reopened.all())
+        assertEquals(listOf(first), reopened.all())
+        assertEquals(1, keys.findCalls)
+
+        reopened.save(second)
+        assertEquals(listOf(first, second), reopened.all())
+        assertEquals(1, keys.findCalls)
+
+        keys.failCreate = ProviderException("keystore indisponível")
+        var writeFailed = false
+        try {
+            reopened.save(third)
+        } catch (_: IOException) {
+            writeFailed = true
+        }
+        assertTrue(writeFailed)
+        keys.failCreate = null
+        assertEquals(listOf(first, second), reopened.all())
+
+        reopened.remove(first.id)
+        assertEquals(listOf(second), reopened.all())
+        assertEquals(1, keys.findCalls)
+
+        val retryStore = KeystoreDriveAccounts(vaultDir, keys)
+        keys.failFind = ProviderException("keystore fora")
+        var readFailed = false
+        try {
+            retryStore.all()
+        } catch (_: IOException) {
+            readFailed = true
+        }
+        assertTrue(readFailed)
+
+        keys.failFind = null
+        keys.resetCounts()
+        assertEquals(listOf(second), retryStore.all())
+        assertEquals(listOf(second), retryStore.all())
+        assertEquals(1, keys.findCalls)
+    }
+
+    @Test
+    fun sharedOkHttpClientReusesConnectionsAcrossDriveClients() = runBlocking {
+        val localServer = MockWebServer().apply { start() }
+        val sharedClient = OkHttpClient()
+        try {
+            val metaJson = """{"id":"docA","name":"Doc A","mimeType":"${DriveClient.MIME_GOOGLE_DOC}","version":"1","capabilities":{"canDownload":true}}"""
+            localServer.enqueue(MockResponse().setBody(metaJson))
+            localServer.enqueue(MockResponse().setBody(metaJson))
+            val base = localServer.url("/drive/v3").toString()
+
+            val firstClient = DriveClient({ "t1" }, client = sharedClient, baseUrl = base)
+            val secondClient = DriveClient({ "t1" }, client = sharedClient, baseUrl = base)
+
+            assertTrue(firstClient.metadata("docA") is RemoteResult.Ok)
+            assertTrue(secondClient.metadata("docA") is RemoteResult.Ok)
+
+            val firstReq = localServer.takeRequest(5, TimeUnit.SECONDS)!!
+            val secondReq = localServer.takeRequest(5, TimeUnit.SECONDS)!!
+            assertEquals(0, firstReq.sequenceNumber)
+            assertTrue("expected pooled connection reuse", secondReq.sequenceNumber > 0)
+        } finally {
+            sharedClient.dispatcher.executorService.shutdown()
+            sharedClient.connectionPool.evictAll()
+            localServer.shutdown()
+        }
+    }
+
+    private class CountingKeys : VaultKeys {
+        private var key: SecretKey? = null
+        private val findCount = AtomicInteger(0)
+        var failFind: Throwable? = null
+        var failCreate: Throwable? = null
+
+        val findCalls: Int get() = findCount.get()
+
+        fun resetCounts() {
+            findCount.set(0)
+        }
+
+        override fun find(): SecretKey? {
+            failFind?.let { throw it }
+            findCount.incrementAndGet()
+            return key
+        }
+
+        override fun findOrCreate(): SecretKey {
+            failCreate?.let { throw it }
+            return key ?: KeyGenerator.getInstance("AES").apply { init(256) }.generateKey().also { key = it }
+        }
+    }
+
+    @Test
+    fun staleReadAndCheckFailuresAfterAccountRestoredDoNotRevokeOrCorruptHealth() = runBlocking {
+        val sources = open()
+        val source = sources.link("atlas")
+        assertNotNull(sources.read(source).content)
+
+        // 1. Stale ReauthRequired during read() after accountRestored()
+        drive.valid.clear()
+        val readReached = CountDownLatch(1)
+        val releaseRead = CountDownLatch(1)
+        drive.onMetadata = {
+            readReached.countDown()
+            releaseRead.await(5, TimeUnit.SECONDS)
+        }
+        val staleRead = async(Dispatchers.IO) { sources.read(source) }
+        assertTrue(readReached.await(5, TimeUnit.SECONDS))
+        sources.accountRestored(source.account)
+        releaseRead.countDown()
+        val readResult = withTimeout(10_000) { staleRead.await() }
+        assertTrue(readResult.discarded)
+        assertTrue(blocked.isEmpty())
+        assertNull(sources.health.value[source.id])
+        assertTrue(File(dir, "cache").walkTopDown().any { it.isFile })
+
+        // 2. Stale Removed during check() after accountRestored()
+        drive.valid += "t1"
+        auth.onSilent = DriveAuth.Granted("t1")
+        drive.docs.clear()
+        val checkReached = CountDownLatch(1)
+        val releaseCheck = CountDownLatch(1)
+        drive.onMetadata = {
+            checkReached.countDown()
+            releaseCheck.await(5, TimeUnit.SECONDS)
+        }
+        val staleCheck = async(Dispatchers.IO) { sources.check(listOf(attachment(source))) }
+        assertTrue(checkReached.await(5, TimeUnit.SECONDS))
+        sources.accountRestored(source.account)
+        releaseCheck.countDown()
+        assertEquals(SourceCheck.Unconfirmed, withTimeout(10_000) { staleCheck.await() })
+        assertTrue(blocked.isEmpty())
+        assertNull(sources.health.value[source.id])
+        assertTrue(File(dir, "cache").walkTopDown().any { it.isFile })
+    }
+
+    @Test
+    fun staleFindUpdateFailureAfterAccountRestoredDoesNotRevokeRestoredAccount() = runBlocking {
+        val ghServer = MockWebServer()
+        val reached = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        ghServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                reached.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                return MockResponse().setResponseCode(401)
+            }
+        }
+        ghServer.start(InetAddress.getByName("127.0.0.1"), 0)
+        try {
+            val ghBase = ghServer.url("/").toString().trimEnd('/')
+            val ghAccess = GitHubAccess(
+                github = { error("unused") },
+                accounts = object : GitHubSourceAccounts {
+                    override suspend fun all() = emptyList<GitHubSourceAccount>()
+                    override suspend fun save(account: GitHubSourceAccount) = Unit
+                    override suspend fun remove(id: String) = Unit
+                },
+                clientFor = { GitHubSourceClient({ "t-gh" }, baseUrl = ghBase) },
+            )
+            val sources = open(github = ghAccess)
+            val source = SourceRef(
+                id = "gh-1",
+                projectId = "atlas",
+                kind = SourceKind.GitHub,
+                account = AccountRef(GitHubSourceAccount.PROVIDER_ID, "7"),
+                itemId = "42",
+                name = "README.md",
+                path = "README.md",
+                revision = "a".repeat(40),
+                mimeType = "text/plain",
+                linkedAt = 1000L,
+                readAt = null,
+                branch = "main",
+            )
+            assertTrue(sources.link(listOf(source)))
+            SourceCache(File(dir, "cache"), cipher).put(source, CachedSourceEntry(source.revision, "ok", 1000L))
+
+            val update = async(Dispatchers.IO) { sources.findUpdate(source) }
+            assertTrue(reached.await(5, TimeUnit.SECONDS))
+            sources.accountRestored(source.account)
+            release.countDown()
+
+            assertEquals(SourceUpdate.Failed(SourceState.ReauthRequired), withTimeout(10_000) { update.await() })
+            assertTrue(blocked.isEmpty())
+            assertNull(sources.health.value[source.id])
+            assertTrue(File(dir, "cache").walkTopDown().any { it.isFile })
+        } finally {
+            ghServer.shutdown()
+        }
+    }
+
+    @Test
+    fun findUpdateSettlesHeadAndFileFailuresWithoutRevokingOnFileNoAccess() = runBlocking {
+        val c1 = "c1".repeat(20)
+        val c2 = "c2".repeat(20)
+        var headResponse: MockResponse = MockResponse().setBody("""{"object":{"sha":"$c2"}}""")
+        var fileResponse: MockResponse = MockResponse().setResponseCode(403).setBody("""{"message":"SAML"}""")
+        val ghServer = MockWebServer()
+        ghServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl!!.encodedPath
+                return when {
+                    path == "/repositories/42" -> MockResponse().setBody(
+                        """{"id":42,"full_name":"atlas/app","name":"app","owner":{"login":"atlas"},"default_branch":"main","private":true,"permissions":{"pull":true}}""",
+                    )
+                    path == "/repositories/42/git/ref/heads/main" -> headResponse
+                    path.startsWith("/repositories/42/git/trees/") -> fileResponse
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        ghServer.start(InetAddress.getByName("127.0.0.1"), 0)
+        try {
+            val ghBase = ghServer.url("/").toString().trimEnd('/')
+            val ghAccess = GitHubAccess(
+                github = { error("unused") },
+                accounts = object : GitHubSourceAccounts {
+                    override suspend fun all() = emptyList<GitHubSourceAccount>()
+                    override suspend fun save(account: GitHubSourceAccount) = Unit
+                    override suspend fun remove(id: String) = Unit
+                },
+                clientFor = { GitHubSourceClient({ "t-gh" }, baseUrl = ghBase) },
+            )
+            val sources = open(github = ghAccess)
+            val source = SourceRef(
+                id = "gh-1",
+                projectId = "atlas",
+                kind = SourceKind.GitHub,
+                account = AccountRef(GitHubSourceAccount.PROVIDER_ID, "7"),
+                itemId = "42",
+                name = "README.md",
+                path = "README.md",
+                revision = c1,
+                mimeType = "text/plain",
+                linkedAt = 1000L,
+                readAt = null,
+                branch = "main",
+            )
+            assertTrue(sources.link(listOf(source)))
+            SourceCache(File(dir, "cache"), cipher).put(source, CachedSourceEntry(c1, "ok", 1000L))
+
+            // file() NoAccess does not revoke the linked revision
+            assertEquals(SourceUpdate.Failed(SourceState.NoAccess), sources.findUpdate(source))
+            assertTrue(blocked.isEmpty())
+            assertTrue(File(dir, "cache").walkTopDown().any { it.isFile })
+
+            // head() RateLimited settles into _health
+            headResponse = MockResponse().setResponseCode(429).addHeader("Retry-After", "15")
+            assertEquals(SourceUpdate.Failed(SourceState.RateLimited(15)), sources.findUpdate(source))
+            assertEquals(SourceState.RateLimited(15), sources.health.value[source.id])
+            assertTrue(blocked.isEmpty())
+
+            // head() ReauthRequired settles and ends the account
+            headResponse = MockResponse().setResponseCode(401)
+            assertEquals(SourceUpdate.Failed(SourceState.ReauthRequired), sources.findUpdate(source))
+            assertEquals(SourceState.ReauthRequired, sources.health.value[source.id])
+            assertEquals(listOf(source.id), blocked.toList())
+            assertTrue(File(dir, "cache").walkTopDown().none { it.isFile })
+
+            // Restore and verify file() ReauthRequired also settles
+            blocked.clear()
+            sources.accountRestored(source.account)
+            SourceCache(File(dir, "cache"), cipher).put(source, CachedSourceEntry(c1, "ok", 1000L))
+            headResponse = MockResponse().setBody("""{"object":{"sha":"$c2"}}""")
+            fileResponse = MockResponse().setResponseCode(401)
+            assertEquals(SourceUpdate.Failed(SourceState.ReauthRequired), sources.findUpdate(source))
+            assertEquals(SourceState.ReauthRequired, sources.health.value[source.id])
+            assertEquals(listOf(source.id), blocked.toList())
+        } finally {
+            ghServer.shutdown()
+        }
+    }
+
+    @Test
+    fun malformedSourceAttachmentIdsAreBlocked() = runBlocking {
+        val sources = open()
+        val malformed = listOf(
+            "fonte:",
+            "fonte:atual:only-two",
+            "fonte:desconhecido:f1:n",
+            "fonte:atual::n",
+            "fonte:atual:f1:",
+            "fonte:copia:f1:n:extra",
+        )
+        for (id in malformed) {
+            assertEquals("expected Blocked for $id", SourceCheck.Blocked, sources.check(listOf("anexo-comum", id)))
+        }
+    }
+
+    @Test
+    fun offlineStaleAcceptedRequiresCachedCopy() = runBlocking {
+        val sources = open()
+        val source = sources.link("atlas")
+        // Never read/cached before going offline
+        server.shutdown()
+        assertEquals(SourceCheck.Unconfirmed, sources.check(listOf(attachment(source, stale = true))))
+        assertTrue(blocked.isEmpty())
     }
 }

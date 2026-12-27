@@ -58,16 +58,27 @@ class AutonomyMatrixTest(
 
     companion object {
         private val ALWAYS_CONFIRM = setOf(
-            ActionKind.DeleteData, ActionKind.ExpandScope, ActionKind.Merge, ActionKind.DeleteBranch,
-            ActionKind.ExternalWorkflow, ActionKind.CreateTag, ActionKind.PublishRelease,
+            ActionKind.DeleteData,
+            ActionKind.ExpandScope,
+            ActionKind.Merge,
+            ActionKind.DeleteBranch,
+            ActionKind.ExternalWorkflow,
+            ActionKind.CreateTag,
+            ActionKind.PublishRelease,
         )
 
         @JvmStatic
         @Parameterized.Parameters(name = "{0} {1} solicitada={2} escopo={3} disponivel={4}")
         fun cases(): List<Array<Any>> = buildList {
-            for (kind in ActionKind.entries) for (mode in AutonomyMode.entries) {
-                for (requested in listOf(false, true)) for (inScope in listOf(false, true)) for (available in listOf(false, true)) {
-                    add(arrayOf(kind, mode, requested, inScope, available))
+            for (kind in ActionKind.entries) {
+                for (mode in AutonomyMode.entries) {
+                    for (requested in listOf(false, true)) {
+                        for (inScope in listOf(false, true)) {
+                            for (available in listOf(false, true)) {
+                                add(arrayOf(kind, mode, requested, inScope, available))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -82,19 +93,21 @@ class AutonomyPolicyRulesTest {
 
     @Test
     fun incompleteIdentityIsNeverAllowedInAnyMode() {
-        for (mode in AutonomyMode.entries) for (kind in ActionKind.entries.filter { it != ActionKind.Unknown }) {
-            val blanks = listOf(
-                request(kind, target = " "),
-                request(kind, revision = ""),
-                request(kind, project = null),
-                request(kind, session = ""),
-            )
-            for (incomplete in blanks) {
-                assertEquals(
-                    AutonomyDecision.Block(BlockReason.IdentityIncomplete),
-                    AutonomyPolicy.decide(mode, incomplete, inScope = true),
-                    "kind=$kind mode=$mode",
+        for (mode in AutonomyMode.entries) {
+            for (kind in ActionKind.entries.filter { it != ActionKind.Unknown }) {
+                val blanks = listOf(
+                    request(kind, target = " "),
+                    request(kind, revision = ""),
+                    request(kind, project = null),
+                    request(kind, session = ""),
                 )
+                for (incomplete in blanks) {
+                    assertEquals(
+                        AutonomyDecision.Block(BlockReason.IdentityIncomplete),
+                        AutonomyPolicy.decide(mode, incomplete, inScope = true),
+                        "kind=$kind mode=$mode",
+                    )
+                }
             }
         }
     }

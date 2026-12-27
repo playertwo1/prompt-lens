@@ -3,6 +3,7 @@
 use super::*;
 use crate::views::area;
 use gpui::SharedString;
+use std::collections::HashMap;
 
 /// Conta aberta na coluna central, se ainda existir.
 fn selected<'a>(this: &PromptLens, s: &'a AppState) -> Option<(usize, &'a Profile)> {
@@ -10,9 +11,29 @@ fn selected<'a>(this: &PromptLens, s: &'a AppState) -> Option<(usize, &'a Profil
     s.profiles.iter().enumerate().find(|(_, p)| p.id == id)
 }
 
-/// "Claude Code (subscription)" não cabe na coluna; o título da conta mostra o nome inteiro.
-fn short_label(label: &str) -> &str {
+/// Prefixo base antes do qualificador entre parênteses (ex.: `"Claude Code (work)"` → `"Claude Code"`).
+fn base_label(label: &str) -> &str {
     label.split(" (").next().unwrap_or(label)
+}
+
+/// Resolve os rótulos da coluna lateral: encurta perfis de prefixo único e preserva o rótulo inteiro
+/// quando duas ou mais contas compartilham o mesmo prefixo base.
+pub(super) fn sidebar_labels(profiles: &[Profile]) -> Vec<String> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for profile in profiles {
+        *counts.entry(base_label(&profile.label)).or_insert(0) += 1;
+    }
+    profiles
+        .iter()
+        .map(|profile| {
+            let base = base_label(&profile.label);
+            if counts.get(base).copied().unwrap_or(0) > 1 {
+                profile.label.clone()
+            } else {
+                base.to_string()
+            }
+        })
+        .collect()
 }
 
 pub(super) fn render(
@@ -23,6 +44,7 @@ pub(super) fn render(
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let current = selected(this, s);
+    let labels = sidebar_labels(&s.profiles);
     let side = div()
         .child(area::side_header(
             ui,
@@ -38,24 +60,22 @@ pub(super) fn render(
                 current.is_none(),
                 this.focus.get("models-all", cx),
             )
-            .on_activate(cx, |this, _window, cx| {
-                this.models_account = None;
-                cx.notify();
+            .on_activate(cx, |this, window, cx| {
+                this.select_models_account(None, window, cx);
             }),
         )
-        .children(s.profiles.iter().map(|profile| {
+        .children(s.profiles.iter().zip(labels).map(|(profile, label)| {
             let id = profile.id.clone();
             area::side_item(
                 ui,
                 SharedString::from(format!("models-account:{id}")),
                 if profile.enabled { "◉" } else { "○" },
-                short_label(&profile.label).to_string(),
+                label,
                 current.is_some_and(|(_, p)| p.id == id),
                 this.focus.get(format!("models-account:{id}"), cx),
             )
-            .on_activate(cx, move |this, _window, cx| {
-                this.models_account = Some(id.clone());
-                cx.notify();
+            .on_activate(cx, move |this, window, cx| {
+                this.select_models_account(Some(id.clone()), window, cx);
             })
         }))
         .child(
@@ -168,45 +188,89 @@ fn account(
     })
     .children(catalog.map(|(models, _)| {
         let default = preset_or_custom(&profile.preset).model;
-        let ranked = filter_and_rank_models(models, "", &model, default);
+        let query = this.inp.account_model_search.read(cx).value().to_string();
+        let ranked = filter_and_rank_models_with_limit(
+            models,
+            &query,
+            &model,
+            default,
+            this.models_account_visible_limit,
+        );
+        let empty_matches = ranked.visible.is_empty();
         div()
             .flex()
             .flex_col()
-            .children(ranked.visible.into_iter().map(|found| {
-                let active = matches!(
-                    model_status(&model, Some(&(vec![found.clone()], String::new()))),
-                    ModelStatus::Confirmed(_)
-                );
-                let (id, value) = (profile.id.clone(), found.id.clone());
-                let title = if found.name.is_empty() {
-                    found.id.clone()
-                } else {
-                    found.name.clone()
-                };
-                let state = ui.l.t(if active {
-                    "ui.models_chosen"
-                } else {
-                    "ui.models_choose"
-                });
-                area::row(
-                    ui,
-                    SharedString::from(format!("models-pick:{value}")),
-                    if active { "✓" } else { "✧" },
-                    title,
-                    format!("{state} · {value}"),
-                    this.focus.get(format!("models-pick:{value}"), cx),
+            .gap(px(6.))
+            .child(framed_input_state(
+                ui,
+                ui.l.t("ui.models_search_placeholder"),
+                &this.inp.account_model_search,
+                false,
+            ))
+            .when(empty_matches, |d| {
+                d.child(
+                    div().px(px(4.)).py(px(10.)).child(
+                        ui.body_sm(ui.l.t("ui.model_picker_no_matches"))
+                            .text_color(ui.p.muted()),
+                    ),
                 )
-                .on_activate(cx, move |this, _window, cx| {
-                    let (id, value) = (id.clone(), value.clone());
-                    this.st
-                        .update(cx, |s, cx| s.set_profile_model(&id, value, cx));
-                })
-            }))
+            })
+            .when(!empty_matches, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .children(ranked.visible.into_iter().map(|found| {
+                            let active = matches!(
+                                model_status(&model, Some(&(vec![found.clone()], String::new()))),
+                                ModelStatus::Confirmed(_)
+                            );
+                            let (id, value) = (profile.id.clone(), found.id.clone());
+                            let title = if found.name.is_empty() {
+                                found.id.clone()
+                            } else {
+                                found.name.clone()
+                            };
+                            let state = ui.l.t(if active {
+                                "ui.models_chosen"
+                            } else {
+                                "ui.models_choose"
+                            });
+                            area::row(
+                                ui,
+                                SharedString::from(format!("models-pick:{value}")),
+                                if active { "✓" } else { "✧" },
+                                title,
+                                format!("{state} · {value}"),
+                                this.focus.get(format!("models-pick:{value}"), cx),
+                            )
+                            .on_activate(
+                                cx,
+                                move |this, _window, cx| {
+                                    let (id, value) = (id.clone(), value.clone());
+                                    this.st
+                                        .update(cx, |s, cx| s.set_profile_model(&id, value, cx));
+                                },
+                            )
+                        })),
+                )
+            })
             .when(ranked.remaining_count > 0, |d| {
-                d.child(ui.micro(ui.l.f(
-                    "ui.models_remaining",
-                    &[("n", &ranked.remaining_count.to_string())],
-                )))
+                d.child(
+                    ui.btn_secondary(
+                        "models-show-more",
+                        ui.l.f(
+                            "ui.models_remaining",
+                            &[("n", &ranked.remaining_count.to_string())],
+                        ),
+                        this.focus.get("models-show-more", cx),
+                    )
+                    .w_full()
+                    .justify_center()
+                    .on_activate(cx, |this, _window, cx| {
+                        this.show_more_models_account(cx);
+                    }),
+                )
             })
     }))
     .child(

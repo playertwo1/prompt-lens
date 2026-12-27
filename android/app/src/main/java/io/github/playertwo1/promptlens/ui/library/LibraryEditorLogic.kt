@@ -62,5 +62,4 @@ internal fun resolvePromptEditorLoadState(
 }
 
 /** Cria uma cópia do prompt com o texto vivo do editor para expansão de variáveis ao inserir. */
-internal fun buildLiveQuickPrompt(existing: QuickPrompt, draftText: CharSequence): QuickPrompt =
-    existing.copy(text = draftText.toString())
+internal fun buildLiveQuickPrompt(existing: QuickPrompt, draftText: CharSequence): QuickPrompt = existing.copy(text = draftText.toString())

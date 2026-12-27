@@ -1,14 +1,14 @@
 package io.github.playertwo1.promptlens.agent.autonomy
 
 import io.github.playertwo1.promptlens.agent.AccountRef
-import java.util.UUID
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 
 /** Estado de um efeito dentro da barreira. Os terminais nunca saem do estado em que estão. */
 enum class EffectState {
@@ -109,8 +109,7 @@ data class EffectView(
     val policyVersion: Long,
     val cancellable: Boolean = false,
 ) {
-    override fun toString(): String =
-        "EffectView(id=$id, kind=$kind, state=$state, blockReason=$blockReason, policyVersion=$policyVersion)"
+    override fun toString(): String = "EffectView(id=$id, kind=$kind, state=$state, blockReason=$blockReason, policyVersion=$policyVersion)"
 }
 
 data class BarrierState(val mode: AutonomyMode, val policyVersion: Long, val effects: List<EffectView>) {

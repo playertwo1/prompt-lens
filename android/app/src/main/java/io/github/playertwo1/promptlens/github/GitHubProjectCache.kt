@@ -81,8 +81,7 @@ class GitHubProjectCache(
         }
     }
 
-    private fun sanitizeSegment(raw: String): String =
-        raw.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "unknown" }
+    private fun sanitizeSegment(raw: String): String = raw.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "unknown" }
 
     companion object {
         const val DEFAULT_MAX_CONTEXT_BYTES = 64 * 1024

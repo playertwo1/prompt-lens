@@ -1,7 +1,6 @@
 package io.github.playertwo1.promptlens.agent
 
 import io.github.playertwo1.promptlens.core.sddPhaseHint
-import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -12,6 +11,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class SddCommandsTest {
     private fun loadFixture(): JsonObject {

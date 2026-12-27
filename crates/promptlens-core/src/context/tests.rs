@@ -6664,3 +6664,343 @@ fn ephemeral_mention_outranks_auto_files_in_budget() {
     assert!(format::priority("mention") < format::priority("git"));
     assert!(format::priority("mention") < format::priority("tree"));
 }
+
+#[test]
+fn compress_code_extracts_rust_ts_python_signatures_and_labels_compressed() {
+    let d = TempDir::new("compress_rust_ts_py");
+    d.write(
+        "src/auth_service.rs",
+        r#"use std::collections::HashMap;
+
+pub struct AuthSession {
+    pub user_id: String,
+}
+
+pub fn verify_auth_token(token: &str) -> Result<AuthSession, String> {
+    let mut cache = HashMap::new();
+    cache.insert("raw_body_marker_rs", token.to_string());
+    if token.is_empty() {
+        return Err("empty".into());
+    }
+    Ok(AuthSession { user_id: token.to_string() })
+}
+"#,
+    );
+    d.write(
+        "src/auth_client.ts",
+        r#"import { fetchJson } from "./http";
+
+export interface AuthTokenPayload {
+    sub: string;
+}
+
+export class AuthClient {
+    async verifyAuthToken(token: string): Promise<AuthTokenPayload> {
+        const internalMarker = "raw_body_marker_ts";
+        return fetchJson(token + internalMarker);
+    }
+}
+"#,
+    );
+    d.write(
+        "src/auth_worker.py",
+        r#"from typing import Optional
+
+class AuthWorker:
+    def verify_auth_token(self, token: str) -> Optional[str]:
+        secret_body = "raw_body_marker_py"
+        if not token:
+            return None
+        return token + secret_body
+"#,
+    );
+
+    let mut req = request(&d.0, "verify_auth_token auth", Level::Deep);
+    req.options.compress_code = true;
+    req.options.mask_secrets = false;
+    let block = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
+
+    let rs = block
+        .items
+        .iter()
+        .find(|i| i.id == "file:src/auth_service.rs")
+        .expect("rust file should be included");
+    assert!(rs.note.as_deref().unwrap_or("").contains("compressed"));
+    assert!(rs.content.contains("use std::collections::HashMap;"));
+    assert!(rs.content.contains("pub struct AuthSession"));
+    assert!(rs.content.contains(
+        "pub fn verify_auth_token(token: &str) -> Result<AuthSession, String> { /* ... */ }"
+    ));
+    assert!(!rs.content.contains("raw_body_marker_rs"));
+
+    let ts = block
+        .items
+        .iter()
+        .find(|i| i.id == "file:src/auth_client.ts")
+        .expect("ts file should be included");
+    assert!(ts.note.as_deref().unwrap_or("").contains("compressed"));
+    assert!(ts.content.contains("export interface AuthTokenPayload"));
+    assert!(ts.content.contains("export class AuthClient"));
+    assert!(
+        ts.content.contains(
+            "async verifyAuthToken(token: string): Promise<AuthTokenPayload> { /* ... */ }"
+        )
+    );
+    assert!(!ts.content.contains("raw_body_marker_ts"));
+
+    let py = block
+        .items
+        .iter()
+        .find(|i| i.id == "file:src/auth_worker.py")
+        .expect("python file should be included");
+    assert!(py.note.as_deref().unwrap_or("").contains("compressed"));
+    assert!(py.content.contains("from typing import Optional"));
+    assert!(py.content.contains("class AuthWorker:"));
+    assert!(
+        py.content
+            .contains("def verify_auth_token(self, token: str) -> Optional[str]: ...")
+    );
+    assert!(!py.content.contains("raw_body_marker_py"));
+}
+
+#[test]
+fn compress_code_redacts_secrets_before_ast_compression_and_preserves_counts() {
+    let d = TempDir::new("compress_redaction_order");
+    d.write("src/unrelated.rs", "pub fn noop() {}\n");
+    let fake_key_a = "AKIAIOSFODNN7EXAMPLE";
+    let fake_key_b = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
+    d.write(
+        "src/billing_sync.rs",
+        &format!(
+            r#"pub const PRIMARY_AWS_KEY: &str = "{fake_key_a}";
+
+pub fn sync_billing_token() -> String {{
+    let token = "{fake_key_b}";
+    token.to_string()
+}}
+"#
+        ),
+    );
+
+    let mut req = request(&d.0, "billing_sync sync_billing_token", Level::Deep);
+    req.options.compress_code = true;
+    req.options.mask_secrets = true;
+    let block = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
+
+    let item = block
+        .items
+        .iter()
+        .find(|i| i.id == "file:src/billing_sync.rs")
+        .expect("file should be included");
+    assert!(item.note.as_deref().unwrap_or("").contains("compressed"));
+    assert!(!item.content.contains(fake_key_a));
+    assert!(!item.content.contains(fake_key_b));
+    assert!(item.content.contains("PRIMARY_AWS_KEY"));
+    assert!(secrets::contains_redaction_marker(&item.content));
+    assert!(item.secrets_masked >= 2);
+    assert_eq!(item.masked_secrets.len(), item.secrets_masked);
+}
+
+#[test]
+fn compress_code_falls_back_cleanly_for_unsupported_and_malformed_files() {
+    let d = TempDir::new("compress_fallback");
+    d.write("src/unrelated.rs", "pub fn noop() {}\n");
+    d.write(
+        "docs/quasar_notes.md",
+        "# Architecture\nDetails about quasar_fallback_keyword in docs.\n",
+    );
+    d.write(
+        "src/broken_quasar.rs",
+        "pub fn broken_quasar_fallback_keyword( { {{{ let x = 1;\n",
+    );
+
+    let mut req = request(&d.0, "quasar_fallback_keyword quasar", Level::Deep);
+    req.options.compress_code = true;
+    req.options.mask_secrets = false;
+    let block = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
+
+    let md = block
+        .items
+        .iter()
+        .find(|i| i.id == "file:docs/quasar_notes.md")
+        .expect("markdown file should fall back to snippet");
+    assert!(!md.note.as_deref().unwrap_or("").contains("compressed"));
+    assert!(md.content.contains("1: # Architecture"));
+
+    let broken = block
+        .items
+        .iter()
+        .find(|i| i.id == "file:src/broken_quasar.rs")
+        .expect("malformed rust file should fall back to snippet");
+    assert!(!broken.note.as_deref().unwrap_or("").contains("compressed"));
+    assert!(
+        broken
+            .content
+            .contains("1: pub fn broken_quasar_fallback_keyword")
+    );
+}
+
+#[test]
+fn compress_code_reduces_packed_size_significantly() {
+    let d = TempDir::new("compress_budget_savings");
+    d.write("src/unrelated.rs", "pub fn noop() {}\n");
+    let body_lines: String = (0..25)
+        .map(|n| format!("    let worker_module_step_{n} = input.len().wrapping_add({n});\n"))
+        .collect();
+    for i in 0..4 {
+        d.write(
+            &format!("src/worker_module_{i}.rs"),
+            &format!(
+                "use std::fmt;\n\npub struct Worker{i} {{ pub id: usize }}\n\npub fn run_budget_benchmark_{i}(input: &str) -> usize {{\n{body_lines}    input.len()\n}}\n\npub fn second_budget_benchmark_{i}(input: &str) -> usize {{\n{body_lines}    input.len()\n}}\n"
+            ),
+        );
+    }
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+
+    let mut raw_req = request(&d.0, "worker_module run_budget_benchmark", Level::Deep);
+    raw_req.options.compress_code = false;
+    raw_req.options.mask_secrets = false;
+    let raw_block = engine.gather(&raw_req, &cancel).unwrap();
+
+    let mut comp_req = raw_req.clone();
+    comp_req.options.compress_code = true;
+    let comp_block = engine.gather(&comp_req, &cancel).unwrap();
+
+    let raw_file_chars: usize = raw_block
+        .items
+        .iter()
+        .filter(|i| i.kind == "file")
+        .map(|i| i.chars)
+        .sum();
+    let comp_file_chars: usize = comp_block
+        .items
+        .iter()
+        .filter(|i| i.kind == "file")
+        .map(|i| i.chars)
+        .sum();
+
+    assert!(raw_file_chars > 0);
+    assert!(
+        comp_file_chars * 2 < raw_file_chars,
+        "expected AST compression to cut file chars by >50% (raw={raw_file_chars}, compressed={comp_file_chars})"
+    );
+}
+
+#[test]
+fn compress_code_applies_to_ephemeral_file_mentions_and_redacts_first() {
+    let d = TempDir::new("compress_ephemeral_mention");
+    let fake_key = "AKIAIOSFODNN7EXAMPLE";
+    d.write(
+        "src/handler.rs",
+        &format!(
+            r#"pub const API_KEY: &str = "{fake_key}";
+
+pub fn handle_request(req: &str) -> String {{
+    let internal = "elided_mention_body";
+    format!("{{req}}:{{internal}}")
+}}
+"#
+        ),
+    );
+    d.write("notes.txt", "plain text mention content\n");
+
+    let mut req = request(&d.0, "check handler", Level::Standard);
+    req.options.compress_code = true;
+    req.options.mask_secrets = true;
+    req.ephemeral_mentions = vec![
+        EphemeralMention::File("src/handler.rs".into()),
+        EphemeralMention::File("notes.txt".into()),
+    ];
+    let block = ContextEngine::new()
+        .gather(&req, &CancellationToken::new())
+        .unwrap();
+
+    let rs = block
+        .items
+        .iter()
+        .find(|i| i.id == "mention:file:src/handler.rs")
+        .expect("compressed mention should exist");
+    assert_eq!(rs.note.as_deref(), Some("ephemeral mention, compressed"));
+    assert!(
+        rs.content
+            .contains("pub fn handle_request(req: &str) -> String { /* ... */ }")
+    );
+    assert!(!rs.content.contains("elided_mention_body"));
+    assert!(!rs.content.contains(fake_key));
+    assert!(rs.secrets_masked >= 1);
+
+    let txt = block
+        .items
+        .iter()
+        .find(|i| i.id == "mention:file:notes.txt")
+        .expect("unsupported mention should fall back cleanly");
+    assert_eq!(txt.note.as_deref(), Some("ephemeral mention"));
+    assert!(txt.content.contains("plain text mention content"));
+}
+
+#[test]
+fn compress_code_reuses_content_cache_and_formats_xml_and_markdown() {
+    let d = TempDir::new("compress_cache_and_format");
+    d.write("src/unrelated.rs", "pub fn noop() {}\n");
+    d.write(
+        "src/xml_tag_test.rs",
+        r#"pub const TAG_EXAMPLE: &str = "<item>unsafe</item>";
+
+pub fn format_preview_demo() -> &'static str {
+    let hidden_body = "should_not_appear";
+    hidden_body
+}
+"#,
+    );
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let mut req = request(&d.0, "xml_tag_test format_preview_demo", Level::Deep);
+    req.options.compress_code = true;
+
+    let first = engine.gather(&req, &cancel).unwrap();
+    engine.stats.disk_reads.store(0, Ordering::Relaxed);
+    engine.stats.redactions.store(0, Ordering::Relaxed);
+    let second = engine.gather(&req, &cancel).unwrap();
+
+    assert_eq!(
+        engine.stats.disk_reads.load(Ordering::Relaxed),
+        0,
+        "warm compressed gather should not re-read unchanged files from disk"
+    );
+    assert_eq!(
+        engine.stats.redactions.load(Ordering::Relaxed),
+        0,
+        "warm compressed gather should not re-run redaction on unchanged files"
+    );
+    assert_eq!(first.items, second.items);
+
+    let xml = format_project_context_with(
+        &second.items,
+        ContextFormatOptions {
+            format: ContextFormat::Xml,
+            line_numbers: true,
+        },
+    );
+    assert!(xml.contains("note=\"keyword match, compressed\""));
+    assert!(xml.contains("&lt;item>unsafe&lt;/item>"));
+    assert!(xml.contains("1: pub const TAG_EXAMPLE"));
+
+    let md = format_project_context_with(
+        &second.items,
+        ContextFormatOptions {
+            format: ContextFormat::Markdown,
+            line_numbers: false,
+        },
+    );
+    assert!(md.contains("## [file] src/xml_tag_test.rs (keyword match, compressed)"));
+    assert!(md.contains("```rust\n"));
+}

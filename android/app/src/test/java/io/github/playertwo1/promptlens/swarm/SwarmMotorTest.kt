@@ -7,17 +7,16 @@ import io.github.playertwo1.promptlens.agent.AgentRequest
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
-import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -30,6 +29,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 
 /** Motor, hub, armazenamento e montagem de planos: os casos de borda. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -43,11 +43,9 @@ class SwarmMotorTest {
 
     private fun TestScope.engineScope() = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
 
-    private fun idOf(request: AgentRequest) =
-        request.system.orEmpty().substringAfter("Tarefa: ").lineSequence().first().trim()
+    private fun idOf(request: AgentRequest) = request.system.orEmpty().substringAfter("Tarefa: ").lineSequence().first().trim()
 
-    private fun task(id: String, role: SwarmRole = SwarmRole.Worker, dependsOn: List<String> = emptyList()) =
-        SwarmTaskSpec(id = id, title = id, role = role, account = accountA, modelId = "m", dependsOn = dependsOn)
+    private fun task(id: String, role: SwarmRole = SwarmRole.Worker, dependsOn: List<String> = emptyList()) = SwarmTaskSpec(id = id, title = id, role = role, account = accountA, modelId = "m", dependsOn = dependsOn)
 
     /** Plano com a equipe padrão do modo; o título de cada tarefa é o próprio id. */
     private fun crew(mode: SwarmMode): SwarmPlan {
@@ -64,8 +62,15 @@ class SwarmMotorTest {
     ): SwarmEngine {
         var seq = 0
         return SwarmEngine(
-            send = { val id = idOf(it); calls += id; reply(id) },
-            scope = scope, ids = { "n${seq++}" }, clock = { seq.toLong() }, persist = { true },
+            send = {
+                val id = idOf(it)
+                calls += id
+                reply(id)
+            },
+            scope = scope,
+            ids = { "n${seq++}" },
+            clock = { seq.toLong() },
+            persist = { true },
         )
     }
 
@@ -207,7 +212,10 @@ class SwarmMotorTest {
             val late = CompletableDeferred<Unit>()
             val engine = engine(scope, mutableListOf()) { id ->
                 when (id) {
-                    "a" -> flow { late.await(); emit(AgentEvent.Completed("texto a")) }
+                    "a" -> flow {
+                        late.await()
+                        emit(AgentEvent.Completed("texto a"))
+                    }
                     "b" -> flowOf(AgentEvent.Failed(AgentFailure.Offline))
                     else -> flowOf(AgentEvent.Completed("texto $id"))
                 }
@@ -261,7 +269,10 @@ class SwarmMotorTest {
                     prompts += id to request.history.last().text
                     flowOf(if (id == "t2") approve else AgentEvent.Completed("TESE_$id"))
                 },
-                scope = scope, ids = { "n${seq++}" }, clock = { 1L }, persist = { true },
+                scope = scope,
+                ids = { "n${seq++}" },
+                clock = { 1L },
+                persist = { true },
             )
             engine.start(crew(SwarmMode.Debate))
             advanceUntilIdle()
@@ -307,8 +318,11 @@ class SwarmMotorTest {
             val calls = mutableListOf<String>()
             var fail = true
             val engine = engine(scope, calls) { id ->
-                if (id == "t1" && fail) flowOf(AgentEvent.Failed(AgentFailure.Offline))
-                else flowOf(if (id == "t3") approve else AgentEvent.Completed("ok $id"))
+                if (id == "t1" && fail) {
+                    flowOf(AgentEvent.Failed(AgentFailure.Offline))
+                } else {
+                    flowOf(if (id == "t3") approve else AgentEvent.Completed("ok $id"))
+                }
             }
             engine.start(crew(SwarmMode.Parallel))
             advanceUntilIdle()
@@ -366,8 +380,14 @@ class SwarmMotorTest {
             var seq = 0
             val checking = CompletableDeferred<String?>()
             val engine = SwarmEngine(
-                send = { sent++; flowOf(AgentEvent.Completed("ok")) },
-                scope = scope, ids = { "n${seq++}" }, clock = { 1 }, persist = { true },
+                send = {
+                    sent++
+                    flowOf(AgentEvent.Completed("ok"))
+                },
+                scope = scope,
+                ids = { "n${seq++}" },
+                clock = { 1 },
+                persist = { true },
                 blocked = { _, _ -> checking.await() },
             )
             engine.start(crew(SwarmMode.Parallel))
@@ -390,7 +410,10 @@ class SwarmMotorTest {
             var seq = 0
             val engine = SwarmEngine(
                 send = { flowOf(AgentEvent.Completed("ok")) },
-                scope = scope, ids = { "n${seq++}" }, clock = { 1 }, persist = { true },
+                scope = scope,
+                ids = { "n${seq++}" },
+                clock = { 1 },
+                persist = { true },
                 blocked = { _, _ -> awaitCancellation() },
             )
             engine.start(crew(SwarmMode.Parallel))
@@ -409,8 +432,15 @@ class SwarmMotorTest {
             var sent = 0
             var seq = 0
             val engine = SwarmEngine(
-                send = { sent++; flowOf(AgentEvent.Completed("ok")) },
-                scope = scope, ids = { "n${seq++}" }, clock = { 1 }, persist = { true }, redact = { error("falhou") },
+                send = {
+                    sent++
+                    flowOf(AgentEvent.Completed("ok"))
+                },
+                scope = scope,
+                ids = { "n${seq++}" },
+                clock = { 1 },
+                persist = { true },
+                redact = { error("falhou") },
             )
             engine.start(crew(SwarmMode.Parallel))
             advanceUntilIdle()
@@ -484,8 +514,11 @@ class SwarmMotorTest {
                         SwarmMode.Teamwork -> role == SwarmRole.Reviewer && n % 2 == 1
                         else -> false
                     }
-                    if (role.produces || role == SwarmRole.Integrator) flowOf(AgentEvent.Completed("$id v$n"))
-                    else flowOf(if (bad) reject else approve)
+                    if (role.produces || role == SwarmRole.Integrator) {
+                        flowOf(AgentEvent.Completed("$id v$n"))
+                    } else {
+                        flowOf(if (bad) reject else approve)
+                    }
                 }
                 engine.start(plan)
                 advanceUntilIdle()
@@ -531,12 +564,20 @@ class SwarmMotorTest {
         var reply: () -> Flow<AgentEvent> = { flowOf(AgentEvent.Completed("ok")) }
         private var seq = 0
         val hub = SwarmHub(
-            scope = scope, store = store, send = { sent += it; reply() }, isUsable = { usable(it) },
+            scope = scope, store = store, send = {
+                sent += it
+                reply()
+            }, isUsable = { usable(it) },
             sourceGate = SourceGate { gate }, redact = { it }, clock = { now }, ids = { "h${seq++}" }, io = io,
         )
 
         fun plan(vararg ids: String = arrayOf("A"), material: List<SwarmContext> = emptyList()) = SwarmPlan(
-            "p", 1, SwarmMode.Parallel, "o", budget = SwarmBudget(ids.size, 2, 1), tasks = ids.map { task(it) },
+            "p",
+            1,
+            SwarmMode.Parallel,
+            "o",
+            budget = SwarmBudget(ids.size, 2, 1),
+            tasks = ids.map { task(it) },
             context = material,
         )
 

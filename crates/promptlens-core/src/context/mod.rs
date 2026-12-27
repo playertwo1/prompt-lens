@@ -15,6 +15,7 @@
 
 mod cache;
 pub mod cancel;
+pub mod compress;
 pub mod ecosystem;
 pub mod files;
 pub mod format;
@@ -194,6 +195,8 @@ pub struct Options {
     pub allow_project_files: bool,
     /// Quando `true` (padrão), mascara segredos reconhecidos durante a coleta.
     pub mask_secrets: bool,
+    /// Quando `true`, comprime código-fonte suportado via Tree-sitter AST mantendo assinaturas e tipos.
+    pub compress_code: bool,
     pub exclude_patterns: Vec<String>,
     /// Ids desmarcados na UI.
     pub exclude_ids: HashSet<String>,
@@ -207,6 +210,7 @@ impl Default for Options {
             allow_git: true,
             allow_project_files: true,
             mask_secrets: true,
+            compress_code: false,
             exclude_patterns: DEFAULT_EXCLUDES.lines().map(str::to_string).collect(),
             exclude_ids: HashSet::new(),
             always_include: Vec::new(),
@@ -1040,12 +1044,39 @@ impl ContextEngine {
                     let Some(raw_text) = reader.read_text(&rel, MAX_MENTION_FILE_BYTES) else {
                         continue;
                     };
-                    let truncated: String = raw_text.chars().take(MAX_MENTION_FILE_CHARS).collect();
-                    let (text, m, entries) = if opts.mask_secrets {
-                        let r = redact_secrets_with_entries(&truncated);
-                        (r.text, r.count, r.entries)
+                    let (text, m, entries, note) = if opts.compress_code {
+                        let (redacted_full, m, entries) = if opts.mask_secrets {
+                            let r = secrets::redact_file_with_entries(&rel, &raw_text);
+                            (r.text, r.count, r.entries)
+                        } else {
+                            (raw_text, 0, Vec::new())
+                        };
+                        cancel.check()?;
+                        match compress::compress_source(
+                            &rel,
+                            &redacted_full,
+                            MAX_MENTION_FILE_CHARS,
+                        ) {
+                            Some(compressed) => {
+                                (compressed, m, entries, "ephemeral mention, compressed")
+                            }
+                            None => (
+                                redacted_full.chars().take(MAX_MENTION_FILE_CHARS).collect(),
+                                m,
+                                entries,
+                                "ephemeral mention",
+                            ),
+                        }
                     } else {
-                        (truncated, 0, Vec::new())
+                        let truncated: String =
+                            raw_text.chars().take(MAX_MENTION_FILE_CHARS).collect();
+                        let (text, m, entries) = if opts.mask_secrets {
+                            let r = redact_secrets_with_entries(&truncated);
+                            (r.text, r.count, r.entries)
+                        } else {
+                            (truncated, 0, Vec::new())
+                        };
+                        (text, m, entries, "ephemeral mention")
                     };
                     total_masked += m;
                     out.push(
@@ -1055,7 +1086,7 @@ impl ContextEngine {
                             &format!("@{rel}"),
                             text,
                         )
-                        .with_note("ephemeral mention")
+                        .with_note(note)
                         .with_redactions(m, entries),
                     );
                 }
