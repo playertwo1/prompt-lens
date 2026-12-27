@@ -42,6 +42,7 @@ interface OverlayActions {
     fun onCollapse()
     fun onSelectTab(tab: OverlayTab)
     fun onImeChanged(visible: Boolean)
+
     /** Abre o app na rota pedida (id de área ou rota interna). A sessão continua no processo. */
     fun onOpenApp(route: String)
 }
@@ -277,8 +278,7 @@ class OverlayWindowController(
         prefs.saveAnchor(next)
     }
 
-    private fun currentParams(): WindowManager.LayoutParams =
-        if (panelFlow.value.expanded) expandedParams() else collapsedParams()
+    private fun currentParams(): WindowManager.LayoutParams = if (panelFlow.value.expanded) expandedParams() else collapsedParams()
 
     private fun collapsedParams(): WindowManager.LayoutParams {
         val (x, y) = OverlayGeometry.lensPosition(anchorFlow.value, usable, lensPx, marginPx)

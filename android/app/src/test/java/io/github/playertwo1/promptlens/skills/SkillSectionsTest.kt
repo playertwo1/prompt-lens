@@ -18,8 +18,6 @@ import io.github.playertwo1.promptlens.core.redactSecretsDetailed
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.editor.AttachmentKind
 import io.github.playertwo1.promptlens.library.LibraryFile
-import java.io.File
-import java.io.IOException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +37,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SkillSectionsTest {
@@ -84,8 +84,7 @@ class SkillSectionsTest {
         )
         val captured: MutableList<AgentRequest> = mutableListOf()
 
-        override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult =
-            ConnectResult.Connected(accounts.value.first())
+        override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult = ConnectResult.Connected(accounts.value.first())
 
         override suspend fun disconnect(ref: AccountRef): DisconnectResult = DisconnectResult.Disconnected
 

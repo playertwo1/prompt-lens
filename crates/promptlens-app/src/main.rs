@@ -4,6 +4,7 @@ mod app;
 mod backend;
 mod cache;
 mod engine;
+mod expander;
 mod i18n;
 mod markdown;
 mod prefs;
@@ -14,11 +15,11 @@ mod widgets;
 mod windows;
 
 use app::{
-    PasteKind, PasteReopenRequest, PromptLens, StartupWarning, bind_keys,
+    ExpanderSync, PasteKind, PasteReopenRequest, PromptLens, StartupWarning, bind_keys,
     capture_selection_enabled, clear_delivered_redacted_files, clear_session_snapshot,
-    close_window, focus_editor, install_paste_reopen_channel, install_rebind_channel,
-    install_tray_label_channel, mode_size, push_startup_warning, set_active_hotkey,
-    set_capture_selection, tray_labels, trim_when_idle,
+    close_window, focus_editor, install_expander_sync_channel, install_paste_reopen_channel,
+    install_rebind_channel, install_tray_label_channel, mode_size, push_startup_warning,
+    set_active_hotkey, set_capture_selection, tray_labels_for, trim_when_idle, update_tray_labels,
 };
 use async_channel::Sender;
 use gpui::{
@@ -176,6 +177,8 @@ enum LoopEvent {
         target: WindowsPasteBack,
     },
     ReopenPasteFailure(PasteReopenRequest),
+    TriggerOverlay(expander::ExternalTriggerOverlay),
+    ExpanderSync(ExpanderSync),
 }
 
 /// Coordena capturas de seleção em background para que qualquer novo evento de desktop
@@ -298,16 +301,40 @@ async fn desktop(
             let _ = send.try_send(LoopEvent::Desktop(event));
         });
     }
-    let (initial_prefs, lang) = cx
+    let (initial_prefs, lang, initial_prompts, initial_project_key, initial_live_vars) = cx
         .background_executor()
         .spawn(async move {
-            let prefs = prefs::Prefs::load(&promptlens_core::storage::Storage::default_dir());
+            let dir = promptlens_core::storage::Storage::default_dir();
+            let prefs = prefs::Prefs::load(&dir);
             let lang = initial_lang();
-            (prefs, lang)
+            let storage = promptlens_core::storage::Storage::open(&dir).ok();
+            let prompts = storage
+                .as_ref()
+                .and_then(|s| s.quick().ok())
+                .map(|lib| lib.prompts)
+                .unwrap_or_default();
+            let (project_key, live_vars) = match prefs.last_project.as_deref() {
+                Some(path_str) if !path_str.trim().is_empty() => {
+                    let path = std::path::Path::new(path_str);
+                    let key = promptlens_core::storage::canonical_project_key(path);
+                    let vars =
+                        promptlens_core::variables::Variables::from_project(Some(path), "", None);
+                    (Some(key), vars)
+                }
+                _ => (None, promptlens_core::variables::Variables::default()),
+            };
+            (prefs, lang, prompts, project_key, live_vars)
         })
         .await;
     // Win32 requires the tray and hotkey windows to share the thread that pumps their messages.
-    let tray = Rc::new(WindowsTray::new(&tray_labels(lang)).map_err(|e| e.to_string())?);
+    let tray = Rc::new(
+        WindowsTray::new(&tray_labels_for(
+            lang,
+            initial_prefs.system_trigger_expansion,
+            false,
+        ))
+        .map_err(|e| e.to_string())?,
+    );
     tray.on_event({
         let send = send.clone();
         move |event| {
@@ -332,6 +359,32 @@ async fn desktop(
             }
         }
     });
+    update_tray_labels(lang);
+    let expander_sync_rx = install_expander_sync_channel();
+    let expander_sync_task = cx.spawn({
+        let send = send.clone();
+        async move |_cx| {
+            while let Ok(msg) = expander_sync_rx.recv().await {
+                let _ = send.try_send(LoopEvent::ExpanderSync(msg));
+            }
+        }
+    });
+    let mut trigger_expander = expander::SystemTriggerExpander::new(
+        initial_prefs.system_trigger_expansion,
+        initial_prefs.paste_shortcut.clone(),
+        initial_prefs.paste_ctrl_shift_apps.clone(),
+        initial_prefs.preserve_clipboard,
+        initial_prefs.trigger_blocked_apps.clone(),
+        initial_prompts,
+        initial_project_key,
+        initial_live_vars,
+        {
+            let send = send.clone();
+            move |overlay| {
+                let _ = send.try_send(LoopEvent::TriggerOverlay(overlay));
+            }
+        },
+    );
     set_capture_selection(initial_prefs.capture_selection);
     let requested = configured_hotkey(&initial_prefs.hotkey);
     let hotkey = Rc::new(WindowsHotkey::new().and_then(|hotkey| {
@@ -447,12 +500,56 @@ async fn desktop(
                 }
                 present_desktop_window(cx, &mut handle, target, false, false, None).await;
             }
+            LoopEvent::ExpanderSync(msg) => {
+                trigger_expander.apply_sync(msg);
+                continue;
+            }
+            LoopEvent::TriggerOverlay(request) => {
+                pending_capture.cancel();
+                let prompt_id = request.prompt_id;
+                let target = request.target;
+                if let Some(open) = handle
+                    && open
+                        .update(cx, |root, window, cx| {
+                            focus_editor(window, cx);
+                            let view = root.view().clone().downcast::<PromptLens>().ok().unwrap();
+                            view.update(cx, |view, cx| {
+                                view.st.update(cx, |s, cx| s.refresh_live_vars(cx));
+                                if target.validate_target().is_ok() {
+                                    view.previous = target;
+                                }
+                                view.open_external_trigger(&prompt_id, window, cx);
+                            });
+                        })
+                        .is_ok()
+                {
+                    continue;
+                }
+                let task = cx.update(|cx| open_window(cx, Mode::Floating, target, None, None));
+                match task.await {
+                    Ok(open) => {
+                        let _ = open.update(cx, |root, window, cx| {
+                            let view = root.view().clone().downcast::<PromptLens>().ok().unwrap();
+                            view.update(cx, |view, cx| {
+                                view.open_external_trigger(&prompt_id, window, cx);
+                            });
+                        });
+                        handle = Some(open);
+                    }
+                    Err(error) => eprintln!("PromptLens: {error}"),
+                }
+                continue;
+            }
             LoopEvent::Desktop(desktop_event) => {
                 pending_capture.cancel();
                 let (target, toggle, mini) = match desktop_event {
                     DesktopEvent::Open(target) => (target, false, false),
                     DesktopEvent::ToggleMode(target) => (target, true, false),
                     DesktopEvent::Mini(target) => (target, false, true),
+                    DesktopEvent::ToggleExpanderPause => {
+                        trigger_expander.toggle_pause();
+                        continue;
+                    }
                     DesktopEvent::Exit => {
                         let pending_draft = handle.and_then(|open| {
                             open.update(cx, |root, _window, cx| {
@@ -582,6 +679,9 @@ async fn desktop(
     });
     clear_session_snapshot();
     clear_delivered_redacted_files();
+    trigger_expander.stop();
+    drop(trigger_expander);
+    drop(expander_sync_task);
     drop(reopen_task);
     drop(tray_label_task);
     drop(rebind_task);

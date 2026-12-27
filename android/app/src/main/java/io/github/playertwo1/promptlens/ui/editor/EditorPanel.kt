@@ -1,10 +1,5 @@
 package io.github.playertwo1.promptlens.ui.editor
 
-import io.github.playertwo1.promptlens.ui.components.LensCaption
-import androidx.compose.material3.TextButton
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Row
-import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,13 +7,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,10 +26,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
@@ -37,6 +41,9 @@ import io.github.playertwo1.promptlens.agent.SddArtifact
 import io.github.playertwo1.promptlens.agent.SddIntent
 import io.github.playertwo1.promptlens.agent.recognizeSddCommand
 import io.github.playertwo1.promptlens.agent.sddMissingInputs
+import io.github.playertwo1.promptlens.core.ClarifyQuestion
+import io.github.playertwo1.promptlens.core.applyClarifyAnswers
+import io.github.playertwo1.promptlens.core.clarifyQuestions
 import io.github.playertwo1.promptlens.editor.AttachOutcome
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.editor.AttachmentKind
@@ -49,16 +56,19 @@ import io.github.playertwo1.promptlens.editor.MAX_ATTACHMENT_BYTES
 import io.github.playertwo1.promptlens.editor.ReadOutcome
 import io.github.playertwo1.promptlens.editor.RejectReason
 import io.github.playertwo1.promptlens.editor.unresolvedVariables
+import io.github.playertwo1.promptlens.ui.components.LensCaption
+import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
 import io.github.playertwo1.promptlens.ui.components.LensEditorField
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
+import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import kotlinx.coroutines.launch
 import java.time.LocalDateTime
 import java.util.UUID
-import kotlinx.coroutines.launch
 
 /** Limite de exibição do contador (caracteres). Não limita o envio: é só a referência visual do campo. */
 const val DRAFT_COUNTER_LIMIT = 8_000
@@ -89,6 +99,22 @@ fun EditorPanel(
     val reader = remember(context) { AttachmentReader(ContentResolverAttachmentSource(context.contentResolver)) }
     var menuOpen by remember { mutableStateOf(false) }
     var attachmentError by remember { mutableStateOf<Int?>(null) }
+    var clarifyText by remember { mutableStateOf("") }
+    var clarifyQuestions by remember { mutableStateOf<List<ClarifyQuestion>>(emptyList()) }
+    var clarifyAnswers by remember { mutableStateOf<List<String>>(emptyList()) }
+    var clarifyDismissedFor by remember { mutableStateOf<String?>(null) }
+    val localeTag = LocalConfiguration.current.locales[0]?.toLanguageTag() ?: "pt-BR"
+
+    LaunchedEffect(draft.text) {
+        if (clarifyQuestions.isNotEmpty() && clarifyText != draft.text) {
+            clarifyQuestions = emptyList()
+            clarifyAnswers = emptyList()
+            clarifyText = ""
+        }
+        if (clarifyDismissedFor != null && clarifyDismissedFor != draft.text) {
+            clarifyDismissedFor = null
+        }
+    }
 
     fun addFromReader(read: suspend () -> ReadOutcome) {
         scope.launch {
@@ -275,6 +301,80 @@ fun EditorPanel(
                 borderColor = LensTheme.colors.approval,
             )
         }
+        if (clarifyQuestions.isNotEmpty() && state.operation !is ImproveState.Running) {
+            LensCard(modifier = Modifier.fillMaxWidth().testTag("clarify_panel")) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.clarify_title),
+                        style = LensTheme.type.action,
+                        color = LensTheme.colors.text,
+                    )
+                    clarifyQuestions.forEachIndexed { index, question ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            LensCaption(question.prompt)
+                            OutlinedTextField(
+                                value = clarifyAnswers.getOrElse(index) { "" },
+                                onValueChange = { updated ->
+                                    clarifyAnswers = clarifyAnswers.toMutableList().also { list ->
+                                        if (index in list.indices) list[index] = updated
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { contentDescription = question.prompt },
+                                placeholder = { Text(stringResource(R.string.clarify_answer_ph)) },
+                                maxLines = 2,
+                                textStyle = LensTheme.type.body,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LensPrimaryButton(
+                            text = stringResource(R.string.clarify_submit),
+                            onClick = {
+                                val pairs = clarifyQuestions.mapIndexed { i, q ->
+                                    q to clarifyAnswers.getOrElse(i) { "" }
+                                }
+                                val merged = applyClarifyAnswers(clarifyText, pairs, localeTag)
+                                clarifyQuestions = emptyList()
+                                clarifyAnswers = emptyList()
+                                clarifyText = ""
+                                clarifyDismissedFor = merged
+                                session.updateText(merged)
+                                session.improve()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("clarify_submit"),
+                            fillMaxWidth = false,
+                        )
+                        TextButton(
+                            onClick = {
+                                val original = clarifyText
+                                clarifyQuestions = emptyList()
+                                clarifyAnswers = emptyList()
+                                clarifyText = ""
+                                clarifyDismissedFor = original
+                                session.improve()
+                            },
+                            modifier = Modifier.testTag("clarify_skip"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.clarify_skip),
+                                style = LensTheme.type.caption,
+                                color = LensTheme.colors.accent,
+                            )
+                        }
+                    }
+                }
+            }
+        }
         if (presentation.primaryAction == EditorPrimaryAction.ConnectAccount) {
             LensPrimaryButton(
                 text = stringResource(R.string.action_connect_account),
@@ -284,7 +384,24 @@ fun EditorPanel(
         } else {
             LensPrimaryButton(
                 text = stringResource(R.string.action_improve),
-                onClick = { session.improve() },
+                onClick = {
+                    val questions = if (clarifyDismissedFor == draft.text) {
+                        emptyList()
+                    } else {
+                        clarifyQuestions(
+                            prompt = draft.text,
+                            isContinuation = false,
+                            lang = localeTag,
+                        )
+                    }
+                    if (questions.isNotEmpty()) {
+                        clarifyText = draft.text
+                        clarifyQuestions = questions
+                        clarifyAnswers = List(questions.size) { "" }
+                    } else {
+                        session.improve()
+                    }
+                },
                 enabled = canImprove,
                 icon = R.drawable.ic_spark,
             )

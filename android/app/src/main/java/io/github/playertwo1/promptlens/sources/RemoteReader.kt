@@ -34,8 +34,7 @@ data class RemoteText(
     val warning: String? = null,
 ) {
     /** Não expõe o conteúdo do documento em logs ou diagnósticos. */
-    override fun toString(): String =
-        "RemoteText(truncated=$truncated, warning=$warning, chars=${text.length})"
+    override fun toString(): String = "RemoteText(truncated=$truncated, warning=$warning, chars=${text.length})"
 }
 
 /** Resultado tipado de uma operação na origem remota. */

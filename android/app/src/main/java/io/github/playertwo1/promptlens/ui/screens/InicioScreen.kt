@@ -1,11 +1,8 @@
 package io.github.playertwo1.promptlens.ui.screens
 
-import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
-import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -60,6 +57,8 @@ import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.editor.ReceivedTextContent
 import io.github.playertwo1.promptlens.ui.editor.ResultContent
 import io.github.playertwo1.promptlens.ui.editor.improveFailureMessage
+import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
+import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 /**

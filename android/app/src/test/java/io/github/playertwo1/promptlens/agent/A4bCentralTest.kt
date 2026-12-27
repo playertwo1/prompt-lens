@@ -68,9 +68,9 @@ class A4bCentralTest {
         val sp = object : SharedPreferences {
             override fun getAll(): MutableMap<String, *> = map
             override fun getString(key: String?, defValue: String?) = map[key] as? String ?: defValue
+
             @Suppress("UNCHECKED_CAST")
-            override fun getStringSet(key: String?, defValues: MutableSet<String>?) =
-                (map[key] as? MutableSet<String>) ?: defValues
+            override fun getStringSet(key: String?, defValues: MutableSet<String>?) = (map[key] as? MutableSet<String>) ?: defValues
             override fun getInt(key: String?, defValue: Int) = map[key] as? Int ?: defValue
             override fun getLong(key: String?, defValue: Long) = map[key] as? Long ?: defValue
             override fun getFloat(key: String?, defValue: Float) = map[key] as? Float ?: defValue

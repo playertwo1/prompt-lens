@@ -183,6 +183,7 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .gap(px(10.))
                 .children(paste_recovery_banner(this, ui, s, cx))
                 .child(composer_card(this, ui, s, cx))
+                .children(crate::views::improve::clarify::panel(this, ui, s, cx))
                 .child(if has_slots {
                     quick_pills(this, ui, s, cx).into_any_element()
                 } else {

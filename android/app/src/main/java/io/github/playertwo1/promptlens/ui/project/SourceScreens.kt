@@ -21,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -38,15 +37,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.project.ProjectRef
 import io.github.playertwo1.promptlens.sources.DriveAccount
-import io.github.playertwo1.promptlens.sources.DriveDisconnect
-import io.github.playertwo1.promptlens.sources.GitHubLinker
-import io.github.playertwo1.promptlens.sources.GitHubStep
-import io.github.playertwo1.promptlens.sources.SourceKind
 import io.github.playertwo1.promptlens.sources.DriveChoice
 import io.github.playertwo1.promptlens.sources.DriveClient
+import io.github.playertwo1.promptlens.sources.DriveDisconnect
 import io.github.playertwo1.promptlens.sources.DriveFailure
 import io.github.playertwo1.promptlens.sources.DriveFlow
+import io.github.playertwo1.promptlens.sources.GitHubLinker
+import io.github.playertwo1.promptlens.sources.GitHubStep
 import io.github.playertwo1.promptlens.sources.ProjectSources
+import io.github.playertwo1.promptlens.sources.SourceKind
 import io.github.playertwo1.promptlens.sources.SourceRef
 import io.github.playertwo1.promptlens.sources.SourceState
 import io.github.playertwo1.promptlens.sources.SourceStoreLoadState

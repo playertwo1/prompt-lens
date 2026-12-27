@@ -9,8 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -120,8 +120,7 @@ internal fun parseMarkdown(text: String): List<MdBlock> {
     return blocks
 }
 
-private fun tableCells(line: String): List<String> =
-    line.trim().removePrefix("|").removeSuffix("|").split('|').map { it.trim() }
+private fun tableCells(line: String): List<String> = line.trim().removePrefix("|").removeSuffix("|").split('|').map { it.trim() }
 
 // Código vem primeiro para que `**` dentro dele fique como está. `__nome__` não é negrito: é comum em código.
 private val INLINE = Regex(
@@ -185,7 +184,17 @@ internal fun MarkdownBlocks(blocks: List<MdBlock>, modifier: Modifier = Modifier
     Column(modifier = modifier.fillMaxWidth()) {
         blocks.forEachIndexed { index, block ->
             val tight = block is MdBlock.Item && blocks.getOrNull(index - 1) is MdBlock.Item
-            Box(Modifier.padding(top = if (index == 0) 0.dp else if (tight) 4.dp else 10.dp)) { Block(block, color) }
+            Box(
+                Modifier.padding(
+                    top = if (index == 0) {
+                        0.dp
+                    } else if (tight) {
+                        4.dp
+                    } else {
+                        10.dp
+                    },
+                ),
+            ) { Block(block, color) }
         }
     }
 }

@@ -85,10 +85,10 @@ use promptlens_core::prompts::{Style, stitch_continuation};
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
     QuickFolder, QuickImportReport, QuickImportWarning, QuickImportWarningKind, QuickLibrary,
-    QuickMergeReport, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT, assign_slot,
-    export_espanso_yaml, export_quick_library_json, merge_imported_library_with_report,
-    merge_starter_pack, parse_imported_snippets_with_report, resolve_slots, sanitize_library,
-    starter_pack,
+    QuickMergeReport, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT,
+    apply_quick_prompt_update, assign_slot, export_espanso_yaml, export_quick_library_json,
+    merge_imported_library_with_report, merge_starter_pack, parse_imported_snippets_with_report,
+    resolve_slots, restore_quick_revision, sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{
     Rule, Structure, applicable_rules, built_in_structures, find_structure, project_scope,
@@ -275,6 +275,60 @@ pub struct PendingHistoryClear {
     pub prev_pinned_only: bool,
 }
 
+/// Estado em memória do cartão opcional "Leitor novo" (R13). Nunca é persistido.
+#[derive(Debug, Clone, Default)]
+pub struct FreshReaderUiState {
+    pub busy: bool,
+    pub output: Option<String>,
+    pub error: Option<String>,
+    pub for_text: String,
+    pub(crate) generation: u64,
+}
+
+impl FreshReaderUiState {
+    pub fn clear(&mut self) {
+        self.busy = false;
+        self.output = None;
+        self.error = None;
+        self.for_text.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub fn has_content(&self) -> bool {
+        self.busy || self.output.is_some() || self.error.is_some()
+    }
+}
+
+#[derive(Default)]
+pub struct ClarifyState {
+    pub text: String,
+    pub questions: Vec<promptlens_core::clarify::ClarifyQuestion>,
+    pub dismissed_for: Option<String>,
+    pub clarify_offered: u32,
+    pub clarify_dismissed: u32,
+}
+
+impl ClarifyState {
+    /// Só pergunta onde o cartão aparece; nas outras telas (Mini) o Melhorar segue direto.
+    pub fn card_visible(mode: Mode, tab: Tab) -> bool {
+        match mode {
+            Mode::Floating => true,
+            Mode::Workbench => tab == Tab::Improve,
+            Mode::Mini => false,
+        }
+    }
+
+    pub fn clear_if_text_changed(&mut self, current: &str) {
+        if !self.questions.is_empty() && self.text != current {
+            self.questions.clear();
+            self.text.clear();
+        }
+        if self.dismissed_for.as_deref() != Some(current) {
+            self.dismissed_for = None;
+        }
+    }
+}
+
 pub struct AppState {
     pub lang: Lang,
     pub theme: ThemePref,
@@ -330,6 +384,7 @@ pub struct AppState {
     pub excluded: HashSet<String>,
     pub context_export_format: ContextFormat,
     pub context_export_line_numbers: bool,
+    pub context_compress_code: bool,
     pub capabilities: Vec<Capability>,
     pub ignore_files: IgnoreFilesInfo,
     pub project_files: Vec<String>,
@@ -350,6 +405,8 @@ pub struct AppState {
     stream_continuation: Option<(String, String)>,
     pub result: Option<Enhanced>,
     pub fidelity: Option<Fidelity>,
+    pub fresh_reader: FreshReaderUiState,
+    pub clarify: ClarifyState,
     pub undo: VecDeque<UndoEntry>,
     pub(crate) enhance_gen: u64,
     enhance_active_turn: Option<ActiveTurnHandle>,
@@ -727,6 +784,7 @@ impl AppState {
             excluded: HashSet::new(),
             context_export_format: ContextFormat::Xml,
             context_export_line_numbers: false,
+            context_compress_code: false,
             capabilities: Vec::new(),
             ignore_files: IgnoreFilesInfo::default(),
             project_files: Vec::new(),
@@ -746,6 +804,8 @@ impl AppState {
             stream_continuation: None,
             result: None,
             fidelity: None,
+            fresh_reader: FreshReaderUiState::default(),
+            clarify: ClarifyState::default(),
             undo: VecDeque::new(),
             enhance_gen: 0,
             enhance_active_turn: None,

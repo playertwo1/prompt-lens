@@ -12,8 +12,7 @@ import io.github.playertwo1.promptlens.core.WorkerSlice
 import io.github.playertwo1.promptlens.core.recommendMode
 
 /** A quarta pergunta só muda o resultado em trabalho amplo, independente e que não dura dias. */
-internal fun modeNeedsGoal(split: ModeSplit?, nature: ModeNature?, horizon: ModeHorizon?): Boolean =
-    split == ModeSplit.Independent && nature == ModeNature.Broad && horizon != null && horizon != ModeHorizon.Days
+internal fun modeNeedsGoal(split: ModeSplit?, nature: ModeNature?, horizon: ModeHorizon?): Boolean = split == ModeSplit.Independent && nature == ModeNature.Broad && horizon != null && horizon != ModeHorizon.Days
 
 /** Recomendação, ou null enquanto faltar resposta. */
 internal fun modeAdviceFor(
@@ -44,8 +43,7 @@ internal val SwarmTemplateId.hasWorkerContract: Boolean
  * Linhas do campo de fatias. Apagar o texto da única fatia deixa uma linha vazia,
  * para os campos opcionais dela não sumirem.
  */
-internal fun sliceLines(old: List<WorkerSlice>, text: String): List<String> =
-    if (text.isEmpty() && old.size == 1) listOf("") else splitPromptLines(text)
+internal fun sliceLines(old: List<WorkerSlice>, text: String): List<String> = if (text.isEmpty() && old.size == 1) listOf("") else splitPromptLines(text)
 
 /**
  * Reaproveita os campos opcionais ao editar as linhas: (1) cada linha pega a primeira fatia antiga

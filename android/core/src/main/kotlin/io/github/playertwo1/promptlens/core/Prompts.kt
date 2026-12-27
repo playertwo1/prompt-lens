@@ -6,41 +6,51 @@ import java.util.regex.Pattern
 /** Estilo de prompt (`Style` do Rust), com o id estável e a regra de forma (`STYLE_RULES`). */
 enum class Style(val id: String, val label: String, val rule: String) {
     BALANCED(
-        "balanced", "Balanced",
+        "balanced",
+        "Balanced",
         "Shape: a one-line goal, then short sections only where useful: Context, Requirements, Constraints, Done when. Keep it compact; small requests stay small.",
     ),
     CONCISE(
-        "concise", "Concise",
+        "concise",
+        "Concise",
         "Shape: a tight, unambiguous prompt of at most four lines, each a single sentence of at most about 25 words (about 500 characters in all). The first line is the task; the lines after it say only what the agent could not work out from the project itself. Fix grammar and vagueness; remove filler. No sections or headings; add one open question only if it blocks the task. The last line names the one command that checks the change and asks for its output, in one sentence. Brevity wins here: apply the other rules in as few words as possible, and leave out reasons, assumptions, anything the project's rule files already say, files and search hints the agent can find itself, things to leave alone that the request did not mention, and the \"Larger tasks\" additions.",
     ),
     DETAILED(
-        "detailed", "Detailed spec",
+        "detailed",
+        "Detailed spec",
         "Shape: a full spec with sections: Goal, Background, Requirements (numbered), Constraints / non-goals, Edge cases, Acceptance criteria, Deliverables. Be thorough but do not pad.",
     ),
     BUGFIX(
-        "bugfix", "Bug fix",
+        "bugfix",
+        "Bug fix",
         "Shape: a bug-fix brief: Symptom (actual vs expected), Reproduction steps (if known), Suspected area (only if given), Investigation steps (find the root cause before changing code), Fix requirements (minimal change, no unrelated refactors; other problems found on the way are reported, not fixed), Verification (add or update a regression test, run the relevant tests).",
     ),
     FEATURE(
-        "feature", "New feature",
+        "feature",
+        "New feature",
         "Shape: a feature brief: Goal and user value, Behaviour / requirements, UI or API surface (if relevant), Constraints (match existing patterns, no new dependencies unless needed), Tests to add, Done when.",
     ),
     REFACTOR(
-        "refactor", "Refactor",
+        "refactor",
+        "Refactor",
         "Shape: a refactor brief: Target code, Motivation, Desired structure, Scope (inside the target code the agent may merge repeated code and reshape it as it sees fit; code outside it stays as it is), Hard constraint that behaviour must not change, Steps in small safe increments, Verification (existing tests pass; add tests first if coverage is missing).",
     ),
     REVIEW(
-        "review", "Code review",
+        "review",
+        "Code review",
         "Shape: a code-review request: What to review (diff, branch or files), Focus areas (correctness, edge cases, security, performance, readability, tests), Output format (findings grouped by severity with file:line and a suggested fix). Tell the agent not to modify code unless asked.",
     ),
     PLAN(
-        "plan", "Plan first",
+        "plan",
+        "Plan first",
         "Shape: ask the agent to plan before coding: first explore the relevant code and write a short step-by-step plan with risks and open questions, then wait for confirmation (or proceed if the plan is low-risk, say which). Include the goal and requirements.",
     ),
     CUSTOM(
-        "custom", "Custom only",
+        "custom",
+        "Custom only",
         "Follow the custom instructions below for the shape and content of the prompt.",
-    );
+    ),
+    ;
 
     companion object {
         fun parse(id: String): Style? = entries.firstOrNull { it.id == id }
@@ -49,33 +59,99 @@ enum class Style(val id: String, val label: String, val rule: String) {
 
 private fun asciiLower(cp: Int): Int = if (cp in 'A'.code..'Z'.code) cp + 32 else cp
 
-/** Dicas de agente alvo (primeira regra que casa; regex case-insensitive). */
-private val AGENT_HINTS: List<Pair<Pattern, String>> = listOf(
-    Pair(
-        Rx.compile("claude", true),
-        "Target is Claude Code: write sections as Markdown headings (do not mix in XML tags) and state the exact verification command. Leave how it plans and tracks the work to it.",
+/** Entrada estruturada de dica por destino (com fonte e data de verificação). */
+data class AgentHintEntry(
+    val target: String,
+    val pattern: String,
+    val modelPattern: String? = null,
+    val hint: String,
+    val source: String,
+    val verifiedAt: String,
+)
+
+private val AGENT_HINT_TABLE: List<AgentHintEntry> = listOf(
+    AgentHintEntry(
+        target = "antigravity",
+        pattern = "antigravity|${Rx.B}agy${Rx.B}",
+        modelPattern = null,
+        hint = "Target is Google Antigravity: state what you want, explicit constraints, and how to verify; leave planning, task splitting, and worker coordination to Antigravity.",
+        source = "https://antigravity.google/docs/swarm/",
+        verifiedAt = "2026-12-25",
     ),
-    Pair(
-        Rx.compile("codex", true),
-        "Target is OpenAI Codex CLI: prefer short imperative bullet points, explicit file paths and the exact test/lint command to run; avoid long prose.",
+    AgentHintEntry(
+        target = "claude",
+        pattern = "claude",
+        modelPattern = null,
+        hint = "Target is Claude Code: write sections as Markdown headings (do not mix in XML tags) and state the exact verification command. Leave how it plans and tracks the work to it.",
+        source = "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices",
+        verifiedAt = "2026-12-25",
     ),
-    Pair(
-        Rx.compile("gemini", true),
-        "Target is Gemini CLI: clear numbered steps, explicit file paths, and what to verify at the end.",
+    AgentHintEntry(
+        target = "codex",
+        pattern = "codex",
+        modelPattern = null,
+        hint = "Target is OpenAI Codex CLI: prefer short imperative bullet points, explicit file paths and the exact test/lint command to run; avoid long prose.",
+        source = "https://developers.openai.com/codex/subagents",
+        verifiedAt = "2026-12-25",
     ),
-    Pair(
-        Rx.compile("aider", true),
-        "Target is Aider: name the files to add to the chat first, then the change; keep it concise.",
+    AgentHintEntry(
+        target = "gemini",
+        pattern = "gemini",
+        modelPattern = null,
+        hint = "Target is Gemini CLI: clear numbered steps, explicit file paths, and what to verify at the end.",
+        source = "https://ai.google.dev/gemini-api/docs/prompting-strategies",
+        verifiedAt = "2026-12-25",
     ),
-    Pair(
-        Rx.compile("opencode|amp|cursor|droid|pi${Rx.B}|qwen|kimi|goose|cline", true),
-        "Target is a terminal coding agent: explicit file paths, clear steps, exact verification command.",
+    AgentHintEntry(
+        target = "aider",
+        pattern = "aider",
+        modelPattern = null,
+        hint = "Target is Aider: name the files to add to the chat first, then the change; keep it concise.",
+        source = "https://aider.chat/docs/usage/tips.html",
+        verifiedAt = "2026-12-25",
+    ),
+    AgentHintEntry(
+        target = "terminal-agent",
+        pattern = "opencode|amp|cursor|droid|pi${Rx.B}|qwen|kimi|goose|cline",
+        modelPattern = null,
+        hint = "Target is a terminal coding agent: explicit file paths, clear steps, exact verification command.",
+        source = "internal:promptlens-default",
+        verifiedAt = "2026-12-25",
     ),
 )
 
+private val AGENT_HINT_REGEXES: List<Pair<Pattern, Pattern?>> = AGENT_HINT_TABLE.map { entry ->
+    Pair(
+        Rx.compile(entry.pattern, true),
+        entry.modelPattern?.let { Rx.compile(it, true) },
+    )
+}
+
+/** Tabela ordenada de dicas por destino. */
+fun agentHintTable(): List<AgentHintEntry> = AGENT_HINT_TABLE
+
+/** Busca a entrada de dica mais específica para o agente e modelo informados. */
+fun agentHintFor(agent: String, model: String? = null): AgentHintEntry? {
+    if (!model.isNullOrBlank()) {
+        for (i in AGENT_HINT_TABLE.indices) {
+            val (re, modelRe) = AGENT_HINT_REGEXES[i]
+            if (re.matcher(agent).find() && modelRe != null && modelRe.matcher(model).find()) {
+                return AGENT_HINT_TABLE[i]
+            }
+        }
+    }
+    for (i in AGENT_HINT_TABLE.indices) {
+        val entry = AGENT_HINT_TABLE[i]
+        val (re, _) = AGENT_HINT_REGEXES[i]
+        if (entry.modelPattern == null && re.matcher(agent).find()) {
+            return entry
+        }
+    }
+    return null
+}
+
 /** Dica específica do agente alvo (primeira regra que casa), ou null. */
-internal fun agentHint(agent: String): String? =
-    AGENT_HINTS.firstOrNull { it.first.matcher(agent).find() }?.second
+internal fun agentHint(agent: String): String? = agentHintFor(agent, null)?.hint
 
 private val SDD_PATTERNS: List<Pattern> = listOf(
     "^(?:speckit\\.)?specify\\z",
@@ -156,8 +232,7 @@ fun structureShape(sections: List<String>): String {
 private const val SKILLS_CATALOG_GUIDANCE =
     "The project context lists installed skills and slash commands available to the agent. Treat them as capabilities the agent already has: do not spell out procedures a listed skill already covers, and name a command or skill only when the request directly asks for that workflow."
 
-private fun commandGuidance(command: String): String =
-    "The prompt invokes the agent command or skill `$command`. Write only the argument text that follows it (do not repeat `$command` itself, as it is prepended automatically), starting with a concise first line that reads naturally right after `$command`. Follow any conventions shown for it in the project context."
+private fun commandGuidance(command: String): String = "The prompt invokes the agent command or skill `$command`. Write only the argument text that follows it (do not repeat `$command` itself, as it is prepended automatically), starting with a concise first line that reads naturally right after `$command`. Follow any conventions shown for it in the project context."
 
 /** Diretriz extra para comandos embutidos de coordenação (`/swarm`, `/boost`, `/teamwork`). */
 internal fun swarmCommandGuidance(activeCommand: String?): String? {

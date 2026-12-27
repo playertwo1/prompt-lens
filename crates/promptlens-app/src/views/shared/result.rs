@@ -142,6 +142,18 @@ pub fn result_header(
                         d.on_activate(cx, |this, _window, cx| this.undo_result(cx))
                     })
                 })
+                .child({
+                    let fr_busy = s.fresh_reader.busy;
+                    ui.btn_ghost_state(
+                        "fresh-reader-btn",
+                        ui.l.t("ui.fresh_reader_btn"),
+                        !fr_busy,
+                        this.focus.get("fresh-reader-btn", cx),
+                    )
+                    .when(!fr_busy, |d| {
+                        d.on_activate(cx, |this, _window, cx| this.run_fresh_reader(cx))
+                    })
+                })
                 .child(if this.editing_draft {
                     ui.btn_ghost(
                         "edit-draft",
@@ -283,6 +295,43 @@ pub fn result_body_card(
             ),
         )
         .child(refine_btn);
+    let fresh_reader_card: Option<AnyElement> = s.current_fresh_reader().map(|fr| {
+        let mut card = div()
+            .id("fresh-reader-card")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(4.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(if fr.error.is_some() {
+                p.warning()
+            } else {
+                p.border()
+            })
+            .bg(p.card())
+            .child(
+                ui.label(ui.l.t("ui.fresh_reader_title"))
+                    .text_color(p.text()),
+            )
+            .child(
+                ui.micro(ui.l.t("ui.fresh_reader_hint"))
+                    .text_color(p.muted()),
+            );
+        if fr.busy {
+            card = card.child(
+                ui.body_sm(ui.l.t("ui.fresh_reader_loading"))
+                    .text_color(p.text2()),
+            );
+        } else if let Some(err) = &fr.error {
+            card = card.child(ui.body_sm(err.clone()).text_color(p.warning()));
+        } else if let Some(out) = &fr.output {
+            card = card.child(ui.body_sm(out.clone()).text_color(p.text2()));
+        }
+        card.into_any_element()
+    });
     div()
         .flex()
         .flex_col()
@@ -292,6 +341,7 @@ pub fn result_body_card(
         .gap(px(6.))
         .child(result_card_body)
         .when(show_scroll_hint, |d| d.child(ui.scroll_hint()))
+        .children(fresh_reader_card)
         .child(followup_bar)
         .into_any_element()
 }
