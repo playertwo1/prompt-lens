@@ -30,8 +30,7 @@ class ModelCatalogTest {
 
     private fun page(vararg ids: String) = ModelPage(ids.map { CatalogModel(it, it.uppercase()) }, false, ids.lastOrNull(), null)
 
-    private fun catalog(baseUrl: String = "https://exemplo.invalid") =
-        ModelCatalog(temp.root, baseUrl, { ref, _ -> answer(ref) }, { now }, ttlMs = 100)
+    private fun catalog(baseUrl: String = "https://exemplo.invalid") = ModelCatalog(temp.root, baseUrl, { ref, _ -> answer(ref) }, { now }, ttlMs = 100)
 
     @Test
     fun `catalog fixtures decode as declared`() {

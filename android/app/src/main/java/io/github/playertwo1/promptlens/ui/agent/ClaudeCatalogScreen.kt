@@ -51,9 +51,9 @@ import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.components.LineField
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.project.GroupHeader
-import io.github.playertwo1.promptlens.ui.project.LineField
 import io.github.playertwo1.promptlens.ui.project.RowArrow
 import io.github.playertwo1.promptlens.ui.project.RowDivider
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
@@ -130,12 +130,8 @@ fun ProviderCatalogContent(
     val sessions by useCases.store.sessions.collectAsStateWithLifecycle()
     var function by rememberSaveable { mutableIntStateOf(0) }
     val improve = function == 1
-    val swarm = function == 2
-    val choice by when {
-        improve -> useCases.improveChoiceFlow()
-        swarm -> useCases.swarmChoiceFlow()
-        else -> useCases.conversationChoiceFlow()
-    }.collectAsStateWithLifecycle()
+    val choice by (if (improve) useCases.improveChoiceFlow() else useCases.conversationChoiceFlow())
+        .collectAsStateWithLifecycle()
     LaunchedEffect(ref) { useCases.modelsOf(ref) }
     LaunchedEffect(state) { (state as? CatalogState.Loaded)?.let { last = it } }
     val ready = account.status == AccountStatus.Ready
@@ -144,7 +140,7 @@ fun ProviderCatalogContent(
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LensFilterChip(
             label = stringResource(R.string.contas_function_agent),
-            selected = function == 0,
+            selected = !improve,
             onClick = { function = 0 },
             icon = R.drawable.ic_nav_chat,
         )
@@ -152,12 +148,6 @@ fun ProviderCatalogContent(
             label = stringResource(R.string.contas_segment_improve),
             selected = improve,
             onClick = { function = 1 },
-        )
-        LensFilterChip(
-            label = stringResource(R.string.shortcut_swarm),
-            selected = swarm,
-            onClick = { function = 2 },
-            icon = R.drawable.ic_grid,
         )
     }
     LensListRow(
@@ -177,11 +167,9 @@ fun ProviderCatalogContent(
         val selected = choice.account == ref && choice.modelId == model.id
         val status = when {
             selected && improve -> R.string.claude_selected_improve
-            selected && swarm -> R.string.claude_selected_swarm
             selected -> R.string.claude_selected_chat
             !view.confirmed -> R.string.claude_unconfirmed
             improve -> R.string.claude_available_improve
-            swarm -> R.string.claude_available_swarm
             else -> R.string.claude_available_chat
         }
         LensListRow(
@@ -196,11 +184,7 @@ fun ProviderCatalogContent(
             trailing = if (view.confirmed) ({ RowArrow() }) else null,
             modifier = Modifier.selectable(selected, enabled = view.confirmed, role = Role.RadioButton) {
                 val next = FunctionChoice(ref, model.id)
-                when {
-                    improve -> useCases.setImproveChoice(next)
-                    swarm -> useCases.setSwarmChoice(next)
-                    else -> useCases.setConversationChoice(next)
-                }
+                if (improve) useCases.setImproveChoice(next) else useCases.setConversationChoice(next)
             },
             horizontalPadding = 0.dp,
         )
@@ -274,13 +258,37 @@ internal fun ClaudeKeyCard(
     var key by remember { mutableStateOf("") }
     var checking by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<AgentFailure?>(null) }
+    val canSubmit = key.isNotBlank() && !checking
+    val submitKey = {
+        if (canSubmit) {
+            val typed = key
+            key = ""
+            failure = null
+            checking = true
+            scope.launch {
+                when (val result = adapter.connectKey(typed)) {
+                    is ConnectResult.Connected -> onConnected(result.account.ref)
+                    is ConnectResult.Failed -> failure = result.failure
+                    else -> Unit
+                }
+                checking = false
+            }
+        }
+    }
     LensCard(modifier = Modifier.padding(vertical = 8.dp)) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.claude_key_body), style = LensTheme.type.body, color = LensTheme.colors.text)
             TextButton(shape = RectangleShape, contentPadding = PaddingValues(0.dp), onClick = {
                 if (!LoginFlow.openBrowser(context, ANTHROPIC_KEYS_URL)) failure = AgentFailure.BrowserUnavailable
             }) { Text(stringResource(R.string.claude_key_open)) }
-            LineField(key, { key = it }, stringResource(R.string.claude_key_label), secret = true)
+            LineField(
+                value = key,
+                onChange = { key = it },
+                label = stringResource(R.string.claude_key_label),
+                secret = true,
+                enabled = !checking,
+                onDone = submitKey,
+            )
             failure?.let {
                 val message = if (it == AgentFailure.ReauthRequired) R.string.claude_key_rejected else agentFailureMessage(it)
                 LensNote(stringResource(message), Modifier.padding(top = 12.dp), LensTheme.colors.error)
@@ -288,21 +296,8 @@ internal fun ClaudeKeyCard(
             if (checking) LensProgress(fraction = null, modifier = Modifier.padding(top = 12.dp))
             LensPrimaryButton(
                 text = stringResource(R.string.claude_key_use),
-                onClick = {
-                    val typed = key
-                    key = ""
-                    failure = null
-                    checking = true
-                    scope.launch {
-                        when (val result = adapter.connectKey(typed)) {
-                            is ConnectResult.Connected -> onConnected(result.account.ref)
-                            is ConnectResult.Failed -> failure = result.failure
-                            else -> Unit
-                        }
-                        checking = false
-                    }
-                },
-                enabled = key.isNotBlank() && !checking,
+                onClick = submitKey,
+                enabled = canSubmit,
                 modifier = Modifier.padding(top = 12.dp),
             )
             Row { TextButton(onClick = onCancel, contentPadding = PaddingValues(0.dp)) { Text(stringResource(R.string.action_cancel)) } }
@@ -325,13 +320,37 @@ internal fun GeminiKeyCard(
     var key by remember { mutableStateOf("") }
     var checking by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<AgentFailure?>(null) }
+    val canSubmit = key.isNotBlank() && !checking
+    val submitKey = {
+        if (canSubmit) {
+            val typed = key
+            key = ""
+            failure = null
+            checking = true
+            scope.launch {
+                when (val result = adapter.connectKey(typed)) {
+                    is ConnectResult.Connected -> onConnected(result.account.ref)
+                    is ConnectResult.Failed -> failure = result.failure
+                    else -> Unit
+                }
+                checking = false
+            }
+        }
+    }
     LensCard(modifier = Modifier.padding(vertical = 8.dp)) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.gemini_key_body), style = LensTheme.type.body, color = LensTheme.colors.text)
             TextButton(shape = RectangleShape, contentPadding = PaddingValues(0.dp), onClick = {
                 if (!LoginFlow.openBrowser(context, GeminiApiAdapter.AI_STUDIO_KEYS_URL)) failure = AgentFailure.BrowserUnavailable
             }) { Text(stringResource(R.string.gemini_key_open)) }
-            LineField(key, { key = it }, stringResource(R.string.claude_key_label), secret = true)
+            LineField(
+                value = key,
+                onChange = { key = it },
+                label = stringResource(R.string.claude_key_label),
+                secret = true,
+                enabled = !checking,
+                onDone = submitKey,
+            )
             failure?.let {
                 val message = if (it == AgentFailure.ReauthRequired) R.string.gemini_key_rejected else agentFailureMessage(it)
                 LensNote(stringResource(message), Modifier.padding(top = 12.dp), LensTheme.colors.error)
@@ -339,21 +358,8 @@ internal fun GeminiKeyCard(
             if (checking) LensProgress(fraction = null, modifier = Modifier.padding(top = 12.dp))
             LensPrimaryButton(
                 text = stringResource(R.string.claude_key_use),
-                onClick = {
-                    val typed = key
-                    key = ""
-                    failure = null
-                    checking = true
-                    scope.launch {
-                        when (val result = adapter.connectKey(typed)) {
-                            is ConnectResult.Connected -> onConnected(result.account.ref)
-                            is ConnectResult.Failed -> failure = result.failure
-                            else -> Unit
-                        }
-                        checking = false
-                    }
-                },
-                enabled = key.isNotBlank() && !checking,
+                onClick = submitKey,
+                enabled = canSubmit,
                 modifier = Modifier.padding(top = 12.dp),
             )
             Row { TextButton(onClick = onCancel, contentPadding = PaddingValues(0.dp)) { Text(stringResource(R.string.action_cancel)) } }

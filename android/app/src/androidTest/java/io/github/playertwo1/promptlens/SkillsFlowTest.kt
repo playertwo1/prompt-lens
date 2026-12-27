@@ -278,7 +278,7 @@ class SkillsFlowTest {
         openConversation()
         rule.waitUntil(15_000) { session()?.activeRequestId == null && interview()?.findings?.size == 2 }
 
-        rule.onNode(hasText(str(R.string.quality_title))).assertExists()
+        rule.onAllNodes(hasText(str(R.string.quality_title))).onFirst().assertExists()
         tap(str(R.string.quality_fix))
         rule.onNode(hasText(str(R.string.quality_fix_diff))).assertExists()
         tap(str(R.string.action_cancel))

@@ -18,13 +18,6 @@ import io.github.playertwo1.promptlens.agent.catalog.CatalogModel
 import io.github.playertwo1.promptlens.agent.catalog.CatalogState
 import io.github.playertwo1.promptlens.agent.catalog.ModelCatalog
 import io.github.playertwo1.promptlens.agent.catalog.ModelPage
-import java.io.File
-import java.io.IOException
-import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.serialization.json.Json
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -44,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -53,12 +47,22 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody
+import okio.Buffer
+import okio.BufferedSink
 import okio.BufferedSource
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * API oficial do Gemini (Google AI Studio) com chave do próprio usuário via cabeçalho `x-goog-api-key`.
@@ -112,8 +116,7 @@ class GeminiApiAdapter(
         accounts.forEach { catalog.load(it.ref) }
     }
 
-    override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult =
-        ConnectResult.Failed(AgentFailure.Unexpected)
+    override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult = ConnectResult.Failed(AgentFailure.Unexpected)
 
     /**
      * Valida a chave com `GET /v1beta/models` (cabeçalho `x-goog-api-key`) e só então guarda.
@@ -176,10 +179,9 @@ class GeminiApiAdapter(
     /** Atualização manual pedida pelo usuário. */
     override suspend fun refreshModels(ref: AccountRef): CatalogState = refresh(ref, force = true)
 
-    private suspend fun refresh(ref: AccountRef, force: Boolean): CatalogState =
-        catalog.refresh(ref, force).also {
-            if (it == CatalogState.Failed(AgentFailure.ReauthRequired)) markRejected(ref)
-        }
+    private suspend fun refresh(ref: AccountRef, force: Boolean): CatalogState = catalog.refresh(ref, force).also {
+        if (it == CatalogState.Failed(AgentFailure.ReauthRequired)) markRejected(ref)
+    }
 
     override fun send(request: AgentRequest): Flow<AgentEvent> = flow {
         if (request.account.providerId != providerId) {
@@ -202,115 +204,168 @@ class GeminiApiAdapter(
             emit(AgentEvent.Failed(AgentFailure.ModelUnavailable))
             return@flow
         }
-        val body = buildGenerateBody(request).toRequestBody(JSON_MEDIA_TYPE)
+        val body = OnceBody(buildGenerateBody(request).toByteArray(Charsets.UTF_8))
+        val call = streamClient.newCall(buildStreamHttpRequest(modelId, key, body))
+        val activeCalls = running.computeIfAbsent(request.account.accountId) { ConcurrentHashMap.newKeySet() }
+        activeCalls.add(call)
+        val isCurrent: () -> Boolean = { running[request.account.accountId]?.contains(call) == true }
+        try {
+            executeRegisteredStream(request, call, body, isCurrent)
+        } finally {
+            activeCalls.remove(call)
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private fun buildStreamHttpRequest(modelId: String, key: String, body: OnceBody): Request {
         val url = baseUrl.toHttpUrl().newBuilder()
             .addPathSegment("v1beta")
             .addPathSegment("models")
             .addPathSegment("$modelId:streamGenerateContent")
             .addQueryParameter("alt", "sse")
             .build()
-        val httpRequest = Request.Builder()
+        return Request.Builder()
             .url(url)
             .header(API_KEY_HEADER, key)
             .header("Accept", "text/event-stream")
             .post(body)
             .build()
+    }
 
-        val call = streamClient.newCall(httpRequest)
-        val activeCalls = running.computeIfAbsent(request.account.accountId) { ConcurrentHashMap.newKeySet() }
-        activeCalls.add(call)
-        emit(AgentEvent.Started)
-        var receivedAny = false
-        try {
-            coroutineScope {
-                val canceller = launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        awaitCancellation()
-                    } finally {
-                        call.cancel()
-                    }
-                }
-                try {
-                    call.execute().use { response ->
-                        if (!response.isSuccessful) {
-                            val failure = classifyHttpFailure(response)
-                            if (failure == AgentFailure.ReauthRequired) markRejected(request.account)
-                            if (response.code == 404) catalog.expire(request.account)
-                            emit(AgentEvent.Failed(failure))
-                            return@use
-                        }
-                        val source = response.body?.source()
-                        if (source == null) {
-                            emit(AgentEvent.Failed(AgentFailure.ServiceUnavailable))
-                            return@use
-                        }
-                        receivedAny = streamSse(source)
-                    }
-                } finally {
-                    canceller.cancel()
-                }
-            }
+    private suspend fun FlowCollector<AgentEvent>.executeRegisteredStream(
+        request: AgentRequest,
+        call: Call,
+        body: OnceBody,
+        isCurrent: () -> Boolean,
+    ) {
+        val stillPresent = try {
+            vault.key(request.account.accountId)
         } catch (_: IOException) {
-            currentCoroutineContext().ensureActive()
-            emit(AgentEvent.Failed(if (receivedAny) AgentFailure.OutcomeUnknown else AgentFailure.Offline))
-        } finally {
-            activeCalls.remove(call)
+            emit(AgentEvent.Failed(AgentFailure.StorageUnavailable))
+            return
         }
-    }.flowOn(Dispatchers.IO)
+        if (stillPresent.isNullOrBlank() || !isCurrent()) {
+            emit(AgentEvent.Failed(AgentFailure.ReauthRequired))
+            return
+        }
+        emit(AgentEvent.Started)
+        cancellingWith(call) {
+            val response = try {
+                call.execute()
+            } catch (_: IOException) {
+                currentCoroutineContext().ensureActive()
+                emit(AgentEvent.Failed(if (body.started) AgentFailure.OutcomeUnknown else AgentFailure.Offline))
+                return@cancellingWith
+            }
+            response.use { res ->
+                handleStreamResponse(request, res, isCurrent)
+            }
+        }
+    }
 
-    private suspend fun FlowCollector<AgentEvent>.streamSse(source: BufferedSource): Boolean {
+    private suspend fun FlowCollector<AgentEvent>.handleStreamResponse(
+        request: AgentRequest,
+        res: Response,
+        isCurrent: () -> Boolean,
+    ) {
+        if (!res.isSuccessful) {
+            val failure = classifyHttpFailure(res)
+            if (failure == AgentFailure.ReauthRequired && isCurrent()) {
+                markRejected(request.account)
+            }
+            if (res.code == 404) catalog.expire(request.account)
+            emit(AgentEvent.Failed(failure))
+            return
+        }
+        val source = res.body?.source()
+        if (source == null) {
+            emit(AgentEvent.Failed(AgentFailure.ServiceUnavailable))
+            return
+        }
+        val failure = streamSse(source)
+        if (failure != null) {
+            if (failure == AgentFailure.ReauthRequired && isCurrent()) {
+                markRejected(request.account)
+            }
+            emit(AgentEvent.Failed(failure))
+        }
+    }
+
+    private sealed interface SseFrame {
+        data object Ignore : SseFrame
+        data class Error(val failure: AgentFailure) : SseFrame
+        data class Candidate(val finishReason: String?, val deltas: List<String>) : SseFrame
+    }
+
+    private fun parseSsePayload(payload: String): SseFrame {
+        if (payload.isEmpty() || payload == "[DONE]") return SseFrame.Ignore
+        val root = runCatching { JSON.parseToJsonElement(payload) as? JsonObject }.getOrNull()
+            ?: return SseFrame.Ignore
+        val errorObj = root["error"] as? JsonObject
+        if (errorObj != null) return SseFrame.Error(classifySseError(errorObj))
+        val first = (root["candidates"] as? JsonArray)?.firstOrNull() as? JsonObject
+            ?: return SseFrame.Ignore
+        val reason = (first["finishReason"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        val parts = (first["content"] as? JsonObject)?.get("parts") as? JsonArray
+        val deltas = parts.orEmpty().mapNotNull { part ->
+            ((part as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
+        }
+        return SseFrame.Candidate(reason, deltas)
+    }
+
+    private suspend fun FlowCollector<AgentEvent>.streamSse(source: BufferedSource): AgentFailure? {
         val full = StringBuilder()
-        var receivedAny = false
         var finishReason: String? = null
         val dataLines = mutableListOf<String>()
 
-        suspend fun flushEvent(): Boolean {
-            if (dataLines.isEmpty()) return false
+        suspend fun flushEvent(): AgentFailure? {
+            if (dataLines.isEmpty()) return null
             val payload = dataLines.joinToString("\n").trim()
             dataLines.clear()
-            if (payload.isEmpty() || payload == "[DONE]") return false
-            val root = runCatching { JSON.parseToJsonElement(payload) as? JsonObject }.getOrNull()
-                ?: return false
-            val candidates = root["candidates"] as? JsonArray ?: return false
-            val first = candidates.firstOrNull() as? JsonObject ?: return false
-            val reason = (first["finishReason"] as? JsonPrimitive)?.contentOrNull
-            if (!reason.isNullOrBlank()) finishReason = reason
-            val content = first["content"] as? JsonObject
-            val parts = content?.get("parts") as? JsonArray
-            parts?.forEach { part ->
-                val text = ((part as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull
-                if (!text.isNullOrEmpty()) {
-                    receivedAny = true
-                    full.append(text)
-                    emit(AgentEvent.Delta(text))
+            return when (val frame = parseSsePayload(payload)) {
+                SseFrame.Ignore -> null
+                is SseFrame.Error -> frame.failure
+                is SseFrame.Candidate -> {
+                    if (frame.finishReason != null) finishReason = frame.finishReason
+                    frame.deltas.forEach { text ->
+                        full.append(text)
+                        emit(AgentEvent.Delta(text))
+                    }
+                    null
                 }
             }
-            return false
         }
 
         while (true) {
             currentCoroutineContext().ensureActive()
-            val line = source.readUtf8Line() ?: break
+            val line = try {
+                source.readUtf8Line()
+            } catch (_: IOException) {
+                currentCoroutineContext().ensureActive()
+                return AgentFailure.OutcomeUnknown
+            } ?: break
             when {
-                line.isEmpty() -> flushEvent()
+                line.isEmpty() -> flushEvent()?.let { return it }
                 line.startsWith("data:") -> dataLines.add(line.removePrefix("data:").trimStart())
             }
         }
-        flushEvent()
+        flushEvent()?.let { return it }
+        return finishStream(finishReason, full)
+    }
 
-        when (finishReason) {
-            "MAX_TOKENS" -> emit(AgentEvent.Failed(AgentFailure.OutputLimit))
-            "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII" ->
-                emit(AgentEvent.Failed(AgentFailure.Refused))
-            else -> {
-                if (full.isNotEmpty() || finishReason == "STOP") {
-                    emit(AgentEvent.Completed(full.toString()))
-                } else {
-                    emit(AgentEvent.Failed(AgentFailure.ServiceUnavailable))
-                }
-            }
+    private suspend fun FlowCollector<AgentEvent>.finishStream(
+        finishReason: String?,
+        full: StringBuilder,
+    ): AgentFailure? = when (finishReason) {
+        "STOP" -> if (full.isNotBlank()) {
+            emit(AgentEvent.Completed(full.toString()))
+            null
+        } else {
+            AgentFailure.ServiceUnavailable
         }
-        return receivedAny
+        "MAX_TOKENS" -> AgentFailure.OutputLimit
+        "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII" -> AgentFailure.Refused
+        null -> AgentFailure.OutcomeUnknown
+        else -> AgentFailure.Unexpected
     }
 
     private suspend fun fetchStoredPage(ref: AccountRef, pageToken: String?): ModelPage {
@@ -323,6 +378,7 @@ class GeminiApiAdapter(
     }
 
     private suspend fun fetchPage(key: String, pageToken: String?): ModelPage = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
         val urlBuilder = baseUrl.toHttpUrl().newBuilder()
             .addPathSegment("v1beta")
             .addPathSegment("models")
@@ -347,7 +403,14 @@ class GeminiApiAdapter(
                 if (!res.isSuccessful) {
                     throw CatalogFailure(classifyHttpFailure(res))
                 }
-                val text = res.body?.string().orEmpty()
+                val text = try {
+                    readBoundedUtf8(res.body, MAX_MODELS_RESPONSE_BYTES, throwOnOverflow = true)
+                } catch (_: ResponseTooLargeException) {
+                    throw CatalogFailure(AgentFailure.ServiceUnavailable)
+                } catch (_: IOException) {
+                    currentCoroutineContext().ensureActive()
+                    throw CatalogFailure(AgentFailure.Offline)
+                }
                 val root = runCatching { JSON.parseToJsonElement(text) as? JsonObject }.getOrNull()
                     ?: throw CatalogFailure(AgentFailure.ServiceUnavailable)
                 val list = root["models"] as? JsonArray ?: JsonArray(emptyList())
@@ -395,49 +458,133 @@ class GeminiApiAdapter(
     private fun buildGenerateBody(request: AgentRequest): String = buildJsonObject {
         val sys = request.system?.trim().orEmpty()
         if (sys.isNotEmpty()) {
-            put("systemInstruction", buildJsonObject {
-                put("parts", buildJsonArray {
-                    add(buildJsonObject { put("text", sys) })
-                })
-            })
+            put(
+                "systemInstruction",
+                buildJsonObject {
+                    put(
+                        "parts",
+                        buildJsonArray {
+                            add(buildJsonObject { put("text", sys) })
+                        },
+                    )
+                },
+            )
         }
-        put("contents", buildJsonArray {
-            request.history.forEach { msg ->
-                add(buildJsonObject {
-                    put("role", if (msg.role == AgentRole.Assistant) "model" else "user")
-                    put("parts", buildJsonArray {
-                        add(buildJsonObject { put("text", msg.text) })
-                    })
-                })
-            }
-        })
+        put(
+            "contents",
+            buildJsonArray {
+                request.history.forEach { msg ->
+                    add(
+                        buildJsonObject {
+                            put("role", if (msg.role == AgentRole.Assistant) "model" else "user")
+                            put(
+                                "parts",
+                                buildJsonArray {
+                                    add(buildJsonObject { put("text", msg.text) })
+                                },
+                            )
+                        },
+                    )
+                }
+            },
+        )
     }.toString()
 
     private fun classifyHttpFailure(response: Response): AgentFailure {
         val code = response.code
-        val body = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
-        val lower = body.lowercase()
-        return when (code) {
-            401 -> AgentFailure.ReauthRequired
-            403 -> if ("api_key_invalid" in lower || "api key not valid" in lower) {
-                AgentFailure.ReauthRequired
-            } else {
-                AgentFailure.Forbidden("Acesso negado pela API Gemini")
-            }
-            400 -> when {
-                "api_key_invalid" in lower || "api key not valid" in lower -> AgentFailure.ReauthRequired
-                "context length" in lower || "token" in lower && "limit" in lower -> AgentFailure.RequestTooLarge
-                else -> AgentFailure.Unexpected
-            }
-            404 -> AgentFailure.ModelUnavailable
-            413 -> AgentFailure.RequestTooLarge
-            429 -> {
-                val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()
-                AgentFailure.UsageLimit(retryAfterSec = retryAfter, url = AI_STUDIO_KEYS_URL)
-            }
-            in 500..599 -> AgentFailure.ServiceUnavailable
+        val body = runCatching {
+            readBoundedUtf8(response.body, MAX_ERROR_BODY_BYTES, throwOnOverflow = false)
+        }.getOrDefault("")
+        val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()
+        return classifyApiFailure(code = code, status = null, detail = body, retryAfterSec = retryAfter)
+    }
+
+    private fun classifySseError(errorObj: JsonObject): AgentFailure {
+        val code = (errorObj["code"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        val status = (errorObj["status"] as? JsonPrimitive)?.contentOrNull
+        val message = (errorObj["message"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val detail = "$status $message $errorObj"
+        return classifyApiFailure(code = code, status = status, detail = detail, retryAfterSec = null)
+    }
+
+    private fun classifyApiFailure(
+        code: Int?,
+        status: String?,
+        detail: String,
+        retryAfterSec: Long?,
+    ): AgentFailure {
+        val lower = detail.lowercase()
+        val isInvalidKey = "api_key_invalid" in lower || "api key not valid" in lower
+        val isTooLarge = "context length" in lower || ("token" in lower && "limit" in lower)
+        return if (code != null) {
+            classifyHttpCode(code, isInvalidKey, isTooLarge, retryAfterSec)
+        } else {
+            classifyGrpcStatus(status, isInvalidKey, isTooLarge, retryAfterSec)
+        }
+    }
+
+    private fun classifyHttpCode(
+        code: Int,
+        isInvalidKey: Boolean,
+        isTooLarge: Boolean,
+        retryAfterSec: Long?,
+    ): AgentFailure = when (code) {
+        401 -> AgentFailure.ReauthRequired
+        403 -> if (isInvalidKey) {
+            AgentFailure.ReauthRequired
+        } else {
+            AgentFailure.Forbidden("Acesso negado pela API Gemini")
+        }
+        400 -> when {
+            isInvalidKey -> AgentFailure.ReauthRequired
+            isTooLarge -> AgentFailure.RequestTooLarge
             else -> AgentFailure.Unexpected
         }
+        404 -> AgentFailure.ModelUnavailable
+        413 -> AgentFailure.RequestTooLarge
+        429 -> AgentFailure.UsageLimit(retryAfterSec = retryAfterSec, url = AI_STUDIO_KEYS_URL)
+        in 500..599 -> AgentFailure.ServiceUnavailable
+        else -> AgentFailure.Unexpected
+    }
+
+    private fun classifyGrpcStatus(
+        status: String?,
+        isInvalidKey: Boolean,
+        isTooLarge: Boolean,
+        retryAfterSec: Long?,
+    ): AgentFailure = when (status?.uppercase()) {
+        "UNAUTHENTICATED" -> AgentFailure.ReauthRequired
+        "PERMISSION_DENIED" -> if (isInvalidKey) {
+            AgentFailure.ReauthRequired
+        } else {
+            AgentFailure.Forbidden("Acesso negado pela API Gemini")
+        }
+        "INVALID_ARGUMENT" -> when {
+            isInvalidKey -> AgentFailure.ReauthRequired
+            isTooLarge -> AgentFailure.RequestTooLarge
+            else -> AgentFailure.Unexpected
+        }
+        "NOT_FOUND" -> AgentFailure.ModelUnavailable
+        "RESOURCE_EXHAUSTED" -> AgentFailure.UsageLimit(retryAfterSec = retryAfterSec, url = AI_STUDIO_KEYS_URL)
+        "UNAVAILABLE", "INTERNAL", "DEADLINE_EXCEEDED" -> AgentFailure.ServiceUnavailable
+        else -> AgentFailure.Unexpected
+    }
+
+    private fun readBoundedUtf8(body: ResponseBody?, maxBytes: Long, throwOnOverflow: Boolean): String {
+        if (body == null) return ""
+        val contentLength = body.contentLength()
+        if (throwOnOverflow && contentLength > maxBytes) throw ResponseTooLargeException()
+        val source = body.source()
+        val buffer = Buffer()
+        var total = 0L
+        while (throwOnOverflow || total < maxBytes) {
+            val toRead = if (throwOnOverflow) 8_192L else minOf(8_192L, maxBytes - total)
+            val read = source.read(buffer, toRead)
+            if (read == -1L) break
+            total += read
+            if (throwOnOverflow && total > maxBytes) throw ResponseTooLargeException()
+        }
+        return buffer.readUtf8()
     }
 
     private suspend fun reload() {
@@ -472,11 +619,33 @@ class GeminiApiAdapter(
         return digest.take(12).joinToString("") { "%02x".format(it) }
     }
 
+    private class ResponseTooLargeException : IOException("Response body exceeded size limit")
+
+    /** Corpo de envio único: o OkHttp não reenvia sozinho, e [started] diz se o envio começou. */
+    private class OnceBody(private val bytes: ByteArray) : RequestBody() {
+        @Volatile
+        var started = false
+            private set
+
+        override fun contentType(): MediaType = JSON_MEDIA_TYPE
+
+        override fun contentLength(): Long = bytes.size.toLong()
+
+        override fun isOneShot(): Boolean = true
+
+        override fun writeTo(sink: BufferedSink) {
+            started = true
+            sink.write(bytes)
+        }
+    }
+
     companion object {
         const val PROVIDER_ID = "gemini_api"
         const val BASE_URL = "https://generativelanguage.googleapis.com"
         const val AI_STUDIO_KEYS_URL = "https://aistudio.google.com/apikey"
         private const val API_KEY_HEADER = "x-goog-api-key"
+        internal const val MAX_MODELS_RESPONSE_BYTES = 2L * 1024 * 1024
+        private const val MAX_ERROR_BODY_BYTES = 64L * 1024
         private val KEY_LENGTH = 10..256
         private val SAFE_MODEL_ID = Regex("^[A-Za-z0-9._-]+$")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()

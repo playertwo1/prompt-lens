@@ -1,9 +1,9 @@
 package io.github.playertwo1.promptlens.ui.skills
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -75,12 +75,11 @@ internal fun skillIcon(skill: Skill): Int = when (skill.id) {
 
 /** Texto ou escolha em edição. Em sessão privada não entra no estado salvo, que o sistema grava em disco. */
 @Composable
-internal fun <T : Any> rememberDraft(isPrivate: Boolean, vararg keys: Any?, initial: () -> T): MutableState<T> =
-    if (isPrivate) {
-        remember(*keys) { mutableStateOf(initial()) }
-    } else {
-        rememberSaveable(*keys) { mutableStateOf(initial()) }
-    }
+internal fun <T : Any> rememberDraft(isPrivate: Boolean, vararg keys: Any?, initial: () -> T): MutableState<T> = if (isPrivate) {
+    remember(*keys) { mutableStateOf(initial()) }
+} else {
+    rememberSaveable(*keys) { mutableStateOf(initial()) }
+}
 
 @Composable
 internal fun SkillTextField(

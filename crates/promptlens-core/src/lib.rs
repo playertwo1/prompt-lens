@@ -17,6 +17,7 @@ pub mod agent_hub;
 pub mod agent_session;
 pub mod attachments;
 pub mod autonomy;
+pub mod clarify;
 pub mod cli_runner;
 pub mod context;
 pub mod error;
@@ -41,6 +42,7 @@ pub mod storage;
 pub mod stream;
 pub mod swarm;
 pub mod tools_mcp;
+pub mod trigger_expander;
 pub mod variables;
 
 #[cfg(any(test, feature = "test-support"))]

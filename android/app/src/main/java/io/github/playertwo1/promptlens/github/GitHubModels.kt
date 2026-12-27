@@ -25,9 +25,8 @@ data class GitHubDeviceCodePrompt(
     val expiresInSeconds: Int,
     val intervalSeconds: Int,
 ) {
-    override fun toString(): String =
-        "GitHubDeviceCodePrompt(deviceCode=***, userCode=$userCode, verificationUri=$verificationUri, " +
-            "expiresInSeconds=$expiresInSeconds, intervalSeconds=$intervalSeconds)"
+    override fun toString(): String = "GitHubDeviceCodePrompt(deviceCode=***, userCode=$userCode, verificationUri=$verificationUri, " +
+        "expiresInSeconds=$expiresInSeconds, intervalSeconds=$intervalSeconds)"
 }
 
 sealed class DeviceTokenPollResult {
@@ -107,12 +106,10 @@ sealed class GitHubError(override val message: String) : Exception(message) {
     data class AccessRevoked(val detail: String) : GitHubError("GitHub access revoked or unauthorized: $detail")
     data class RateLimited(val retryAfterSeconds: Long?) : GitHubError("GitHub API rate limit exceeded")
     data class ProtectedBranch(val branch: String) : GitHubError("Branch '$branch' is protected")
-    data class Divergence(val expectedSha: String, val actualSha: String?) :
-        GitHubError("Remote branch diverged (expected $expectedSha, actual ${actualSha ?: "unknown"})")
+    data class Divergence(val expectedSha: String, val actualSha: String?) : GitHubError("Remote branch diverged (expected $expectedSha, actual ${actualSha ?: "unknown"})")
     data class PolicyViolation(val detail: String) : GitHubError(detail)
     data class NetworkTimeout(val detail: String) : GitHubError("Network timeout or connection error: $detail")
-    data class ApiFailure(val statusCode: Int, val detail: String) :
-        GitHubError("GitHub API error ($statusCode): $detail")
+    data class ApiFailure(val statusCode: Int, val detail: String) : GitHubError("GitHub API error ($statusCode): $detail")
     class DeviceFlowExpired : GitHubError("GitHub device authorization code expired. Please sign in again.")
     class DeviceFlowDenied : GitHubError("GitHub authorization was denied. Please try again.")
 

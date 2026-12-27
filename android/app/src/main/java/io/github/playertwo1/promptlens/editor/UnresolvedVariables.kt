@@ -17,8 +17,7 @@ fun phoneVariables(now: LocalDateTime): Variables = Variables(
 )
 
 /** Marcadores que o envio não consegue resolver. Melhorar fica bloqueado enquanto houver algum. */
-fun unresolvedVariables(text: String, now: LocalDateTime): List<MissingVariable> =
-    missingVariables(text, phoneVariables(now))
+fun unresolvedVariables(text: String, now: LocalDateTime): List<MissingVariable> = missingVariables(text, phoneVariables(now))
 
 private val DATE: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
 private val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")

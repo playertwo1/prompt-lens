@@ -8,10 +8,6 @@ import io.github.playertwo1.promptlens.agent.history.long
 import io.github.playertwo1.promptlens.agent.history.str
 import io.github.playertwo1.promptlens.agent.history.versioned
 import io.github.playertwo1.promptlens.agent.writeFileAtomically
-import java.io.File
-import java.io.IOException
-import java.security.MessageDigest
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +25,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import kotlin.coroutines.cancellation.CancellationException
 
 /** Versão do JSON do catálogo (contrato "catalog" das fixtures). */
 const val CATALOG_SCHEMA_VERSION = 1
@@ -80,18 +80,23 @@ object CatalogCodec {
         put("baseUrl", record.baseUrl)
         put("account", SessionCodec.encodeAccount(record.account))
         put("fetchedAt", record.fetchedAt)
-        put("models", buildJsonArray {
-            record.models.forEach { model ->
-                add(buildJsonObject {
-                    put("id", model.id)
-                    put("name", model.name)
-                    model.maxTokens?.let { put("maxTokens", it) }
-                    if (model.efforts.isNotEmpty()) {
-                        put("efforts", buildJsonArray { model.efforts.forEach { add(it) } })
-                    }
-                })
-            }
-        })
+        put(
+            "models",
+            buildJsonArray {
+                record.models.forEach { model ->
+                    add(
+                        buildJsonObject {
+                            put("id", model.id)
+                            put("name", model.name)
+                            model.maxTokens?.let { put("maxTokens", it) }
+                            if (model.efforts.isNotEmpty()) {
+                                put("efforts", buildJsonArray { model.efforts.forEach { add(it) } })
+                            }
+                        },
+                    )
+                }
+            },
+        )
     }.toString()
 
     fun decode(root: JsonObject): Decoded<CatalogRecord> = versioned(root, CATALOG_SCHEMA_VERSION) { obj ->
@@ -228,12 +233,11 @@ class ModelCatalog(
 
     fun isStale(record: CatalogRecord): Boolean = clock() - record.fetchedAt !in 0 until ttlMs
 
-    private fun stateOf(record: CatalogRecord): CatalogState =
-        if (record.models.isEmpty() && !isStale(record)) {
-            CatalogState.Empty
-        } else {
-            CatalogState.Loaded(record.models, record.fetchedAt, isStale(record))
-        }
+    private fun stateOf(record: CatalogRecord): CatalogState = if (record.models.isEmpty() && !isStale(record)) {
+        CatalogState.Empty
+    } else {
+        CatalogState.Loaded(record.models, record.fetchedAt, isStale(record))
+    }
 
     // Chamado com o lock. O arquivo é só cache: falha de disco mantém a lista em memória.
     private fun store(slot: Slot, record: CatalogRecord): CatalogState {

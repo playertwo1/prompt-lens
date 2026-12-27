@@ -1,7 +1,7 @@
 package io.github.playertwo1.promptlens.project
 
-import java.io.File
 import org.json.JSONObject
+import java.io.File
 
 /**
  * Armazena cópias recuperáveis no armazenamento interno do app (`filesDir/project_backups`).

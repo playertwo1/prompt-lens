@@ -37,8 +37,7 @@ internal object QuickFixture {
 
     private fun modoWire(mode: DeliveryMode): String = if (mode == DeliveryMode.SEND) "send" else "insert"
 
-    private fun idsDosSlots(arr: JsonArray): List<String?> =
-        arr.map { if (it is JsonNull) null else it.jsonPrimitive.content }
+    private fun idsDosSlots(arr: JsonArray): List<String?> = arr.map { if (it is JsonNull) null else it.jsonPrimitive.content }
 
     private fun codePoints(s: String): Int = s.codePointCount(0, s.length)
 
@@ -102,8 +101,12 @@ internal object QuickFixture {
             QuickPrompt(id = "x", title = "X", text = "texto x", pinSlot = 2, updatedAt = AGORA),
             QuickPrompt(id = "y", title = "Y", text = "texto y", updatedAt = AGORA),
             QuickPrompt(
-                id = "z", title = "Z", text = "texto z", scope = QuickScope.project(PROJETO_A),
-                pinSlot = 2, updatedAt = AGORA,
+                id = "z",
+                title = "Z",
+                text = "texto z",
+                scope = QuickScope.project(PROJETO_A),
+                pinSlot = 2,
+                updatedAt = AGORA,
             ),
         )
         val passos: List<Pair<String, () -> Boolean>> = listOf(
@@ -133,7 +136,8 @@ internal object QuickFixture {
         ctx.case("quick/executar/insert") {
             val r = runQuick(
                 QuickPrompt(
-                    id = "r1", title = "Run",
+                    id = "r1",
+                    title = "Run",
                     text = "Branch {{branch}} em {{workspace}}: {{clipboard}} {{nao_existe}}",
                     updatedAt = AGORA,
                 ),
@@ -145,8 +149,11 @@ internal object QuickFixture {
         ctx.case("quick/executar/send") {
             val r = runQuick(
                 QuickPrompt(
-                    id = "r2", title = "Run send", text = "Enviar {{date}} {{ Time }}",
-                    deliveryMode = DeliveryMode.SEND, updatedAt = AGORA,
+                    id = "r2",
+                    title = "Run send",
+                    text = "Enviar {{date}} {{ Time }}",
+                    deliveryMode = DeliveryMode.SEND,
+                    updatedAt = AGORA,
                 ),
                 vars,
             )

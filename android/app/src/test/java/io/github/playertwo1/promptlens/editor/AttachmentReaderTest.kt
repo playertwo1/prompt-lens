@@ -1,14 +1,14 @@
 package io.github.playertwo1.promptlens.editor
 
-import java.io.ByteArrayInputStream
-import java.io.FileNotFoundException
-import java.io.IOException
-import java.io.InputStream
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.io.InputStream
 
 class AttachmentReaderTest {
 
@@ -44,8 +44,7 @@ class AttachmentReaderTest {
         }
     }
 
-    private fun reader(source: AttachmentSource, maxBytes: Int = MAX_ATTACHMENT_BYTES) =
-        AttachmentReader(source = source, maxBytes = maxBytes)
+    private fun reader(source: AttachmentSource, maxBytes: Int = MAX_ATTACHMENT_BYTES) = AttachmentReader(source = source, maxBytes = maxBytes)
 
     @Test
     fun readsPlainTextFromForeignContentUri() = runBlocking {

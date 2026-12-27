@@ -1,9 +1,7 @@
 package io.github.playertwo1.promptlens.agent
 
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,7 +9,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Test
+import kotlin.coroutines.cancellation.CancellationException
 
 class LoginCoordinatorTest {
     private val ref = AccountRef("fake", "conta-1")
@@ -22,6 +22,7 @@ class LoginCoordinatorTest {
         var keepAliveTimeout: (() -> Unit)? = null
         var keepAliveStarts = 0
         var keepAliveStops = 0
+
         /** Quando não nulo, [keepAliveStart] lança, como o sistema ao recusar o serviço em primeiro plano. */
         var keepAliveFailure: RuntimeException? = null
         val notified = mutableListOf<Boolean>()
