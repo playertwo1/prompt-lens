@@ -32,7 +32,6 @@ internal fun NavGraphBuilder.swarmRoutes(
     navController: NavHostController,
     graph: AppGraph,
     onOpenSettings: () -> Unit,
-    onOpenAccounts: () -> Unit,
     onOpenEditor: () -> Unit,
 ) {
     val hub = graph.swarm

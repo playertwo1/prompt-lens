@@ -1,10 +1,18 @@
 package io.github.playertwo1.promptlens.sources
 
 import android.content.Intent
+import io.github.playertwo1.promptlens.agent.VaultKeys
 import java.io.File
+import java.io.IOException
+import java.net.InetAddress
 import java.nio.file.Files
+import java.security.ProviderException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -12,6 +20,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -100,7 +109,10 @@ class ProjectSourcesTest {
     @Before
     fun setUp() {
         dir = Files.createTempDirectory("project-sources-").toFile()
-        server = MockWebServer().apply { dispatcher = drive; start() }
+        server = MockWebServer().apply {
+            dispatcher = drive
+            start(InetAddress.getByName("127.0.0.1"), 0)
+        }
         drive.valid += "t1"
         drive.docs["docA"] = Doc(12, "Primeiro parágrafo.\n\nSegundo parágrafo.")
         auth.onFinish = DriveAuth.Granted("t1", listOf("docA"))
@@ -115,7 +127,7 @@ class ProjectSourcesTest {
 
     /** Uma instância nova sobre os mesmos arquivos equivale a reabrir o aplicativo. */
     private fun open(): ProjectSources {
-        val base = server.url("/drive/v3").toString()
+        val base = "http://127.0.0.1:${server.port}/drive/v3"
         return ProjectSources(
             scope = scope,
             store = SourceStore(File(dir, "sources.json")),
@@ -329,5 +341,109 @@ class ProjectSourcesTest {
         sources.connect("atlas")
         sources.await<DriveFlow.Idle>()
         assertTrue(sources.state.value.sources.isEmpty())
+    }
+
+    @Test
+    fun keystoreDriveAccountsCachesReadsUpdatesImmediatelyAndRetriesAfterIoError() = runBlocking {
+        val vaultDir = File(dir, "drive-vault").apply { mkdirs() }
+        val keys = CountingKeys()
+        val first = DriveAccount("conta-1", "Trabalho", "um@example.com")
+        val second = DriveAccount("conta-2", "Pessoal", "dois@example.com")
+        val third = DriveAccount("conta-3", "Falhou", "tres@example.com")
+
+        KeystoreDriveAccounts(vaultDir, keys).save(first)
+        val reopened = KeystoreDriveAccounts(vaultDir, keys)
+        keys.resetCounts()
+
+        assertEquals(listOf(first), reopened.all())
+        assertEquals(listOf(first), reopened.all())
+        assertEquals(listOf(first), reopened.all())
+        assertEquals(1, keys.findCalls)
+
+        reopened.save(second)
+        assertEquals(listOf(first, second), reopened.all())
+        assertEquals(1, keys.findCalls)
+
+        keys.failCreate = ProviderException("keystore indisponível")
+        var writeFailed = false
+        try {
+            reopened.save(third)
+        } catch (_: IOException) {
+            writeFailed = true
+        }
+        assertTrue(writeFailed)
+        keys.failCreate = null
+        assertEquals(listOf(first, second), reopened.all())
+
+        reopened.remove(first.id)
+        assertEquals(listOf(second), reopened.all())
+        assertEquals(1, keys.findCalls)
+
+        val retryStore = KeystoreDriveAccounts(vaultDir, keys)
+        keys.failFind = ProviderException("keystore fora")
+        var readFailed = false
+        try {
+            retryStore.all()
+        } catch (_: IOException) {
+            readFailed = true
+        }
+        assertTrue(readFailed)
+
+        keys.failFind = null
+        keys.resetCounts()
+        assertEquals(listOf(second), retryStore.all())
+        assertEquals(listOf(second), retryStore.all())
+        assertEquals(1, keys.findCalls)
+    }
+
+    @Test
+    fun sharedOkHttpClientReusesConnectionsAcrossDriveClients() = runBlocking {
+        val localServer = MockWebServer().apply { start() }
+        val sharedClient = OkHttpClient()
+        try {
+            val metaJson = """{"id":"docA","name":"Doc A","mimeType":"${DriveClient.MIME_GOOGLE_DOC}","version":"1","capabilities":{"canDownload":true}}"""
+            localServer.enqueue(MockResponse().setBody(metaJson))
+            localServer.enqueue(MockResponse().setBody(metaJson))
+            val base = localServer.url("/drive/v3").toString()
+
+            val firstClient = DriveClient({ "t1" }, client = sharedClient, baseUrl = base)
+            val secondClient = DriveClient({ "t1" }, client = sharedClient, baseUrl = base)
+
+            assertTrue(firstClient.metadata("docA") is RemoteResult.Ok)
+            assertTrue(secondClient.metadata("docA") is RemoteResult.Ok)
+
+            val firstReq = localServer.takeRequest(5, TimeUnit.SECONDS)!!
+            val secondReq = localServer.takeRequest(5, TimeUnit.SECONDS)!!
+            assertEquals(0, firstReq.sequenceNumber)
+            assertTrue("expected pooled connection reuse", secondReq.sequenceNumber > 0)
+        } finally {
+            sharedClient.dispatcher.executorService.shutdown()
+            sharedClient.connectionPool.evictAll()
+            localServer.shutdown()
+        }
+    }
+
+    private class CountingKeys : VaultKeys {
+        private var key: SecretKey? = null
+        private val findCount = AtomicInteger(0)
+        var failFind: Throwable? = null
+        var failCreate: Throwable? = null
+
+        val findCalls: Int get() = findCount.get()
+
+        fun resetCounts() {
+            findCount.set(0)
+        }
+
+        override fun find(): SecretKey? {
+            failFind?.let { throw it }
+            findCount.incrementAndGet()
+            return key
+        }
+
+        override fun findOrCreate(): SecretKey {
+            failCreate?.let { throw it }
+            return key ?: KeyGenerator.getInstance("AES").apply { init(256) }.generateKey().also { key = it }
+        }
     }
 }

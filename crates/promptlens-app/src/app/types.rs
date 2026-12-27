@@ -551,6 +551,11 @@ impl PromptLens {
             ab_assert_forbidden: input(window, cx, &lang.t("improve.ab_assert_forbidden_ph")),
             ab_assert_max_chars: input(window, cx, &lang.t("improve.ab_assert_max_chars_ph")),
             ab_assert_max_latency: input(window, cx, &lang.t("improve.ab_assert_max_ms_ph")),
+            clarify_answers: [
+                input(window, cx, &lang.t("ui.clarify_answer_ph")),
+                input(window, cx, &lang.t("ui.clarify_answer_ph")),
+                input(window, cx, &lang.t("ui.clarify_answer_ph")),
+            ],
             quick_title: input(window, cx, &lang.t("ui.quick_title_label")),
             quick_trigger: input(window, cx, &lang.t("ui.quick_trigger_placeholder")),
             quick_text: textarea(window, cx, "", (6, 12)),
@@ -568,6 +573,7 @@ impl PromptLens {
             sync_path: input(window, cx, &lang.t("ui.sync_path_placeholder")),
             cli_template: input(window, cx, "aider --message {{prompt}}"),
             paste_ctrl_shift_apps: input(window, cx, &lang.t("ui.paste_custom_apps_placeholder")),
+            trigger_blocked_apps: input(window, cx, &lang.t("ui.trigger_blocked_apps_placeholder")),
             timeout_secs: input(window, cx, "60"),
             custom_style_name: input(window, cx, &lang.t("style.custom_name_placeholder")),
             custom_style_instructions: textarea(
@@ -624,6 +630,9 @@ impl PromptLens {
                     if this.st.read(cx).mode == Mode::Mini {
                         this.apply_mini_window_geometry(window, cx);
                     }
+                    if let Some(prompt_id) = this.pending_external_trigger.take() {
+                        this.open_external_trigger(&prompt_id, window, cx);
+                    }
                 }
                 StateEvent::EnhanceStarted => this.reconcile_focus(window, cx),
                 StateEvent::EnhanceFinished => {
@@ -659,6 +668,7 @@ impl PromptLens {
                         if !s.phase.busy() {
                             s.mini_review_pending = false;
                         }
+                        s.clarify.clear_if_text_changed(&text);
                         s.refresh_context(text, cx);
                     });
                     this.sync_inline_triggers(cx);
@@ -896,6 +906,7 @@ impl PromptLens {
             style_query: String::new(),
             quick_pop_scope: QuickScopeFilter::All,
             quick_form: None,
+            pending_external_trigger: None,
             inline_triggers: InlineTriggerState::default(),
             comparing: false,
             ab_panel_open: false,

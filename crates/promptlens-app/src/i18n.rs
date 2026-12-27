@@ -52,6 +52,18 @@ const TABLE: &[Entry] = &[
         "Automatic check: it can be wrong. Compare before using.",
     ),
     ("ui.fidelity_prepare", "Preparar correção", "Prepare a fix"),
+    ("ui.fresh_reader_btn", "Leitor novo", "Fresh reader"),
+    (
+        "ui.fresh_reader_loading",
+        "Lendo como leitor novo…",
+        "Reading as a fresh reader…",
+    ),
+    ("ui.fresh_reader_title", "Leitor novo", "Fresh reader"),
+    (
+        "ui.fresh_reader_hint",
+        "Só o prompt final foi enviado (sem pedido original nem histórico). Gasta 1 chamada e não altera o prompt.",
+        "Only the final prompt was sent (no original request or history). Uses 1 call and never modifies the prompt.",
+    ),
     (
         "ui.fidelity_fix_intro",
         "Corrija o prompt:",
@@ -67,6 +79,18 @@ const TABLE: &[Entry] = &[
         "Remova ou justifique o que foi acrescentado: {items}.",
         "Remove or justify what was added: {items}.",
     ),
+    ("ui.clarify_title", "Antes de melhorar", "Before improving"),
+    (
+        "ui.clarify_answer_ph",
+        "Resposta opcional…",
+        "Optional answer…",
+    ),
+    (
+        "ui.clarify_submit",
+        "Melhorar com respostas",
+        "Improve with answers",
+    ),
+    ("ui.clarify_skip", "Seguir assim mesmo", "Proceed anyway"),
     (
         "ui.ctx_basic",
         "Projeto, branch e agente",
@@ -178,6 +202,21 @@ const TABLE: &[Entry] = &[
         "Toggle Floating / Window",
     ),
     ("ui.tray_mini", "Modo Mini", "Mini mode"),
+    (
+        "ui.tray_pause_expander",
+        "Pausar expansão automática",
+        "Pause auto-expand",
+    ),
+    (
+        "ui.tray_resume_expander",
+        "Retomar expansão automática",
+        "Resume auto-expand",
+    ),
+    (
+        "ui.tray_expander_off",
+        "Expansão automática: Desativada",
+        "Auto-expand: Off",
+    ),
     ("ui.tray_exit", "Sair", "Exit"),
     // --- entrega ---
     ("ui.paste_back", "Colar de volta", "Paste back"),
@@ -643,6 +682,11 @@ const TABLE: &[Entry] = &[
         "ui.payload_line_numbers",
         "Números de linha",
         "Line numbers",
+    ),
+    (
+        "ui.payload_compress_code",
+        "Comprimir código",
+        "Compress code",
     ),
     (
         "ui.payload_bar_meta",
@@ -1787,6 +1831,41 @@ const TABLE: &[Entry] = &[
         "ui.preserve_clipboard",
         "Restaurar área de transferência após colar",
         "Restore clipboard after paste-back",
+    ),
+    (
+        "ui.system_trigger_expansion",
+        "Expandir gatilhos automaticamente em outros apps (Windows)",
+        "Auto-expand triggers in external apps (Windows)",
+    ),
+    (
+        "ui.system_trigger_expansion_hint",
+        "Opcional (desativado por padrão). Detecta gatilhos de Quick Prompts em outros apps sem gravar teclas em disco e pode ser pausado pela bandeja.",
+        "Opt-in (off by default). Expands Quick Prompt triggers in external apps without logging keystrokes, and can be paused from the tray.",
+    ),
+    (
+        "ui.trigger_blocked_apps",
+        "Apps bloqueados para expansão automática",
+        "Blocked apps for auto-expansion",
+    ),
+    (
+        "ui.trigger_blocked_apps_placeholder",
+        "ex.: myvault.exe, banking.exe",
+        "e.g. myvault.exe, banking.exe",
+    ),
+    (
+        "ui.trigger_blocked_apps_hint",
+        "Separe executáveis por vírgula. Janelas elevadas (Administrador) e o próprio PromptLens são sempre ignorados.",
+        "Separate executable names with commas. Elevated (Administrator) windows and PromptLens itself are always skipped.",
+    ),
+    (
+        "ui.trigger_builtin_blocked_apps",
+        "Apps sensíveis bloqueados automaticamente: {apps}",
+        "Sensitive apps blocked automatically: {apps}",
+    ),
+    (
+        "ui.trigger_blocked_apps_saved",
+        "Lista de apps bloqueados salva.",
+        "Blocked apps list saved.",
     ),
     (
         "ui.external_terminal",
@@ -3478,6 +3557,7 @@ fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() 
             "ui.payload_format_xml",
             "ui.payload_format_markdown",
             "ui.payload_line_numbers",
+            "ui.payload_compress_code",
             "ui.omission_budget_exhausted",
             "ui.omission_insufficient_room",
             "ui.omitted_pin_action",
