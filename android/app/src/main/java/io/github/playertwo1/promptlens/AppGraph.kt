@@ -30,6 +30,7 @@ import io.github.playertwo1.promptlens.github.GitHubProjectCache
 import io.github.playertwo1.promptlens.github.GitHubRepository
 import io.github.playertwo1.promptlens.github.KeystoreGitHubTokenStorage
 import io.github.playertwo1.promptlens.github.OkHttpGitHubApiClient
+import io.github.playertwo1.promptlens.github.PrefsGitHubOAuthClientIdStore
 import io.github.playertwo1.promptlens.library.AndroidLibraryFile
 import io.github.playertwo1.promptlens.library.LibraryRepository
 import io.github.playertwo1.promptlens.library.LibraryStore
@@ -86,6 +87,7 @@ class AppGraph(
             api = OkHttpGitHubApiClient(client = sharedHttpClient),
             cache = GitHubProjectCache(File(context.filesDir, "github_cache")),
             oauthClientId = BuildConfig.GITHUB_OAUTH_CLIENT_ID,
+            oauthClientIdStore = PrefsGitHubOAuthClientIdStore(context),
         )
     }
 

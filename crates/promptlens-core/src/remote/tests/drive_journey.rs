@@ -473,4 +473,18 @@ async fn missing_registration_denial_and_empty_choice_are_typed() {
         sources.sign_in_github(|_| {}).await,
         Err(GitHubFailure::NotConfigured)
     );
+
+    // Configurar em tempo de execução habilita o fluxo de dispositivo; limpar desabilita de novo.
+    sources.set_github_client_id(Some("  Iv1.runtime  "));
+    assert!(sources.is_github_login_configured());
+    sources.set_github_client_id(Some("   "));
+    assert!(!sources.is_github_login_configured());
+    sources.set_github_client_id(Some("Iv1.runtime"));
+    assert!(sources.is_github_login_configured());
+    sources.set_github_client_id(None);
+    assert!(!sources.is_github_login_configured());
+    assert_eq!(
+        sources.sign_in_github(|_| {}).await,
+        Err(GitHubFailure::NotConfigured)
+    );
 }
