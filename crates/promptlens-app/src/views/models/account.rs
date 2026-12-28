@@ -189,7 +189,9 @@ fn account(
     .children(catalog.map(|(models, _)| {
         let default = preset_or_custom(&profile.preset).model;
         let query = this.inp.account_model_search.read(cx).value().to_string();
-        let ranked = filter_and_rank_models_with_limit(
+        let catalog_rev = s.catalog_revision(&profile.id, &profile.preset, &profile.base_url);
+        let ranked = this.cached_account_ranked_models(
+            catalog_rev,
             models,
             &query,
             &model,
@@ -220,11 +222,8 @@ fn account(
                     div()
                         .flex()
                         .flex_col()
-                        .children(ranked.visible.into_iter().map(|found| {
-                            let active = matches!(
-                                model_status(&model, Some(&(vec![found.clone()], String::new()))),
-                                ModelStatus::Confirmed(_)
-                            );
+                        .children(ranked.visible.iter().map(|found| {
+                            let active = model_matches_id(&model, &found.id);
                             let (id, value) = (profile.id.clone(), found.id.clone());
                             let title = if found.name.is_empty() {
                                 found.id.clone()

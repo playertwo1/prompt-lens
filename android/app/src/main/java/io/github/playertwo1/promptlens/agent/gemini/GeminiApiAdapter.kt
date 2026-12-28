@@ -8,34 +8,30 @@ import io.github.playertwo1.promptlens.agent.AgentFailure
 import io.github.playertwo1.promptlens.agent.AgentModel
 import io.github.playertwo1.promptlens.agent.AgentRequest
 import io.github.playertwo1.promptlens.agent.AgentRole
+import io.github.playertwo1.promptlens.agent.ApiHttpClients
+import io.github.playertwo1.promptlens.agent.ApiKeyAccountMapper
+import io.github.playertwo1.promptlens.agent.ApiKeyCatalogLifecycle
+import io.github.playertwo1.promptlens.agent.ApiKeyCatalogPolicy
+import io.github.playertwo1.promptlens.agent.ApiKeyVaultOps
 import io.github.playertwo1.promptlens.agent.Capability
 import io.github.playertwo1.promptlens.agent.ConnectResult
 import io.github.playertwo1.promptlens.agent.DisconnectResult
-import io.github.playertwo1.promptlens.agent.ModelsUnavailableException
+import io.github.playertwo1.promptlens.agent.OnceBody
+import io.github.playertwo1.promptlens.agent.cancellingWith
 import io.github.playertwo1.promptlens.agent.catalog.CatalogCapableAdapter
 import io.github.playertwo1.promptlens.agent.catalog.CatalogFailure
 import io.github.playertwo1.promptlens.agent.catalog.CatalogModel
 import io.github.playertwo1.promptlens.agent.catalog.CatalogState
 import io.github.playertwo1.promptlens.agent.catalog.ModelCatalog
 import io.github.playertwo1.promptlens.agent.catalog.ModelPage
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -47,22 +43,14 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody
 import okio.Buffer
-import okio.BufferedSink
 import okio.BufferedSource
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * API oficial do Gemini (Google AI Studio) com chave do próprio usuário via cabeçalho `x-goog-api-key`.
@@ -81,40 +69,35 @@ class GeminiApiAdapter(
     override val providerId: String = PROVIDER_ID
     override val displayName: String = "Gemini (API)"
 
-    // Sem redirecionar (a chave não vai a outro host) e sem repetir pedido por conta própria.
-    private val streamClient: OkHttpClient = http.newBuilder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .retryOnConnectionFailure(false)
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.MINUTES)
-        .callTimeout(0, TimeUnit.SECONDS)
-        .build()
+    private val clients = ApiHttpClients(http)
 
-    private val shortClient: OkHttpClient = streamClient.newBuilder()
-        .readTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val lifecycle = ApiKeyCatalogLifecycle(
+        catalog = ModelCatalog(catalogDir, baseUrl, ::fetchStoredPage, clock, catalogTtlMs),
+        policy = ApiKeyCatalogPolicy(
+            providerId = PROVIDER_ID,
+            keyLength = KEY_LENGTH,
+            accountIdBytes = ACCOUNT_ID_BYTES,
+            disconnectResult = DisconnectResult.LocalOnly,
+            ignoreReloadIoErrors = true,
+        ),
+        vault = ApiKeyVaultOps(
+            listAccounts = vault::accounts,
+            salt = vault::salt,
+            save = vault::save,
+            delete = vault::delete,
+        ),
+        mapper = ApiKeyAccountMapper(
+            build = { id, suffix, _ -> GeminiAccount(id, suffix) },
+            idOf = GeminiAccount::id,
+            refOf = GeminiAccount::ref,
+            toAgentAccount = ::toAgentAccount,
+        ),
+        fetchPage = ::fetchPage,
+    )
 
-    private val catalog = ModelCatalog(catalogDir, baseUrl, ::fetchStoredPage, clock, catalogTtlMs)
+    override val accounts: StateFlow<List<AgentAccount>> = lifecycle.accounts
 
-    private val rejected: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val changes = Mutex()
-    private val running = ConcurrentHashMap<String, MutableSet<Call>>()
-
-    private val _accounts = MutableStateFlow<List<AgentAccount>>(emptyList())
-    override val accounts: StateFlow<List<AgentAccount>> = _accounts.asStateFlow()
-
-    override suspend fun restoreAccounts() {
-        reload()
-        val accounts = try {
-            vault.accounts()
-        } catch (_: IOException) {
-            emptyList()
-        }
-        accounts.forEach { catalog.load(it.ref) }
-    }
+    override suspend fun restoreAccounts() = lifecycle.restoreAccounts()
 
     override suspend fun connect(reauth: AccountRef?, openBrowser: (String) -> Unit): ConnectResult = ConnectResult.Failed(AgentFailure.Unexpected)
 
@@ -122,66 +105,18 @@ class GeminiApiAdapter(
      * Valida a chave com `GET /v1beta/models` (cabeçalho `x-goog-api-key`) e só então guarda.
      * A mesma chave mantém o mesmo accountId; outra chave é outra conta.
      */
-    suspend fun connectKey(key: String): ConnectResult = withContext(Dispatchers.IO) {
-        val secret = key.trim()
-        if (secret.length !in KEY_LENGTH || secret.any { it !in '!'..'~' }) {
-            return@withContext ConnectResult.Failed(AgentFailure.ReauthRequired)
-        }
-        try {
-            val found = ModelCatalog.discover { fetchPage(secret, it) }
-            withContext(NonCancellable) {
-                changes.withLock {
-                    val account = GeminiAccount(accountId(vault.salt(), secret), secret.takeLast(4))
-                    vault.save(account, secret)
-                    catalog.put(account.ref, found.models)
-                    rejected.remove(account.id)
-                    running.remove(account.id)
-                    reload()
-                    ConnectResult.Connected(toAgentAccount(account))
-                }
-            }
-        } catch (failure: CatalogFailure) {
-            ConnectResult.Failed(failure.failure)
-        } catch (_: IOException) {
-            ConnectResult.Failed(AgentFailure.StorageUnavailable)
-        }
-    }
+    suspend fun connectKey(key: String): ConnectResult = lifecycle.connectKey(key)
 
-    override suspend fun disconnect(ref: AccountRef): DisconnectResult = changes.withLock {
-        if (ref.providerId != providerId) return DisconnectResult.NotConnected
-        val account = vault.accounts().firstOrNull { it.id == ref.accountId }
-            ?: return DisconnectResult.NotConnected
-        withContext(NonCancellable) {
-            vault.delete(account.id)
-            running.remove(account.id)?.forEach(Call::cancel)
-            catalog.invalidate(account.ref)
-            rejected.remove(account.id)
-            reload()
-            DisconnectResult.LocalOnly
-        }
-    }
+    override suspend fun disconnect(ref: AccountRef): DisconnectResult = lifecycle.disconnect(ref)
 
     /** Só devolve lista confirmada e dentro da validade. */
-    override suspend fun models(ref: AccountRef): List<AgentModel> {
-        if (ref.providerId != providerId) throw ModelsUnavailableException(AgentFailure.Unexpected)
-        return when (val state = refresh(ref, force = false)) {
-            is CatalogState.Loaded -> state.models.map { AgentModel(it.id, it.name) }
-            CatalogState.Empty -> emptyList()
-            is CatalogState.Offline -> throw ModelsUnavailableException(AgentFailure.Offline)
-            is CatalogState.Failed -> throw ModelsUnavailableException(state.failure)
-            CatalogState.Loading -> throw ModelsUnavailableException(AgentFailure.Unexpected)
-        }
-    }
+    override suspend fun models(ref: AccountRef): List<AgentModel> = lifecycle.models(ref)
 
     /** Estado do catálogo da conta, para a tela mostrar carregando, vazio, sem rede ou vencido. */
-    override fun catalogState(ref: AccountRef): StateFlow<CatalogState> = catalog.state(ref)
+    override fun catalogState(ref: AccountRef): StateFlow<CatalogState> = lifecycle.catalogState(ref)
 
     /** Atualização manual pedida pelo usuário. */
-    override suspend fun refreshModels(ref: AccountRef): CatalogState = refresh(ref, force = true)
-
-    private suspend fun refresh(ref: AccountRef, force: Boolean): CatalogState = catalog.refresh(ref, force).also {
-        if (it == CatalogState.Failed(AgentFailure.ReauthRequired)) markRejected(ref)
-    }
+    override suspend fun refreshModels(ref: AccountRef): CatalogState = lifecycle.refreshModels(ref)
 
     override fun send(request: AgentRequest): Flow<AgentEvent> = flow {
         if (request.account.providerId != providerId) {
@@ -195,7 +130,7 @@ class GeminiApiAdapter(
             return@flow
         }
         if (key.isNullOrBlank()) {
-            markRejected(request.account)
+            lifecycle.markReauthRequired(request.account)
             emit(AgentEvent.Failed(AgentFailure.ReauthRequired))
             return@flow
         }
@@ -205,10 +140,9 @@ class GeminiApiAdapter(
             return@flow
         }
         val body = OnceBody(buildGenerateBody(request).toByteArray(Charsets.UTF_8))
-        val call = streamClient.newCall(buildStreamHttpRequest(modelId, key, body))
-        val activeCalls = running.computeIfAbsent(request.account.accountId) { ConcurrentHashMap.newKeySet() }
-        activeCalls.add(call)
-        val isCurrent: () -> Boolean = { running[request.account.accountId]?.contains(call) == true }
+        val call = clients.streamClient.newCall(buildStreamHttpRequest(modelId, key, body))
+        val activeCalls = lifecycle.trackCall(request.account.accountId, call)
+        val isCurrent: () -> Boolean = { lifecycle.isCallCurrent(request.account.accountId, call) }
         try {
             executeRegisteredStream(request, call, body, isCurrent)
         } finally {
@@ -270,9 +204,9 @@ class GeminiApiAdapter(
         if (!res.isSuccessful) {
             val failure = classifyHttpFailure(res)
             if (failure == AgentFailure.ReauthRequired && isCurrent()) {
-                markRejected(request.account)
+                lifecycle.markReauthRequired(request.account)
             }
-            if (res.code == 404) catalog.expire(request.account)
+            if (res.code == 404) lifecycle.catalog.expire(request.account)
             emit(AgentEvent.Failed(failure))
             return
         }
@@ -284,7 +218,7 @@ class GeminiApiAdapter(
         val failure = streamSse(source)
         if (failure != null) {
             if (failure == AgentFailure.ReauthRequired && isCurrent()) {
-                markRejected(request.account)
+                lifecycle.markReauthRequired(request.account)
             }
             emit(AgentEvent.Failed(failure))
         }
@@ -391,7 +325,7 @@ class GeminiApiAdapter(
             .header(API_KEY_HEADER, key)
             .get()
             .build()
-        val call = shortClient.newCall(request)
+        val call = clients.shortClient.newCall(request)
         cancellingWith(call) {
             val response = try {
                 call.execute()
@@ -435,23 +369,6 @@ class GeminiApiAdapter(
                     organizationId = null,
                 )
             }
-        }
-    }
-
-    /** Cancela a chamada HTTP quando a coroutine é cancelada, mesmo presa numa leitura. */
-    private suspend fun <T> cancellingWith(call: Call, block: suspend () -> T): T = coroutineScope {
-        val done = AtomicBoolean(false)
-        val watcher = launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
-            try {
-                awaitCancellation()
-            } finally {
-                if (!done.get()) call.cancel()
-            }
-        }
-        try {
-            block().also { done.set(true) }
-        } finally {
-            watcher.cancel()
         }
     }
 
@@ -587,68 +504,26 @@ class GeminiApiAdapter(
         return buffer.readUtf8()
     }
 
-    private suspend fun reload() {
-        val accounts = try {
-            vault.accounts()
-        } catch (_: IOException) {
-            emptyList()
-        }
-        _accounts.value = accounts.map(::toAgentAccount)
-    }
-
-    private fun markRejected(ref: AccountRef) {
-        rejected.add(ref.accountId)
-        _accounts.update { list ->
-            list.map { if (it.ref == ref) it.copy(status = AccountStatus.ReauthRequired) else it }
-        }
-    }
-
-    private fun toAgentAccount(account: GeminiAccount): AgentAccount = AgentAccount(
+    private fun toAgentAccount(account: GeminiAccount, status: AccountStatus): AgentAccount = AgentAccount(
         ref = account.ref,
         displayName = "Gemini ••••${account.keySuffix}",
         detail = "Google AI Studio (API)",
         capabilities = setOf(Capability.Login, Capability.Improve, Capability.Conversation, Capability.Cancel),
-        status = if (account.id in rejected) AccountStatus.ReauthRequired else AccountStatus.Ready,
+        status = status,
     )
 
-    private fun accountId(salt: ByteArray, key: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").apply {
-            update(salt)
-            update(key.toByteArray(Charsets.UTF_8))
-        }.digest()
-        return digest.take(12).joinToString("") { "%02x".format(it) }
-    }
-
     private class ResponseTooLargeException : IOException("Response body exceeded size limit")
-
-    /** Corpo de envio único: o OkHttp não reenvia sozinho, e [started] diz se o envio começou. */
-    private class OnceBody(private val bytes: ByteArray) : RequestBody() {
-        @Volatile
-        var started = false
-            private set
-
-        override fun contentType(): MediaType = JSON_MEDIA_TYPE
-
-        override fun contentLength(): Long = bytes.size.toLong()
-
-        override fun isOneShot(): Boolean = true
-
-        override fun writeTo(sink: BufferedSink) {
-            started = true
-            sink.write(bytes)
-        }
-    }
 
     companion object {
         const val PROVIDER_ID = "gemini_api"
         const val BASE_URL = "https://generativelanguage.googleapis.com"
         const val AI_STUDIO_KEYS_URL = "https://aistudio.google.com/apikey"
         private const val API_KEY_HEADER = "x-goog-api-key"
+        private const val ACCOUNT_ID_BYTES = 12
         internal const val MAX_MODELS_RESPONSE_BYTES = 2L * 1024 * 1024
         private const val MAX_ERROR_BODY_BYTES = 64L * 1024
         private val KEY_LENGTH = 10..256
         private val SAFE_MODEL_ID = Regex("^[A-Za-z0-9._-]+$")
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val JSON = Json { ignoreUnknownKeys = true }
     }
 }

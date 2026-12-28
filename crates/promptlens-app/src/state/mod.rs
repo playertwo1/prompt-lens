@@ -23,6 +23,7 @@ mod prefs;
 mod project;
 mod quick_prompts;
 mod rules;
+mod scope;
 mod sync;
 mod types;
 
@@ -33,6 +34,7 @@ use models::attempt_reason;
 use models::model_line;
 pub use models::{ago, format_warnings};
 pub use rules::{EvalMode, LiveEvalRunState};
+pub use scope::ScopePreviewState;
 pub use types::*;
 
 use crate::app::set_capture_selection;
@@ -303,6 +305,15 @@ impl FreshReaderUiState {
     }
 }
 
+/// Estado persistente de UI do sync entre máquinas (em andamento, último resultado e erro).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SyncUiState {
+    pub in_flight: bool,
+    pub last_synced_at: Option<String>,
+    pub last_summary: Option<String>,
+    pub last_error: Option<String>,
+}
+
 #[derive(Default)]
 pub struct ClarifyState {
     pub text: String,
@@ -313,12 +324,11 @@ pub struct ClarifyState {
 }
 
 impl ClarifyState {
-    /// Só pergunta onde o cartão aparece; nas outras telas (Mini) o Melhorar segue direto.
+    /// Mostra o cartão de clarificação em Mini, Flutuante e na aba Melhorar do Workbench.
     pub fn card_visible(mode: Mode, tab: Tab) -> bool {
         match mode {
-            Mode::Floating => true,
+            Mode::Mini | Mode::Floating => true,
             Mode::Workbench => tab == Tab::Improve,
-            Mode::Mini => false,
         }
     }
 
@@ -412,6 +422,7 @@ pub struct AppState {
     pub fidelity: Option<Fidelity>,
     pub fresh_reader: FreshReaderUiState,
     pub clarify: ClarifyState,
+    pub scope_preview: Option<ScopePreviewState>,
     pub undo: VecDeque<UndoEntry>,
     pub(crate) enhance_gen: u64,
     enhance_active_turn: Option<ActiveTurnHandle>,
@@ -444,7 +455,8 @@ pub struct AppState {
     history_filters_gen: u64,
 
     projects_gen: u64,
-    synced_gen: u64,
+    pub synced_gen: u64,
+    pub sync_ui: SyncUiState,
     profiles_gen: u64,
     settings_gen: u64,
     prefs_gen: u64,
@@ -453,6 +465,8 @@ pub struct AppState {
     pub conn: HashMap<String, Conn>,
     /// Cache em memória (apenas na sessão atual) de catálogos por `(perfil, preset, base_url)`, com a data e hora da consulta.
     pub model_catalog_cache: HashMap<(String, String, String), (Vec<ModelInfo>, String)>,
+    /// Revisão monotônica por catálogo em `model_catalog_cache` para invalidar caches de UI.
+    pub model_catalog_revisions: HashMap<(String, String, String), u64>,
     pub draft: Option<ProviderDraft>,
     draft_test_cancel: Option<CancellationToken>,
     draft_test_gen: u64,
@@ -812,6 +826,7 @@ impl AppState {
             fidelity: None,
             fresh_reader: FreshReaderUiState::default(),
             clarify: ClarifyState::default(),
+            scope_preview: None,
             undo: VecDeque::new(),
             enhance_gen: 0,
             enhance_active_turn: None,
@@ -844,12 +859,14 @@ impl AppState {
             history_filters_gen: 0,
             projects_gen: 0,
             synced_gen: 0,
+            sync_ui: SyncUiState::default(),
             profiles_gen: 0,
             settings_gen: 0,
             prefs_gen: 0,
             project_filters_gen: 0,
             conn: HashMap::new(),
             model_catalog_cache: HashMap::new(),
+            model_catalog_revisions: HashMap::new(),
             draft: None,
             draft_test_cancel: None,
             draft_test_gen: 0,

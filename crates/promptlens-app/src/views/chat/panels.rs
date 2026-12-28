@@ -608,7 +608,13 @@ fn start(
         this.areas.chat.notice = match used {
             Ok(Ok(())) => None,
             Ok(Err(error)) => Some((id, model::send_error_key(error.into()))),
-            Err(_) => Some((id, "ui.chat_skill_locked")),
+            Err(promptlens_core::agent_hub::SkillEditError::Missing) => Some((
+                id,
+                model::send_error_key(promptlens_core::agent_chat::ChatError::Missing.into()),
+            )),
+            Err(promptlens_core::agent_hub::SkillEditError::Locked) => {
+                Some((id, "ui.chat_skill_locked"))
+            }
         };
         close(this, window, cx);
         return;

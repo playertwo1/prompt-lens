@@ -257,6 +257,7 @@ pub fn apply_models_account_selection(
 }
 
 /// Resultado filtrado e ranqueado do seletor inline de modelos.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RankedModels<'a> {
     pub visible: Vec<&'a ModelInfo>,
@@ -279,6 +280,7 @@ struct ModelPickerQueryKey {
     query: String,
     active_model: String,
     preset_default: String,
+    max_visible: usize,
 }
 
 /// Entrada de cache de ranqueamento e strings pré-normalizadas para o seletor de modelos.
@@ -295,14 +297,15 @@ pub struct ModelPickerCacheEntry {
 pub type ModelPickerCache = RefCell<Option<ModelPickerCacheEntry>>;
 
 /// Filtra e ranqueia `models` reutilizando strings normalizadas por `models_revision` e o
-/// snapshot `Rc<CachedRankedModels>` quando a chave de busca e contexto não muda.
-pub fn cached_ranked_models_in(
+/// snapshot `Rc<CachedRankedModels>` quando a chave de busca, contexto e limite não mudam.
+pub fn cached_ranked_models_with_limit_in(
     cache: &ModelPickerCache,
     models_revision: u64,
     models: &[ModelInfo],
     query: &str,
     active_model: &str,
     preset_default: &str,
+    max_visible: usize,
 ) -> Rc<CachedRankedModels> {
     let mut slot = cache.borrow_mut();
     let entry = match slot.as_mut() {
@@ -332,6 +335,7 @@ pub fn cached_ranked_models_in(
         && last_key.query == query
         && last_key.active_model == active_model
         && last_key.preset_default == preset_default
+        && last_key.max_visible == max_visible
     {
         return Rc::clone(last_result);
     }
@@ -367,9 +371,11 @@ pub fn cached_ranked_models_in(
             .then_with(|| a.1.cmp(b.1))
             .then_with(|| a.2.id.cmp(&b.2.id))
     };
-    if ranked.len() > MODEL_PICKER_MAX_VISIBLE {
-        ranked.select_nth_unstable_by(MODEL_PICKER_MAX_VISIBLE, cmp_key);
-        ranked.truncate(MODEL_PICKER_MAX_VISIBLE);
+    if max_visible == 0 {
+        ranked.clear();
+    } else if ranked.len() > max_visible {
+        ranked.select_nth_unstable_by(max_visible, cmp_key);
+        ranked.truncate(max_visible);
     }
     ranked.sort_by(cmp_key);
 
@@ -385,9 +391,31 @@ pub fn cached_ranked_models_in(
         query: query.to_string(),
         active_model: active_model.to_string(),
         preset_default: preset_default.to_string(),
+        max_visible,
     });
     entry.last_result = Some(Rc::clone(&result));
     result
+}
+
+/// Filtra e ranqueia `models` reutilizando strings normalizadas por `models_revision` e o
+/// snapshot `Rc<CachedRankedModels>` quando a chave de busca e contexto não muda.
+pub fn cached_ranked_models_in(
+    cache: &ModelPickerCache,
+    models_revision: u64,
+    models: &[ModelInfo],
+    query: &str,
+    active_model: &str,
+    preset_default: &str,
+) -> Rc<CachedRankedModels> {
+    cached_ranked_models_with_limit_in(
+        cache,
+        models_revision,
+        models,
+        query,
+        active_model,
+        preset_default,
+        MODEL_PICKER_MAX_VISIBLE,
+    )
 }
 
 /// Filtra `models` por substring case-insensitive em `id` ou `name` e ranqueia colocando:
@@ -397,6 +425,7 @@ pub fn cached_ranked_models_in(
 /// 4) correspondências por substring em ordem alfabética.
 ///
 /// Limita as linhas visíveis a `max_visible` para manter a UI leve e permitir paginação incremental.
+#[cfg(test)]
 pub fn filter_and_rank_models_with_limit<'a>(
     models: &'a [ModelInfo],
     query: &str,
@@ -519,6 +548,14 @@ pub enum ModelStatus<'a> {
     Unavailable(&'a str),
 }
 
+/// Verifica sem alocações se `listed_id` corresponde ao modelo escolhido (`wanted_model`),
+/// removendo prefixo opcional `models/` e aceitando sufixo `:latest` (Ollama).
+pub fn model_matches_id(wanted_model: &str, listed_id: &str) -> bool {
+    let wanted = wanted_model.trim();
+    let wanted = wanted.strip_prefix("models/").unwrap_or(wanted);
+    listed_id == wanted || listed_id.strip_suffix(":latest") == Some(wanted)
+}
+
 /// Classifica `model` sem nunca trocá-lo.
 pub fn model_status<'a>(
     model: &str,
@@ -527,11 +564,7 @@ pub fn model_status<'a>(
     let Some((models, at)) = catalog else {
         return ModelStatus::Suggested;
     };
-    let wanted = model.trim();
-    let wanted = wanted.strip_prefix("models/").unwrap_or(wanted);
-    // O Ollama lista `nome:latest` e aceita só `nome`.
-    let listed = |m: &ModelInfo| m.id == wanted || m.id.strip_suffix(":latest") == Some(wanted);
-    if models.iter().any(listed) {
+    if models.iter().any(|m| model_matches_id(model, &m.id)) {
         ModelStatus::Confirmed(at)
     } else {
         ModelStatus::Unavailable(at)

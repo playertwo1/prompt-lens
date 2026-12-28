@@ -410,6 +410,14 @@ impl AppState {
             .get(&catalog_key(profile_id, preset, base_url))
     }
 
+    /// Revisão monotônica do catálogo em memória (0 quando ausente).
+    pub fn catalog_revision(&self, profile_id: &str, preset: &str, base_url: &str) -> u64 {
+        self.model_catalog_revisions
+            .get(&catalog_key(profile_id, preset, base_url))
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Guarda o catálogo recém-consultado; lista vazia não confirma nada e apaga a anterior.
     pub fn store_catalog(
         &mut self,
@@ -422,7 +430,10 @@ impl AppState {
         let key = catalog_key(profile_id, preset, base_url);
         if models.is_empty() {
             self.model_catalog_cache.remove(&key);
+            self.model_catalog_revisions.remove(&key);
         } else {
+            self.model_catalog_revisions
+                .insert(key.clone(), next_models_revision());
             self.model_catalog_cache.insert(key, (models, fetched_at));
         }
     }
@@ -453,6 +464,8 @@ impl AppState {
     /// Invalida todos os catálogos de um perfil (chave trocada ou removida).
     pub fn forget_catalog(&mut self, profile_id: &str) {
         self.model_catalog_cache
+            .retain(|(id, _, _), _| id != profile_id);
+        self.model_catalog_revisions
             .retain(|(id, _, _), _| id != profile_id);
     }
 

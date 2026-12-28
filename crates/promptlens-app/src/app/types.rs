@@ -690,6 +690,7 @@ impl PromptLens {
                             s.mini_review_pending = false;
                         }
                         s.clarify.clear_if_text_changed(&text);
+                        s.clear_scope_preview_if_text_changed(&text);
                         s.refresh_context(text, cx);
                     });
                     this.sync_inline_triggers(cx);
@@ -1024,6 +1025,7 @@ impl PromptLens {
             packed_preview_cache: RefCell::new(None),
             item_preview_cache: RefCell::new(None),
             model_picker_cache: RefCell::new(None),
+            account_model_picker_cache: RefCell::new(None),
             result_scroll: ScrollHandle::new(),
             last_result_text: None,
             result_scroll_layout_key: None,

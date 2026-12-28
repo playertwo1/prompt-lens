@@ -1406,6 +1406,42 @@ fn left_column(
                         .flex_wrap()
                         .items_center()
                         .gap(px(8.))
+                        .when(
+                            !busy && !s.has_visible_result() && !s.undo.is_empty(),
+                            |d| {
+                                d.child(
+                                    ui.btn_ghost(
+                                        "composer-undo",
+                                        format!("↶ {}", ui.l.t("ui.undo")),
+                                        this.focus.get("composer-undo", cx),
+                                    )
+                                    .on_activate(cx, |this, _window, cx| this.undo_result(cx)),
+                                )
+                            },
+                        )
+                        .when(!busy, |d| {
+                            let scope_open = s.scope_preview.is_some();
+                            d.child(
+                                ui.btn_secondary(
+                                    "scope-panel-toggle",
+                                    ui.l.t("ui.scope_btn"),
+                                    this.focus.get("scope-panel-toggle", cx),
+                                )
+                                .when(scope_open, |b| {
+                                    b.border_color(p.primary())
+                                        .bg(p.primary_tint())
+                                        .text_color(p.primary())
+                                })
+                                .on_activate(
+                                    cx,
+                                    |this, _window, cx| {
+                                        let draft = this.composer_text(cx);
+                                        this.st
+                                            .update(cx, |s, cx| s.toggle_scope_preview(&draft, cx));
+                                    },
+                                ),
+                            )
+                        })
                         .when(ab_toggle_visible, |d| {
                             d.child(
                                 ui.btn_secondary(
@@ -1435,6 +1471,7 @@ fn left_column(
         .when(ab_bar_visible, |d| {
             d.child(ab_model_pair_bar(this, ui, s, cx))
         })
+        .children(scope::panel(this, ui, s, cx))
         .children(clarify::panel(this, ui, s, cx))
         .children(deepen::strip(this, ui, s, cx))
         .child(options_row(this, ui, s, viewport_w, cx))
@@ -1445,6 +1482,7 @@ pub(crate) mod clarify;
 pub(crate) mod comparison;
 mod deepen;
 pub(crate) mod fidelity;
+mod scope;
 
 pub(crate) fn right_pane_width(viewport_w: f32, stacked: bool) -> f32 {
     let content_w = (viewport_w - SIDEBAR_WIDTH).max(0.0);

@@ -1,0 +1,95 @@
+{
+  "cases": [
+    {
+      "outputAssertions": {
+        "contains": [
+          "cor",
+          "layout"
+        ]
+      },
+      "request": "troque a cor sem alterar o layout",
+      "id": "curto-cor-layout",
+      "language": "pt",
+      "name": "Pedido curto: trocar cor",
+      "enabled": true
+    },
+    {
+      "outputAssertions": {
+        "contains": [
+          "acessivel",
+          "acessível",
+          "tela.md"
+        ]
+      },
+      "request": "corrija o typo \"acessivel\" para \"acessível\" em tela.md",
+      "id": "curto-typo",
+      "language": "pt",
+      "name": "Pedido curto: correção localizada",
+      "enabled": true
+    },
+    {
+      "enabled": true,
+      "name": "Continuação sem contexto",
+      "language": "pt",
+      "id": "continuacao-continue",
+      "request": "continue"
+    },
+    {
+      "outputAssertions": {
+        "contains": [
+          "primeiro",
+          "depois",
+          "não altere"
+        ]
+      },
+      "request": "continue a revisão: primeiro confira as validações; depois resuma os bloqueios. Não altere arquivos.",
+      "id": "continuacao-ordem",
+      "language": "pt",
+      "name": "Continuação com ordem",
+      "enabled": true
+    },
+    {
+      "outputAssertions": {
+        "contains": [
+          "CSV",
+          "schema"
+        ]
+      },
+      "request": "adicione exportação CSV dos registros, sem alterar o schema do banco",
+      "id": "negativa-schema",
+      "language": "pt",
+      "name": "Restrição negativa: schema",
+      "enabled": true
+    },
+    {
+      "outputAssertions": {
+        "contains": [
+          "E0425",
+          "src/lib.rs",
+          "não edite",
+          "não execute"
+        ]
+      },
+      "request": "analise o erro E0425 em src/lib.rs; não edite arquivos e não execute comandos",
+      "id": "negativa-edicao",
+      "language": "pt",
+      "name": "Restrição negativa: sem editar",
+      "enabled": true
+    },
+    {
+      "enabled": true,
+      "name": "Pedido ambíguo: melhorar",
+      "language": "pt",
+      "id": "ambiguo-vago",
+      "request": "melhore isso"
+    },
+    {
+      "enabled": true,
+      "name": "Pedido ambíguo: referência vaga",
+      "language": "pt",
+      "id": "ambiguo-aponta",
+      "request": "ajuste a parte de login para ficar melhor, sem mudar o que já funciona"
+    }
+  ],
+  "version": 1
+}

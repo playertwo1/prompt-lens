@@ -72,13 +72,59 @@ impl Variables {
     }
 }
 
-/// Retorna `true` se o texto mencionar `{{clipboard}}` (ignorando maiúsculas e espaços).
+/// Retorna `true` se o texto mencionar `{{clipboard}}` (incluindo com modificadores de pipe,
+/// ignorando maiúsculas e espaços).
 pub fn mentions_clipboard(text: &str) -> bool {
-    text.contains("{{")
-        && text
-            .to_ascii_lowercase()
-            .replace(' ', "")
-            .contains("{{clipboard}}")
+    mentions_clipboard_inner(text, &|_| None, 0, &mut Vec::new())
+}
+
+/// Retorna `true` se o texto ou algum snippet aninhado (`{{snippet:...}}`, até profundidade 4)
+/// mencionar `{{clipboard}}` (com ou sem modificadores).
+pub fn mentions_clipboard_with_snippets<'a>(
+    text: &str,
+    lookup: &dyn Fn(&str) -> Option<&'a str>,
+) -> bool {
+    mentions_clipboard_inner(text, lookup, 0, &mut Vec::new())
+}
+
+const MAX_SNIPPET_NESTING_DEPTH: usize = 4;
+
+fn mentions_clipboard_inner<'a>(
+    text: &str,
+    lookup: &dyn Fn(&str) -> Option<&'a str>,
+    depth: usize,
+    stack: &mut Vec<String>,
+) -> bool {
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            break;
+        };
+        let inner = after[..end].trim();
+        let (head, _) = split_head_and_modifiers(inner);
+        let head_trim = head.trim();
+        if head_trim.eq_ignore_ascii_case("clipboard") {
+            return true;
+        }
+        if depth < MAX_SNIPPET_NESTING_DEPTH
+            && let Some(target) = parse_snippet_target(head_trim)
+        {
+            let key = target.to_ascii_lowercase();
+            if !stack.contains(&key)
+                && let Some(nested) = lookup(target)
+            {
+                stack.push(key);
+                let found = mentions_clipboard_inner(nested, lookup, depth + 1, stack);
+                stack.pop();
+                if found {
+                    return true;
+                }
+            }
+        }
+        rest = &after[end + 2..];
+    }
+    false
 }
 
 /// Retorna `(date, time, datetime)` no formato `YYYY-MM-DD`, `HH:MM` e `YYYY-MM-DD HH:MM`.
@@ -134,13 +180,17 @@ fn current_date_time_parts() -> (i32, u8, u8, u8, u8) {
     unix_secs_to_utc_parts(secs)
 }
 
-#[cfg(any(not(windows), test))]
 fn unix_secs_to_utc_parts(secs: i64) -> (i32, u8, u8, u8, u8) {
     let days = secs.div_euclid(86_400);
     let secs_of_day = secs.rem_euclid(86_400);
     let hour = (secs_of_day / 3_600) as u8;
     let minute = ((secs_of_day % 3_600) / 60) as u8;
 
+    let (year, month, day) = civil_from_days(days);
+    (year, month, day, hour, minute)
+}
+
+fn civil_from_days(days: i64) -> (i32, u8, u8) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097) as u64;
@@ -151,7 +201,444 @@ fn unix_secs_to_utc_parts(secs: i64) -> (i32, u8, u8, u8, u8) {
     let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
     let year = (y + i64::from(month <= 2)) as i32;
-    (year, month, day, hour, minute)
+    (year, month, day)
+}
+
+fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + (doe as i64) - 719_468
+}
+
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+fn weekday_name(year: i32, month: u8, day: u8) -> &'static str {
+    // 1970-01-01 was Thursday (index 4 where 0 = Sunday).
+    let days = days_from_civil(year, month, day);
+    match (days + 4).rem_euclid(7) {
+        0 => "Sunday",
+        1 => "Monday",
+        2 => "Tuesday",
+        3 => "Wednesday",
+        4 => "Thursday",
+        5 => "Friday",
+        _ => "Saturday",
+    }
+}
+
+fn parse_base_date_time(vars: &Variables) -> Option<(i32, u8, u8, u8, u8)> {
+    let date_str = vars
+        .date
+        .as_deref()
+        .or_else(|| vars.datetime.as_deref().and_then(|dt| dt.split(' ').next()));
+    let time_str = vars
+        .time
+        .as_deref()
+        .or_else(|| vars.datetime.as_deref().and_then(|dt| dt.split(' ').nth(1)));
+
+    let ds = date_str?;
+    let mut parts = ds.split('-');
+    let y = parts.next()?.parse::<i32>().ok()?;
+    let mo = parts.next()?.parse::<u8>().ok()?;
+    let d = parts.next()?.parse::<u8>().ok()?;
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+        return None;
+    }
+
+    let (h, mi) = if let Some(ts) = time_str {
+        let mut parts = ts.split(':');
+        let h = parts.next().and_then(|p| p.parse::<u8>().ok()).unwrap_or(0);
+        let mi = parts.next().and_then(|p| p.parse::<u8>().ok()).unwrap_or(0);
+        (h.min(23), mi.min(59))
+    } else {
+        (0, 0)
+    };
+    Some((y, mo, d, h, mi))
+}
+
+fn apply_date_offset(
+    (mut y, mut mo, mut d, h, mi): (i32, u8, u8, u8, u8),
+    offset_spec: &str,
+) -> Option<(i32, u8, u8, u8, u8)> {
+    let spec = offset_spec.trim();
+    if spec.is_empty() {
+        return None;
+    }
+    let mut total_secs: i64 = 0;
+    let mut month_delta: i32 = 0;
+    let mut any_part = false;
+    for part in spec.split_whitespace() {
+        if part.len() < 2 {
+            return None;
+        }
+        let unit = part.as_bytes()[part.len() - 1] as char;
+        let num: i64 = part[..part.len() - 1].parse().ok()?;
+        any_part = true;
+        match unit {
+            's' | 'S' => total_secs = total_secs.checked_add(num)?,
+            'm' => total_secs = total_secs.checked_add(num.checked_mul(60)?)?,
+            'h' | 'H' => total_secs = total_secs.checked_add(num.checked_mul(3_600)?)?,
+            'd' | 'D' => total_secs = total_secs.checked_add(num.checked_mul(86_400)?)?,
+            'w' | 'W' => total_secs = total_secs.checked_add(num.checked_mul(7 * 86_400)?)?,
+            'M' => month_delta = month_delta.checked_add(i32::try_from(num).ok()?)?,
+            'y' | 'Y' => {
+                let months = i32::try_from(num).ok()?.checked_mul(12)?;
+                month_delta = month_delta.checked_add(months)?;
+            }
+            _ => return None,
+        }
+    }
+    if !any_part {
+        return None;
+    }
+
+    if month_delta != 0 {
+        let total_months = y * 12 + i32::from(mo - 1) + month_delta;
+        y = total_months.div_euclid(12);
+        mo = (total_months.rem_euclid(12) + 1) as u8;
+        d = d.min(days_in_month(y, mo));
+    }
+
+    let base_secs = days_from_civil(y, mo, d) * 86_400 + i64::from(h) * 3_600 + i64::from(mi) * 60;
+    let shifted = base_secs.checked_add(total_secs)?;
+    Some(unix_secs_to_utc_parts(shifted))
+}
+
+fn format_custom_date_time((y, mo, d, h, mi): (i32, u8, u8, u8, u8), fmt: &str) -> String {
+    let mut out = String::with_capacity(fmt.len() + 8);
+    let bytes = fmt.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rest = &fmt[i..];
+        if rest.starts_with("YYYY") {
+            out.push_str(&format!("{y:04}"));
+            i += 4;
+        } else if rest.starts_with("dddd") {
+            out.push_str(weekday_name(y, mo, d));
+            i += 4;
+        } else if rest.starts_with("MM") {
+            out.push_str(&format!("{mo:02}"));
+            i += 2;
+        } else if rest.starts_with("DD") {
+            out.push_str(&format!("{d:02}"));
+            i += 2;
+        } else if rest.starts_with("HH") {
+            out.push_str(&format!("{h:02}"));
+            i += 2;
+        } else if rest.starts_with("mm") {
+            out.push_str(&format!("{mi:02}"));
+            i += 2;
+        } else if rest.starts_with("ss") {
+            out.push_str("00");
+            i += 2;
+        } else if rest.starts_with("%Y") {
+            out.push_str(&format!("{y:04}"));
+            i += 2;
+        } else if rest.starts_with("%m") {
+            out.push_str(&format!("{mo:02}"));
+            i += 2;
+        } else if rest.starts_with("%d") {
+            out.push_str(&format!("{d:02}"));
+            i += 2;
+        } else if rest.starts_with("%H") {
+            out.push_str(&format!("{h:02}"));
+            i += 2;
+        } else if rest.starts_with("%M") {
+            out.push_str(&format!("{mi:02}"));
+            i += 2;
+        } else if rest.starts_with("%S") {
+            out.push_str("00");
+            i += 2;
+        } else if rest.starts_with("%A") {
+            out.push_str(weekday_name(y, mo, d));
+            i += 2;
+        } else {
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn generate_uuid_v4() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u64(seq);
+    h1.write_u128(nanos);
+    let hi = h1.finish();
+
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(hi.rotate_left(17) ^ seq);
+    h2.write_u128(nanos.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let lo = h2.finish();
+
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&hi.to_be_bytes());
+    bytes[8..].copy_from_slice(&lo.to_be_bytes());
+    // RFC 4122 version 4 and variant 10xx.
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15],
+    )
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn split_head_and_modifiers(inner: &str) -> (&str, Vec<&str>) {
+    let bytes = inner.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut splits = Vec::new();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'|' {
+            splits.push(idx);
+        }
+    }
+    if splits.is_empty() {
+        return (inner.trim(), Vec::new());
+    }
+    let head = inner[..splits[0]].trim();
+    let mut mods = Vec::with_capacity(splits.len());
+    for i in 0..splits.len() {
+        let start = splits[i] + 1;
+        let end = splits.get(i + 1).copied().unwrap_or(inner.len());
+        mods.push(inner[start..end].trim());
+    }
+    (head, mods)
+}
+
+fn apply_modifiers(mut value: String, modifiers: &[&str]) -> Option<String> {
+    for raw in modifiers {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "uppercase" => value = value.to_uppercase(),
+            "lowercase" => value = value.to_lowercase(),
+            "trim" => value = value.trim().to_string(),
+            "percent-encode" => value = percent_encode(&value),
+            _ => return None,
+        }
+    }
+    Some(value)
+}
+
+fn parse_snippet_target(head: &str) -> Option<&str> {
+    let (prefix, rest) = head.split_once(':')?;
+    if !prefix.trim().eq_ignore_ascii_case("snippet") {
+        return None;
+    }
+    let target = rest.trim();
+    if target.is_empty() {
+        None
+    } else {
+        Some(target)
+    }
+}
+
+fn parse_token_attributes(attrs: &str) -> Option<(Option<String>, Option<String>)> {
+    let bytes = attrs.as_bytes();
+    let mut i = 0usize;
+    let mut offset: Option<String> = None;
+    let mut format: Option<String> = None;
+
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let key_start = i;
+        while i < bytes.len()
+            && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+        {
+            i += 1;
+        }
+        if i == key_start || i >= bytes.len() || bytes[i] != b'=' {
+            return None;
+        }
+        let key = &attrs[key_start..i];
+        i += 1;
+        if i >= bytes.len() || !matches!(bytes[i], b'"' | b'\'') {
+            return None;
+        }
+        let quote = bytes[i] as char;
+        i += 1;
+        let mut value = String::new();
+        let mut closed = false;
+        let mut chars = attrs[i..].char_indices();
+        while let Some((rel, ch)) = chars.next() {
+            if ch == '\\' {
+                let (_, next_ch) = chars.next()?;
+                value.push(next_ch);
+            } else if ch == quote {
+                i += rel + ch.len_utf8();
+                closed = true;
+                break;
+            } else {
+                value.push(ch);
+            }
+        }
+        if !closed {
+            return None;
+        }
+        if i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            return None;
+        }
+        if key.eq_ignore_ascii_case("offset") {
+            offset = Some(value);
+        } else if key.eq_ignore_ascii_case("format") {
+            format = Some(value);
+        } else {
+            return None;
+        }
+    }
+    Some((offset, format))
+}
+
+fn resolve_head<'a>(
+    head: &str,
+    vars: &Variables,
+    lookup: &dyn Fn(&str) -> Option<&'a str>,
+    depth: usize,
+    stack: &mut Vec<String>,
+) -> Option<String> {
+    let head = head.trim();
+    if head.is_empty() {
+        return None;
+    }
+
+    if let Some(target) = parse_snippet_target(head) {
+        if depth >= MAX_SNIPPET_NESTING_DEPTH {
+            return None;
+        }
+        let key = target.to_ascii_lowercase();
+        if stack.contains(&key) {
+            return None;
+        }
+        let body = lookup(target)?;
+        stack.push(key);
+        let expanded = expand_inner(body, vars, lookup, depth + 1, stack);
+        stack.pop();
+        return Some(expanded);
+    }
+
+    let name_len = head
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+        .count();
+    let name = head[..name_len].to_ascii_lowercase();
+    let tail = head[name_len..].trim();
+
+    match name.as_str() {
+        "uuid" if tail.is_empty() => Some(generate_uuid_v4()),
+        "day" => {
+            let base = parse_base_date_time(vars).unwrap_or_else(current_date_time_parts);
+            let (offset, format) = parse_token_attributes(tail)?;
+            if format.is_some() {
+                return None;
+            }
+            let (y, mo, d, _, _) = if let Some(off) = offset.as_deref() {
+                apply_date_offset(base, off)?
+            } else {
+                base
+            };
+            Some(weekday_name(y, mo, d).to_string())
+        }
+        "date" | "time" | "datetime" => {
+            if tail.is_empty() {
+                return vars.value(&name).map(str::to_string);
+            }
+            let base = parse_base_date_time(vars)?;
+            let (offset, format) = parse_token_attributes(tail)?;
+            let parts = if let Some(off) = offset.as_deref() {
+                apply_date_offset(base, off)?
+            } else {
+                base
+            };
+            if let Some(fmt) = format.as_deref() {
+                Some(format_custom_date_time(parts, fmt))
+            } else {
+                let (d, t, dt) = format_date_time_parts(parts);
+                Some(match name.as_str() {
+                    "date" => d,
+                    "time" => t,
+                    _ => dt,
+                })
+            }
+        }
+        _ if tail.is_empty() => vars.value(&name).map(str::to_string),
+        _ => None,
+    }
 }
 
 /// Branch atual lida de `.git/HEAD` (sobe pelas pastas; entende `.git` de worktree). HEAD
@@ -188,6 +675,41 @@ pub fn read_branch_fast(root: &Path) -> Option<String> {
 /// Expande as variáveis conhecidas em `text`. Uma passada só: o valor inserido não é
 /// reexpandido (um clipboard com `{{branch}}` entra literalmente).
 pub fn expand(text: &str, vars: &Variables) -> String {
+    expand_inner(text, vars, &|_| None, 0, &mut Vec::new())
+}
+
+/// Expande variáveis vivas e referências de snippets aninhados (`{{snippet:...}}`, até
+/// profundidade 4, com detecção de ciclos).
+pub fn expand_with_snippets<'a>(
+    text: &str,
+    vars: &Variables,
+    lookup: &dyn Fn(&str) -> Option<&'a str>,
+) -> String {
+    expand_inner(text, vars, lookup, 0, &mut Vec::new())
+}
+
+/// Como [`expand_with_snippets`], mas pré-popula a pilha de ciclo com identificadores do snippet raiz.
+pub fn expand_with_snippets_seeded<'a>(
+    text: &str,
+    vars: &Variables,
+    seed_keys: &[&str],
+    lookup: &dyn Fn(&str) -> Option<&'a str>,
+) -> String {
+    let mut stack: Vec<String> = seed_keys
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    expand_inner(text, vars, lookup, 0, &mut stack)
+}
+
+fn expand_inner<'a>(
+    text: &str,
+    vars: &Variables,
+    lookup: &dyn Fn(&str) -> Option<&'a str>,
+    depth: usize,
+    stack: &mut Vec<String>,
+) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
@@ -195,9 +717,12 @@ pub fn expand(text: &str, vars: &Variables) -> String {
         let after = &rest[start + 2..];
         match after.find("}}") {
             Some(end) => {
-                let name = after[..end].trim().to_ascii_lowercase();
-                match vars.value(&name) {
-                    Some(value) => out.push_str(value),
+                let inner = &after[..end];
+                let (head, modifiers) = split_head_and_modifiers(inner);
+                let resolved = resolve_head(head, vars, lookup, depth, stack)
+                    .and_then(|val| apply_modifiers(val, &modifiers));
+                match resolved {
+                    Some(value) => out.push_str(&value),
                     None => out.push_str(&rest[start..start + 2 + end + 2]),
                 }
                 rest = &after[end + 2..];
@@ -554,5 +1079,106 @@ mod tests {
         assert_eq!(date.len(), 10);
         assert_eq!(time.len(), 5);
         assert_eq!(datetime, format!("{date} {time}"));
+    }
+
+    #[test]
+    fn pipe_modifiers_chain_and_preserve_unknown_modifiers_literally() {
+        let v = Variables {
+            clipboard: Some("  Hello World / café  ".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            expand("{{clipboard | trim | lowercase}}", &v),
+            "hello world / café"
+        );
+        assert_eq!(
+            expand("{{clipboard | trim | uppercase}}", &v),
+            "HELLO WORLD / CAFÉ"
+        );
+        assert_eq!(
+            expand("{{clipboard | trim | percent-encode}}", &v),
+            "Hello%20World%20%2F%20caf%C3%A9"
+        );
+        // Unknown modifier keeps the token literal.
+        assert_eq!(expand("{{clipboard | nope}}", &v), "{{clipboard | nope}}");
+        assert!(mentions_clipboard("Use {{ clipboard | uppercase }}"));
+        assert!(mentions_clipboard("Use {{Clipboard | trim | lowercase}}"));
+        assert!(!mentions_clipboard("Use {{branch | uppercase}}"));
+    }
+
+    #[test]
+    fn date_offsets_handle_month_and_leap_year_boundaries_and_custom_formats() {
+        let leap = Variables {
+            date: Some("2024-02-28".into()),
+            time: Some("22:30".into()),
+            datetime: Some("2024-02-28 22:30".into()),
+            ..Default::default()
+        };
+        assert_eq!(expand("{{date offset=\"+1d\"}}", &leap), "2024-02-29");
+        assert_eq!(expand("{{date offset=\"+2d\"}}", &leap), "2024-03-01");
+        assert_eq!(
+            expand("{{date offset=\"+1d\" format=\"DD/MM/YYYY\"}}", &leap),
+            "29/02/2024"
+        );
+        assert_eq!(
+            expand(
+                "{{datetime offset=\"+3h\" format=\"YYYY/MM/DD HH:mm\"}}",
+                &leap
+            ),
+            "2024/02/29 01:30"
+        );
+        assert_eq!(expand("{{date offset=\"-2w\"}}", &leap), "2024-02-14");
+        assert_eq!(expand("{{time offset=\"+1m\"}}", &leap), "22:31");
+        assert_eq!(expand("{{day}}", &leap), "Wednesday");
+        assert_eq!(
+            expand("{{day offset=\"+1d\" | uppercase}}", &leap),
+            "THURSDAY"
+        );
+
+        let non_leap = Variables {
+            date: Some("2023-02-28".into()),
+            ..Default::default()
+        };
+        assert_eq!(expand("{{date offset=\"+1d\"}}", &non_leap), "2023-03-01");
+    }
+
+    #[test]
+    fn uuid_generates_valid_v4_and_nested_snippets_respect_depth_and_cycles() {
+        let v = Variables::default();
+        let u1 = expand("{{uuid}}", &v);
+        let u2 = expand("{{uuid | uppercase}}", &v);
+        assert_eq!(u1.len(), 36);
+        assert_eq!(u1.as_bytes()[14], b'4');
+        assert!(matches!(u1.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+        assert_ne!(u1.to_uppercase(), u2);
+
+        let lookup = |name: &str| -> Option<&'static str> {
+            match name {
+                "sig" => Some("Best, {{snippet:team}}"),
+                "team" => Some("PromptLens"),
+                "loop_a" => Some("A->{{snippet:loop_b}}"),
+                "loop_b" => Some("B->{{snippet:loop_a}}"),
+                "d1" => Some("1:{{snippet:d2}}"),
+                "d2" => Some("2:{{snippet:d3}}"),
+                "d3" => Some("3:{{snippet:d4}}"),
+                "d4" => Some("4:{{snippet:d5}}"),
+                "d5" => Some("5"),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            expand_with_snippets("Hi {{snippet:sig | uppercase}}", &v, &lookup),
+            "Hi BEST, PROMPTLENS"
+        );
+        // Cycle stays literal at the re-entrant reference.
+        assert_eq!(
+            expand_with_snippets("{{snippet:loop_a}}", &v, &lookup),
+            "A->B->{{snippet:loop_a}}"
+        );
+        // Depth > 4 stays literal.
+        assert_eq!(
+            expand_with_snippets("{{snippet:d1}}", &v, &lookup),
+            "1:2:3:4:{{snippet:d5}}"
+        );
     }
 }

@@ -1,10 +1,13 @@
 package io.github.playertwo1.promptlens.editor
 
 import io.github.playertwo1.promptlens.core.FidelityReport
+import io.github.playertwo1.promptlens.core.ScopeMode
 import io.github.playertwo1.promptlens.core.TokenEncoding
 import io.github.playertwo1.promptlens.core.appendToDraft
+import io.github.playertwo1.promptlens.core.applyScope
 import io.github.playertwo1.promptlens.core.checkFidelity
 import io.github.playertwo1.promptlens.core.finishOutput
+import io.github.playertwo1.promptlens.core.stripScope
 import io.github.playertwo1.promptlens.skills.InstructionOrigin
 import io.github.playertwo1.promptlens.skills.OriginKind
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
@@ -688,4 +691,15 @@ private suspend fun fidelityOf(
     runCatching {
         checkFidelity(inputs.request, inputs.context, improved)
     }.getOrNull()
+}
+
+/**
+ * Aplica [mode] de escopo ao rascunho atual sem chamar o motor de melhoria (ou restaura o
+ * original exato quando [mode] é null), reutilizando o caminho de [EditorSession.replaceText] com desfazer.
+ */
+fun EditorSession.applyScope(mode: ScopeMode?, defaultLang: String = "pt") {
+    val current = state.value.draft.text
+    if (current.isBlank()) return
+    val updated = if (mode == null) stripScope(current) else applyScope(current, mode, defaultLang)
+    replaceText(updated)
 }

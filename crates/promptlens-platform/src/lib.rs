@@ -1,6 +1,7 @@
 pub mod autostart;
 pub mod clipboard;
 pub mod geometry;
+pub mod key_translation;
 pub mod opener;
 #[cfg(windows)]
 pub mod protect;

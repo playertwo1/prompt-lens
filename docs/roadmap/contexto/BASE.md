@@ -4,9 +4,9 @@
 
 ## Antes da primeira onda
 
-- [ ] Capturar a referência de [S32.1](S32.md) antes de mudar os textos. Reaproveitar o placar por caso, juiz cego e leitor novo de R1 e R13. Registrar inclusive a variante descartada de R12 para não reintroduzi-la sem comparação.
-- [ ] Conferir os 38 nomes candidatos das fichas contra os atalhos e skills de cada plataforma. Para cada nome anotar equivalente, extensão ou lacuna. Manter um só atalho por intenção e preservar favoritos. Gerar uma instrução reutilizável com entrada, ação, limite e saída para cada lacuna confirmada.
-- [ ] Verificar os aceites pendentes em [S6–S18](../SPEC-KIT.md). Para cada linha abaixo executar o caso no fluxo existente e anexar o resultado à fatia consumidora. Falha bloqueia apenas o caminho afetado. Não reabrir uma entrega histórica sem reproduzir a divergência.
+- [x] Capturar a referência de [S32.1](S32.md) antes de mudar os textos. Reaproveitar o placar por caso, juiz cego e leitor novo de R1 e R13. Registrar inclusive a variante descartada de R12 para não reintroduzi-la sem comparação. [Linha de base](../../qa/contexto/linha-de-base/S32.1.md).
+- [x] Conferir os 38 nomes candidatos das fichas contra os atalhos e skills de cada plataforma. Para cada nome anotar equivalente, extensão ou lacuna. Manter um só atalho por intenção e preservar favoritos. Gerar uma instrução reutilizável com entrada, ação, limite e saída para cada lacuna confirmada. [Inventário](../../qa/contexto/ATALHOS.md).
+- [x] Verificar os aceites pendentes em [S6–S18](../SPEC-KIT.md). Para cada linha abaixo executar o caso no fluxo existente e anexar o resultado à fatia consumidora. Falha bloqueia apenas o caminho afetado. Não reabrir uma entrega histórica sem reproduzir a divergência. [Resultados](../../qa/contexto/PREPARACAO.md).
 
 | Origem | Verificação de integração | Destino |
 |---|---|---|

@@ -4,8 +4,8 @@
 //! grava nem imprime caracteres digitados, e limpa o buffer em trocas de janela, teclas de
 //! navegação, atalhos com modificadores ou inatividade.
 
-use crate::quick::{QuickPrompt, has_form_fields, run_quick};
-use crate::variables::{Variables, cursor_rewind_steps, extract_cursor, mentions_clipboard};
+use crate::quick::{QuickLibrary, QuickPrompt, has_form_fields};
+use crate::variables::{Variables, cursor_rewind_steps, extract_cursor};
 use std::collections::HashMap;
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -327,9 +327,34 @@ pub fn plan_direct_expansion(
     matched: &TriggerExpansionMatch,
     base_vars: &Variables,
 ) -> DirectExpansionPlan {
-    let uses_clipboard = mentions_clipboard(&matched.prompt.text);
+    plan_direct_expansion_with_library(matched, &QuickLibrary::default(), base_vars)
+}
+
+/// Expande variáveis vivas/estáticas e referências de snippets aninhados (`{{snippet:...}}`)
+/// usando a biblioteca ativa.
+pub fn plan_direct_expansion_with_library(
+    matched: &TriggerExpansionMatch,
+    library: &QuickLibrary,
+    base_vars: &Variables,
+) -> DirectExpansionPlan {
+    let lookup = |target: &str| -> Option<&str> {
+        let wanted = target.trim();
+        library
+            .prompts
+            .iter()
+            .find(|p| {
+                p.title.eq_ignore_ascii_case(wanted)
+                    || p.trigger
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case(wanted))
+                    || p.id.eq_ignore_ascii_case(wanted)
+            })
+            .map(|p| p.text.as_str())
+    };
+    let uses_clipboard =
+        crate::variables::mentions_clipboard_with_snippets(&matched.prompt.text, &lookup);
     let vars = base_vars.clone().with_now();
-    let run = run_quick(&matched.prompt, &vars);
+    let run = crate::quick::run_quick_with_library(&matched.prompt, library, &vars);
     let (mut clean, cursor_offset) = extract_cursor(&run.text);
     let mut cursor_rewind = cursor_rewind_steps(&clean, cursor_offset);
     if let Some(delim) = matched.trailing_delimiter {
@@ -532,5 +557,30 @@ mod tests {
         assert!(!plan.text.contains("{{cursor}}"));
         // "end" (3) + trailing ' ' (1) = 4 rewind steps to land at {{cursor}}.
         assert_eq!(plan.cursor_rewind, 4);
+    }
+
+    #[test]
+    fn plan_direct_expansion_with_library_resolves_modified_clipboard_and_nested_snippets() {
+        let sig = prompt("sig", ":sig", "Clip={{clipboard | trim | uppercase}}");
+        let main = prompt("main", ":hello", "Hi! {{snippet:sig}}");
+        let cyc_a = prompt("ca", ":ca", "A:{{snippet:cb}}");
+        let cyc_b = prompt("cb", ":cb", "B:{{snippet:ca}}");
+        let lib = QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![sig, main.clone(), cyc_a.clone(), cyc_b],
+        };
+        let snap = TriggerSnapshot::from_library(&lib.prompts, None);
+        let matched = snap.match_str(":hello ").unwrap();
+        let vars = Variables {
+            clipboard: Some("  hello world  ".into()),
+            ..Variables::default()
+        };
+        let plan = plan_direct_expansion_with_library(&matched, &lib, &vars);
+        assert!(plan.mentions_clipboard);
+        assert_eq!(plan.text, "Hi! Clip=HELLO WORLD ");
+
+        let cyc_match = snap.match_str(":ca ").unwrap();
+        let cyc_plan = plan_direct_expansion_with_library(&cyc_match, &lib, &vars);
+        assert_eq!(cyc_plan.text, "A:B:{{snippet:ca}} ");
     }
 }

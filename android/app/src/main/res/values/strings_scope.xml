@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scope_action">Escopo</string>
+    <string name="scope_action_cd">Ajustar escopo do pedido</string>
+    <string name="scope_panel_title">Prévia de escopo</string>
+    <string name="scope_mode_essential">Essencial</string>
+    <string name="scope_mode_balanced">Equilibrado</string>
+    <string name="scope_mode_expanded">Expandido</string>
+    <string name="scope_mode_free">Exploração livre</string>
+    <string name="scope_mode_essential_desc">Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.</string>
+    <string name="scope_mode_balanced_desc">Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.</string>
+    <string name="scope_mode_expanded_desc">Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.</string>
+    <string name="scope_mode_free_desc">Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.</string>
+    <string name="scope_requirements_title">Requisitos</string>
+    <string name="scope_exclusions_title">Limites do pedido</string>
+    <string name="scope_suggestions_title">Sugestões</string>
+    <string name="scope_section_empty">Nenhum</string>
+    <string name="scope_diff_title">Diferença contra o original</string>
+    <string name="scope_short_continuation_note">Continuação curta: o texto permanece igual nos quatro modos.</string>
+    <string name="scope_apply">Aplicar</string>
+    <string name="scope_original">Original</string>
+</resources>

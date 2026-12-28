@@ -367,6 +367,8 @@ pub struct PromptLens {
     item_preview_cache: ItemPreviewCache,
     /// Cache lazy dos modelos filtrados e ranqueados do modal de provedor.
     model_picker_cache: crate::views::models::ModelPickerCache,
+    /// Cache lazy dos modelos filtrados e ranqueados da coluna de conta em Modelos.
+    account_model_picker_cache: crate::views::models::ModelPickerCache,
     /// Handle persistente do `result-scroll` para medir overflow real do preview.
     pub result_scroll: ScrollHandle,
     /// Último texto de resultado renderizado (reseta rolagem quando muda).
@@ -507,6 +509,30 @@ impl PromptLens {
         self.model_picker_cache.borrow_mut().take();
     }
 
+    pub fn cached_account_ranked_models(
+        &self,
+        models_revision: u64,
+        models: &[promptlens_core::providers::ModelInfo],
+        query: &str,
+        active_model: &str,
+        preset_default: &str,
+        max_visible: usize,
+    ) -> Rc<crate::views::models::CachedRankedModels> {
+        crate::views::models::cached_ranked_models_with_limit_in(
+            &self.account_model_picker_cache,
+            models_revision,
+            models,
+            query,
+            active_model,
+            preset_default,
+            max_visible,
+        )
+    }
+
+    pub fn clear_account_model_picker_cache(&self) {
+        self.account_model_picker_cache.borrow_mut().take();
+    }
+
     /// Limpa o filtro de busca e volta a paginação do catálogo da conta para o limite inicial.
     pub fn reset_models_account_catalog_view(
         &mut self,
@@ -533,6 +559,7 @@ impl PromptLens {
             &mut self.models_account_visible_limit,
             account,
         ) {
+            self.clear_account_model_picker_cache();
             self.reset_models_account_catalog_view(window, cx);
             cx.notify();
         }

@@ -161,5 +161,13 @@ class EditorPresentationTest {
         )
         assertFalse(canImproveDraft("   ", hasMissingVariables = false, operation = ImproveState.Idle))
         assertFalse(canImproveDraft("corrigir {{var}}", hasMissingVariables = true, operation = ImproveState.Idle))
+        assertFalse(
+            canImproveDraft(
+                "corrigir busca",
+                hasMissingVariables = false,
+                operation = ImproveState.Idle,
+                hasPendingClarify = true,
+            ),
+        )
     }
 }

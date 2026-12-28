@@ -1339,6 +1339,7 @@ pub async fn run_job(
 pub struct FreshReaderJob {
     pub backend: Arc<Backend>,
     pub candidate: String,
+    pub lang: promptlens_core::i18n::Lang,
     pub profiles: Vec<Profile>,
     pub clis: Vec<DetectedCli>,
     pub preferred: Option<String>,
@@ -1388,7 +1389,8 @@ pub async fn run_fresh_reader_job(
         .http_client()
         .map(DefaultCompleter::with_client)
         .map_err(|e| FreshReaderError::Provider(e.message))?;
-    let (system, user) = promptlens_core::eval_judge::fresh_reader_prompt(&job.candidate);
+    let (system, user) =
+        promptlens_core::eval_judge::fresh_reader_prompt_for(&job.candidate, job.lang);
     let req = promptlens_core::fallback::CompletionRequest {
         system: system.to_string(),
         user,

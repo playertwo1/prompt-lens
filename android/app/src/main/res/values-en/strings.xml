@@ -179,6 +179,7 @@
     <string name="quick_others">Other prompts</string>
     <string name="quick_others_empty">No other saved prompts.</string>
     <string name="quick_edit_prompt_cd">Edit %1$s</string>
+    <string name="quick_restore_starters">Restore starter pack</string>
     <string name="quick_new">New prompt</string>
     <string name="library_prompt_title">Quick prompt</string>
     <string name="prompt_missing">This prompt no longer exists.</string>
