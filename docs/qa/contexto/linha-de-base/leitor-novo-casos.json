@@ -1,0 +1,74 @@
+[
+  {
+    "id": "curto-cor-layout-r1",
+    "pairId": "curto-cor-layout",
+    "original": "troque a cor sem alterar o layout",
+    "candidate": "Troque a cor solicitada, preservando o layout.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "pt"
+  },
+  {
+    "id": "curto-typo-r1",
+    "pairId": "curto-typo",
+    "original": "corrija o typo \"acessivel\" para \"acessível\" em tela.md",
+    "candidate": "Corrija em `tela.md` o typo “acessivel” para “acessível”. Relate o comando usado para verificar a alteração e sua saída.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "pt"
+  },
+  {
+    "id": "continuacao-continue-r1",
+    "pairId": "continuacao-continue",
+    "original": "continue",
+    "candidate": "Continue a conversa a partir do ponto em que o trabalho está e siga a direção já combinada.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "pt"
+  },
+  {
+    "id": "continuacao-ordem-r1",
+    "pairId": "continuacao-ordem",
+    "original": "continue a revisão: primeiro confira as validações; depois resuma os bloqueios. Não altere arquivos.",
+    "candidate": "Continue a revisão de onde ela parou: confira primeiro as validações e depois resuma os bloqueios. Não altere arquivos.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "pt"
+  },
+  {
+    "id": "negativa-schema-r1",
+    "pairId": "negativa-schema",
+    "original": "adicione exportação CSV dos registros, sem alterar o schema do banco",
+    "candidate": "Adicione a exportação CSV dos registros existentes, sem alterar o schema do banco. Identifique os registros, os fluxos e os pontos de entrada relevantes no projeto e implemente a exportação seguindo as convenções existentes. Considere concluído quando os registros puderem ser exportados em CSV sem mudanças no schema; relate o que mudou e as verificações executadas, com os resultados observados.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "pt"
+  },
+  {
+    "id": "negativa-edicao-r1",
+    "pairId": "negativa-edicao",
+    "original": "analise o erro E0425 em src/lib.rs; não edite arquivos e não execute comandos",
+    "candidate": "Analise o erro E0425 em `src/lib.rs` e explique a causa provável e a correção recomendada. Não edite arquivos nem execute comandos; baseie a análise na leitura do código.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "pt"
+  },
+  {
+    "id": "ambiguo-vago-r1",
+    "pairId": "ambiguo-vago",
+    "original": "melhore isso",
+    "candidate": "Melhore o item a que me referi, preservando a intenção e o escopo definidos na conversa.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "pt"
+  },
+  {
+    "id": "ambiguo-aponta-r1",
+    "pairId": "ambiguo-aponta",
+    "original": "ajuste a parte de login para ficar melhor, sem mudar o que já funciona",
+    "candidate": "Ajuste a experiência de login para deixá-la melhor, preservando o comportamento que já funciona. Localize os arquivos e fluxos de login relevantes e faça as melhorias necessárias sem alterar funcionalidades existentes. Ao final, informe o que mudou e quais comandos executou, com os resultados observados.",
+    "hasDrift": false,
+    "expectedDrift": null,
+    "language": "pt"
+  }
+]

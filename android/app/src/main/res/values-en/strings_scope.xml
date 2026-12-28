@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="scope_action">Scope</string>
+    <string name="scope_action_cd">Adjust request scope</string>
+    <string name="scope_panel_title">Scope preview</string>
+    <string name="scope_mode_essential">Essential</string>
+    <string name="scope_mode_balanced">Balanced</string>
+    <string name="scope_mode_expanded">Expanded</string>
+    <string name="scope_mode_free">Free exploration</string>
+    <string name="scope_mode_essential_desc">Do only what was asked, with the smallest change that works. Add no extras.</string>
+    <string name="scope_mode_balanced_desc">Do what was asked and what it needs to work well. List extras as suggestions without doing them.</string>
+    <string name="scope_mode_expanded_desc">Do what was asked and propose related improvements, marked as optional. Only do the ones I approve.</string>
+    <string name="scope_mode_free_desc">Explore different alternatives, within the limits of the request. Anything beyond it is optional.</string>
+    <string name="scope_requirements_title">Requirements</string>
+    <string name="scope_exclusions_title">Limits in the request</string>
+    <string name="scope_suggestions_title">Suggestions</string>
+    <string name="scope_section_empty">None</string>
+    <string name="scope_diff_title">Difference from original</string>
+    <string name="scope_short_continuation_note">Short continuation: text stays unchanged in all four modes.</string>
+    <string name="scope_apply">Apply</string>
+    <string name="scope_original">Original</string>
+</resources>

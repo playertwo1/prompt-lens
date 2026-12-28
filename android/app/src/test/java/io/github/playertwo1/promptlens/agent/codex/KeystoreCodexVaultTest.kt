@@ -14,6 +14,7 @@ import io.github.playertwo1.promptlens.codex.CodexTokens
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -279,7 +280,7 @@ class KeystoreCodexVaultTest {
         val vault = KeystoreCodexVault(dir, keys)
         vault.save(account(), tokens())
         // Diretório somente leitura impede criar o temporário único: a troca atômica não acontece.
-        assertTrue(dir.setWritable(false), "não consegui tornar o diretório somente leitura")
+        assumeTrue("sistema de arquivos não permite diretório somente leitura", dir.setWritable(false))
         try {
             expectIo { vault.clearTokens("conta-1") }
             expectIo { vault.remove("conta-1") }

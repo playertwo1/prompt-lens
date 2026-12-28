@@ -689,6 +689,7 @@ impl PromptLens {
                             s.mini_review_pending = false;
                         }
                         s.clarify.clear_if_text_changed(&text);
+                        s.clear_scope_preview_if_text_changed(&text);
                         s.refresh_context(text, cx);
                     });
                     this.sync_inline_triggers(cx);
