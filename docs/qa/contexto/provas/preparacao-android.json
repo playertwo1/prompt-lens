@@ -1,0 +1,382 @@
+{
+ "testes": 230,
+ "falhas": 1,
+ "ignorados": 0,
+ "classes": {
+  "AgentHintsTest": {
+   "executado": "2026-12-28T12:09:19.335Z",
+   "casos": {
+    "tableMetadataInvariants": "PASS",
+    "matchesSharedFixture": "PASS"
+   }
+  },
+  "ClarifyTest": {
+   "executado": "2026-12-28T12:09:19.488Z",
+   "casos": {
+    "casosCompartilhadosBatemComORust": "PASS"
+   }
+  },
+  "FidelityTest": {
+   "executado": "2026-12-28T12:09:19.518Z",
+   "casos": {
+    "listasLimitadasAVinteESemDuplicatas": "PASS",
+    "textoGrandeTerminaComOLimite": "PASS",
+    "casosCompartilhadosBatemComORust": "PASS"
+   }
+  },
+  "QuickRevisionTest": {
+   "executado": "2026-12-28T12:09:20.142Z",
+   "casos": {
+    "updateQuickPromptRecordsRevisionOnlyWhenTitleOrTextChanges": "PASS",
+    "diffLinesMarksUnchangedRemovedAndAddedLines": "PASS",
+    "restoreQuickRevisionIsNonDestructiveAndReversible": "PASS",
+    "sanitizeLibraryCapsRevisionsAndClipsFields": "PASS"
+   }
+  },
+  "RedactionPerformanceTest": {
+   "executado": "2026-12-28T12:09:20.160Z",
+   "casos": {
+    "umMiBDeA": "PASS",
+    "umMiBDeSkRepetido": "PASS",
+    "umMiBDeBeginRepetido": "PASS"
+   }
+  },
+  "SwarmAdvisorTest": {
+   "executado": "2026-12-28T12:09:26.033Z",
+   "casos": {
+    "textosEmPtEEn": "PASS",
+    "correcaoCurtaNuncaRecomendaEnxame": "PASS",
+    "sobreposicoesDeRegras": "PASS",
+    "avisosDeFatias": "PASS",
+    "cobreAs81Combinacoes": "PASS"
+   }
+  },
+  "SwarmCommandPromptTest": {
+   "executado": "2026-12-28T12:09:26.072Z",
+   "casos": {
+    "nonSwarmCommandHasNoSwarmGuidance": "PASS",
+    "unknownCommandRemainsNullWhenListReadTrue": "PASS",
+    "buildSystemPromptIncludesPromptOnlyGuidanceForSwarmCommands": "PASS",
+    "splitLeadCommandRecognizesBuiltInSwarmCommandsEvenWhenListReadTrue": "PASS",
+    "swarmCommandGuidanceMatchesRustByteForByte": "PASS"
+   }
+  },
+  "SwarmContractFixtureTest": {
+   "executado": "2026-12-28T12:09:26.085Z",
+   "casos": {
+    "matchesSharedFixtureByteForByte": "PASS"
+   }
+  },
+  "SwarmTemplatesTest": {
+   "executado": "2026-12-28T12:09:26.165Z",
+   "casos": {
+    "leanModeAppliesToBoostAndTeamworkOnly": "PASS",
+    "structureSectionsMatchRustSpecsByteForByte": "PASS",
+    "allSpecsContainExactlySevenOfficialTypesWithoutDebate": "PASS",
+    "specCapabilityFlagsMatchContract": "PASS",
+    "rendersExactByteForByteParallelImplAndCrossModel": "PASS",
+    "rendersAllSevenTemplatesInPtBrAndEn": "PASS",
+    "omitsConstraintsWhenEmptyExceptReadOnlyAndTestRepair": "PASS",
+    "adaptsAntigravitySubagentReturnsAndExternalTargets": "PASS",
+    "rendersReferenceContextSectionMatchingRust": "PASS",
+    "rendersAllFourTeamworkPathsEmptyScopeAndIterativeSteps": "PASS",
+    "sanitizesSubagentTargetWithRustParity": "PASS",
+    "emptyGoalUsesReadablePlaceholder": "PASS"
+   }
+  },
+  "FixtureRunnerTest": {
+   "executado": "2026-12-28T12:09:26.177Z",
+   "casos": {
+    "todosOsCasosDasFixturesPassamOuSaoListadosComoNaoPortados": "PASS"
+   }
+  },
+  "A4bCentralTest": {
+   "executado": "2026-12-28T12:22:40.245Z",
+   "casos": {
+    "forgetAccount safely cleans up previously stored legacy swarm keys": "PASS"
+   }
+  },
+  "InstructionOriginsTest": {
+   "executado": "2026-12-28T12:22:40.580Z",
+   "casos": {
+    "neverExposesAbsolutePathCredentialOrBodyInJsonOrLogs": "PASS",
+    "removedFileAppearsAsUnavailableOutsideActiveListAndOutsidePrompt": "PASS",
+    "editorPreviewAndImproveUseSameBuilderAndMatchCapturedPrompt": "PASS",
+    "changingProjectOrRuleAfterPreviewRequiresReviewWithZeroCalls": "PASS",
+    "privateModeNeverPersistsOriginsAndLegacySessionWithoutOriginsOpens": "PASS",
+    "sharedFixtureOrigensJsonDecodesAndRoundTrips": "PASS",
+    "projectFolderWithoutAccessIsUnavailableAndStaysOutOfThePrompt": "PASS",
+    "conversationRegistryMatchesExactCapturedSystemPrompt": "PASS",
+    "twoProjectsWithSameSkillAndDifferentRulesShowDistinctOriginsAndKeepReservedNameRefusal": "PASS"
+   }
+  },
+  "InterviewExportTest": {
+   "executado": "2026-12-28T12:22:40.882Z",
+   "casos": {
+    "diferenca por linha preserva os dois textos": "PASS",
+    "exporta avaliacao S11, pendencias S13 e investigacao S14 no markdown": "PASS",
+    "sem decisao nao cria secao vazia": "PASS",
+    "rodada vira texto de leitura e texto comum nao": "PASS",
+    "texto longo demais ainda mostra os dois lados": "PASS",
+    "exporta motivo, descartadas, revisao e aberto": "PASS"
+   }
+  },
+  "InterviewTest": {
+   "executado": "2026-12-28T12:22:40.917Z",
+   "casos": {
+    "scriptRevisionChangesIndependentlyOfAnswerRevision": "PASS",
+    "theModelCannotRewriteAnAnswer": "PASS",
+    "aGuidanceSkillGetsTheRecordWithoutAnOutputFormat": "PASS",
+    "s13SelectiveReevaluationIgnoresFindingsThatWereNotSent": "PASS",
+    "s13QuoteIsCheckedLiterallyExceptAusenciaAndInapplicableRequiresReason": "PASS",
+    "repliesAreReadInsideFencesAndAfterText": "PASS",
+    "openItemsAlwaysReachTheDocument": "PASS",
+    "builtInQuestionnaireAndGrillMeBumpedToVersion2": "PASS",
+    "newFixtureEntrevistaJsonDecodesAndRoundTrips": "PASS",
+    "skippingKeepsTheQuestionOpenAndDiscardedOptionsStay": "PASS",
+    "changingAnAnswerSendsEverythingThatDependsOnItToReview": "PASS",
+    "resolvedRemovesOnlyPendingQuestionsAndConflictsMovesDecidedToReviewWithoutAlteringAnswer": "PASS",
+    "s11RecommendationNeverBecomesVerdictAndSourcelessFactBecomesAssumption": "PASS",
+    "theRecordGoesAsDataAndEachDecisionAppearsOnce": "PASS",
+    "aProposalIsStaleAfterAnotherAnswer": "PASS",
+    "repeatingTheSameAnswerInvalidatesNothing": "PASS",
+    "inventedQuoteIsDiscardedAndDowngradesClaraToParcial": "PASS",
+    "aGapMayDependOnTheQuestionOfTheSameRound": "PASS",
+    "s14ApprovalFallsWhenReportOrDiagnosisChanges": "PASS",
+    "aCircularDependencyIsDropped": "PASS",
+    "cycleStopsAtFiveQuestionsAndCompleteRequestGeneratesZeroQuestions": "PASS",
+    "s14WithoutStepsAndObservedOnlyCollectAndUncertainAndRegressionRequiresSameConfig": "PASS"
+   }
+  },
+  "SkillCatalogTest": {
+   "executado": "2026-12-28T12:22:40.952Z",
+   "casos": {
+    "digestIs16HexOfNormalizedLfAndPreviousKeepsOnlyLastReplacedVersion": "PASS",
+    "aBuiltInNameIsReservedAndEmptyTextIsRefused": "PASS",
+    "aFailedSaveKeepsThePreviousCatalog": "PASS",
+    "badFilesAreKeptAndNewerOnesAreNotOverwritten": "PASS",
+    "aSkillThatNeedsToolsOrScriptsStaysInactive": "PASS",
+    "changedContentNeverReusesTheInstalledVersion": "PASS",
+    "importShowsAPreviewAndPersistsOnlyAfterInstall": "PASS",
+    "newRequirementsInTheHeaderAreAChangeAndSecretsNeverReachTheFile": "PASS"
+   }
+  },
+  "SkillSectionsTest": {
+   "executado": "2026-12-28T12:22:40.998Z",
+   "casos": {
+    "corruptAndNewerFilesStayIntactAndRefuseWritesAndFailedSaveKeepsPreviousState": "PASS",
+    "refusesUnauthorizedTargetsEmptyHeadingsOpenFencesAndPermissionsOrTools": "PASS",
+    "sharedFixtureSecoesJsonMatchesEveryCaseAndStorageRoundTrips": "PASS",
+    "pureResolverPreservesBytesOutsideSectionAcrossLfCrlfUnicodeAndCodeFences": "PASS",
+    "planSkillIsVersion2WithSaidaAnchorAndFixedDigest": "PASS",
+    "projectKeyNeverFallsBackToProjectNameAndPrivateModeNeverWritesToDisk": "PASS",
+    "resolverAppliesCustomizationAddsOriginDetectsPostPreviewChangeWithZeroCallsAndKeepsBaseImmutable": "PASS",
+    "conflictUsesPureBaseKeepsCustomizationStoredInactiveAndAllowsDiscard": "PASS"
+   }
+  },
+  "SkillSessionsTest": {
+   "executado": "2026-12-28T12:22:41.081Z",
+   "casos": {
+    "editingAnEarlierAnswerReviewsDependentsBeforeAskingTheModel": "PASS",
+    "aGuideForOneTurnIsRemovedAfterTheReplyAndPlainChatHasNoInstructions": "PASS",
+    "cps13QualityReviewChecksQuotesReevaluatesOnlyAffectedAndExportsPending": "PASS",
+    "pastedTextNeverActivatesASkillAndPrivateInterviewsStayInMemory": "PASS",
+    "anAnswerIsKeptWhenTheRequestFailsAndNothingIsResentAlone": "PASS",
+    "aMissingSkillKeepsTheRecordAndRefusesToSend": "PASS",
+    "aReplyOutsideTheFormatChangesNoDecision": "PASS",
+    "brainstormToGrillMeSurvivesARestartAndEndsInAPlanWithTheOpenItem": "PASS",
+    "cps8ReplacingImportedSkillVersionBlocksUntilChoiceAndPinnedPreviousUsesExactV1": "PASS",
+    "pendingReviewHoldsEverySendAndSwitchingSkillShowsIt": "PASS",
+    "privateModeWritesNothingToDiskAcrossS11S13S14": "PASS",
+    "cps14InvestigateBugKeepsUncertainWithoutLogRejectEndsWithoutDispatchAndOnlyAfterHasNoRegressionProof": "PASS",
+    "cps11AssessIdeaPreservesEmptyDecisionDeferCreatesNothingAndAdvanceTwiceReopensSameSpec": "PASS",
+    "secretsInAModelQuestionNeverReachTheRecord": "PASS",
+    "cps8UpdatingAnotherSkillKeepsTheInterviewScript": "PASS",
+    "cps8OldSessionWithoutDigestOpensOfflineAndPreservesAnswerRevision": "PASS",
+    "cps12FifthAnswerEndsTheInterviewWhenNothingIsMissing": "PASS",
+    "cps12PrioritizesImpactResolvesInviteKeepsSkippedInSummaryAndStopsAtCycleLimit": "PASS"
+   }
+  },
+  "SwarmEngineTest": {
+   "executado": "2026-12-28T12:22:41.409Z",
+   "casos": {
+    "ordemDeConclusaoTrocadaNaoAlteraOrdemDeIntegracaoEVerificadorApontaLacuna": "PASS",
+    "debateComEmpateDevolveNeedsInputEPreservaMinoritariosNoResumo": "PASS",
+    "maxCallsAtingidoImpedeNovasChamadasEEncerraPartial": "PASS",
+    "outcomeUnknownEFluxoFechadoSemTerminalViramUncertainSemRepeticaoAutomatica": "PASS",
+    "respostaDoDonoPedeSoNovoArbitro": "PASS",
+    "cancelarDuranteTransmissaoIgnoraEventosTardiosSemDuplicarChamada": "PASS",
+    "falhaEmBBloqueiaCDeixaASeguirERetryNaoRepeteA": "PASS",
+    "resultadoIncertoNaoVoltaPelaRetomadaEExcecaoDoTransporteNaoDerrubaOEscopo": "PASS",
+    "pausarERetomarRepetidasVezesNaoFuraOTetoDeChamadas": "PASS",
+    "boostRejeitaPrimeiroCandidatoEAprovaCorrecao": "PASS",
+    "boostMortoNaVerificacaoRetomaSemRepetirCandidatoNemDesafio": "PASS",
+    "teamworkBarraParecerDesatualizadoESoAvancaMarcoAposAceite": "PASS",
+    "teamworkMortoNaRevisaoNaoRefazOExecutor": "PASS",
+    "boostSemProgressoEncerraPartialComObjecoesAbertas": "PASS",
+    "concorrenciaRealDeDoisComLimiteDoisEFilaDeTres": "PASS",
+    "persistFalsoNaoChamaRede": "PASS",
+    "processoMortoDeixaAChamadaIncertaESoRepeteAPedido": "PASS"
+   }
+  },
+  "SwarmFixturesAndCodecTest": {
+   "executado": "2026-12-28T12:22:41.568Z",
+   "casos": {
+    "verdictParserToleraCercasENuncaAprovaParecerIlegivel": "PASS",
+    "validatePlanDetectaIdRepetidoLimitesInvalidosECiclo": "PASS",
+    "planoValidoSobreviveAoRoundTripJson": "PASS",
+    "todasAsFixturesPlanDecodificamConformeDeclarado": "PASS",
+    "execucaoInterrompidaPelaMorteDoProcessoDeixaAChamadaIncerta": "PASS",
+    "wrapAsDataNeutralizaTentativaDeEscapeDoDelimitador": "PASS",
+    "validatePlanExigePapeisDistintosNoTeamwork": "PASS"
+   }
+  },
+  "SwarmFlowTest": {
+   "executado": "2026-12-28T12:22:41.587Z",
+   "casos": {
+    "semGravarNadaSai": "PASS",
+    "efeitoSemReciboSaiUmaVezEEsperaAPessoa": "PASS",
+    "execucaoGuardadaSemProjetoIdValePeloNome": "PASS",
+    "repetirUmaEtapaSoRefazOQueDependeDela": "PASS",
+    "gravaOPassoAntesDeEnviar": "PASS",
+    "modeloRetiradoNaoRecebeChamada": "PASS",
+    "depoisDoReciboAbrirDuasVezesNaoRepete": "PASS"
+   }
+  },
+  "SwarmMotorTest": {
+   "executado": "2026-12-28T12:22:41.774Z",
+   "casos": {
+    "repetirRamoFalhoConcluiMesmoComOLimiteJusto": "PASS",
+    "parecerDescartadoAindaPermiteOutraRodada": "PASS",
+    "hipotesesNaoSeVeemAntesDaCritica": "PASS",
+    "rodadaExtraDepoisDeSemProgressoFazChamadaNova": "PASS",
+    "parcialDoParaleloJuntaAsEntregasNaOrdemDoPlano": "PASS",
+    "responderPerguntaFuncionaComOLimiteDaEquipePadrao": "PASS",
+    "inicioRecusaCadaCasoEDoisToquesIniciamUmaVez": "PASS",
+    "semConseguirMascararNadaSaiEACotaVolta": "PASS",
+    "cancelarExecucaoEncerradaNaoApagaOResultado": "PASS",
+    "armazenamentoPreservaOQueNaoLeENaoSaiDaPasta": "PASS",
+    "entregasRespeitamLimitesEDependencias": "PASS",
+    "apagarDuranteAExecucaoNaoRessuscitaOArquivo": "PASS",
+    "retirarFonteLimpaPlanoExecucoesEArquivo": "PASS",
+    "estimativaDoDebateComCriticoContaUmaChamadaPorCritico": "PASS",
+    "retomarRespeitaOLimiteERepetirConcluiOQueFaltou": "PASS",
+    "pausarAntesDaRedeDevolveACota": "PASS",
+    "repetirDepoisDaPausaTambemRetomaOQueFicouParado": "PASS",
+    "equipesPadraoSaoValidasEEstimativaEOPiorCasoDoMotor": "PASS",
+    "debateDeTresRepeteSoAPropostaPedidaECabeNoLimite": "PASS",
+    "execucaoPrivadaNuncaChegaAoDiscoENaoVenceNaRetencao": "PASS",
+    "restaurarAplicaRetencaoAntesDeMostrar": "PASS",
+    "fontePerdidaAntesDaLeituraSaiDoArquivoGuardado": "PASS",
+    "retencaoNaoApagaAQueEstaRodandoERestaurarNaoEnviaNada": "PASS",
+    "parecerSobreOutraVersaoNaoConcluiParaleloNemDebate": "PASS",
+    "pausarOuCancelarNaThreadDoMotorTambemDevolveACota": "PASS",
+    "debateComUmaHipoteseFalhaNaoEscondeAFalhaNaCritica": "PASS",
+    "contaOuFonteBloqueadaBarraAntesDaRedeEDevolveACota": "PASS"
+   }
+  },
+  "SwarmRoutineTest": {
+   "executado": "2026-12-28T12:22:42.215Z",
+   "casos": {
+    "falhaEmParaleloSuspendeNovosDespachosEPreservaOQueTerminou": "PASS",
+    "saidaComTipoInvalidoFalhaEtapaENaoRepassaTexto": "PASS",
+    "resultadoDesconhecidoNaSegundaRevisaoContinuaPedindoToque": "PASS",
+    "cps17InterromperSegundaRevisaoReabrirERetomarRefazSoASegunda": "PASS",
+    "cps17ValidacoesFalhamAntesDaPrimeiraChamadaComZeroEnvios": "PASS",
+    "etapaIsoladaRodaUmaUnicaChamadaEPlanoAntigoSemRotinaContinuaAbrindo": "PASS",
+    "pilotoRecebeSoCamposDeclaradosSemConversaNemCampoExtra": "PASS"
+   }
+  },
+  "SwarmRoutineVariantTest": {
+   "executado": "2026-12-28T12:22:38.699Z",
+   "casos": {
+    "achado3PromptDaRevisaoDePrivacidadeCobraPrivacidadeEReprovaExposicaoSemJustificativa": "PASS",
+    "digestCanonicoDaRotinaPilotoTemValorFixoIgualAoRust": "PASS",
+    "revisaoInseridaReprovadaImpedeEtapaSeguinteEAprovadaLibera": "PASS",
+    "achado4FalhaDeDiscoAoSalvarEDesfazerNaoMudaNada": "PASS",
+    "modoPrivadoNaoGravaVarianteEExecucaoEmCursoMantemPlanoAoDesfazer": "PASS",
+    "achado1VarianteSalvaEntraNoPlanoNovoNoProjetoAENaoNoBComTrocaDeProjeto": "PASS",
+    "cps18BaseMudouConflitoBloqueiaDisparoNaoMoveParaOFimEDesfazerRestauraBase": "PASS",
+    "achado7ModoPrivadoMostraEstadoAtivoPeloPlanoAtualComDesfazerDisponivel": "PASS",
+    "writeFileAtomicallyParaleloNaoCorrompeJsonENaoDeixaResiduoTmp": "FAIL: java.lang.AssertionError: Gravações paralelas não devem falhar expected null, but was:<java.nio.file.AccessDeniedException: C:\\Users\\notefael\\AppData\\Local\\Temp",
+    "cps18PrivacidadeAntesDaEntregaValeSoNoProjetoAEPreviaMostraOrdemCustoEResponsaveis": "PASS",
+    "salvarAntesOuDuranteRestorePreservaDiscoENovaVariante": "PASS",
+    "desfazerDuranteStartNaoRessuscitaVarianteReaplicada": "PASS",
+    "achado8VarianteReaplicadaGravaVersaoEDigestNovosAoUsarForaDoModoPrivado": "PASS",
+    "achado5ArquivoIlegivelOuVersaoMaisNovaFicaIntactoERecusaGravacao": "PASS",
+    "achado2HubStartRecusaConflitoEPlanoSemVarianteComZeroChamadasEPermiteEtapaIsolada": "PASS",
+    "aplicarETudoOuNadaRecusaSemGravarEmArquivo": "PASS",
+    "desfazerComArquivoIlegivelMarcaVariantsUnreadableEMantemDiscoIntacto": "PASS",
+    "achado6ChaveDoProjetoUsaSoIdNuncaNomeESemIdNaoOfereceVariante": "PASS",
+    "salvarEDesfazerEmParaleloNaoPerdemEdicoes": "PASS",
+    "salvamentosParalelosDeProjetosDistintosPreservamTodasAsVariantes": "PASS"
+   }
+  },
+  "SwarmStreamingTest": {
+   "executado": "2026-12-28T12:22:42.440Z",
+   "casos": {
+    "multilinePemPrivateKeyBlockIsHeldAndMaskedAcrossChunksAndOnCompletion": "PASS",
+    "streaming16KbResponsePerformsLinearRedactionWork": "PASS",
+    "backgroundDispatcherRunsPromptMaskingCollectionAndRedactionOffCallerThread": "PASS",
+    "secretSplitAcross80CharBoundaryIsMaskedDuringStreamingAndOnCompletion": "PASS",
+    "partialUpdatesAreRateLimitedByElapsedTimeInAdditionToBufferGrowth": "PASS"
+   }
+  },
+  "RoutineTextTest": {
+   "executado": "2026-12-28T12:22:42.712Z",
+   "casos": {
+    "fieldsReadAsTextInReadingOrder": "PASS",
+    "anythingOutsideTheContractStaysAsItCame": "PASS"
+   }
+  },
+  "SwarmHostDraftTest": {
+   "executado": "2026-12-28T12:22:42.719Z",
+   "casos": {
+    "standaloneDraftCreatesEmptyGoalWithActiveProjectContext": "PASS",
+    "standaloneDraftSeedTracksActiveProject": "PASS"
+   }
+  },
+  "SwarmPlanLogicTest": {
+   "executado": "2026-12-28T12:22:42.729Z",
+   "casos": {
+    "mapeamentoDeModoEValidacaoDoQuickSave": "PASS",
+    "retirarFonteLimpaNotasDoPromptDraftMantendoEdicoes": "PASS",
+    "sairEVoltarNaMesmaOrigemMantemEdicoesENovaOrigemReinicia": "PASS",
+    "rascunhoPrivadoFicaApenasEmMemoriaELimpaAoDescartar": "PASS",
+    "anexoDeUmMiBFicaEmMemoriaNoHubSemGravarEmDisco": "PASS",
+    "seteTiposOficiaisSemDebateEConversaoDoDraft": "PASS"
+   }
+  },
+  "SwarmRefineLogicTest": {
+   "executado": "2026-12-28T12:22:42.761Z",
+   "casos": {
+    "clearingTheOnlySliceKeepsItsFields": "PASS",
+    "editingOneLineKeepsItsFields": "PASS",
+    "goalIsAskedOnlyWhenItChangesTheResult": "PASS",
+    "equalLinesTakeOldSlicesInOrder": "PASS",
+    "insertingAndRemovingInTheMiddle": "PASS",
+    "reorderingMovesTheFields": "PASS",
+    "adviceWaitsForEveryNeededAnswer": "PASS",
+    "everyModeButSingleAgentHasATemplate": "PASS"
+   }
+  },
+  "SwarmRunViewTest": {
+   "executado": "2026-12-28T12:22:42.776Z",
+   "casos": {
+    "cadaCodigoDeFalhaTemTexto": "PASS",
+    "marcoAtualEVersaoAntiga": "PASS",
+    "tituloDoPromptEmUmaLinhaDeAte60Caracteres": "PASS",
+    "repetirSoFalhaOuIncertoComEnxameParado": "PASS",
+    "etapasDoBoostSeguemAsRodadas": "PASS",
+    "resultadoRevisadoContaMarcosEPegaAMaiorVersao": "PASS",
+    "autoriaSoDoQueEntrouNoTextoFinal": "PASS",
+    "tarefaParadaPeloLimitePodeSerRepetida": "PASS",
+    "verificadorQueNaoAprovaApareceComOMotivo": "PASS",
+    "paradaAvisaQuantasChamadasEstavamEmAndamento": "PASS",
+    "estadoGeralCombinaStatusResultadoEPausa": "PASS",
+    "everyRoutineStepIsCounted": "PASS",
+    "oQueMudouVemDosPareceresSobreVersoesAnterioresAAceita": "PASS"
+   }
+  }
+ }
+}

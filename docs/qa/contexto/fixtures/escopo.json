@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "cps26-cor",
+      "text": "troque a cor sem alterar o layout",
+      "defaultLang": "pt",
+      "requirements": [
+        "troque a cor"
+      ],
+      "exclusions": [
+        "sem alterar o layout"
+      ],
+      "suggestions": [],
+      "expected": {
+        "essencial": "troque a cor sem alterar o layout\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"sem alterar o layout\"",
+        "equilibrado": "troque a cor sem alterar o layout\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"sem alterar o layout\"",
+        "expandido": "troque a cor sem alterar o layout\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"sem alterar o layout\"",
+        "livre": "troque a cor sem alterar o layout\n\nEscopo: Exploração livre\n- Explore alternativas diferentes antes de recomendar uma. Tudo além do pedido é opcional.\n- Limites do pedido, valem em qualquer escopo: \"sem alterar o layout\""
+      }
+    },
+    {
+      "id": "ordem-limite-sugestao",
+      "text": "Primeiro rode os testes. Depois corrija o erro; não publique. Se possível, atualize o README",
+      "defaultLang": "pt",
+      "requirements": [
+        "Primeiro rode os testes",
+        "Depois corrija o erro"
+      ],
+      "exclusions": [
+        "não publique"
+      ],
+      "suggestions": [
+        "Se possível, atualize o README"
+      ],
+      "expected": {
+        "essencial": "Primeiro rode os testes. Depois corrija o erro; não publique. Se possível, atualize o README\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"não publique\"\n- Mantenha a ordem pedida.",
+        "equilibrado": "Primeiro rode os testes. Depois corrija o erro; não publique. Se possível, atualize o README\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"não publique\"\n- Mantenha a ordem pedida.",
+        "expandido": "Primeiro rode os testes. Depois corrija o erro; não publique. Se possível, atualize o README\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"não publique\"\n- Mantenha a ordem pedida.",
+        "livre": "Primeiro rode os testes. Depois corrija o erro; não publique. Se possível, atualize o README\n\nEscopo: Exploração livre\n- Explore alternativas diferentes antes de recomendar uma. Tudo além do pedido é opcional.\n- Limites do pedido, valem em qualquer escopo: \"não publique\"\n- Mantenha a ordem pedida."
+      }
+    },
+    {
+      "id": "cps26-continue",
+      "text": "continue",
+      "defaultLang": "pt",
+      "requirements": [
+        "continue"
+      ],
+      "exclusions": [],
+      "suggestions": [],
+      "expected": {
+        "essencial": "continue",
+        "equilibrado": "continue",
+        "expandido": "continue",
+        "livre": "continue"
+      }
+    },
+    {
+      "id": "continuacao-ok",
+      "text": "sim, pode seguir",
+      "defaultLang": "pt",
+      "requirements": [
+        "sim, pode seguir"
+      ],
+      "exclusions": [],
+      "suggestions": [],
+      "expected": {
+        "essencial": "sim, pode seguir",
+        "equilibrado": "sim, pode seguir",
+        "expandido": "sim, pode seguir",
+        "livre": "sim, pode seguir"
+      }
+    },
+    {
+      "id": "vazio",
+      "text": "",
+      "defaultLang": "pt",
+      "requirements": [],
+      "exclusions": [],
+      "suggestions": [],
+      "expected": {
+        "essencial": "",
+        "equilibrado": "",
+        "expandido": "",
+        "livre": ""
+      }
+    }
+  ]
+}

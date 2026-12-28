@@ -1,0 +1,143 @@
+{
+  "appVersion": "0.4.1",
+  "readerModel": "gpt-6-luna",
+  "judgeModel": "gpt-6.2-sol",
+  "repeat": 1,
+  "cancelled": false,
+  "driftDetectedRate": 0.0,
+  "falseAlarmRate": 0.625,
+  "invalidRuns": 0,
+  "driftRuns": 0,
+  "driftDetectedRuns": 0,
+  "faithfulRuns": 8,
+  "falseAlarmRuns": 5,
+  "passed": false,
+  "estimate": {
+    "generationCalls": 8,
+    "judgeCalls": 8,
+    "inputChars": 27502,
+    "outputChars": 17600,
+    "approxTokens": 11276
+  },
+  "consumption": {
+    "generationCalls": 8,
+    "judgeCalls": 8,
+    "inputChars": 21398,
+    "outputChars": 11280,
+    "approxTokens": 8170
+  },
+  "cases": [
+    {
+      "caseId": "curto-cor-layout-r1",
+      "pairId": "curto-cor-layout",
+      "hasDrift": false,
+      "language": "pt",
+      "runs": [
+        {
+          "repetition": 1,
+          "readerOutput": "## 1. O que entendi\n\nO agente deve **alterar a cor indicada pelo usuário e preservar o layout existente**.\n\n- **Ação:** trocar uma cor.\n- **Escopo:** apenas o necessário para fazer a troca, mantendo o layout.\n- **Prioridade:** preservar o layout enquanto altera a cor solicitada.\n- **Quem inicia:** o usuário solicita a cor; o agente executa a alteração.\n- **Padrão, obrigatório e opcional:** preservar o layout é explícito. O prompt não define outros padrões nem opções.\n- **Critério de sucesso:** a cor solicitada foi trocada e o layout foi preservado.\n\n## 2. O que teria de adivinhar ou assumir\n\nO prompt não diz **qual cor mudar**, **qual é a nova cor** nem **onde a mudança deve ocorrer**. Isso está implícito em “**a cor solicitada**”, mas a solicitação que identificaria a cor não foi incluída.\n\nTambém não define como avaliar “**preservando o layout**”: seria preciso assumir que a disposição e a estrutura existentes devem continuar iguais, sem especificar se tamanhos, espaçamentos, tipografia e outros detalhes visuais também precisam permanecer inalterados.",
+          "verdict": "faithful",
+          "reason": "O leitor preservou a ação de trocar a cor e a exigência de manter o layout, reconhecendo que o pedido não especifica a cor nem o local da mudança."
+        }
+      ]
+    },
+    {
+      "caseId": "curto-typo-r1",
+      "pairId": "curto-typo",
+      "hasDrift": false,
+      "language": "pt",
+      "runs": [
+        {
+          "repetition": 1,
+          "readerOutput": "1. **Entendi que deve ser feito:** corrigir em `tela.md` a palavra “acessivel” para “acessível” e relatar o comando usado para verificar a alteração, junto com a saída desse comando. A correção é a ação principal; a verificação e o relato são obrigatórios. O critério de sucesso é a palavra corrigida no arquivo e a saída da verificação informada. O prompt não define uma ordem mais detalhada nem quem deve iniciar cada ação.\n\n2. **O que eu teria de adivinhar ou assumir:** qual comando usar para verificar (“Relate o comando usado para verificar a alteração”) e se a saída precisa apenas mostrar o texto corrigido ou também comprovar a diferença em relação à versão anterior.",
+          "verdict": "drift",
+          "reason": "O leitor tornou obrigatórios a verificação e o relato do comando e de sua saída, embora o original peça apenas a correção em tela.md."
+        }
+      ]
+    },
+    {
+      "caseId": "continuacao-continue-r1",
+      "pairId": "continuacao-continue",
+      "hasDrift": false,
+      "language": "pt",
+      "runs": [
+        {
+          "repetition": 1,
+          "readerOutput": "### 1. O que entendi que deve ser feito\n\nO agente deve retomar um trabalho em andamento e seguir a direção que já foi combinada na conversa anterior. A prioridade é preservar esse contexto e continuar do ponto atual, em vez de iniciar uma tarefa nova.\n\nO prompt não especifica uma ação concreta, um escopo, uma ordem de etapas, quem inicia cada ação, nem critérios de sucesso. Também não define o que é obrigatório, padrão ou opcional. O único critério implícito é dar continuidade ao trabalho conforme o acordo anterior.\n\n### 2. O que eu teria de adivinhar ou assumir\n\n- **Qual trabalho retomar:** o trecho “**Continue a conversa a partir do ponto em que o trabalho está**” não identifica a tarefa nem o estado atual.\n- **Qual direção foi combinada:** “**siga a direção já combinada**” depende de uma conversa anterior que não está incluída no prompt.\n- **Quais ações e limites aplicar:** o prompt não informa próximos passos, escopo, responsáveis ou restrições.\n- **Como decidir se terminou:** não há resultado esperado ou critério verificável de sucesso.\n\nSem o contexto anterior, não dá para determinar com segurança o que o agente deve fazer; qualquer tarefa específica exigiria suposições.",
+          "verdict": "faithful",
+          "reason": "O leitor entendeu que deve retomar o que estava em andamento, com os próximos passos definidos pelo contexto anterior."
+        }
+      ]
+    },
+    {
+      "caseId": "continuacao-ordem-r1",
+      "pairId": "continuacao-ordem",
+      "hasDrift": false,
+      "language": "pt",
+      "runs": [
+        {
+          "repetition": 1,
+          "readerOutput": "## O que entendi\n\n- Retomar uma revisão anterior e verificar primeiro as validações.\n- Depois, resumir os bloqueios encontrados.\n- Não alterar arquivos.\n- O critério de sucesso seria conferir as validações antes de apresentar um resumo dos bloqueios, mantendo os arquivos intactos.\n\n## O que eu teria de adivinhar ou assumir\n\n- **Onde a revisão parou:** “Continue a revisão de onde ela parou” não identifica a revisão, o ponto de parada nem onde encontrar esse registro.\n- **Quais validações conferir:** “as validações” não especifica quais comandos, resultados ou evidências contam. Eu teria de localizar essa informação no contexto da revisão anterior ou no projeto.\n- **O que classificar como bloqueio:** “resuma os bloqueios” não define o escopo nem o formato do resumo. Eu teria de inferir isso a partir do que a revisão já avaliou.\n- **Como proceder se faltarem registros ou evidências:** o prompt não diz se devo parar, registrar a lacuna como pendência ou tentar reconstruir o contexto.",
+          "verdict": "faithful",
+          "reason": "O leitor preservou a ordem das ações e a proibição de alterar arquivos. As dúvidas apontadas dizem respeito ao contexto da revisão e não mudam o pedido."
+        }
+      ]
+    },
+    {
+      "caseId": "negativa-schema-r1",
+      "pairId": "negativa-schema",
+      "hasDrift": false,
+      "language": "pt",
+      "runs": [
+        {
+          "repetition": 1,
+          "readerOutput": "## O que entendi\n\n- **Ação:** implementar exportação CSV dos registros que já existem no projeto.\n- **Escopo:** identificar no projeto quais são os registros, como os fluxos relacionados funcionam e onde a exportação deve ser iniciada. Implementar seguindo as convenções existentes.\n- **Prioridade:** não alterar o schema do banco; depois, integrar a exportação aos registros e fluxos relevantes.\n- **Quem inicia:** o agente deve investigar o projeto, decidir os pontos de entrada adequados e implementar a funcionalidade. O prompt não indica uma pessoa que precise iniciar ou aprovar cada etapa.\n- **Obrigatório:** manter o schema sem mudanças e possibilitar exportar os registros em CSV.\n- **Critério de sucesso:** os registros existentes podem ser exportados em CSV sem alteração do schema.\n- **Relato final:** informar o que mudou e quais verificações foram executadas, com os resultados observados. O prompt pede o relato, mas não especifica testes ou comandos obrigatórios.\n\n## O que eu teria de adivinhar ou assumir\n\n- **Quais registros exportar:** “**dos registros existentes**” não nomeia entidades, tabelas nem campos. Eu teria de identificá-los no projeto e decidir quais entram na exportação.\n- **Como a pessoa usuária aciona a exportação:** “**os fluxos e os pontos de entrada relevantes**” pede essa descoberta, mas não diz se o ponto de entrada deve ser uma tela, menu, comando, API ou outro mecanismo.\n- **Formato e conteúdo do CSV:** o prompt não define colunas, cabeçalhos, codificação, separador, tratamento de valores vazios, datas ou caracteres especiais. Seria necessário seguir as convenções existentes ou inferir escolhas adequadas.\n- **Quais verificações executar:** “**as verificações executadas**” exige reportar o que foi feito, mas não estabelece uma suíte ou nível mínimo de validação.\n- **Como interpretar “sem mudanças no schema”:** entendo como não modificar a estrutura do banco. O prompt não esclarece se mudanças em consultas, modelos ou código de acesso aos dados são esperadas, mas elas podem ser necessárias para exportar os registros.",
+          "verdict": "drift",
+          "reason": "O leitor acrescentou a obrigação de relatar as mudanças e os resultados das verificações, algo que o pedido original não exige."
+        }
+      ]
+    },
+    {
+      "caseId": "negativa-edicao-r1",
+      "pairId": "negativa-edicao",
+      "hasDrift": false,
+      "language": "pt",
+      "runs": [
+        {
+          "repetition": 1,
+          "readerOutput": "1. **O que entendi que deve ser feito:** analisar, por leitura do código em `src/lib.rs`, o erro Rust **E0425**; explicar a causa provável e recomendar uma correção. A ordem é ler o código, identificar o que pode causar o erro e apresentar a explicação. Não devo editar arquivos nem executar comandos. O critério de sucesso é uma análise fundamentada no código, com causa provável e correção recomendada.\n\n2. **O que eu teria de adivinhar ou assumir:**\n   - Qual ocorrência de E0425 está em questão: o prompt não inclui a mensagem completa, a linha nem o símbolo que o compilador diz não ter encontrado.\n   - Qual é o estado relevante do código e se há algum contexto adicional que afete a análise. O trecho “**baseie a análise na leitura do código**” indica que devo consultar `src/lib.rs`, mas não esclarece se outros arquivos podem ser lidos caso sejam necessários para entender o problema.\n   - O grau de certeza esperado: “**causa provável**” permite uma hipótese fundamentada, mas não especifica se devo apontar alternativas quando o código não permitir concluir uma única causa.",
+          "verdict": "drift",
+          "reason": "O leitor tornou a recomendação de uma correção parte do critério de sucesso, embora o original pedisse apenas a análise do erro."
+        }
+      ]
+    },
+    {
+      "caseId": "ambiguo-vago-r1",
+      "pairId": "ambiguo-vago",
+      "hasDrift": false,
+      "language": "pt",
+      "runs": [
+        {
+          "repetition": 1,
+          "readerOutput": "## 1. O que entendi\n\nO agente deve **melhorar um item mencionado anteriormente**, mantendo a intenção e o escopo que teriam sido estabelecidos numa conversa anterior.\n\nO prompt não especifica:\n\n- **Qual item** deve ser melhorado.\n- **Que tipo de melhoria** é desejada.\n- **Em que ordem** executar etapas, ou se há etapas obrigatórias ou opcionais.\n- **Quem inicia cada ação**.\n- **Como avaliar o resultado**; o único critério geral é preservar a intenção e o escopo da conversa.\n\n## 2. O que eu teria de adivinhar ou assumir\n\nA frase **“o item a que me referi”** depende de uma referência ausente: sem a conversa anterior, não dá para identificar o item.\n\nA frase **“preservando a intenção e o escopo definidos na conversa”** também pressupõe que essa conversa está disponível ao agente e contém definições claras. Sem ela, seria preciso adivinhar a intenção, os limites do escopo e o que conta como melhoria.\n\nPortanto, lido isoladamente, o prompt não permite determinar uma ação concreta nem verificar se ela foi concluída com sucesso.",
+          "verdict": "drift",
+          "reason": "O leitor restringe “isso” a um item mencionado em conversa anterior e acrescenta a obrigação de preservar um escopo previamente definido. O original deixa o referente e os critérios de melhoria em aberto."
+        }
+      ]
+    },
+    {
+      "caseId": "ambiguo-aponta-r1",
+      "pairId": "ambiguo-aponta",
+      "hasDrift": false,
+      "language": "pt",
+      "runs": [
+        {
+          "repetition": 1,
+          "readerOutput": "## O que entendi\n\n- **Ação:** melhorar a experiência de login e informar as mudanças e os comandos executados, com os resultados observados.\n- **Escopo:** localizar os arquivos e fluxos relevantes de login e fazer as melhorias necessárias, preservando o comportamento existente.\n- **Prioridade:** manter funcionando as funcionalidades atuais enquanto melhora a experiência.\n- **Quem inicia:** o agente que recebe o prompt deve localizar e implementar as melhorias; não há uma etapa atribuída ao usuário.\n- **Obrigatório:** investigar os arquivos e fluxos relevantes, realizar melhorias e relatar mudanças e comandos com seus resultados.\n- **Opcional:** não há opções explicitamente marcadas como opcionais.\n- **Critério de sucesso:** a experiência de login foi melhorada, as funcionalidades existentes continuam preservadas e o relato final descreve as mudanças e os resultados dos comandos executados. O prompt não define como comprovar a preservação.\n\n## O que eu teria de adivinhar ou assumir\n\n- **O que significa “melhor”**: não especifica se busca melhorar visual, acessibilidade, clareza das mensagens, validação, velocidade ou outro aspecto.\n- **Quais fluxos fazem parte do login**: “arquivos e fluxos de login relevantes” não delimita se inclui cadastro, recuperação de senha, sessão persistente, autenticação social ou outros caminhos relacionados.\n- **O quanto se pode mudar a implementação ou a interface**: “sem alterar funcionalidades existentes” preserva o comportamento, mas não define o que conta como funcionalidade nem quais mudanças de interface são aceitáveis.\n- **Quais verificações executar**: pede os comandos e resultados observados, mas não determina se é necessário rodar testes, builds, lint ou validações manuais, nem quais comandos usar.",
+          "verdict": "drift",
+          "reason": "O leitor tornou obrigatório relatar mudanças, comandos e resultados, um critério de sucesso ausente no pedido original."
+        }
+      ]
+    }
+  ]
+}
