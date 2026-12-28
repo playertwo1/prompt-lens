@@ -44,12 +44,44 @@ class GitHubRepository(
     val oauthClientId: String = "",
     private val nowMillis: () -> Long = { System.currentTimeMillis() },
     private val delayMillis: suspend (Long) -> Unit = { delay(it) },
+    private val oauthClientIdStore: GitHubOAuthClientIdStore = InMemoryGitHubOAuthClientIdStore(),
 ) {
     init {
         require(maxConcurrentFetches > 0) { "maxConcurrentFetches must be positive" }
     }
 
-    val isDeviceFlowConfigured: Boolean get() = oauthClientId.isNotBlank()
+    private val _customOAuthClientId = MutableStateFlow(
+        normalizeOAuthClientId(oauthClientIdStore.load()).takeIf(::isValidOAuthClientId).orEmpty(),
+    )
+    val customOAuthClientId: StateFlow<String> = _customOAuthClientId.asStateFlow()
+
+    val effectiveOAuthClientId: String
+        get() = resolveOAuthClientId(_customOAuthClientId.value, oauthClientId)
+
+    val isDeviceFlowConfigured: Boolean get() = effectiveOAuthClientId.isNotEmpty()
+
+    /**
+     * Salva um Client ID OAuth personalizado para o Device Flow.
+     * Valor vazio limpa a configuração personalizada e volta ao BuildConfig.
+     * Retorna falso se contiver espaços internos.
+     */
+    fun saveCustomOAuthClientId(rawClientId: String): Boolean {
+        val normalized = normalizeOAuthClientId(rawClientId)
+        if (normalized.isEmpty()) {
+            clearCustomOAuthClientId()
+            return true
+        }
+        if (!isValidOAuthClientId(normalized)) return false
+        oauthClientIdStore.save(normalized)
+        _customOAuthClientId.value = normalized
+        return true
+    }
+
+    fun clearCustomOAuthClientId() {
+        oauthClientIdStore.clear()
+        _customOAuthClientId.value = ""
+    }
+
     private val _workspace = MutableStateFlow(GitHubWorkspaceState())
     val workspace: StateFlow<GitHubWorkspaceState> = _workspace.asStateFlow()
 
@@ -87,7 +119,7 @@ class GitHubRepository(
     }
 
     suspend fun startDeviceFlow(clientId: String = oauthClientId): GitHubDeviceCodePrompt {
-        val trimmedClientId = clientId.trim()
+        val trimmedClientId = (if (clientId == oauthClientId) effectiveOAuthClientId else clientId).trim()
         if (trimmedClientId.isEmpty()) {
             throw GitHubError.PolicyViolation("GitHub OAuth client ID is not configured")
         }
@@ -127,7 +159,7 @@ class GitHubRepository(
         prompt: GitHubDeviceCodePrompt,
         clientId: String = oauthClientId,
     ): GitHubAccount {
-        val trimmedClientId = clientId.trim()
+        val trimmedClientId = (if (clientId == oauthClientId) effectiveOAuthClientId else clientId).trim()
         if (trimmedClientId.isEmpty()) {
             throw GitHubError.PolicyViolation("GitHub OAuth client ID is not configured")
         }
@@ -276,9 +308,10 @@ class GitHubRepository(
         clientId: String = oauthClientId,
         onPromptReady: (GitHubDeviceCodePrompt) -> Unit = {},
     ): GitHubAccount {
-        val prompt = startDeviceFlow(clientId)
+        val resolvedClientId = if (clientId == oauthClientId) effectiveOAuthClientId else clientId
+        val prompt = startDeviceFlow(resolvedClientId)
         onPromptReady(prompt)
-        return awaitDeviceFlowAuthorization(prompt, clientId)
+        return awaitDeviceFlowAuthorization(prompt, resolvedClientId)
     }
 
     fun cancelDeviceFlow() = accountStore.cancelPending()
