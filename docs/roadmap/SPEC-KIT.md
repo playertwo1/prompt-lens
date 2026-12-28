@@ -2,7 +2,7 @@
 
 [Roadmap](../../ROADMAP.md) · [Referência fixada em 571736d](https://github.com/github/spec-kit/tree/571736d35db0f0611f2faf90bc0703f2eb632670)
 
-Propostas independentes de E0–E9. Começar por S10 e S12 para melhorar o prompt sem exigir um novo motor de execução. S6 e S7 podem andar em paralelo na documentação. Os IDs preservam a trilha anterior e não impõem ordem de entrega.
+S6 e S7 concluídas. Retomar as verificações .4 de S8–S18, priorizando S10 e S12 conforme as dependências. Conferir a condição do piloto antes de aceitar S18. [Continuação S19–S32](CONTEXTO.md). Os IDs preservam a trilha anterior e não impõem ordem de entrega.
 
 | Fatia | Resultado | Dependência | Aceite | Estado |
 |---|---|---|---|---|

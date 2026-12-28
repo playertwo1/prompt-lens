@@ -46,6 +46,10 @@ impl PromptLens {
                 .as_mut()
                 .and_then(|e| e.out_regex_error.take())
                 .map(|_| "eval_case_out_forbidden"),
+            "ab_assert_forbidden" => self
+                .ab_assert_forbidden_error
+                .take()
+                .map(|_| "ab_assert_forbidden"),
             "eval_case_out_max_chars" => self
                 .eval_case_edit
                 .as_mut()
@@ -86,7 +90,7 @@ impl PromptLens {
         build_session_snapshot(s, self.composer_text(cx), draft_override)
     }
 
-    pub(super) fn storage_dir(&self, cx: &App) -> std::path::PathBuf {
+    pub(crate) fn storage_dir(&self, cx: &App) -> std::path::PathBuf {
         self.st
             .read(cx)
             .backend

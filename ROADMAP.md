@@ -5,10 +5,13 @@
 | V1 Standalone | Transformar `playertwo1/orca-enhance-prompt` no app nativo Rust/GPUI Windows-first (modo híbrido, contexto 5 níveis, CLIs/LLM fallback, entrega universal + Quick Prompts) | Concluída 11/12 (P0–P5) | [V1-STANDALONE.md](docs/roadmap/V1-STANDALONE.md) |
 | V2 Android | Interface híbrida adaptativa com acesso pelo balão flutuante personalizável, menu de seleção, compartilhamento e teclado opcional, preservando ícone e design. Assistente contextual com capturas, OCR, documentos e memória local por projeto e retenção configurável. Interação por texto, sem voz. Skills e agentes personalizados, individuais ou em enxame, com autonomia por sessão, central multicontas, roteamento avançado, OAuth, projetos, centrais do GitHub e MCP e tarefas locais isoladas, sem PC. | Publicada na v0.3.6 · evolução em E0–E9 | [Plano e prompt](docs/roadmap/EXECUCAO-ANDROID.md) · [V2-ANDROID.md](docs/roadmap/V2-ANDROID.md) · [Guia visual](docs/design/android/README.md) |
 | V3 — Windows Agente Completo | Portar as capacidades de agente da V2 ao Rust/GPUI preservando V1 e S5 | Concluída (W1–W8) | [W1–W8](docs/roadmap/V3-WINDOWS.md) |
-| Evolução da V1 · E0–E9 | Conversas, skills, Drive, GitHub, Claude e enxame. Android antes do Windows. | Em execução · [Progresso](docs/qa/evolucao-v1/PROGRESSO.md) | [Fases e checkpoints](docs/roadmap/EVOLUCAO-V1.md) · [Telas de referência](docs/roadmap/evolucao-v1/GALERIA.md) · [Prompt para o Claude](#prompt-para-o-claude) |
+| Evolução da V1 · E0–E9 | Conversas, skills, Drive, GitHub, Claude e enxame. Android antes do Windows. | E0–E2 PASS · E3–E9 com aceite real bloqueado · [Progresso](docs/qa/evolucao-v1/PROGRESSO.md) | [Fases e checkpoints](docs/roadmap/EVOLUCAO-V1.md) · [Telas de referência](docs/roadmap/evolucao-v1/GALERIA.md) · [Prompt para o Claude](#prompt-para-o-claude) |
 | Refinamento · R1–R13 | Medir, recomendar o modo, detalhar o contrato dos workers, verificar com evidência e conferir a fidelidade dos prompts. | Concluído em 25/12/2026; ajustes de 27/12/2026 medidos | [Fatias, comparação e fontes](docs/roadmap/REFINAMENTO-PROMPTS.md) |
+| Especificações · S0–S5 | Regras, cenários, provas e funcionalidade ativa | Concluída | [Índice S0–S5](#desenvolvimento-orientado-a-especificações) |
+| Spec Kit · S6–S18 | Editor, entrevistas, diagnóstico e rotinas | S6–S7 concluídas · S8–S18 em andamento | [Índice e evidências](docs/roadmap/SPEC-KIT.md) |
+| Contexto e qualidade · S19–S32 | Revisão, medição, retomada, QA e aprendizagem | Não iniciada | [Índice por onda](docs/roadmap/CONTEXTO.md) · [Preparação](docs/roadmap/contexto/BASE.md) |
 
-**Continuação proposta** · [S6–S18 — Editor, entrevistas, avaliação de ideias, diagnóstico, evidências e rotinas do enxame](docs/roadmap/SPEC-KIT.md)
+**Ponto de retomada** — Para a evolução, consultar o [aceite E3](docs/qa/evolucao-v1/E3.md). Na trilha S, fechar as verificações .4 pendentes conforme as dependências. A captura de [S32.1](docs/roadmap/contexto/S32.md) pode começar em paralelo. O prompt do Claude abaixo continua restrito a E0–E9.
 
 ## Desenvolvimento orientado a especificações
 

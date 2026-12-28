@@ -44,6 +44,7 @@ import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.core.MAX_QUICK_TEXT_CHARS
 import io.github.playertwo1.promptlens.core.SwarmPromptDraft
 import io.github.playertwo1.promptlens.core.SwarmPromptSpec
+import io.github.playertwo1.promptlens.core.SwarmRenderMode
 import io.github.playertwo1.promptlens.core.SwarmTarget
 import io.github.playertwo1.promptlens.core.SwarmTemplateGroup
 import io.github.playertwo1.promptlens.core.SwarmTemplateId
@@ -245,6 +246,9 @@ fun SwarmPromptBuilderContent(
     val spec = swarmTemplateSpec(draft.template)
     val lang = remember { promptLangTag() }
     val rendered = remember(draft, lang) { renderSwarmPrompt(draft, lang) }
+    val quickRendered = remember(draft, lang) {
+        renderSwarmPrompt(draft, lang, SwarmRenderMode.QuickTemplate)
+    }
     var copied by remember(rendered) { mutableStateOf(false) }
 
     SwarmTemplatePage(onBack, modifier) {
@@ -496,7 +500,7 @@ fun SwarmPromptBuilderContent(
                 )
                 LensSecondaryButton(
                     text = stringResource(R.string.swarm_tpl_action_save),
-                    onClick = { onSaveQuickPrompt(defaultTitle, rendered) },
+                    onClick = { onSaveQuickPrompt(defaultTitle, quickRendered) },
                     modifier = Modifier.weight(1f).testTag("swarm_save_prompt"),
                 )
             }

@@ -2288,6 +2288,7 @@ fn format_secret_guard_target(lang: Lang, target: SecretGuardTarget) -> &'static
         SecretGuardTarget::Prefs => pick(lang, "preferências", "preferences"),
         SecretGuardTarget::SyncFile => pick(lang, "arquivo de sync", "sync file"),
         SecretGuardTarget::SessionDraft => pick(lang, "rascunho da sessão", "session draft"),
+        SecretGuardTarget::SwarmDraft => pick(lang, "rascunho do Swarm", "Swarm draft"),
         SecretGuardTarget::McpServers => pick(lang, "servidores MCP", "MCP servers"),
     }
 }
@@ -3186,6 +3187,7 @@ mod tests {
             StorageError::SecretDetected(SecretGuardTarget::Prefs),
             StorageError::SecretDetected(SecretGuardTarget::SyncFile),
             StorageError::SecretDetected(SecretGuardTarget::SessionDraft),
+            StorageError::SecretDetected(SecretGuardTarget::SwarmDraft),
             StorageError::SecretDetected(SecretGuardTarget::McpServers),
             StorageError::InvalidProfile("RAW_OS_ERR_SENTINEL".into()),
             StorageError::NotFound,
