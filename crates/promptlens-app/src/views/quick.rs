@@ -1871,7 +1871,7 @@ fn quick_history_drawer(
     let selected = &revisions[selected_idx];
     let current_title = this.inp.quick_title.read(cx).value().trim().to_string();
     let current_text = this.inp.quick_text.read(cx).value().to_string();
-    let diff = comparison::changes(&selected.text, &current_text);
+    let diff = this.cached_diff(&selected.text, &current_text);
     let stack_sides = comparison::should_stack_sides((viewport_w - SIDEBAR_WIDTH - 96.0).max(0.0));
     let prompt_id = prompt.id.clone();
 

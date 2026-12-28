@@ -1020,6 +1020,7 @@ impl PromptLens {
             packed_preview_cache: RefCell::new(None),
             item_preview_cache: RefCell::new(None),
             model_picker_cache: RefCell::new(None),
+            account_model_picker_cache: RefCell::new(None),
             result_scroll: ScrollHandle::new(),
             last_result_text: None,
             result_scroll_layout_key: None,

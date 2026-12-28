@@ -92,6 +92,13 @@ pub struct ChatDraft {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkillLocked;
 
+/// Erro ao editar o estado de skill de uma conversa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillEditError {
+    Locked,
+    Missing,
+}
+
 /// Identidade de um perfil de modelo.
 pub fn account_of(profile: &Profile) -> AccountRef {
     AccountRef::new(&profile.preset, &profile.id)
@@ -387,7 +394,8 @@ impl AgentHub {
 
     /// Skill e decisões da conversa.
     pub fn skill(&self, conversation: &str) -> Result<SkillState, SkillLocked> {
-        if let Some(state) = lock(&self.skills).get(conversation) {
+        let skills = lock(&self.skills);
+        if let Some(state) = skills.get(conversation) {
             return Ok(state.clone());
         }
         let saved = self.chat.get(conversation).and_then(|c| c.skill_state);
@@ -402,13 +410,31 @@ impl AgentHub {
         &self,
         conversation: &str,
         change: impl FnOnce(&mut SkillState, &Catalog) -> R,
-    ) -> Result<R, SkillLocked> {
-        let mut state = self.skill(conversation)?;
-        let result = change(&mut state, &lock(&self.catalog));
-        let saved = serde_json::to_value(&state).map_err(|_| SkillLocked)?;
-        if self.chat.set_skill_state(conversation, Some(saved)).is_ok() {
-            lock(&self.skills).insert(conversation.to_owned(), state);
-        }
+    ) -> Result<R, SkillEditError> {
+        let result = {
+            let mut skills = lock(&self.skills);
+            let mut state = if let Some(cached) = skills.get(conversation) {
+                cached.clone()
+            } else {
+                let saved = self.chat.get(conversation).and_then(|c| c.skill_state);
+                saved.map_or_else(
+                    || Ok(SkillState::default()),
+                    |value| serde_json::from_value(value).map_err(|_| SkillEditError::Locked),
+                )?
+            };
+            let result = change(&mut state, &lock(&self.catalog));
+            let saved = serde_json::to_value(&state).map_err(|_| SkillEditError::Locked)?;
+            if self
+                .chat
+                .set_skill_state(conversation, Some(saved))
+                .is_err()
+            {
+                skills.remove(conversation);
+                return Err(SkillEditError::Missing);
+            }
+            skills.insert(conversation.to_owned(), state);
+            result
+        };
         self.touch();
         Ok(result)
     }

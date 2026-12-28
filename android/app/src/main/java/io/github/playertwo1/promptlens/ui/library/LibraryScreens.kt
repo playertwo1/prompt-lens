@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -362,9 +363,11 @@ private val REVISION_TIME_FORMATTER: DateTimeFormatter =
 @Composable
 private fun formatRevisionTimestamp(savedAt: Long): String {
     if (savedAt <= 0L) return stringResource(R.string.prompt_history_no_date)
-    return Instant.ofEpochMilli(savedAt)
-        .atZone(ZoneId.systemDefault())
-        .format(REVISION_TIME_FORMATTER)
+    return remember(savedAt) {
+        Instant.ofEpochMilli(savedAt)
+            .atZone(ZoneId.systemDefault())
+            .format(REVISION_TIME_FORMATTER)
+    }
 }
 
 @Composable
@@ -402,7 +405,9 @@ private fun PromptRevisionPreviewDialog(
 ) {
     val colors = LensTheme.colors
     val timestamp = formatRevisionTimestamp(revision.savedAt)
-    val lines = diffLines(before = revision.text, after = currentText)
+    val lines = remember(revision.text, currentText) {
+        diffLines(before = revision.text, after = currentText)
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.prompt_history_dialog_title, timestamp)) },
