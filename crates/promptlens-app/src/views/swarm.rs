@@ -28,9 +28,13 @@ use promptlens_core::quick::MAX_QUICK_TEXT_CHARS;
 use promptlens_core::storage::{Storage, load_swarm_draft, save_swarm_draft};
 use promptlens_core::swarm::advisor::SliceWarning;
 use promptlens_core::swarm::{
-    SwarmPromptDraft, SwarmRenderMode, SwarmTemplateId, render_swarm_prompt_with_mode,
+    SwarmPromptDraft, SwarmRenderMode, SwarmTemplateId, TeamworkPath, render_swarm_prompt_with_mode,
 };
 use std::cell::RefCell;
+use std::time::Duration;
+
+pub(super) const CLEAR_CONFIRM_KEY: &str = "swarm-clear";
+pub(super) const IMPROVE_CONFIRM_KEY: &str = "swarm-open-improve";
 
 /// Campos e rascunho local do Criador de Prompts de Enxame e estado da leitura de histórico.
 pub struct View {
@@ -55,6 +59,7 @@ pub struct View {
     pub(super) contract_open: Option<usize>,
     pub(super) sources_open: bool,
     pub(super) copied_feedback: bool,
+    copied_feedback_gen: u64,
     pub(super) notice: Option<&'static str>,
     /// Só um texto do histórico aparece por vez.
     pub(super) markdown: RefCell<IncrementalMarkdown>,
@@ -90,7 +95,7 @@ impl View {
             slices: app::textarea(
                 window,
                 cx,
-                &l.t(logic::slices_hint_key(draft.template)),
+                &l.t(logic::slices_hint_key(draft.template, draft.teamwork_path)),
                 (2, 8),
             ),
             constraints: app::textarea(window, cx, &l.t("ui.swarm_constraints_hint"), (2, 6)),
@@ -109,6 +114,7 @@ impl View {
             contract_open: None,
             sources_open: false,
             copied_feedback: false,
+            copied_feedback_gen: 0,
             notice: None,
             markdown: RefCell::default(),
         };
@@ -155,7 +161,18 @@ impl View {
 
     pub(super) fn draft_mut(&mut self) -> &mut SwarmPromptDraft {
         self.draft_revision = self.draft_revision.wrapping_add(1);
+        self.clear_copied_feedback();
         &mut self.draft
+    }
+
+    pub(super) fn clear_copied_feedback(&mut self) {
+        self.copied_feedback = false;
+        self.copied_feedback_gen = self.copied_feedback_gen.wrapping_add(1);
+    }
+
+    pub(super) fn reset_feedback(&mut self) {
+        self.clear_copied_feedback();
+        self.notice = None;
     }
 
     pub(super) fn preview_prompt(&self, lang: Lang) -> SharedString {
@@ -284,7 +301,14 @@ impl View {
             i.set_placeholder(l.t("ui.swarm_goal_hint"), window, cx)
         });
         self.slices.update(cx, |i, cx| {
-            i.set_placeholder(l.t(logic::slices_hint_key(self.draft.template)), window, cx)
+            i.set_placeholder(
+                l.t(logic::slices_hint_key(
+                    self.draft.template,
+                    self.draft.teamwork_path,
+                )),
+                window,
+                cx,
+            )
         });
         self.constraints.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.swarm_constraints_hint"), window, cx)
@@ -318,7 +342,7 @@ impl View {
         self.drop_cursor = next_cursor;
         if self.draft.drop_sources(&dropped) {
             self.draft_revision = self.draft_revision.wrapping_add(1);
-            self.copied_feedback = false;
+            self.clear_copied_feedback();
         }
     }
 }
@@ -401,8 +425,7 @@ pub(super) fn go(
 ) {
     let view = &mut this.areas.swarm;
     view.screen = screen;
-    view.copied_feedback = false;
-    view.notice = None;
+    view.reset_feedback();
     if matches!(view.screen, Screen::Builder | Screen::Runs) {
         view.sources_open = false;
     }
@@ -438,18 +461,10 @@ pub(super) fn delegate(
     this.set_tab(Tab::Swarm, window, cx);
     this.areas.swarm.screen = Screen::Builder;
     let notes = plan::conversation_notes(conversation, l);
-    {
-        let draft = this.areas.swarm.draft_mut();
-        draft.goal = goal.to_string();
-        draft.context_notes = notes;
-    }
-    this.areas.swarm.copied_feedback = false;
-    this.areas.swarm.notice = None;
-    this.areas
-        .swarm
-        .goal
-        .clone()
-        .update(cx, |i, cx| i.set_value(goal.to_string(), window, cx));
+    let next = logic::delegated_draft(this.areas.swarm.draft(), goal, notes);
+    *this.areas.swarm.draft_mut() = next;
+    reset_builder_inputs(this, goal, window, cx);
+    persist_draft(this, cx);
     cx.notify();
 }
 
@@ -470,11 +485,32 @@ pub(super) fn select_template(
     cx: &mut Context<PromptLens>,
 ) {
     let l = this.st.read(cx).l();
+    let teamwork_path = this.areas.swarm.draft().teamwork_path;
     this.areas.swarm.draft_mut().template = template;
-    this.areas.swarm.copied_feedback = false;
-    this.areas.swarm.notice = None;
+    this.areas.swarm.reset_feedback();
     this.areas.swarm.slices.clone().update(cx, |i, cx| {
-        i.set_placeholder(l.t(logic::slices_hint_key(template)), window, cx)
+        i.set_placeholder(
+            l.t(logic::slices_hint_key(template, teamwork_path)),
+            window,
+            cx,
+        )
+    });
+    persist_draft(this, cx);
+    cx.notify();
+}
+
+pub(super) fn select_teamwork_path(
+    this: &mut PromptLens,
+    path: TeamworkPath,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let l = this.st.read(cx).l();
+    let template = this.areas.swarm.draft().template;
+    this.areas.swarm.draft_mut().teamwork_path = path;
+    this.areas.swarm.reset_feedback();
+    this.areas.swarm.slices.clone().update(cx, |i, cx| {
+        i.set_placeholder(l.t(logic::slices_hint_key(template, path)), window, cx)
     });
     persist_draft(this, cx);
     cx.notify();
@@ -497,8 +533,22 @@ pub(super) fn copy_text(
     cx: &mut Context<PromptLens>,
 ) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
-    this.areas.swarm.copied_feedback = true;
-    this.areas.swarm.notice = Some(notice);
+    let view = &mut this.areas.swarm;
+    view.copied_feedback = true;
+    view.copied_feedback_gen = view.copied_feedback_gen.wrapping_add(1);
+    let generation = view.copied_feedback_gen;
+    view.notice = Some(notice);
+    cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(Duration::from_secs(4)).await;
+        let _ = this.update(cx, |this, cx| {
+            let view = &mut this.areas.swarm;
+            if view.copied_feedback && view.copied_feedback_gen == generation {
+                view.copied_feedback = false;
+                cx.notify();
+            }
+        });
+    })
+    .detach();
     cx.notify();
 }
 
@@ -509,6 +559,15 @@ pub(super) fn open_in_improve(
 ) {
     let lang = this.st.read(cx).l().0;
     let prompt = this.areas.swarm.preview_prompt(lang);
+    let current = this.composer_text(cx);
+    if logic::needs_improve_overwrite_confirm(&current, &prompt)
+        && !this.confirm_click(IMPROVE_CONFIRM_KEY, cx)
+    {
+        this.areas.swarm.notice = Some("ui.swarm_open_improve_replace");
+        cx.notify();
+        return;
+    }
+    this.areas.swarm.notice = None;
     this.set_composer(&prompt, window, cx);
     this.set_tab(Tab::Improve, window, cx);
 }
@@ -530,11 +589,11 @@ pub(super) fn save_to_quick(
         return;
     }
     let title = logic::quick_prompt_title(l, this.areas.swarm.draft());
-    this.set_tab(Tab::Quick, window, cx);
     if this.edit_quick(None, None, Some(prompt), window, cx) {
         this.inp
             .quick_title
             .update(cx, |i, cx| i.set_value(title, window, cx));
+        this.set_tab(Tab::Quick, window, cx);
     }
 }
 
@@ -543,20 +602,42 @@ pub(super) fn clear_fields(
     window: &mut Window,
     cx: &mut Context<PromptLens>,
 ) {
+    if logic::has_clearable_content(this.areas.swarm.draft())
+        && !this.confirm_click(CLEAR_CONFIRM_KEY, cx)
+    {
+        return;
+    }
     let template = this.areas.swarm.draft().template;
     *this.areas.swarm.draft_mut() = SwarmPromptDraft::for_template(template);
     persist_draft(this, cx);
-    this.areas.swarm.copied_feedback = false;
-    this.areas.swarm.notice = None;
+    reset_builder_inputs(this, "", window, cx);
+    cx.notify();
+}
+
+fn reset_builder_inputs(
+    this: &mut PromptLens,
+    goal: &str,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let l = this.st.read(cx).l();
+    let template = this.areas.swarm.draft().template;
+    let teamwork_path = this.areas.swarm.draft().teamwork_path;
+    this.areas.swarm.reset_feedback();
     this.areas.swarm.quiz = assist::Quiz::default();
     this.areas.swarm.contract_open = None;
     let view = &this.areas.swarm;
     view.goal
         .clone()
-        .update(cx, |i, cx| i.set_value("", window, cx));
-    view.slices
-        .clone()
-        .update(cx, |i, cx| i.set_value("", window, cx));
+        .update(cx, |i, cx| i.set_value(goal.to_string(), window, cx));
+    view.slices.clone().update(cx, |i, cx| {
+        i.set_value("", window, cx);
+        i.set_placeholder(
+            l.t(logic::slices_hint_key(template, teamwork_path)),
+            window,
+            cx,
+        );
+    });
     view.constraints
         .clone()
         .update(cx, |i, cx| i.set_value("", window, cx));
@@ -578,7 +659,6 @@ pub(super) fn clear_fields(
     view.subagent_target
         .clone()
         .update(cx, |i, cx| i.set_value("research", window, cx));
-    cx.notify();
 }
 
 /// Apaga uma execução salva, com confirmação de dois cliques.
