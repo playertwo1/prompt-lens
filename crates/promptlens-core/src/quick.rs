@@ -3334,8 +3334,8 @@ mod tests {
         assert_eq!(pt.folders.len(), 2);
         assert_eq!(pt.folders[0].name, "Pacote Inicial");
         assert_eq!(pt.folders[1].name, "Contexto e qualidade");
-        assert_eq!(en.prompts.len(), 12);
-        assert_eq!(pt.prompts.len(), 12);
+        assert_eq!(en.prompts.len(), 22);
+        assert_eq!(pt.prompts.len(), 22);
 
         let expected_ids = [
             "starter-fix-bug",
@@ -3350,6 +3350,16 @@ mod tests {
             "ctx-minimo-util",
             "ctx-reprovar",
             "ctx-comparar-prompts",
+            "ctx-mapear-projeto",
+            "ctx-explicar-arquitetura",
+            "ctx-descobrir-existente",
+            "ctx-fonte-verdade",
+            "ctx-impacto",
+            "ctx-reduzir-contexto",
+            "ctx-organizar-contexto",
+            "ctx-continuar-sessao",
+            "ctx-preparar-sessao",
+            "ctx-auditar-docs",
         ];
         assert_eq!(
             en.prompts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
@@ -3404,7 +3414,7 @@ mod tests {
             .join("../../docs/qa/contexto/atalhos.json");
         let raw = std::fs::read_to_string(&path).expect("read atalhos.json");
         let doc: serde_json::Value = serde_json::from_str(&raw).expect("parse atalhos.json");
-        let included_slices = ["S24", "S26", "S28", "S32"];
+        let included_slices = ["S24", "S26", "S28", "S32", "S19", "S20", "S21", "S22"];
         let expected: Vec<&serde_json::Value> = doc["atalhos"]
             .as_array()
             .expect("atalhos array")
@@ -3415,7 +3425,7 @@ mod tests {
                     .is_some_and(|s| included_slices.contains(&s))
             })
             .collect();
-        assert_eq!(expected.len(), 8);
+        assert_eq!(expected.len(), 18);
 
         let pt = starter_pack(Lang::PtBr, 100);
         let en = starter_pack(Lang::En, 100);
@@ -3466,7 +3476,7 @@ mod tests {
 
         let merged_once = merge_starter_pack(existing, Lang::PtBr, 20);
         assert_eq!(merged_once.folders.len(), 2);
-        assert_eq!(merged_once.prompts.len(), 12);
+        assert_eq!(merged_once.prompts.len(), 22);
 
         let edited_starter = merged_once
             .prompts
@@ -3493,7 +3503,7 @@ mod tests {
 
         let merged_twice = merge_starter_pack(merged_once.clone(), Lang::PtBr, 30);
         assert_eq!(merged_twice.folders.len(), 2);
-        assert_eq!(merged_twice.prompts.len(), 12);
+        assert_eq!(merged_twice.prompts.len(), 22);
     }
 
     #[test]
@@ -3504,7 +3514,7 @@ mod tests {
         };
         let merged = merge_starter_pack(user, Lang::En, 50);
         assert_eq!(merged.folders.len(), 2);
-        assert_eq!(merged.prompts.len(), 13);
+        assert_eq!(merged.prompts.len(), 23);
         let slots = resolve_slots(&merged.prompts, None);
         assert_eq!(slots[0].unwrap().id, "custom-1");
         assert_eq!(slots[1].unwrap().id, "starter-review-diff");
@@ -3515,7 +3525,7 @@ mod tests {
         // Second merge does not duplicate starter IDs or folders.
         let again = merge_starter_pack(merged.clone(), Lang::En, 60);
         assert_eq!(again.folders.len(), 2);
-        assert_eq!(again.prompts.len(), 13);
+        assert_eq!(again.prompts.len(), 23);
     }
 
     #[test]
