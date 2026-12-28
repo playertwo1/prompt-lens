@@ -16,7 +16,7 @@
         "essencial": "troque a cor sem alterar o layout\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"sem alterar o layout\"",
         "equilibrado": "troque a cor sem alterar o layout\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"sem alterar o layout\"",
         "expandido": "troque a cor sem alterar o layout\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"sem alterar o layout\"",
-        "livre": "troque a cor sem alterar o layout\n\nEscopo: Exploração livre\n- Explore alternativas diferentes antes de recomendar uma. Tudo além do pedido é opcional.\n- Limites do pedido, valem em qualquer escopo: \"sem alterar o layout\""
+        "livre": "troque a cor sem alterar o layout\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Limites do pedido, valem em qualquer escopo: \"sem alterar o layout\""
       }
     },
     {
@@ -37,7 +37,7 @@
         "essencial": "Primeiro rode os testes. Depois corrija o erro; não publique. Se possível, atualize o README\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"não publique\"\n- Mantenha a ordem pedida.",
         "equilibrado": "Primeiro rode os testes. Depois corrija o erro; não publique. Se possível, atualize o README\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"não publique\"\n- Mantenha a ordem pedida.",
         "expandido": "Primeiro rode os testes. Depois corrija o erro; não publique. Se possível, atualize o README\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"não publique\"\n- Mantenha a ordem pedida.",
-        "livre": "Primeiro rode os testes. Depois corrija o erro; não publique. Se possível, atualize o README\n\nEscopo: Exploração livre\n- Explore alternativas diferentes antes de recomendar uma. Tudo além do pedido é opcional.\n- Limites do pedido, valem em qualquer escopo: \"não publique\"\n- Mantenha a ordem pedida."
+        "livre": "Primeiro rode os testes. Depois corrija o erro; não publique. Se possível, atualize o README\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Limites do pedido, valem em qualquer escopo: \"não publique\"\n- Mantenha a ordem pedida."
       }
     },
     {
@@ -84,6 +84,370 @@
         "equilibrado": "",
         "expandido": "",
         "livre": ""
+      }
+    },
+    {
+      "id": "fase-investigar",
+      "text": "Investigue a causa do erro no login, mas não corrija nada",
+      "defaultLang": "pt",
+      "requirements": [
+        "Investigue a causa do erro no login"
+      ],
+      "exclusions": [
+        "mas não corrija nada"
+      ],
+      "suggestions": [],
+      "expected": {
+        "essencial": "Investigue a causa do erro no login, mas não corrija nada\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"mas não corrija nada\"",
+        "equilibrado": "Investigue a causa do erro no login, mas não corrija nada\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"mas não corrija nada\"",
+        "expandido": "Investigue a causa do erro no login, mas não corrija nada\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"mas não corrija nada\"",
+        "livre": "Investigue a causa do erro no login, mas não corrija nada\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Limites do pedido, valem em qualquer escopo: \"mas não corrija nada\""
+      }
+    },
+    {
+      "id": "fase-planejar",
+      "text": "Escreva o plano da migração. Não execute",
+      "defaultLang": "pt",
+      "requirements": [
+        "Escreva o plano da migração"
+      ],
+      "exclusions": [
+        "Não execute"
+      ],
+      "suggestions": [],
+      "expected": {
+        "essencial": "Escreva o plano da migração. Não execute\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"Não execute\"",
+        "equilibrado": "Escreva o plano da migração. Não execute\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"Não execute\"",
+        "expandido": "Escreva o plano da migração. Não execute\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"Não execute\"",
+        "livre": "Escreva o plano da migração. Não execute\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Limites do pedido, valem em qualquer escopo: \"Não execute\""
+      }
+    },
+    {
+      "id": "fase-executar",
+      "text": "Corrija o erro no login e rode os testes. Não publique",
+      "defaultLang": "pt",
+      "requirements": [
+        "Corrija o erro no login e rode os testes"
+      ],
+      "exclusions": [
+        "Não publique"
+      ],
+      "suggestions": [],
+      "expected": {
+        "essencial": "Corrija o erro no login e rode os testes. Não publique\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"Não publique\"",
+        "equilibrado": "Corrija o erro no login e rode os testes. Não publique\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"Não publique\"",
+        "expandido": "Corrija o erro no login e rode os testes. Não publique\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"Não publique\"",
+        "livre": "Corrija o erro no login e rode os testes. Não publique\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Limites do pedido, valem em qualquer escopo: \"Não publique\""
+      }
+    },
+    {
+      "id": "fase-publicar",
+      "text": "Rode os testes. Depois publique a versão nova",
+      "defaultLang": "pt",
+      "requirements": [
+        "Rode os testes",
+        "Depois publique a versão nova"
+      ],
+      "exclusions": [],
+      "suggestions": [],
+      "expected": {
+        "essencial": "Rode os testes. Depois publique a versão nova\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Mantenha a ordem pedida.",
+        "equilibrado": "Rode os testes. Depois publique a versão nova\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Mantenha a ordem pedida.",
+        "expandido": "Rode os testes. Depois publique a versão nova\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Mantenha a ordem pedida.",
+        "livre": "Rode os testes. Depois publique a versão nova\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Mantenha a ordem pedida."
+      }
+    },
+    {
+      "id": "lista-com-limite",
+      "text": "Ajuste a tela:\n- Troque a cor do botão\n- Não altere o layout\n* Se der, atualize a documentação",
+      "defaultLang": "pt",
+      "requirements": [
+        "Ajuste a tela:",
+        "Troque a cor do botão"
+      ],
+      "exclusions": [
+        "Não altere o layout"
+      ],
+      "suggestions": [
+        "Se der, atualize a documentação"
+      ],
+      "expected": {
+        "essencial": "Ajuste a tela:\n- Troque a cor do botão\n- Não altere o layout\n* Se der, atualize a documentação\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"Não altere o layout\"\n- Mantenha a ordem pedida.",
+        "equilibrado": "Ajuste a tela:\n- Troque a cor do botão\n- Não altere o layout\n* Se der, atualize a documentação\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"Não altere o layout\"\n- Mantenha a ordem pedida.",
+        "expandido": "Ajuste a tela:\n- Troque a cor do botão\n- Não altere o layout\n* Se der, atualize a documentação\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"Não altere o layout\"\n- Mantenha a ordem pedida.",
+        "livre": "Ajuste a tela:\n- Troque a cor do botão\n- Não altere o layout\n* Se der, atualize a documentação\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Limites do pedido, valem em qualquer escopo: \"Não altere o layout\"\n- Mantenha a ordem pedida."
+      }
+    },
+    {
+      "id": "lista-numerada",
+      "text": "1. Rode os testes\n2. Corrija o erro\n3) Evite mudar a API",
+      "defaultLang": "pt",
+      "requirements": [
+        "Rode os testes",
+        "Corrija o erro"
+      ],
+      "exclusions": [
+        "Evite mudar a API"
+      ],
+      "suggestions": [],
+      "expected": {
+        "essencial": "1. Rode os testes\n2. Corrija o erro\n3) Evite mudar a API\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"Evite mudar a API\"\n- Mantenha a ordem pedida.",
+        "equilibrado": "1. Rode os testes\n2. Corrija o erro\n3) Evite mudar a API\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"Evite mudar a API\"\n- Mantenha a ordem pedida.",
+        "expandido": "1. Rode os testes\n2. Corrija o erro\n3) Evite mudar a API\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"Evite mudar a API\"\n- Mantenha a ordem pedida.",
+        "livre": "1. Rode os testes\n2. Corrija o erro\n3) Evite mudar a API\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Limites do pedido, valem em qualquer escopo: \"Evite mudar a API\"\n- Mantenha a ordem pedida."
+      }
+    },
+    {
+      "id": "limite-no-meio",
+      "text": "Troque a cor e não mexa no layout",
+      "defaultLang": "pt",
+      "requirements": [
+        "Troque a cor"
+      ],
+      "exclusions": [
+        "e não mexa no layout"
+      ],
+      "suggestions": [],
+      "expected": {
+        "essencial": "Troque a cor e não mexa no layout\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"e não mexa no layout\"",
+        "equilibrado": "Troque a cor e não mexa no layout\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"e não mexa no layout\"",
+        "expandido": "Troque a cor e não mexa no layout\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"e não mexa no layout\"",
+        "livre": "Troque a cor e não mexa no layout\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Limites do pedido, valem em qualquer escopo: \"e não mexa no layout\""
+      }
+    },
+    {
+      "id": "dois-pontos",
+      "text": "Regra da tarefa: sem mudar a API pública",
+      "defaultLang": "pt",
+      "requirements": [
+        "Regra da tarefa"
+      ],
+      "exclusions": [
+        "sem mudar a API pública"
+      ],
+      "suggestions": [],
+      "expected": {
+        "essencial": "Regra da tarefa: sem mudar a API pública\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"sem mudar a API pública\"",
+        "equilibrado": "Regra da tarefa: sem mudar a API pública\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"sem mudar a API pública\"",
+        "expandido": "Regra da tarefa: sem mudar a API pública\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"sem mudar a API pública\"",
+        "livre": "Regra da tarefa: sem mudar a API pública\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Limites do pedido, valem em qualquer escopo: \"sem mudar a API pública\""
+      }
+    },
+    {
+      "id": "apostrofo-curvo",
+      "text": "Rename the button and don’t touch the login code",
+      "defaultLang": "en",
+      "requirements": [
+        "Rename the button"
+      ],
+      "exclusions": [
+        "and don’t touch the login code"
+      ],
+      "suggestions": [],
+      "expected": {
+        "essencial": "Rename the button and don’t touch the login code\n\nScope: Essential\n- Do only what was asked, with the smallest change that works. Add no extras.\n- Limits in the request, valid in any scope: \"and don’t touch the login code\"",
+        "equilibrado": "Rename the button and don’t touch the login code\n\nScope: Balanced\n- Do what was asked and what it needs to work well. List extras as suggestions without doing them.\n- Limits in the request, valid in any scope: \"and don’t touch the login code\"",
+        "expandido": "Rename the button and don’t touch the login code\n\nScope: Expanded\n- Do what was asked and propose related improvements, marked as optional. Only do the ones I approve.\n- Limits in the request, valid in any scope: \"and don’t touch the login code\"",
+        "livre": "Rename the button and don’t touch the login code\n\nScope: Free exploration\n- Explore different alternatives, within the limits of the request. Anything beyond it is optional.\n- Limits in the request, valid in any scope: \"and don’t touch the login code\""
+      }
+    },
+    {
+      "id": "continuacao-entre-aspas",
+      "text": "\"continue\"",
+      "defaultLang": "pt",
+      "requirements": [
+        "\"continue\""
+      ],
+      "exclusions": [],
+      "suggestions": [],
+      "expected": {
+        "essencial": "\"continue\"",
+        "equilibrado": "\"continue\"",
+        "expandido": "\"continue\"",
+        "livre": "\"continue\""
+      }
+    },
+    {
+      "id": "livre-sem-recomendar",
+      "text": "Liste as opções sem recomendar nenhuma",
+      "defaultLang": "pt",
+      "requirements": [
+        "Liste as opções"
+      ],
+      "exclusions": [
+        "sem recomendar nenhuma"
+      ],
+      "suggestions": [],
+      "expected": {
+        "essencial": "Liste as opções sem recomendar nenhuma\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"sem recomendar nenhuma\"",
+        "equilibrado": "Liste as opções sem recomendar nenhuma\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"sem recomendar nenhuma\"",
+        "expandido": "Liste as opções sem recomendar nenhuma\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"sem recomendar nenhuma\"",
+        "livre": "Liste as opções sem recomendar nenhuma\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Limites do pedido, valem em qualquer escopo: \"sem recomendar nenhuma\""
+      }
+    },
+    {
+      "id": "sugestao-no-meio",
+      "text": "Troque o título, se der, revise o README",
+      "defaultLang": "pt",
+      "requirements": [
+        "Troque o título"
+      ],
+      "exclusions": [],
+      "suggestions": [
+        "se der, revise o README"
+      ],
+      "expected": {
+        "essencial": "Troque o título, se der, revise o README\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.",
+        "equilibrado": "Troque o título, se der, revise o README\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.",
+        "expandido": "Troque o título, se der, revise o README\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.",
+        "livre": "Troque o título, se der, revise o README\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional."
+      }
+    },
+    {
+      "id": "sugestao-antes-de-ordem",
+      "text": "Troque o título, se der, e revise o README",
+      "defaultLang": "pt",
+      "requirements": [
+        "e revise o README"
+      ],
+      "exclusions": [],
+      "suggestions": [
+        "Troque o título, se der"
+      ],
+      "expected": {
+        "essencial": "Troque o título, se der, e revise o README\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.",
+        "equilibrado": "Troque o título, se der, e revise o README\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.",
+        "expandido": "Troque o título, se der, e revise o README\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.",
+        "livre": "Troque o título, se der, e revise o README\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional."
+      }
+    },
+    {
+      "id": "ordem-depois-do-limite",
+      "text": "Atualize o ícone sem mexer no menu, e rode os testes",
+      "defaultLang": "pt",
+      "requirements": [
+        "Atualize o ícone",
+        "e rode os testes"
+      ],
+      "exclusions": [
+        "sem mexer no menu"
+      ],
+      "suggestions": [],
+      "expected": {
+        "essencial": "Atualize o ícone sem mexer no menu, e rode os testes\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"sem mexer no menu\"\n- Mantenha a ordem pedida.",
+        "equilibrado": "Atualize o ícone sem mexer no menu, e rode os testes\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"sem mexer no menu\"\n- Mantenha a ordem pedida.",
+        "expandido": "Atualize o ícone sem mexer no menu, e rode os testes\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"sem mexer no menu\"\n- Mantenha a ordem pedida.",
+        "livre": "Atualize o ícone sem mexer no menu, e rode os testes\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Limites do pedido, valem em qualquer escopo: \"sem mexer no menu\"\n- Mantenha a ordem pedida."
+      }
+    },
+    {
+      "id": "ordem-sem-virgula",
+      "text": "Atualize o ícone sem mexer no menu e rode os testes",
+      "defaultLang": "pt",
+      "requirements": [
+        "Atualize o ícone",
+        "e rode os testes"
+      ],
+      "exclusions": [
+        "sem mexer no menu"
+      ],
+      "suggestions": [],
+      "expected": {
+        "essencial": "Atualize o ícone sem mexer no menu e rode os testes\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"sem mexer no menu\"\n- Mantenha a ordem pedida.",
+        "equilibrado": "Atualize o ícone sem mexer no menu e rode os testes\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"sem mexer no menu\"\n- Mantenha a ordem pedida.",
+        "expandido": "Atualize o ícone sem mexer no menu e rode os testes\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"sem mexer no menu\"\n- Mantenha a ordem pedida.",
+        "livre": "Atualize o ícone sem mexer no menu e rode os testes\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Limites do pedido, valem em qualquer escopo: \"sem mexer no menu\"\n- Mantenha a ordem pedida."
+      }
+    },
+    {
+      "id": "limite-com-lista",
+      "text": "Ajuste o texto. Não apague, mova ou renomeie arquivos",
+      "defaultLang": "pt",
+      "requirements": [
+        "Ajuste o texto"
+      ],
+      "exclusions": [
+        "Não apague, mova ou renomeie arquivos"
+      ],
+      "suggestions": [],
+      "expected": {
+        "essencial": "Ajuste o texto. Não apague, mova ou renomeie arquivos\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"Não apague, mova ou renomeie arquivos\"",
+        "equilibrado": "Ajuste o texto. Não apague, mova ou renomeie arquivos\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"Não apague, mova ou renomeie arquivos\"",
+        "expandido": "Ajuste o texto. Não apague, mova ou renomeie arquivos\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"Não apague, mova ou renomeie arquivos\"",
+        "livre": "Ajuste o texto. Não apague, mova ou renomeie arquivos\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Limites do pedido, valem em qualquer escopo: \"Não apague, mova ou renomeie arquivos\""
+      }
+    },
+    {
+      "id": "limite-com-lista-en",
+      "text": "Update the title. Never delete, move, and rename files",
+      "defaultLang": "en",
+      "requirements": [
+        "Update the title"
+      ],
+      "exclusions": [
+        "Never delete, move, and rename files"
+      ],
+      "suggestions": [],
+      "expected": {
+        "essencial": "Update the title. Never delete, move, and rename files\n\nScope: Essential\n- Do only what was asked, with the smallest change that works. Add no extras.\n- Limits in the request, valid in any scope: \"Never delete, move, and rename files\"",
+        "equilibrado": "Update the title. Never delete, move, and rename files\n\nScope: Balanced\n- Do what was asked and what it needs to work well. List extras as suggestions without doing them.\n- Limits in the request, valid in any scope: \"Never delete, move, and rename files\"",
+        "expandido": "Update the title. Never delete, move, and rename files\n\nScope: Expanded\n- Do what was asked and propose related improvements, marked as optional. Only do the ones I approve.\n- Limits in the request, valid in any scope: \"Never delete, move, and rename files\"",
+        "livre": "Update the title. Never delete, move, and rename files\n\nScope: Free exploration\n- Explore different alternatives, within the limits of the request. Anything beyond it is optional.\n- Limits in the request, valid in any scope: \"Never delete, move, and rename files\""
+      }
+    },
+    {
+      "id": "ordem-depois-do-limite-en",
+      "text": "Update the icon without touching the menu, and run the tests",
+      "defaultLang": "en",
+      "requirements": [
+        "Update the icon",
+        "and run the tests"
+      ],
+      "exclusions": [
+        "without touching the menu"
+      ],
+      "suggestions": [],
+      "expected": {
+        "essencial": "Update the icon without touching the menu, and run the tests\n\nScope: Essential\n- Do only what was asked, with the smallest change that works. Add no extras.\n- Limits in the request, valid in any scope: \"without touching the menu\"\n- Keep the requested order.",
+        "equilibrado": "Update the icon without touching the menu, and run the tests\n\nScope: Balanced\n- Do what was asked and what it needs to work well. List extras as suggestions without doing them.\n- Limits in the request, valid in any scope: \"without touching the menu\"\n- Keep the requested order.",
+        "expandido": "Update the icon without touching the menu, and run the tests\n\nScope: Expanded\n- Do what was asked and propose related improvements, marked as optional. Only do the ones I approve.\n- Limits in the request, valid in any scope: \"without touching the menu\"\n- Keep the requested order.",
+        "livre": "Update the icon without touching the menu, and run the tests\n\nScope: Free exploration\n- Explore different alternatives, within the limits of the request. Anything beyond it is optional.\n- Limits in the request, valid in any scope: \"without touching the menu\"\n- Keep the requested order."
+      }
+    },
+    {
+      "id": "limite-e-sugestao",
+      "text": "Corrija o erro sem mudar a API, se der, atualize o README",
+      "defaultLang": "pt",
+      "requirements": [
+        "Corrija o erro"
+      ],
+      "exclusions": [
+        "sem mudar a API"
+      ],
+      "suggestions": [
+        "se der, atualize o README"
+      ],
+      "expected": {
+        "essencial": "Corrija o erro sem mudar a API, se der, atualize o README\n\nEscopo: Essencial\n- Faça só o que foi pedido, com a menor mudança que resolve. Não acrescente extras.\n- Limites do pedido, valem em qualquer escopo: \"sem mudar a API\"",
+        "equilibrado": "Corrija o erro sem mudar a API, se der, atualize o README\n\nEscopo: Equilibrado\n- Faça o que foi pedido e o necessário para funcionar bem. Liste extras como sugestão, sem fazer.\n- Limites do pedido, valem em qualquer escopo: \"sem mudar a API\"",
+        "expandido": "Corrija o erro sem mudar a API, se der, atualize o README\n\nEscopo: Expandido\n- Faça o que foi pedido e proponha melhorias relacionadas, marcadas como opcionais. Só faça as que eu aprovar.\n- Limites do pedido, valem em qualquer escopo: \"sem mudar a API\"",
+        "livre": "Corrija o erro sem mudar a API, se der, atualize o README\n\nEscopo: Exploração livre\n- Explore alternativas diferentes, dentro dos limites do pedido. Tudo além dele é opcional.\n- Limites do pedido, valem em qualquer escopo: \"sem mudar a API\""
+      }
+    },
+    {
+      "id": "continuacao-pontuacao-solta",
+      "text": "Ok, siga ! ! !",
+      "defaultLang": "pt",
+      "requirements": [
+        "Ok, siga"
+      ],
+      "exclusions": [],
+      "suggestions": [],
+      "expected": {
+        "essencial": "Ok, siga ! ! !",
+        "equilibrado": "Ok, siga ! ! !",
+        "expandido": "Ok, siga ! ! !",
+        "livre": "Ok, siga ! ! !"
       }
     }
   ]

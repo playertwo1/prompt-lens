@@ -18,6 +18,7 @@ import io.github.playertwo1.promptlens.agent.autonomy.SharedPreferencesStore
 import io.github.playertwo1.promptlens.agent.history.SessionHistory
 import io.github.playertwo1.promptlens.agent.history.SqliteSessionRepository
 import io.github.playertwo1.promptlens.agent.simulatedEffectExecutor
+import io.github.playertwo1.promptlens.core.StarterLanguage
 import io.github.playertwo1.promptlens.core.redactSecretsDetailed
 import io.github.playertwo1.promptlens.editor.AttachmentReader
 import io.github.playertwo1.promptlens.editor.ContentResolverAttachmentSource
@@ -92,6 +93,9 @@ class AppGraph(
     val library: LibraryRepository = LibraryRepository(
         store = LibraryStore(AndroidLibraryFile(File(context.filesDir, AndroidLibraryFile.FILE_NAME))),
         scope = appScope,
+        starterLanguage = {
+            if (context.resources.configuration.locales[0].language == "pt") StarterLanguage.PT_BR else StarterLanguage.EN
+        },
     )
     val agentPreferences: AgentPreferences = AgentPreferences(context)
 

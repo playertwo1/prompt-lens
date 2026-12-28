@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -55,6 +56,7 @@ import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.editor.MAX_ATTACHMENT_BYTES
 import io.github.playertwo1.promptlens.editor.ReadOutcome
 import io.github.playertwo1.promptlens.editor.RejectReason
+import io.github.playertwo1.promptlens.editor.applyScope
 import io.github.playertwo1.promptlens.editor.unresolvedVariables
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
@@ -103,6 +105,7 @@ fun EditorPanel(
     var clarifyQuestions by remember { mutableStateOf<List<ClarifyQuestion>>(emptyList()) }
     var clarifyAnswers by remember { mutableStateOf<List<String>>(emptyList()) }
     var clarifyDismissedFor by remember { mutableStateOf<String?>(null) }
+    var scopePanelOpen by remember { mutableStateOf(false) }
     val localeTag = LocalConfiguration.current.locales[0]?.toLanguageTag() ?: "pt-BR"
 
     LaunchedEffect(draft.text) {
@@ -113,6 +116,9 @@ fun EditorPanel(
         }
         if (clarifyDismissedFor != null && clarifyDismissedFor != draft.text) {
             clarifyDismissedFor = null
+        }
+        if (scopePanelOpen && draft.text.isBlank()) {
+            scopePanelOpen = false
         }
     }
 
@@ -278,6 +284,53 @@ fun EditorPanel(
             structureId = draft.structureId,
         )?.let { line ->
             LensCaption(line)
+        }
+        val canScope = draft.text.isNotBlank() && state.operation !is ImproveState.Running
+        val scopeActionCd = stringResource(R.string.scope_action_cd)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(LensTheme.shapes.control)
+                    .clickable(
+                        enabled = canScope,
+                        role = Role.Button,
+                        onClick = { scopePanelOpen = !scopePanelOpen },
+                    )
+                    .semantics { contentDescription = scopeActionCd }
+                    .padding(horizontal = 12.dp)
+                    .testTag("scope_open_btn"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.scope_action),
+                    style = LensTheme.type.caption,
+                    color = when {
+                        !canScope -> LensTheme.colors.control
+                        scopePanelOpen -> LensTheme.colors.accent
+                        else -> LensTheme.colors.textSecondary
+                    },
+                )
+            }
+        }
+        if (scopePanelOpen && canScope) {
+            ScopePreviewPanel(
+                draftText = draft.text,
+                localeTag = localeTag,
+                onApply = { mode ->
+                    scopePanelOpen = false
+                    session.applyScope(mode, localeTag)
+                },
+                onOriginal = {
+                    scopePanelOpen = false
+                    session.applyScope(mode = null)
+                },
+                onCancel = { scopePanelOpen = false },
+            )
         }
         attachmentError?.let { LensNote(stringResource(it)) }
         if (state.undo != null && state.undo?.acceptedText == draft.text) {

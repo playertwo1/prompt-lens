@@ -1103,7 +1103,7 @@ pub fn starter_pack(lang: crate::i18n::Lang, now: i64) -> QuickLibrary {
     };
 
     let folder = QuickFolder::new(STARTER_FOLDER_ID, folder_name, now);
-    let prompts = items
+    let mut prompts: Vec<QuickPrompt> = items
         .into_iter()
         .map(|(id, title, text, slot)| QuickPrompt {
             folder_id: Some(STARTER_FOLDER_ID.to_string()),
@@ -1112,8 +1112,11 @@ pub fn starter_pack(lang: crate::i18n::Lang, now: i64) -> QuickLibrary {
         })
         .collect();
 
+    let context_folder = crate::quick_context::context_quality_folder(lang, now);
+    prompts.extend(crate::quick_context::context_quality_prompts(lang, now));
+
     sanitize_library(QuickLibrary {
-        folders: vec![folder],
+        folders: vec![folder, context_folder],
         prompts,
     })
 }
@@ -3320,18 +3323,32 @@ mod tests {
     fn starter_pack_is_localized_deterministic_pinned_and_fast() {
         let en = starter_pack(Lang::En, 100);
         let pt = starter_pack(Lang::PtBr, 100);
-        assert_eq!(en.folders.len(), 1);
+        assert_eq!(en.folders.len(), 2);
         assert_eq!(en.folders[0].id, STARTER_FOLDER_ID);
         assert_eq!(en.folders[0].name, "Starter Pack");
+        assert_eq!(
+            en.folders[1].id,
+            crate::quick_context::CONTEXT_QUALITY_FOLDER_ID
+        );
+        assert_eq!(en.folders[1].name, "Context and quality");
+        assert_eq!(pt.folders.len(), 2);
         assert_eq!(pt.folders[0].name, "Pacote Inicial");
-        assert_eq!(en.prompts.len(), 4);
-        assert_eq!(pt.prompts.len(), 4);
+        assert_eq!(pt.folders[1].name, "Contexto e qualidade");
+        assert_eq!(en.prompts.len(), 11);
+        assert_eq!(pt.prompts.len(), 11);
 
         let expected_ids = [
             "starter-fix-bug",
             "starter-review-diff",
             "starter-explain-code",
             "starter-refactor",
+            "ctx-questionar-ideia",
+            "ctx-vale-implementar",
+            "ctx-comparar-alternativas",
+            "ctx-esquecendo",
+            "ctx-alternativa-contraria",
+            "ctx-minimo-util",
+            "ctx-reprovar",
         ];
         assert_eq!(
             en.prompts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
@@ -3340,6 +3357,11 @@ mod tests {
         assert_eq!(
             pt.prompts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
             expected_ids
+        );
+        assert!(
+            en.prompts[4..]
+                .iter()
+                .all(|p| p.pin_slot.is_none() && p.trigger.is_none())
         );
 
         let slots = resolve_slots(&en.prompts, None);
@@ -3363,8 +3385,10 @@ mod tests {
         let started = Instant::now();
         for prompt in &en.prompts {
             let expanded = run_quick(prompt, &vars);
-            assert!(expanded.text.contains("prompt-lens"));
             assert!(expanded.text.contains("panic at line 12"));
+            if prompt.folder_id.as_deref() == Some(STARTER_FOLDER_ID) {
+                assert!(expanded.text.contains("prompt-lens"));
+            }
         }
         assert!(
             started.elapsed().as_millis() < 20,
@@ -3374,23 +3398,123 @@ mod tests {
     }
 
     #[test]
+    fn context_quality_starters_match_atalhos_json_and_preserve_user_edits() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/qa/contexto/atalhos.json");
+        let raw = std::fs::read_to_string(&path).expect("read atalhos.json");
+        let doc: serde_json::Value = serde_json::from_str(&raw).expect("parse atalhos.json");
+        let included_slices = ["S24", "S26", "S28"];
+        let expected: Vec<&serde_json::Value> = doc["atalhos"]
+            .as_array()
+            .expect("atalhos array")
+            .iter()
+            .filter(|item| {
+                item["fatia"]
+                    .as_str()
+                    .is_some_and(|s| included_slices.contains(&s))
+            })
+            .collect();
+        assert_eq!(expected.len(), 7);
+
+        let pt = starter_pack(Lang::PtBr, 100);
+        let en = starter_pack(Lang::En, 100);
+        assert_eq!(pt.folders[1].id, "context-quality");
+        assert_eq!(en.folders[1].id, "context-quality");
+        for item in &expected {
+            let id = item["id"].as_str().unwrap();
+            let p_pt = pt
+                .prompts
+                .iter()
+                .find(|p| p.id == id)
+                .unwrap_or_else(|| panic!("missing PT shortcut {id}"));
+            let p_en = en
+                .prompts
+                .iter()
+                .find(|p| p.id == id)
+                .unwrap_or_else(|| panic!("missing EN shortcut {id}"));
+            assert_eq!(p_pt.folder_id.as_deref(), Some("context-quality"));
+            assert_eq!(p_en.folder_id.as_deref(), Some("context-quality"));
+            assert_eq!(p_pt.pin_slot, None);
+            assert_eq!(p_en.pin_slot, None);
+            assert_eq!(p_pt.trigger, None);
+            assert_eq!(p_en.trigger, None);
+            assert_eq!(p_pt.title, item["titulo_pt"].as_str().unwrap());
+            assert_eq!(p_en.title, item["titulo_en"].as_str().unwrap());
+            assert_eq!(p_pt.text, item["texto_pt"].as_str().unwrap());
+            assert_eq!(p_en.text, item["texto_en"].as_str().unwrap());
+        }
+
+        // Restoring into an existing library preserves edited items and favorites/slots,
+        // adds no new slots, and does not duplicate on repeated restore.
+        let mut existing = QuickLibrary {
+            folders: vec![QuickFolder::new("starter-pack", "Pacote Inicial", 10)],
+            prompts: vec![
+                QuickPrompt {
+                    folder_id: Some("starter-pack".into()),
+                    pin_slot: Some(1),
+                    ..QuickPrompt::new("starter-fix-bug", "Meu Fix", "texto custom", 10)
+                },
+                QuickPrompt {
+                    folder_id: Some("context-quality".into()),
+                    pin_slot: Some(5),
+                    ..QuickPrompt::new("ctx-minimo-util", "Editado", "meu texto {{clipboard}}", 10)
+                },
+            ],
+        };
+        existing = sanitize_library(existing);
+
+        let merged_once = merge_starter_pack(existing, Lang::PtBr, 20);
+        assert_eq!(merged_once.folders.len(), 2);
+        assert_eq!(merged_once.prompts.len(), 11);
+
+        let edited_starter = merged_once
+            .prompts
+            .iter()
+            .find(|p| p.id == "starter-fix-bug")
+            .unwrap();
+        assert_eq!(edited_starter.title, "Meu Fix");
+        assert_eq!(edited_starter.text, "texto custom");
+        assert_eq!(edited_starter.pin_slot, Some(1));
+
+        let edited_ctx = merged_once
+            .prompts
+            .iter()
+            .find(|p| p.id == "ctx-minimo-util")
+            .unwrap();
+        assert_eq!(edited_ctx.title, "Editado");
+        assert_eq!(edited_ctx.text, "meu texto {{clipboard}}");
+        assert_eq!(edited_ctx.pin_slot, Some(5));
+
+        let slots = resolve_slots(&merged_once.prompts, None);
+        assert_eq!(slots[0].unwrap().id, "starter-fix-bug");
+        assert_eq!(slots[4].unwrap().id, "ctx-minimo-util");
+        assert!(slots[5..].iter().all(Option::is_none));
+
+        let merged_twice = merge_starter_pack(merged_once.clone(), Lang::PtBr, 30);
+        assert_eq!(merged_twice.folders.len(), 2);
+        assert_eq!(merged_twice.prompts.len(), 11);
+    }
+
+    #[test]
     fn merge_starter_pack_is_idempotent_and_preserves_user_slots() {
         let user = QuickLibrary {
             folders: Vec::new(),
             prompts: vec![pinned("custom-1", 1)],
         };
         let merged = merge_starter_pack(user, Lang::En, 50);
-        assert_eq!(merged.prompts.len(), 5);
+        assert_eq!(merged.folders.len(), 2);
+        assert_eq!(merged.prompts.len(), 12);
         let slots = resolve_slots(&merged.prompts, None);
         assert_eq!(slots[0].unwrap().id, "custom-1");
         assert_eq!(slots[1].unwrap().id, "starter-review-diff");
         assert_eq!(slots[2].unwrap().id, "starter-explain-code");
         assert_eq!(slots[3].unwrap().id, "starter-refactor");
+        assert!(slots[4..].iter().all(Option::is_none));
 
         // Second merge does not duplicate starter IDs or folders.
         let again = merge_starter_pack(merged.clone(), Lang::En, 60);
-        assert_eq!(again.folders.len(), 1);
-        assert_eq!(again.prompts.len(), 5);
+        assert_eq!(again.folders.len(), 2);
+        assert_eq!(again.prompts.len(), 12);
     }
 
     #[test]

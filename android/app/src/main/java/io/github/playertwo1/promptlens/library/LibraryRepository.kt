@@ -4,10 +4,13 @@ import io.github.playertwo1.promptlens.core.QuickLibrary
 import io.github.playertwo1.promptlens.core.QuickPrompt
 import io.github.playertwo1.promptlens.core.QuickScope
 import io.github.playertwo1.promptlens.core.Rule
+import io.github.playertwo1.promptlens.core.StarterLanguage
 import io.github.playertwo1.promptlens.core.assignSlot
+import io.github.playertwo1.promptlens.core.mergeStarterPack
 import io.github.playertwo1.promptlens.core.restoreQuickRevision
 import io.github.playertwo1.promptlens.core.sanitizeLibrary
 import io.github.playertwo1.promptlens.core.sanitizeRules
+import io.github.playertwo1.promptlens.core.starterPack
 import io.github.playertwo1.promptlens.core.updateQuickPrompt
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -47,6 +50,8 @@ class LibraryRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val now: () -> Long = System::currentTimeMillis,
     private val newId: () -> String = { UUID.randomUUID().toString() },
+    /** Idioma do pacote inicial no primeiro uso. Null começa com a biblioteca vazia. */
+    private val starterLanguage: (() -> StarterLanguage)? = null,
 ) {
     private val lock = Any()
     private val writes = Mutex()
@@ -58,7 +63,10 @@ class LibraryRepository(
         if (_state.value.loaded) return
         val next = withContext(ioDispatcher) {
             when (val result = store.load()) {
-                LoadResult.Missing -> LibraryState(loaded = true)
+                LoadResult.Missing -> LibraryState(
+                    loaded = true,
+                    quick = starterLanguage?.let { starterPack(it(), now()) } ?: QuickLibrary(),
+                )
                 is LoadResult.Loaded -> LibraryState(loaded = true, quick = result.quick, rules = result.rules)
                 is LoadResult.Corrupt -> LibraryState(loaded = true, status = LibraryStatus.RecoveredFromCorrupt)
                 is LoadResult.FutureVersion -> LibraryState(loaded = true, status = LibraryStatus.UnsupportedVersion)
@@ -108,6 +116,15 @@ class LibraryRepository(
         }
         if (!saved) return null
         return _state.value.quick.prompts.firstOrNull { it.id == id } ?: restored
+    }
+
+    /** Traz os prompts do pacote inicial que faltam, sem duplicar, trocar textos editados nem tirar slots. */
+    fun restoreStarterPack(): Boolean {
+        val language = starterLanguage?.invoke() ?: return false
+        return mutate { current ->
+            val merged = mergeStarterPack(current.quick, language, now())
+            if (merged.prompts.size == current.quick.prompts.size) null else current.copy(quick = merged)
+        }
     }
 
     fun deletePrompt(id: String): Boolean = mutate { current ->
