@@ -22,6 +22,7 @@ pub mod cli_runner;
 pub mod context;
 pub mod error;
 pub mod eval_judge;
+pub mod eval_lab;
 pub mod eval_live;
 pub mod eval_structure;
 pub mod fallback;

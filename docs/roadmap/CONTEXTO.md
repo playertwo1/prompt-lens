@@ -2,7 +2,7 @@
 
 [Roadmap](../../ROADMAP.md) · [S6–S18](SPEC-KIT.md) · [R1–R13](REFINAMENTO-PROMPTS.md) · [Preparação e validação](contexto/BASE.md)
 
-**Planejada em 27/12/2026.** A linha de base de S32.1 está capturada. A onda 1 está concluída. Seguir pela onda 2. As ondas indicam prioridade. Só os pré-requisitos da fatia bloqueiam seu aceite. Dentro da onda, itens independentes podem avançar em paralelo.
+**Planejada em 27/12/2026.** A linha de base de S32.1 está capturada. As ondas 1 e 2 estão concluídas. Seguir pela onda 3. As ondas indicam prioridade. Só os pré-requisitos da fatia bloqueiam seu aceite. Dentro da onda, itens independentes podem avançar em paralelo.
 
 **Preparação concluída em 28/12/2026** — [Atalhos](../qa/contexto/ATALHOS.md) · [Verificações S6–S18](../qa/contexto/PREPARACAO.md) · [Linha de base S32.1](../qa/contexto/linha-de-base/S32.1.md). S9, S15 e S16 passam em teste sintético. Lacunas viram casos obrigatórios em S24, S26, S27 e S28. A variante por projeto em S23 está bloqueada pela falha de gravação no Android e pela falta de piloto real.
 
@@ -11,7 +11,7 @@
 | 1 | [S24](contexto/S24.md) | Revisão crítica de premissas | S11, S12 | [CPS24](contexto/S24.md#cps24) | [Concluída](../qa/contexto/onda-1/S24.md); aceite humano NOT_RUN |
 | 1 | [S26](contexto/S26.md) | Controle de escopo | S10, S13 | [CPS26](contexto/S26.md#cps26) | [Concluída](../qa/contexto/onda-1/S26.md); aceite humano NOT_RUN |
 | 1 | [S28](contexto/S28.md) | Revisão adversarial independente | S7 | [CPS28](contexto/S28.md#cps28) | [Concluída](../qa/contexto/onda-1/S28.md); aceite humano NOT_RUN |
-| 2 | [S32](contexto/S32.md) | Laboratório de prompts | S24, S26, S28 | [CPS32](contexto/S32.md#cps32) | Em andamento: S32.1 concluída |
+| 2 | [S32](contexto/S32.md) | Laboratório de prompts | S24, S26, S28 | [CPS32](contexto/S32.md#cps32) | [Concluída](../qa/contexto/onda-2/S32-rust.md); execução real e aceite humano NOT_RUN |
 | 3 | [S19](contexto/S19.md) | Mapa de contexto por tarefa | S15, S32 | [CPS19](contexto/S19.md#cps19) | Não iniciada |
 | 3 | [S20](contexto/S20.md) | Validade do conhecimento | S19 | [CPS20](contexto/S20.md#cps20) | Não iniciada |
 | 3 | [S21](contexto/S21.md) | Retomada independente de sessão | S9, S20 | [CPS21](contexto/S21.md#cps21) | Não iniciada |
