@@ -21,6 +21,7 @@ object OverlayGate {
     val appVisible: StateFlow<Boolean> = visible.asStateFlow()
 
     private val picker = MutableStateFlow(false)
+
     /** Verdadeiro enquanto o seletor de documentos do balão está aberto. Independente de [appVisible]. */
     val pickerVisible: StateFlow<Boolean> = picker.asStateFlow()
 

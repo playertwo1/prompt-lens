@@ -88,6 +88,7 @@ impl PromptLens {
         self.draft_delivered = false;
         self.st.update(cx, |s, cx| {
             s.mini_review_pending = false;
+            s.clarify.questions.clear();
             s.enhance(text, cx);
         });
     }
@@ -154,11 +155,30 @@ impl PromptLens {
         self.enhance_direct(original, window, cx);
     }
 
+    pub fn dismiss_clarify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.st.read(cx).clarify.questions.is_empty() {
+            return;
+        }
+        for inp in &self.inp.clarify_answers {
+            inp.update(cx, |i, cx| i.set_value("", window, cx));
+        }
+        self.st.update(cx, |s, cx| {
+            s.clarify.questions.clear();
+            s.clarify.text.clear();
+            cx.notify();
+        });
+        self.focus_composer(window, cx);
+    }
+
     pub fn enhance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer_text(cx);
-        let unconfigured = {
+        let (unconfigured, is_mini, clarify_active_for_text) = {
             let s = self.st.read(cx);
-            s.loaded && s.primary_model_line(s.lang).is_none()
+            (
+                s.loaded && s.primary_model_line(s.lang).is_none(),
+                s.mode == Mode::Mini,
+                !s.clarify.questions.is_empty() && s.clarify.text == text,
+            )
         };
         if unconfigured {
             self.pop = None;
@@ -170,9 +190,19 @@ impl PromptLens {
             self.open_provider_setup(window, cx);
             return;
         }
+        if is_mini {
+            self.enhance_direct(text, window, cx);
+            return;
+        }
+        if clarify_active_for_text {
+            self.submit_clarify_answers(window, cx);
+            return;
+        }
         let questions = {
             let s = self.st.read(cx);
-            if s.clarify.dismissed_for.as_deref() == Some(text.as_str()) {
+            if s.clarify.dismissed_for.as_deref() == Some(text.as_str())
+                || !crate::state::ClarifyState::card_visible(s.mode, s.tab)
+            {
                 Vec::new()
             } else {
                 let lang_code = match s.lang {
@@ -192,6 +222,9 @@ impl PromptLens {
                 s.clarify.clarify_offered = s.clarify.clarify_offered.saturating_add(1);
                 cx.notify();
             });
+            if let Some(first) = self.inp.clarify_answers.first() {
+                first.update(cx, |i, cx| i.focus(window, cx));
+            }
             return;
         }
         self.enhance_direct(text, window, cx);
@@ -291,6 +324,18 @@ impl PromptLens {
         });
     }
 
+    pub fn cancel_fresh_reader(&mut self, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, cx| {
+            s.cancel_fresh_reader(cx);
+        });
+    }
+
+    pub fn dismiss_fresh_reader(&mut self, cx: &mut Context<Self>) {
+        self.st.update(cx, |s, cx| {
+            s.dismiss_fresh_reader(cx);
+        });
+    }
+
     /// Continua uma resposta truncada com o rascunho preservado na pilha de desfazer.
     pub fn continue_truncated(&mut self, cx: &mut Context<Self>) {
         self.commit_draft(cx);
@@ -312,7 +357,8 @@ impl PromptLens {
         cx: &mut Context<Self>,
     ) {
         let contains = assertions.contains.join(", ");
-        let forbidden = assertions.forbidden_regex.join(", ");
+        let forbidden =
+            crate::views::rules::format_forbidden_regex_lines(&assertions.forbidden_regex);
         let max_chars = assertions
             .max_chars
             .map(|n| n.to_string())
@@ -321,6 +367,7 @@ impl PromptLens {
             .max_latency_ms
             .map(|n| n.to_string())
             .unwrap_or_default();
+        self.ab_assert_forbidden_error = None;
         self.inp
             .ab_assert_contains
             .update(cx, |i, cx| i.set_value(contains, window, cx));
@@ -335,8 +382,8 @@ impl PromptLens {
             .update(cx, |i, cx| i.set_value(max_latency, window, cx));
     }
 
-    /// Lê os campos rápidos de asserções do A/B e sincroniza com `AppState::ab_assertions`.
-    pub fn sync_ab_assertions_from_inputs(&mut self, cx: &mut Context<Self>) {
+    /// Lê os campos rápidos de asserções do A/B, valida regexes proibidas e sincroniza com `AppState::ab_assertions`.
+    pub fn sync_ab_assertions_from_inputs(&mut self, cx: &mut Context<Self>) -> bool {
         let contains_raw = self.inp.ab_assert_contains.read(cx).value().to_string();
         let forbidden_raw = self.inp.ab_assert_forbidden.read(cx).value().to_string();
         let max_chars_raw = self
@@ -359,11 +406,19 @@ impl PromptLens {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
-        let forbidden_regex: Vec<String> = forbidden_raw
-            .split([',', '\n'])
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let forbidden_regex = crate::views::rules::parse_forbidden_regex_lines(&forbidden_raw);
+        let l = self.st.read(cx).l();
+        if let Err((pat, err)) =
+            crate::views::rules::validate_forbidden_regex_list(&forbidden_regex)
+        {
+            self.ab_assert_forbidden_error = Some(l.f(
+                "rules.eval_err_invalid_regex",
+                &[("pattern", &pat), ("error", &err)],
+            ));
+            cx.notify();
+            return false;
+        }
+        self.ab_assert_forbidden_error = None;
         let max_chars = max_chars_raw.parse::<usize>().ok().filter(|&n| n > 0);
         let max_latency_ms = max_latency_raw.parse::<u64>().ok().filter(|&n| n > 0);
 
@@ -376,12 +431,15 @@ impl PromptLens {
             s.ab_assertions = next.sanitize();
             cx.notify();
         });
+        true
     }
 
     /// Inicia uma comparação A/B paralela a partir do texto atual do composer.
     pub fn start_ab_compare(&mut self, cx: &mut Context<Self>) {
         self.commit_draft(cx);
-        self.sync_ab_assertions_from_inputs(cx);
+        if !self.sync_ab_assertions_from_inputs(cx) {
+            return;
+        }
         let text = self.composer_text(cx);
         self.editing_draft = false;
         self.pop = None;
@@ -442,7 +500,7 @@ impl PromptLens {
 
     /// Mostra nos campos de texto das Configurações os valores salvos.
     pub fn fill_settings_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (terminal, editor, sync, template, paste_apps, timeout) = {
+        let (terminal, editor, sync, template, paste_apps, blocked_apps, timeout) = {
             let s = self.st.read(cx);
             (
                 s.prefs.external_terminal.clone(),
@@ -450,6 +508,7 @@ impl PromptLens {
                 s.settings.sync_file_path.clone().unwrap_or_default(),
                 s.prefs.cli_template.clone(),
                 format_paste_override_apps(&s.prefs.paste_ctrl_shift_apps),
+                format_paste_override_apps(&s.prefs.trigger_blocked_apps),
                 s.settings.timeout_seconds.to_string(),
             )
         };
@@ -459,6 +518,7 @@ impl PromptLens {
             (&self.inp.sync_path, sync),
             (&self.inp.cli_template, template),
             (&self.inp.paste_ctrl_shift_apps, paste_apps),
+            (&self.inp.trigger_blocked_apps, blocked_apps),
             (&self.inp.timeout_secs, timeout),
         ] {
             input.update(cx, |i, cx| i.set_value(value, window, cx));

@@ -13,13 +13,9 @@ import io.github.playertwo1.promptlens.agent.ConnectResult
 import io.github.playertwo1.promptlens.agent.DisconnectResult
 import io.github.playertwo1.promptlens.agent.ModelsResult
 import io.github.playertwo1.promptlens.agent.VaultKeys
+import io.github.playertwo1.promptlens.agent.catalog.CatalogState
+import io.github.playertwo1.promptlens.agent.catalog.ModelCatalog
 import io.github.playertwo1.promptlens.agent.loadModels
-import java.io.File
-import java.util.Collections
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -48,6 +44,12 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 
 private const val KEY_A = "chave-sintetica-segredo-AAAA"
 private const val KEY_B = "chave-sintetica-segredo-BBBB"
@@ -58,8 +60,7 @@ private class TestKeys : VaultKeys {
 
     override fun find(): SecretKey? = key
 
-    override fun findOrCreate(): SecretKey =
-        key ?: KeyGenerator.getInstance("AES").apply { init(256) }.generateKey().also { key = it }
+    override fun findOrCreate(): SecretKey = key ?: KeyGenerator.getInstance("AES").apply { init(256) }.generateKey().also { key = it }
 }
 
 private fun model(id: String, maxTokens: Long? = null, efforts: List<String>? = null): String {
@@ -80,8 +81,7 @@ private fun sse(vararg events: String) = MockResponse()
     .setHeader("Content-Type", "text/event-stream; charset=utf-8")
     .setBody(events.joinToString("") { "event: qualquer\ndata: $it\n\n" })
 
-private fun delta(text: String) =
-    """{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"$text"}}"""
+private fun delta(text: String) = """{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"$text"}}"""
 
 private fun stop(reason: String) = """{"type":"message_delta","delta":{"stop_reason":"$reason"}}"""
 
@@ -131,8 +131,7 @@ class AnthropicApiAdapterTest {
         clock: () -> Long = { System.currentTimeMillis() },
     ) = AnthropicApiAdapter(vault(), File(temp.root, "catalogo"), http, baseUrl, clock)
 
-    private suspend fun AnthropicApiAdapter.connected(key: String = KEY_A): AccountRef =
-        (connectKey(key) as ConnectResult.Connected).account.ref
+    private suspend fun AnthropicApiAdapter.connected(key: String = KEY_A): AccountRef = (connectKey(key) as ConnectResult.Connected).account.ref
 
     private fun request(ref: AccountRef, model: String = "modelo-x", effort: String? = null) = AgentRequest(
         requestId = "r1",
@@ -148,14 +147,11 @@ class AnthropicApiAdapterTest {
         effort = effort,
     )
 
-    private suspend fun AnthropicApiAdapter.events(ref: AccountRef, model: String = "modelo-x") =
-        send(request(ref, model)).toList()
+    private suspend fun AnthropicApiAdapter.events(ref: AccountRef, model: String = "modelo-x") = send(request(ref, model)).toList()
 
-    private suspend fun AnthropicApiAdapter.failure(ref: AccountRef, model: String = "modelo-x") =
-        (events(ref, model).last() as AgentEvent.Failed).failure
+    private suspend fun AnthropicApiAdapter.failure(ref: AccountRef, model: String = "modelo-x") = (events(ref, model).last() as AgentEvent.Failed).failure
 
-    private fun body(request: RecordedRequest): JsonObject =
-        Json.parseToJsonElement(request.body.clone().readUtf8()).jsonObject
+    private fun body(request: RecordedRequest): JsonObject = Json.parseToJsonElement(request.body.clone().readUtf8()).jsonObject
 
     @Test
     fun `discovery walks two pages and removes repeated ids keeping order`() = runBlocking {
@@ -203,7 +199,10 @@ class AnthropicApiAdapterTest {
     @Test
     fun `page ceiling ends an endless listing`() = runBlocking {
         var page = 0
-        models = { page++; modelsPage(listOf(model("modelo-$page")), hasMore = true, lastId = "modelo-$page") }
+        models = {
+            page++
+            modelsPage(listOf(model("modelo-$page")), hasMore = true, lastId = "modelo-$page")
+        }
 
         assertEquals(ConnectResult.Failed(AgentFailure.Unexpected), adapter().connectKey(KEY_A))
         assertEquals(ModelCatalog.MAX_PAGES, gets.size)

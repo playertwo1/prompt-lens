@@ -85,10 +85,10 @@ use promptlens_core::prompts::{Style, stitch_continuation};
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
     QuickFolder, QuickImportReport, QuickImportWarning, QuickImportWarningKind, QuickLibrary,
-    QuickMergeReport, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT, assign_slot,
-    export_espanso_yaml, export_quick_library_json, merge_imported_library_with_report,
-    merge_starter_pack, parse_imported_snippets_with_report, resolve_slots, sanitize_library,
-    starter_pack,
+    QuickMergeReport, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT,
+    apply_quick_prompt_update, assign_slot, export_espanso_yaml, export_quick_library_json,
+    merge_imported_library_with_report, merge_starter_pack, parse_imported_snippets_with_report,
+    resolve_slots, restore_quick_revision, sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{
     Rule, Structure, applicable_rules, built_in_structures, find_structure, project_scope,
@@ -280,13 +280,17 @@ pub struct PendingHistoryClear {
 pub struct FreshReaderUiState {
     pub busy: bool,
     pub output: Option<String>,
-    pub error: Option<String>,
+    pub error: Option<crate::engine::FreshReaderError>,
     pub for_text: String,
     pub(crate) generation: u64,
+    pub(crate) cancel: Option<CancellationToken>,
 }
 
 impl FreshReaderUiState {
     pub fn clear(&mut self) {
+        if let Some(token) = self.cancel.take() {
+            token.cancel();
+        }
         self.busy = false;
         self.output = None;
         self.error = None;
@@ -309,6 +313,15 @@ pub struct ClarifyState {
 }
 
 impl ClarifyState {
+    /// Só pergunta onde o cartão aparece; nas outras telas (Mini) o Melhorar segue direto.
+    pub fn card_visible(mode: Mode, tab: Tab) -> bool {
+        match mode {
+            Mode::Floating => true,
+            Mode::Workbench => tab == Tab::Improve,
+            Mode::Mini => false,
+        }
+    }
+
     pub fn clear_if_text_changed(&mut self, current: &str) {
         if !self.questions.is_empty() && self.text != current {
             self.questions.clear();
@@ -375,6 +388,7 @@ pub struct AppState {
     pub excluded: HashSet<String>,
     pub context_export_format: ContextFormat,
     pub context_export_line_numbers: bool,
+    pub context_compress_code: bool,
     pub capabilities: Vec<Capability>,
     pub ignore_files: IgnoreFilesInfo,
     pub project_files: Vec<String>,
@@ -774,6 +788,7 @@ impl AppState {
             excluded: HashSet::new(),
             context_export_format: ContextFormat::Xml,
             context_export_line_numbers: false,
+            context_compress_code: false,
             capabilities: Vec::new(),
             ignore_files: IgnoreFilesInfo::default(),
             project_files: Vec::new(),
@@ -1061,6 +1076,7 @@ pub fn build_continuation_prompt(lang: Lang, original: &str, partial: &str) -> S
 
 impl Drop for AppState {
     fn drop(&mut self) {
+        self.fresh_reader.clear();
         let _ = self.flush_pending_history_clear();
     }
 }

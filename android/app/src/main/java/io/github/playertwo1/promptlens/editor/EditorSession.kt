@@ -9,13 +9,11 @@ import io.github.playertwo1.promptlens.skills.OriginKind
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
-import java.time.LocalDateTime
-import java.util.UUID
-import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +21,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.LocalDateTime
+import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 
 /** Texto recebido por ACTION_SEND acima deste tamanho é recusado (em bytes UTF-8). */
 const val MAX_SHARED_TEXT_BYTES: Int = 1 * 1024 * 1024
@@ -52,7 +53,9 @@ class EditorSession(
 ) {
     private val lock = Any()
     private var job: Job? = null
+    private var fidelityJob: Job? = null
     private var freshReaderJob: Job? = null
+    private var freshReaderRequestId: Long = 0L
 
     /** Origens que a pessoa viu na última prévia. O envio recusa uma vez se elas mudaram depois. */
     private var previewedOrigins: List<InstructionOrigin>? = null
@@ -96,8 +99,7 @@ class EditorSession(
     }
 
     /** Estrutura embutida do core, ou null para nenhuma. */
-    fun setStructure(structureId: String?) =
-        changeDraft { d -> if (d.structureId == structureId) null else d.copy(structureId = structureId) }
+    fun setStructure(structureId: String?) = changeDraft { d -> if (d.structureId == structureId) null else d.copy(structureId = structureId) }
 
     /** Soma o anexo ao rascunho se couber no teto total. Não cria revisão para duplicatas. */
     fun addAttachment(attachment: Attachment): AttachOutcome {
@@ -112,16 +114,21 @@ class EditorSession(
     }
 
     fun removeAttachment(id: String) = changeDraft { d ->
-        if (d.attachments.none { it.id == id }) null
-        else d.copy(attachments = d.attachments.filterNot { it.id == id })
+        if (d.attachments.none { it.id == id }) {
+            null
+        } else {
+            d.copy(attachments = d.attachments.filterNot { it.id == id })
+        }
     }
 
     /** Retira do rascunho os trechos das fontes informadas e interrompe uma melhoria que os esteja usando. */
     fun dropSources(sourceIds: Set<String>) {
-        fun uses(d: Draft) = d.attachments.any { SourceAttachmentId.parse(it.id)?.sourceId in sourceIds }
+        val uses: (Draft) -> Boolean = { d ->
+            d.attachments.any { SourceAttachmentId.parse(it.id)?.sourceId in sourceIds }
+        }
         synchronized(lock) {
             val s = _state.value
-            if (s.operation is ImproveState.Running && runningDraft?.let(::uses) == true) {
+            if (s.operation is ImproveState.Running && runningDraft?.let(uses) == true) {
                 job?.cancel()
                 job = null
                 _state.value = s.copy(operation = ImproveState.Failed(FailureReason.SourceBlocked))
@@ -192,8 +199,11 @@ class EditorSession(
             if (s.operation is ImproveState.Running) return
             if (s.draft.text.isBlank()) return
             if (unresolvedVariables(s.draft.text, clock()).isNotEmpty()) return
+            fidelityJob?.cancel()
+            fidelityJob = null
             val operationId = newId()
             val snapshot = s.draft
+            freshReaderRequestId += 1L
             freshReaderJob?.cancel()
             freshReaderJob = null
             _state.value = s.copy(
@@ -208,23 +218,66 @@ class EditorSession(
         }
     }
 
+    /**
+     * Envia um turno de refinamento sobre o resultado atual (ou sua edição manual) sem alterar o
+     * rascunho original. Passa pelo mesmo [SourceGate], redação e checagem de revisão.
+     */
+    fun refine(instruction: String) {
+        synchronized(lock) {
+            val s = _state.value
+            val done = s.operation as? ImproveState.Done ?: return
+            val trimmed = instruction.trim()
+            if (trimmed.isEmpty()) return
+            if (s.draft.text.isBlank()) return
+            if (unresolvedVariables(s.draft.text, clock()).isNotEmpty()) return
+            fidelityJob?.cancel()
+            fidelityJob = null
+            freshReaderRequestId += 1L
+            freshReaderJob?.cancel()
+            freshReaderJob = null
+            val operationId = newId()
+            val snapshot = s.draft
+            val priorResult = s.resultEdit ?: done.result.text
+            _state.value = s.copy(
+                operation = ImproveState.Running(operationId, previousResult = done.result),
+                resultEdit = null,
+                notice = null,
+                freshReader = FreshReaderState(),
+            )
+            runningDraft = snapshot
+            job = scope.launch {
+                execute(
+                    operationId = operationId,
+                    snapshot = snapshot,
+                    previewed = previewedOrigins,
+                    priorResult = priorResult,
+                    refinement = trimmed,
+                    priorSensitive = done.result.sensitive,
+                )
+            }
+        }
+    }
+
     /** Interrompe a operação atual. O texto do rascunho não muda. */
     fun cancel() {
         synchronized(lock) {
             val s = _state.value
-            if (s.operation !is ImproveState.Running) return
+            val running = s.operation as? ImproveState.Running ?: return
             job?.cancel()
             job = null
-            _state.value = s.copy(operation = ImproveState.Idle)
+            _state.value = s.copy(
+                operation = running.previousResult?.let { ImproveState.Done(it) } ?: ImproveState.Idle,
+            )
         }
     }
 
-    /** Edita a cópia do resultado. O original do rascunho permanece intacto. */
+    /** Edita a cópia do resultado e reavalia a fidelidade localmente com debounce. */
     fun editResult(text: String) {
         synchronized(lock) {
             val s = _state.value
-            if (s.operation !is ImproveState.Done) return
+            val done = s.operation as? ImproveState.Done ?: return
             if (s.freshReader.forText != text) {
+                freshReaderRequestId += 1L
                 freshReaderJob?.cancel()
                 freshReaderJob = null
             }
@@ -232,6 +285,25 @@ class EditorSession(
                 resultEdit = text,
                 freshReader = if (s.freshReader.forText == text) s.freshReader else FreshReaderState(),
             )
+            val inputs = done.result.fidelityInputs ?: return
+            val targetDraftId = done.result.draftId
+            val targetRevision = done.result.revision
+            fidelityJob?.cancel()
+            fidelityJob = scope.launch {
+                delay(FIDELITY_RECHECK_DEBOUNCE_MS)
+                val report = fidelityOf(payloadDispatcher, inputs, text)
+                synchronized(lock) {
+                    val latest = _state.value
+                    val latestDone = latest.operation as? ImproveState.Done ?: return@synchronized
+                    if (latestDone.result.draftId != targetDraftId || latestDone.result.revision != targetRevision) {
+                        return@synchronized
+                    }
+                    if ((latest.resultEdit ?: latestDone.result.text) != text) return@synchronized
+                    _state.value = latest.copy(
+                        operation = ImproveState.Done(latestDone.result.copy(fidelity = report)),
+                    )
+                }
+            }
         }
     }
 
@@ -240,6 +312,9 @@ class EditorSession(
         synchronized(lock) {
             val s = _state.value
             if (s.operation !is ImproveState.Done) return
+            fidelityJob?.cancel()
+            fidelityJob = null
+            freshReaderRequestId += 1L
             freshReaderJob?.cancel()
             freshReaderJob = null
             _state.value = s.copy(
@@ -256,8 +331,11 @@ class EditorSession(
         synchronized(lock) {
             val s = _state.value
             val done = s.operation as? ImproveState.Done ?: return
+            fidelityJob?.cancel()
+            fidelityJob = null
             val accepted = s.resultEdit ?: done.result.text
             val previous = s.draft.text
+            freshReaderRequestId += 1L
             freshReaderJob?.cancel()
             freshReaderJob = null
             _state.value = s.copy(
@@ -277,45 +355,88 @@ class EditorSession(
      * Envia apenas o prompt final melhorado, nunca o pedido original nem o histórico.
      */
     fun runFreshReader() {
-        val candidate = synchronized(lock) {
+        synchronized(lock) {
             val s = _state.value
             val done = s.operation as? ImproveState.Done ?: return
             if (s.freshReader.busy) return
-            val text = s.resultEdit ?: done.result.text
-            if (text.isBlank()) return
+            val candidate = s.resultEdit ?: done.result.text
+            if (candidate.isBlank()) return
+            freshReaderJob?.cancel()
+            val requestId = freshReaderRequestId + 1L
+            freshReaderRequestId = requestId
             _state.value = s.copy(
-                freshReader = FreshReaderState(busy = true, forText = text),
+                freshReader = FreshReaderState(busy = true, forText = candidate),
             )
-            text
-        }
-        freshReaderJob = scope.launch {
-            val outcome = try {
-                Result.success(improver.runFreshReader(candidate))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Result.failure(error)
+            freshReaderJob = scope.launch {
+                val outcome = try {
+                    Result.success(improver.runFreshReader(candidate))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+                synchronized(lock) {
+                    if (freshReaderRequestId != requestId) return@synchronized
+                    val latest = _state.value
+                    val latestDone = latest.operation as? ImproveState.Done ?: return@synchronized
+                    val currentText = latest.resultEdit ?: latestDone.result.text
+                    if (currentText != candidate || !latest.freshReader.busy) return@synchronized
+                    freshReaderJob = null
+                    _state.value = latest.copy(
+                        freshReader = outcome.fold(
+                            onSuccess = { raw ->
+                                val trimmed = raw.trim()
+                                if (trimmed.isEmpty()) {
+                                    FreshReaderState(
+                                        busy = false,
+                                        error = FreshReaderError.EmptyResponse,
+                                        forText = candidate,
+                                    )
+                                } else {
+                                    FreshReaderState(busy = false, output = trimmed, forText = candidate)
+                                }
+                            },
+                            onFailure = { failure ->
+                                val typedError = when (failure) {
+                                    is NoProviderException -> FreshReaderError.Failed(FailureReason.NoProvider)
+                                    is ImproveFailedException -> FreshReaderError.Failed(failure.reason)
+                                    else -> FreshReaderError.Unexpected
+                                }
+                                FreshReaderState(
+                                    busy = false,
+                                    error = typedError,
+                                    forText = candidate,
+                                )
+                            },
+                        ),
+                    )
+                }
             }
-            synchronized(lock) {
-                val s = _state.value
-                val done = s.operation as? ImproveState.Done ?: return@synchronized
-                val currentText = s.resultEdit ?: done.result.text
-                if (currentText != candidate || !s.freshReader.busy) return@synchronized
-                freshReaderJob = null
-                _state.value = s.copy(
-                    freshReader = outcome.fold(
-                        onSuccess = {
-                            FreshReaderState(busy = false, output = it.trim(), forText = candidate)
-                        },
-                        onFailure = {
-                            FreshReaderState(
-                                busy = false,
-                                error = it.message ?: "Erro ao consultar leitor novo.",
-                                forText = candidate,
-                            )
-                        },
-                    ),
-                )
+        }
+    }
+
+    /** Cancela a consulta em andamento do leitor novo e limpa o cartão sem alterar o prompt. */
+    fun cancelFreshReader() {
+        synchronized(lock) {
+            val s = _state.value
+            freshReaderRequestId += 1L
+            freshReaderJob?.cancel()
+            freshReaderJob = null
+            if (s.freshReader != FreshReaderState()) {
+                _state.value = s.copy(freshReader = FreshReaderState())
+            }
+        }
+    }
+
+    /** Dispensa o cartão do leitor novo sem alterar o prompt melhorado. */
+    fun dismissFreshReader() {
+        synchronized(lock) {
+            val s = _state.value
+            freshReaderRequestId += 1L
+            freshReaderJob?.cancel()
+            freshReaderJob = null
+            if (s.freshReader != FreshReaderState()) {
+                _state.value = s.copy(freshReader = FreshReaderState())
             }
         }
     }
@@ -405,38 +526,21 @@ class EditorSession(
         operationId: String,
         snapshot: Draft,
         previewed: List<InstructionOrigin>?,
+        priorResult: String? = null,
+        refinement: String? = null,
+        priorSensitive: Boolean = false,
     ) {
         val outcome = try {
             val prepared = when (sourceGate.check(snapshot.attachments.map { it.id })) {
-                SourceCheck.Ok -> withContext(payloadDispatcher) { payloadBuilder.build(snapshot) }
+                SourceCheck.Ok -> withContext(payloadDispatcher) {
+                    payloadBuilder.build(snapshot, priorResult = priorResult, refinement = refinement)
+                }
                 SourceCheck.Blocked -> PayloadResult.Blocked(FailureReason.SourceBlocked)
                 SourceCheck.Unconfirmed -> PayloadResult.Blocked(FailureReason.SourceUnconfirmed)
             }
             when (prepared) {
                 is PayloadResult.Blocked -> Outcome.Failure(prepared.reason)
-                is PayloadResult.Ready -> {
-                    val payload = prepared.payload
-                    if (previewed != null && external(payload.origins) != external(previewed)) {
-                        synchronized(lock) { previewedOrigins = null }
-                        Outcome.Failure(FailureReason.OriginsChanged)
-                    } else {
-                        // Sem chamada ao motor quando o core devolve o próprio texto (comando sozinho).
-                        val bypass = payload.bypass
-                        val (text, origin) = if (bypass != null) {
-                            bypass to improver.source
-                        } else {
-                            val improved = improver.improve(payload)
-                            finishOutput(improved.text, payload.activeCommand) to improved.source
-                        }
-                        if (text.isNullOrBlank()) {
-                            Outcome.Failure(FailureReason.Unexpected)
-                        } else {
-                            // O que o motor não escreveu (comando sozinho) não é conferido.
-                            val fidelity = if (bypass != null) null else fidelityOf(payload, text)
-                            Outcome.Success(text, origin, sensitive = payload.maskedSecrets > 0, fidelity = fidelity)
-                        }
-                    }
-                }
+                is PayloadResult.Ready -> runPrepared(prepared.payload, previewed, priorSensitive)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -450,14 +554,35 @@ class EditorSession(
         complete(operationId, snapshot, outcome)
     }
 
-    /** Uma falha da conferência nunca derruba um resultado pronto. Nada dela vai para log. */
-    private suspend fun fidelityOf(payload: PreparedPayload, improved: String): FidelityReport? =
-        withContext(payloadDispatcher) {
-            runCatching {
-                val context = listOf(payload.activeCommand.orEmpty(), payload.user) + payload.systemContext
-                checkFidelity(payload.request, context.joinToString("\n"), improved)
-            }.getOrNull()
+    private suspend fun runPrepared(
+        payload: PreparedPayload,
+        previewed: List<InstructionOrigin>?,
+        priorSensitive: Boolean,
+    ): Outcome {
+        if (previewed != null && external(payload.origins) != external(previewed)) {
+            synchronized(lock) { previewedOrigins = null }
+            return Outcome.Failure(FailureReason.OriginsChanged)
         }
+        // Sem chamada ao motor quando o core devolve o próprio texto (comando sozinho).
+        val bypass = payload.bypass
+        val (text, origin) = if (bypass != null) {
+            bypass to improver.source
+        } else {
+            val improved = improver.improve(payload)
+            finishOutput(improved.text, payload.activeCommand) to improved.source
+        }
+        if (text.isNullOrBlank()) return Outcome.Failure(FailureReason.Unexpected)
+        // O que o motor não escreveu (comando sozinho) não é conferido.
+        val fidelityInputs = if (bypass != null) null else fidelityInputsOf(payload)
+        val fidelity = fidelityInputs?.let { fidelityOf(payloadDispatcher, it, text) }
+        return Outcome.Success(
+            text = text,
+            source = origin,
+            sensitive = payload.maskedSecrets > 0 || priorSensitive,
+            fidelity = fidelity,
+            fidelityInputs = fidelityInputs,
+        )
+    }
 
     private fun complete(operationId: String, snapshot: Draft, outcome: Outcome) {
         synchronized(lock) {
@@ -481,6 +606,7 @@ class EditorSession(
                             source = outcome.source,
                             sensitive = outcome.sensitive,
                             fidelity = outcome.fidelity,
+                            fidelityInputs = outcome.fidelityInputs,
                         ),
                     )
                     is Outcome.Failure -> ImproveState.Failed(outcome.reason)
@@ -505,8 +631,11 @@ class EditorSession(
 
     /** Resultado e aviso dependem do rascunho; qualquer mudança os descarta. Operação em curso continua. */
     private fun invalidate(s: EditorUiState): EditorUiState {
+        fidelityJob?.cancel()
+        fidelityJob = null
         val keepRunning = s.operation is ImproveState.Running
         if (!keepRunning) {
+            freshReaderRequestId += 1L
             freshReaderJob?.cancel()
             freshReaderJob = null
         }
@@ -525,7 +654,29 @@ class EditorSession(
             val source: ResultSource,
             val sensitive: Boolean,
             val fidelity: FidelityReport?,
+            val fidelityInputs: FidelityInputs?,
         ) : Outcome
         data class Failure(val reason: FailureReason) : Outcome
     }
+
+    private companion object {
+        const val FIDELITY_RECHECK_DEBOUNCE_MS = 250L
+    }
+}
+
+private fun fidelityInputsOf(payload: PreparedPayload): FidelityInputs {
+    val context = (listOf(payload.activeCommand.orEmpty(), payload.user) + payload.systemContext)
+        .joinToString("\n")
+    return FidelityInputs(request = payload.request, context = context)
+}
+
+/** Uma falha da conferência nunca derruba um resultado pronto. Nada dela vai para log. */
+private suspend fun fidelityOf(
+    dispatcher: CoroutineDispatcher,
+    inputs: FidelityInputs,
+    improved: String,
+): FidelityReport? = withContext(dispatcher) {
+    runCatching {
+        checkFidelity(inputs.request, inputs.context, improved)
+    }.getOrNull()
 }

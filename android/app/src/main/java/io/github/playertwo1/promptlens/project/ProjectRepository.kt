@@ -4,8 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.DocumentsContract
-import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -20,6 +18,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.util.UUID
 
 data class ProjectRepositoryState(
     val activeProject: ProjectRef? = null,
@@ -259,8 +259,7 @@ class ProjectRepository internal constructor(
         }
     }
 
-    private fun createStore(uriString: String): ProjectStore =
-        ProjectStore(backend = backendFactory(uriString), backupStorage = backupStorage)
+    private fun createStore(uriString: String): ProjectStore = ProjectStore(backend = backendFactory(uriString), backupStorage = backupStorage)
 
     private fun persistState() {
         stateStorage.save(_state.value)
@@ -326,34 +325,30 @@ class ProjectRepository internal constructor(
         private const val MAX_NAME_CHARS = 60
         private const val LOCAL_PREFIX = "local:"
 
-        private fun resolveTreeDisplayName(context: Context, treeUri: Uri): String {
-            return try {
-                val docId = DocumentsContract.getTreeDocumentId(treeUri)
-                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                context.contentResolver.query(
-                    docUri,
-                    arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                    null,
-                    null,
-                    null,
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
-                } ?: docId.substringAfterLast(':').ifBlank { "Projeto" }
-            } catch (_: Exception) {
-                treeUri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "Projeto" } ?: "Projeto"
-            }
+        private fun resolveTreeDisplayName(context: Context, treeUri: Uri): String = try {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            context.contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            } ?: docId.substringAfterLast(':').ifBlank { "Projeto" }
+        } catch (_: Exception) {
+            treeUri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "Projeto" } ?: "Projeto"
         }
 
-        private fun fallbackTreeDisplayName(treeUri: Uri): String {
-            return try {
-                val docId = DocumentsContract.getTreeDocumentId(treeUri)
-                docId.substringAfterLast(':').ifBlank { "Projeto" }
+        private fun fallbackTreeDisplayName(treeUri: Uri): String = try {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            docId.substringAfterLast(':').ifBlank { "Projeto" }
+        } catch (_: Exception) {
+            try {
+                treeUri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "Projeto" } ?: "Projeto"
             } catch (_: Exception) {
-                try {
-                    treeUri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "Projeto" } ?: "Projeto"
-                } catch (_: Exception) {
-                    "Projeto"
-                }
+                "Projeto"
             }
         }
     }

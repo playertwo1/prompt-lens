@@ -6,12 +6,12 @@ import io.github.playertwo1.promptlens.editor.AttachmentKind
 import io.github.playertwo1.promptlens.editor.AttachmentReader
 import io.github.playertwo1.promptlens.editor.ReadOutcome
 import io.github.playertwo1.promptlens.editor.RejectReason
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Único dono da leitura assíncrona de documentos para rascunho de conversa (tela cheia e balão).
@@ -69,7 +69,8 @@ class AttachmentImportCoordinator(
                                 if (deleteEmptySessionOnReject) store.deleteSessionIfEmpty(sessionId)
                             }
                             DraftAttachOutcome.Added, DraftAttachOutcome.Duplicate,
-                            DraftAttachOutcome.SessionMissing -> Unit
+                            DraftAttachOutcome.SessionMissing,
+                            -> Unit
                         }
                     }
                     is ReadOutcome.Rejected -> {

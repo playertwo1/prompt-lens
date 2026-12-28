@@ -25,8 +25,24 @@ fn floating_height_scales_with_content_and_clamps_to_max() {
     let with_slot = floating_height(&s, 3);
     assert!(with_slot > FLOATING_SIZE.1 && with_slot <= FLOATING_MAX_HEIGHT);
 
+    // As perguntas antes de Melhorar precisam caber na janela compacta.
+    s.clarify.questions =
+        promptlens_core::clarify::clarify_questions("adiciona um botão", false, "pt-BR");
+    assert!(!s.clarify.questions.is_empty());
+    assert_eq!(floating_height(&s, 3), FLOATING_MAX_HEIGHT);
+    s.clarify.questions.clear();
+
     s.phase = Phase::Calling;
     assert_eq!(floating_height(&s, 3), FLOATING_MAX_HEIGHT);
+}
+
+#[test]
+fn clarify_only_asks_where_the_card_is_drawn() {
+    use crate::state::ClarifyState;
+    assert!(ClarifyState::card_visible(Mode::Floating, Tab::Improve));
+    assert!(ClarifyState::card_visible(Mode::Workbench, Tab::Improve));
+    assert!(!ClarifyState::card_visible(Mode::Workbench, Tab::History));
+    assert!(!ClarifyState::card_visible(Mode::Mini, Tab::Improve));
 }
 
 #[test]
@@ -49,6 +65,20 @@ fn startup_warnings_and_tray_labels_localize_in_both_languages() {
     assert_eq!(pt_tray.exit, "Sair");
     assert_eq!(en_tray.exit, "Exit");
     assert_ne!(pt_tray.open, en_tray.open);
+
+    let pt_off = tray_labels_for(Lang::PtBr, false, false);
+    let pt_active = tray_labels_for(Lang::PtBr, true, false);
+    let pt_paused = tray_labels_for(Lang::PtBr, true, true);
+    assert!(!pt_off.expander_enabled);
+    assert!(pt_active.expander_enabled);
+    assert!(pt_paused.expander_enabled);
+    assert_ne!(pt_active.toggle_expander, pt_paused.toggle_expander);
+    assert_ne!(pt_active.toggle_expander, pt_off.toggle_expander);
+
+    let en_active = tray_labels_for(Lang::En, true, false);
+    let en_paused = tray_labels_for(Lang::En, true, true);
+    assert_ne!(en_active.toggle_expander, en_paused.toggle_expander);
+    assert_ne!(pt_active.toggle_expander, en_active.toggle_expander);
 }
 
 #[test]
@@ -61,6 +91,7 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             true,
+            false,
             false,
             false,
             false,
@@ -82,6 +113,7 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
+            false,
             Mode::Mini,
             Tab::Improve,
         ),
@@ -95,6 +127,7 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             true,
+            false,
             false,
             false,
             false,
@@ -116,6 +149,7 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
+            false,
             Mode::Floating,
             Tab::Improve,
         ),
@@ -133,6 +167,7 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
+            false,
             Mode::Mini,
             Tab::Improve,
         ),
@@ -140,6 +175,7 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
     );
     assert_eq!(
         escape_action(
+            false,
             false,
             false,
             false,
@@ -168,6 +204,7 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
+            false,
             Mode::Floating,
             Tab::Improve,
         ),
@@ -181,6 +218,7 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             true,
+            false,
             false,
             false,
             false,
@@ -202,6 +240,7 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
+            false,
             Mode::Floating,
             Tab::Improve,
         ),
@@ -219,6 +258,7 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             false,
             false,
+            false,
             Mode::Floating,
             Tab::Improve,
         ),
@@ -232,6 +272,7 @@ fn escape_cancels_active_enhance_before_closing_floating_or_mini() {
             false,
             true,
             true,
+            false,
             false,
             false,
             false,
@@ -254,6 +295,7 @@ fn escape_cancels_then_dismisses_ab_compare_with_overlay_precedence() {
             false,
             false,
             false,
+            false,
             true,
             true,
             false,
@@ -272,6 +314,7 @@ fn escape_cancels_then_dismisses_ab_compare_with_overlay_precedence() {
             false,
             false,
             false,
+            false,
             true,
             true,
             false,
@@ -284,6 +327,7 @@ fn escape_cancels_then_dismisses_ab_compare_with_overlay_precedence() {
     // Second Escape once A/B is idle dismisses the A/B comparison panel.
     assert_eq!(
         escape_action(
+            false,
             false,
             false,
             false,
@@ -556,6 +600,7 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                 false,
                 false,
                 false,
+                false,
                 mode,
                 Tab::Rules,
             ),
@@ -568,6 +613,7 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                 false,
                 visible_draft,
                 visible_edit.is_some(),
+                false,
                 false,
                 false,
                 false,
@@ -588,6 +634,7 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             false,
             mini_draft,
+            false,
             false,
             false,
             false,
@@ -632,6 +679,7 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
                     visible_draft,
                     visible_edit.is_some(),
                     busy,
+                    false,
                     ab_busy,
                     ab_open,
                     comparing,
@@ -667,6 +715,7 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             false,
             false,
+            false,
             Mode::Workbench,
             Tab::Rules,
         ),
@@ -682,6 +731,7 @@ fn escape_ignores_hidden_editors_across_modes_tabs_and_rules_subtabs() {
             false,
             false,
             visible_improve_draft,
+            false,
             false,
             false,
             false,
@@ -771,6 +821,7 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             false,
             false,
+            false,
             true,
             true,
             Mode::Floating,
@@ -780,6 +831,7 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
     );
     assert_eq!(
         escape_action(
+            false,
             false,
             false,
             false,
@@ -807,6 +859,7 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             false,
             false,
+            false,
             Mode::Floating,
             Tab::Improve,
         ),
@@ -822,6 +875,7 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
             false,
             false,
             false,
+            false,
             true,
             true,
             Mode::Workbench,
@@ -829,6 +883,155 @@ fn escape_steps_back_from_compare_and_floating_result_before_closing() {
         ),
         EscapeAction::ExitCompare
     );
+}
+
+#[test]
+fn escape_dismisses_clarify_before_closing_floating_or_idle_workbench() {
+    assert_eq!(
+        escape_action(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            Mode::Floating,
+            Tab::Improve,
+        ),
+        EscapeAction::DismissClarify
+    );
+    assert_eq!(
+        escape_action(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            Mode::Workbench,
+            Tab::Improve,
+        ),
+        EscapeAction::DismissClarify
+    );
+    // Non-Improve Workbench tab does not dismiss hidden clarify panel.
+    assert_eq!(
+        escape_action(
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            Mode::Workbench,
+            Tab::Settings,
+        ),
+        EscapeAction::None
+    );
+    // Open popover still takes precedence over clarify.
+    assert_eq!(
+        escape_action(
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            Mode::Floating,
+            Tab::Improve,
+        ),
+        EscapeAction::ClosePop
+    );
+}
+
+#[test]
+fn floating_height_expands_for_active_clarify_questions_up_to_cap() {
+    let mut s = AppState::new();
+    let baseline = floating_height(&s, 3);
+    s.clarify
+        .questions
+        .push(promptlens_core::clarify::ClarifyQuestion {
+            kind: promptlens_core::clarify::ClarifyKind::Target,
+            prompt: "Which file?".into(),
+        });
+    let with_one = floating_height(&s, 3);
+    assert!(with_one > baseline);
+    assert!(with_one <= FLOATING_MAX_HEIGHT);
+    assert_eq!(with_one, FLOATING_MAX_HEIGHT);
+}
+
+#[test]
+fn fresh_reader_error_localizes_in_en_and_pt_without_portuguese_leaks() {
+    use crate::engine::FreshReaderError;
+    use crate::i18n::{L, Lang};
+
+    let en = L(Lang::En);
+    let pt = L(Lang::PtBr);
+
+    for err in [
+        FreshReaderError::NoProvider,
+        FreshReaderError::Cancelled,
+        FreshReaderError::EmptyResponse,
+        FreshReaderError::Unexpected,
+        FreshReaderError::Provider(String::new()),
+    ] {
+        let en_msg = en.fresh_reader_error(&err);
+        let pt_msg = pt.fresh_reader_error(&err);
+        assert!(!en_msg.is_empty());
+        assert!(!pt_msg.is_empty());
+        assert_ne!(en_msg, pt_msg, "EN and PT should differ for {err:?}");
+        assert!(
+            !en_msg.contains("Nenhum")
+                && !en_msg.contains("Cancelado")
+                && !en_msg.contains("Resposta vazia")
+                && !en_msg.contains("leitor novo"),
+            "Portuguese leaked into EN message: {en_msg}"
+        );
+    }
+    assert_eq!(
+        en.fresh_reader_error(&FreshReaderError::Provider("HTTP 429".into())),
+        "HTTP 429"
+    );
+}
+
+#[test]
+fn fresh_reader_clear_cancels_stored_token() {
+    use promptlens_core::context::CancellationToken;
+
+    let token = CancellationToken::new();
+    let mut fr = crate::state::FreshReaderUiState {
+        busy: true,
+        output: None,
+        error: None,
+        for_text: "prompt".into(),
+        generation: 1,
+        cancel: Some(token.clone()),
+    };
+    assert!(!token.is_cancelled());
+    fr.clear();
+    assert!(token.is_cancelled());
+    assert!(!fr.busy);
+    assert!(!fr.has_content());
+    assert_eq!(fr.generation, 2);
 }
 
 #[test]
@@ -1650,6 +1853,8 @@ fn quick_and_folder_edit_dirty_checks() {
         send: quick_initial.send,
         error: None,
         trigger_error: None,
+        history_open: false,
+        selected_revision: None,
         initial: quick_initial,
     };
     assert!(!quick.is_dirty("Review", ":rev", "Review {{file}}"));
@@ -1980,6 +2185,7 @@ fn editing_draft_focus_scope_and_escape_are_scoped_to_visible_draft_editor() {
             false,
             false,
             false,
+            false,
             true,
             false,
             mode,
@@ -2019,6 +2225,7 @@ fn editing_draft_focus_scope_and_escape_are_scoped_to_visible_draft_editor() {
             false,
             false,
             is_draft_editing_active(true, Mode::Workbench, tab, true),
+            false,
             false,
             false,
             false,
@@ -2800,6 +3007,8 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         send: quick_snapshot.send,
         error: None,
         trigger_error: None,
+        history_open: false,
+        selected_revision: None,
         initial: quick_snapshot.clone(),
     });
     assert!(!invalidate_quick_edit(&mut quick_edit, "q2"));
@@ -2818,6 +3027,8 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         send: false,
         error: None,
         trigger_error: None,
+        history_open: false,
+        selected_revision: None,
         initial: quick_snapshot,
     });
     assert!(!invalidate_quick_edit(&mut new_quick, "q1"));
@@ -2922,6 +3133,8 @@ fn invalidate_folder_edit_clears_matching_quick_edit_folder_id_without_closing_e
                 send: initial.send,
                 error: None,
                 trigger_error: None,
+                history_open: false,
+                selected_revision: None,
                 initial,
             }
         };

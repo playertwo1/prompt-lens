@@ -1,8 +1,8 @@
 package io.github.playertwo1.promptlens.agent
 
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import io.github.playertwo1.promptlens.MainActivity
 import org.junit.Assert.assertTrue
 import org.junit.Rule

@@ -96,6 +96,8 @@
     <string name="start_balloon_detail">Mostra a lente sobre outros apps para abrir o editor</string>
     <string name="start_select_project">Selecionar projeto</string>
     <string name="start_select_project_detail">Escolha uma pasta local para usar como contexto</string>
+    <string name="start_swarm_creator">Criador de prompt de enxame</string>
+    <string name="start_swarm_creator_detail">Monte prompts multiagente localmente, sem precisar de conta</string>
     <string name="theme_dark">Escuro</string>
     <string name="theme_dark_desc">Sempre escuro</string>
     <string name="theme_light">Claro</string>
@@ -191,6 +193,12 @@
     <string name="prompt_delete_title">Excluir prompt?</string>
     <string name="prompt_delete_body">O prompt sai da biblioteca. Esta ação não pode ser desfeita.</string>
     <string name="prompt_delete_confirm">Excluir</string>
+    <string name="prompt_history_title">Histórico (%1$d)</string>
+    <string name="prompt_history_empty">Nenhuma revisão anterior salva ainda.</string>
+    <string name="prompt_history_dialog_title">Revisão de %1$s</string>
+    <string name="prompt_history_title_changed">Título na revisão: %1$s</string>
+    <string name="prompt_history_restore">Restaurar</string>
+    <string name="prompt_history_no_date">Data desconhecida</string>
     <string name="rules_caption">Regras ativas entram em todo pedido de melhoria.</string>
     <string name="rules_new">Nova regra</string>
     <string name="rules_on">Ativa</string>
@@ -217,6 +225,7 @@
     <string name="agents_new_conversation">Nova conversa</string>
     <string name="agents_untitled">Nova conversa</string>
     <string name="agents_connect_first">Conectar uma conta</string>
+    <string name="agents_create_swarm_prompt">Criar prompt de enxame</string>
     <string name="agents_state_running">Resposta em andamento</string>
     <string name="agents_state_failed">Última resposta falhou</string>
     <string name="agents_state_uncertain">Resposta incerta</string>
@@ -327,11 +336,6 @@
     <string name="project_recents">Recentes</string>
     <string name="project_forget">Esquecer pasta</string>
     <string name="project_active_label">Projeto ativo</string>
-    <string name="project_diff_title">Revisar alterações (%1$d)</string>
-    <string name="project_diff_reject">Rejeitar</string>
-    <string name="project_diff_rejected">Rejeitado</string>
-    <string name="project_diff_expand">Tela cheia</string>
-    <string name="project_diff_apply">Aplicar selecionadas</string>
     <string name="github_title">GitHub (conta separada)</string>
     <string name="github_sign_in_browser">Entrar com GitHub</string>
     <string name="github_use_pat_fallback">Usar um token de acesso pessoal</string>
@@ -780,13 +784,14 @@
     <string name="claude_key_label">Chave da API</string>
     <string name="claude_key_use">Conectar com a chave</string>
     <string name="claude_key_rejected">A Anthropic não aceitou esta chave. Confira e cole de novo.</string>
+    <string name="gemini_title">Gemini</string>
+    <string name="gemini_provider">Gemini API</string>
+    <string name="gemini_empty">O Google AI Studio não listou nenhum modelo para esta conta.</string>
     <string name="gemini_key_body">Crie uma chave da API Gemini no Google AI Studio e cole aqui. A chave fica cifrada neste aparelho.</string>
     <string name="gemini_key_open">Abrir Google AI Studio</string>
     <string name="gemini_key_rejected">O Google AI Studio não aceitou esta chave. Confira e cole de novo.</string>
     <string name="conversa_swarm">Abrir enxame com esta conversa</string>
     <string name="agents_filter_swarms">Enxames</string>
-    <string name="claude_selected_swarm">Selecionado para o enxame</string>
-    <string name="claude_available_swarm">Disponível para o enxame</string>
     <string name="swarm_context_chat">Conversa</string>
     <plurals name="agents_swarms_unreadable">
         <item quantity="one">%1$d enxame guardado não pôde ser lido. Ele continua no aparelho.</item>
@@ -796,10 +801,14 @@
     <string name="fidelity_added">Foi acrescentado (%1$d)</string>
     <string name="fidelity_note">Conferência automática; pode errar.</string>
     <string name="fidelity_prepare">Preparar correção</string>
-    <string name="fidelity_copied">Correção copiada. Revise antes de enviar.</string>
+    <string name="fidelity_prepared">Correção pronta abaixo. Revise e toque em Refinar.</string>
     <string name="fidelity_correction_intro">Corrija o prompt melhorado.</string>
     <string name="fidelity_correction_restore">Restaure o que faltou do meu pedido:</string>
     <string name="fidelity_correction_remove">Remova ou justifique o que foi acrescentado:</string>
+    <string name="result_refine_label">Refinar resultado</string>
+    <string name="result_refine_hint">Peça um ajuste sobre este resultado…</string>
+    <string name="result_refine_action">Refinar</string>
+    <string name="result_refining">Refinando…</string>
     <string name="clarify_title">Antes de melhorar</string>
     <string name="clarify_answer_ph">Resposta opcional…</string>
     <string name="clarify_submit">Melhorar com respostas</string>
@@ -807,5 +816,8 @@
     <string name="fresh_reader_btn">Leitor novo</string>
     <string name="fresh_reader_loading">Lendo como leitor novo…</string>
     <string name="fresh_reader_title">Leitor novo</string>
+    <string name="fresh_reader_dismiss">Dispensar</string>
+    <string name="fresh_reader_error_empty">O modelo devolveu uma resposta vazia.</string>
+    <string name="fresh_reader_error_unexpected">Não foi possível consultar o leitor novo.</string>
     <string name="fresh_reader_hint">Só o prompt final foi enviado (sem pedido original nem histórico). Gasta 1 chamada e não altera o prompt.</string>
 </resources>

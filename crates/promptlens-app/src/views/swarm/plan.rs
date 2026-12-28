@@ -28,7 +28,7 @@ pub fn render_side(
     cx: &Context<PromptLens>,
 ) -> Div {
     let l = ui.l;
-    let selected = this.areas.swarm.draft.template;
+    let selected = this.areas.swarm.draft().template;
     let specs = all_swarm_template_specs();
 
     let mut side = div().child(area::side_header(
@@ -133,7 +133,7 @@ pub fn render_main(
     let l = ui.l;
     let p = ui.p;
     let view = &this.areas.swarm;
-    let draft = &view.draft;
+    let draft = view.draft();
     let spec = swarm_template_spec(draft.template);
 
     let command_badge = match draft.template {
@@ -205,9 +205,10 @@ pub fn render_main(
                 this.focus.get(key, cx),
             )
             .on_activate(cx, move |this, _, cx| {
-                this.areas.swarm.draft.target = target;
+                this.areas.swarm.draft_mut().target = target;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
+                super::persist_draft(this, cx);
                 cx.notify();
             }),
         );
@@ -256,8 +257,9 @@ pub fn render_main(
                     this.focus.get(key, cx),
                 )
                 .on_activate(cx, move |this, _, cx| {
-                    this.areas.swarm.draft.workspace_isolation = ws;
+                    this.areas.swarm.draft_mut().workspace_isolation = ws;
                     this.areas.swarm.notice = None;
+                    super::persist_draft(this, cx);
                     cx.notify();
                 }),
             );
@@ -313,9 +315,11 @@ pub fn render_main(
             .aria_label(label.clone())
             .aria_toggled(Toggled::from(on))
             .on_activate(cx, move |this, _, cx| {
-                this.areas.swarm.draft.lean_mode = !this.areas.swarm.draft.lean_mode;
+                let lean = !this.areas.swarm.draft().lean_mode;
+                this.areas.swarm.draft_mut().lean_mode = lean;
                 this.areas.swarm.copied_feedback = false;
                 this.areas.swarm.notice = None;
+                super::persist_draft(this, cx);
                 cx.notify();
             })
             .child(switch_pill)
@@ -338,8 +342,9 @@ pub fn render_main(
                     this.focus.get(key, cx),
                 )
                 .on_activate(cx, move |this, _, cx| {
-                    this.areas.swarm.draft.teamwork_path = path;
+                    this.areas.swarm.draft_mut().teamwork_path = path;
                     this.areas.swarm.notice = None;
+                    super::persist_draft(this, cx);
                     cx.notify();
                 }),
             );
@@ -402,8 +407,8 @@ pub fn render_main(
                     .child(
                         ui.btn_ghost(super::element_id(key.clone()), "×", this.focus.get(key, cx))
                             .on_activate(cx, move |this, _, cx| {
-                                if idx < this.areas.swarm.draft.context_notes.len() {
-                                    this.areas.swarm.draft.context_notes.remove(idx);
+                                if idx < this.areas.swarm.draft().context_notes.len() {
+                                    this.areas.swarm.draft_mut().context_notes.remove(idx);
                                     cx.notify();
                                 }
                             }),
@@ -423,7 +428,7 @@ pub fn render_main(
     main = main.child(form);
 
     // Prévia ao vivo (100% local, sem LLM).
-    let rendered = logic::preview_prompt(draft, s.l().0);
+    let rendered = view.preview_prompt(s.l().0);
     main = main.child(
         div()
             .flex()
@@ -643,13 +648,13 @@ fn use_open_chat(this: &mut PromptLens, window: &mut Window, cx: &mut Context<Pr
             if notes.is_empty() {
                 this.areas.swarm.notice = Some("ui.swarm_chat_empty");
             } else {
-                this.areas.swarm.draft.context_notes = notes;
+                this.areas.swarm.draft_mut().context_notes = notes;
                 this.areas.swarm.drop_cursor = drop_cursor;
                 if let Some(hub) = this.agents(cx) {
                     this.areas.swarm.sync_dropped_sources(&hub);
                 }
                 this.areas.swarm.notice =
-                    Some(if this.areas.swarm.draft.context_notes.is_empty() {
+                    Some(if this.areas.swarm.draft().context_notes.is_empty() {
                         "ui.swarm_chat_empty"
                     } else {
                         "ui.swarm_chat_loaded"

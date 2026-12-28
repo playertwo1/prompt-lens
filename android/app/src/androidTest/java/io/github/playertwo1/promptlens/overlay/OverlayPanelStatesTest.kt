@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.playertwo1.promptlens.PromptLensApp
-import io.github.playertwo1.promptlens.resetSimulatedAgentState
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.editor.AttachmentKind
@@ -34,6 +33,7 @@ import io.github.playertwo1.promptlens.editor.PreparedPayload
 import io.github.playertwo1.promptlens.editor.PromptImprover
 import io.github.playertwo1.promptlens.editor.ResultSource
 import io.github.playertwo1.promptlens.navigation.LensRoutes
+import io.github.playertwo1.promptlens.resetSimulatedAgentState
 import io.github.playertwo1.promptlens.ui.overlay.OverlayScreen
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
@@ -161,6 +161,8 @@ class OverlayPanelStatesTest {
         showPanel(session)
         expand()
         composeRule.onNodeWithContentDescription(str(R.string.action_modes)).performClick()
+        // Abrir o app recolhe o painel; reabre para tocar na conta.
+        expand()
         composeRule.onNodeWithText(str(R.string.badge_simulated)).performClick()
         assertEquals(listOf(LensRoutes.MODES, LensRoutes.CONTAS), openedRoutes)
     }
@@ -182,6 +184,8 @@ class OverlayPanelStatesTest {
         val copiedText = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
         assertTrue(copiedText.contains("Preservar os filtros de busca"))
 
+        // Adianta o relógio do teste: a confirmação dura 2 s e o emulador lento não chega lá em 5 s reais.
+        composeRule.mainClock.advanceTimeBy(3_000)
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithText(str(R.string.action_copy)).fetchSemanticsNodes().isNotEmpty()
         }
@@ -234,8 +238,7 @@ class OverlayPanelStatesTest {
         composeRule.onNodeWithText(str(R.string.overlay_agent_no_session)).assertIsDisplayed()
     }
 
-    private fun session(improver: PromptImprover): EditorSession =
-        EditorSession(scope = scope, improver = improver, payloadDispatcher = Dispatchers.Default)
+    private fun session(improver: PromptImprover): EditorSession = EditorSession(scope = scope, improver = improver, payloadDispatcher = Dispatchers.Default)
 
     private fun showPanel(session: EditorSession, width: Dp = 360.dp, fontScale: Float? = null) {
         composeRule.setContent { PanelHost(session, width = width, fontScale = fontScale) }

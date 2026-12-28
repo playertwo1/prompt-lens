@@ -10,8 +10,9 @@ use crate::app::{
     framed_input_state,
 };
 use crate::i18n::{L, tx};
-use crate::state::{AppState, Mode, Phase, QuickExportFormat, Tab};
+use crate::state::{AppState, Mode, Phase, QuickExportFormat, Tab, ago};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
+use crate::views::improve::comparison;
 use crate::views::shared::{editor_action_buttons, quick_preview_line};
 use crate::widgets::{KeyboardControl, Ui, next_tab_index, trap_modal_tab};
 use gpui::{
@@ -139,6 +140,7 @@ pub struct PendingForm {
     preview_vars: Variables,
     delivery_mode: DeliveryMode,
     append: bool,
+    external_confirm: bool,
     trigger_replace: Option<Range<usize>>,
     fields: Vec<PendingField>,
     values: FormValues,
@@ -606,6 +608,8 @@ pub(crate) fn build_quick_edit_state(
                     send,
                     error: None,
                     trigger_error: None,
+                    history_open: false,
+                    selected_revision: None,
                     initial,
                 },
             )
@@ -639,6 +643,8 @@ pub(crate) fn build_quick_edit_state(
                     send: false,
                     error: None,
                     trigger_error: None,
+                    history_open: false,
+                    selected_revision: None,
                     initial,
                 },
             )
@@ -745,14 +751,17 @@ impl PromptLens {
             cx.notify();
             return;
         }
-        let Some((id, append, values, trigger_replace)) = self.quick_form.as_ref().map(|form| {
-            (
-                form.id.clone(),
-                form.append,
-                form.values.clone(),
-                form.trigger_replace.clone(),
-            )
-        }) else {
+        let Some((id, append, values, trigger_replace, external_confirm)) =
+            self.quick_form.as_ref().map(|form| {
+                (
+                    form.id.clone(),
+                    form.append,
+                    form.values.clone(),
+                    form.trigger_replace.clone(),
+                    form.external_confirm,
+                )
+            })
+        else {
             return;
         };
         if self.run_quick_with_form_delivery(
@@ -760,6 +769,7 @@ impl PromptLens {
             append,
             &values,
             force_composer,
+            external_confirm,
             trigger_replace,
             window,
             cx,
@@ -783,6 +793,33 @@ impl PromptLens {
         self.run_quick_with_form(id, append, &FormValues::new(), window, cx);
     }
 
+    /// Abre o overlay de formulário ou confirmação para um gatilho detectado fora do app.
+    /// Ao confirmar, o texto expandido é colado de volta na janela externa (`self.previous`).
+    pub fn open_external_trigger(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.st.read(cx).loaded {
+            self.pending_external_trigger = Some(id.to_owned());
+            return;
+        }
+        let Some(prompt) = self.st.read(cx).find_quick(id) else {
+            return;
+        };
+        let fields = form_fields(&prompt.text);
+        if fields.is_empty() && !prompt.confirm_2_clicks {
+            let _ = self.run_quick_with_form_delivery(
+                id,
+                false,
+                &FormValues::new(),
+                false,
+                true,
+                None,
+                window,
+                cx,
+            );
+            return;
+        }
+        self.open_quick_form_overlay(id, &prompt, fields, false, true, None, window, cx);
+    }
+
     /// Dispara um Quick Prompt a partir do autocomplete inline de gatilhos no composer,
     /// substituindo apenas `replace_range` e mantendo o restante do rascunho intacto.
     pub fn run_quick_inline_trigger(
@@ -800,6 +837,7 @@ impl PromptLens {
             false,
             &FormValues::new(),
             false,
+            false,
             Some(replace_range),
             window,
             cx,
@@ -816,12 +854,180 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let _ = self.run_quick_with_form_delivery(id, append, values, false, None, window, cx);
+        let _ =
+            self.run_quick_with_form_delivery(id, append, values, false, false, None, window, cx);
     }
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "shared quick prompt execution entry point for direct, form, and inline trigger delivery"
+        reason = "shared quick form overlay builder for in-app forms and external trigger confirmations"
+    )]
+    fn open_quick_form_overlay(
+        &mut self,
+        id: &str,
+        prompt: &QuickPrompt,
+        fields: Vec<FormField>,
+        append: bool,
+        external_confirm: bool,
+        trigger_replace: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (lang, effective_append, preview_vars) = {
+            let s = self.st.read(cx);
+            (
+                s.lang,
+                !external_confirm && (append || s.append_mode),
+                s.quick_preview_vars(),
+            )
+        };
+        let labels = form_labels(lang);
+        let select_total = fields
+            .iter()
+            .filter_map(|f| match f {
+                FormField::Select { key, .. } => Some(key),
+                FormField::Input { .. } => None,
+            })
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        let mut select_seen = 0usize;
+        let mut form = PendingForm {
+            id: id.to_owned(),
+            title: prompt.title.clone(),
+            template: prompt.text.clone(),
+            preview_vars,
+            delivery_mode: if external_confirm {
+                DeliveryMode::Send
+            } else {
+                prompt.delivery_mode
+            },
+            append: effective_append,
+            external_confirm,
+            trigger_replace,
+            fields: vec![],
+            values: FormValues::new(),
+            missing_inputs: std::collections::BTreeSet::new(),
+            _subs: vec![],
+        };
+        for field in fields {
+            match field {
+                FormField::Input {
+                    name,
+                    default,
+                    optional,
+                    multiline,
+                } if !form.fields.iter().any(|f| {
+                    matches!(
+                        f,
+                        PendingField::Input { name: n, .. }
+                            | PendingField::Textarea { name: n, .. }
+                            if n == &name
+                    )
+                }) =>
+                {
+                    let has_default = default.is_some();
+                    let field_name = name.clone();
+                    if multiline {
+                        let input = cx.new(|cx| {
+                            let state = TextareaState::new(window, cx)
+                                .auto_grow(4, 8)
+                                .placeholder(labels.input_hint);
+                            match default {
+                                Some(val) => state.default_value(val),
+                                None => state,
+                            }
+                        });
+                        form._subs.push(cx.subscribe_in(
+                            &input,
+                            window,
+                            move |this, _, event: &InputEvent, _window, cx| {
+                                if matches!(event, InputEvent::Change) {
+                                    if let Some(form) = &mut this.quick_form {
+                                        form.missing_inputs.remove(&field_name);
+                                    }
+                                    cx.notify();
+                                }
+                            },
+                        ));
+                        form.fields.push(PendingField::Textarea {
+                            name,
+                            input,
+                            optional,
+                            has_default,
+                        });
+                    } else {
+                        let input = cx.new(|cx| {
+                            let state = InputState::new(window, cx).placeholder(labels.input_hint);
+                            match default {
+                                Some(val) => state.default_value(val),
+                                None => state,
+                            }
+                        });
+                        form._subs.push(cx.subscribe_in(
+                            &input,
+                            window,
+                            move |this, _, event: &InputEvent, _window, cx| {
+                                if matches!(event, InputEvent::Change) {
+                                    if let Some(form) = &mut this.quick_form {
+                                        form.missing_inputs.remove(&field_name);
+                                    }
+                                    cx.notify();
+                                }
+                            },
+                        ));
+                        form.fields.push(PendingField::Input {
+                            name,
+                            input,
+                            optional,
+                            has_default,
+                        });
+                    }
+                }
+                FormField::Select {
+                    key,
+                    label: custom_label,
+                    options,
+                } if !form.values.contains_key(&key) => {
+                    select_seen += 1;
+                    let label = select_group_label(
+                        lang,
+                        &prompt.text,
+                        &key,
+                        custom_label,
+                        select_total,
+                        select_seen,
+                    );
+                    form.values.insert(key.clone(), options[0].clone());
+                    form.fields.push(PendingField::Select {
+                        key,
+                        label,
+                        options,
+                    });
+                }
+                _ => {}
+            }
+        }
+        self.pop = None;
+        self.clear_inline_triggers();
+        match form.fields.first() {
+            Some(PendingField::Input { input, .. }) => {
+                input.update(cx, |input, cx| input.focus(window, cx));
+            }
+            Some(PendingField::Textarea { input, .. }) => {
+                input.update(cx, |input, cx| input.focus(window, cx));
+            }
+            Some(PendingField::Select { .. }) => {
+                self.focus.get("choice:0:0", cx).focus(window, cx);
+            }
+            None => self.focus.get("form-go", cx).focus(window, cx),
+        }
+        self.quick_form = Some(form);
+        cx.notify();
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared quick prompt execution entry point for direct, form, external, and inline trigger delivery"
     )]
     fn run_quick_with_form_delivery(
         &mut self,
@@ -829,6 +1035,7 @@ impl PromptLens {
         append: bool,
         values: &FormValues,
         force_composer: bool,
+        external_confirm: bool,
         trigger_replace: Option<Range<usize>>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -837,7 +1044,8 @@ impl PromptLens {
             return true;
         };
         // Trava de 2 cliques (D13): o 1º arma em vermelho, o 2º dispara.
-        if values.is_empty()
+        if !external_confirm
+            && values.is_empty()
             && prompt.confirm_2_clicks
             && !self.confirm_click(&format!("quick:{id}"), cx)
         {
@@ -845,151 +1053,19 @@ impl PromptLens {
             self.st.update(cx, |s, cx| s.notify_user(msg, cx));
             return false;
         }
-        if values.is_empty() {
+        if !external_confirm && values.is_empty() {
             let fields = form_fields(&prompt.text);
             if !fields.is_empty() {
-                let (lang, effective_append, preview_vars) = {
-                    let s = self.st.read(cx);
-                    (s.lang, append || s.append_mode, s.quick_preview_vars())
-                };
-                let labels = form_labels(lang);
-                let select_total = fields
-                    .iter()
-                    .filter_map(|f| match f {
-                        FormField::Select { key, .. } => Some(key),
-                        FormField::Input { .. } => None,
-                    })
-                    .collect::<std::collections::HashSet<_>>()
-                    .len();
-                let mut select_seen = 0usize;
-                let mut form = PendingForm {
-                    id: id.to_owned(),
-                    title: prompt.title.clone(),
-                    template: prompt.text.clone(),
-                    preview_vars,
-                    delivery_mode: prompt.delivery_mode,
-                    append: effective_append,
+                self.open_quick_form_overlay(
+                    id,
+                    &prompt,
+                    fields,
+                    append,
+                    false,
                     trigger_replace,
-                    fields: vec![],
-                    values: FormValues::new(),
-                    missing_inputs: std::collections::BTreeSet::new(),
-                    _subs: vec![],
-                };
-                for field in fields {
-                    match field {
-                        FormField::Input {
-                            name,
-                            default,
-                            optional,
-                            multiline,
-                        } if !form.fields.iter().any(|f| {
-                            matches!(
-                                f,
-                                PendingField::Input { name: n, .. }
-                                    | PendingField::Textarea { name: n, .. }
-                                    if n == &name
-                            )
-                        }) =>
-                        {
-                            let has_default = default.is_some();
-                            let field_name = name.clone();
-                            if multiline {
-                                let input = cx.new(|cx| {
-                                    let state = TextareaState::new(window, cx)
-                                        .auto_grow(4, 8)
-                                        .placeholder(labels.input_hint);
-                                    match default {
-                                        Some(val) => state.default_value(val),
-                                        None => state,
-                                    }
-                                });
-                                form._subs.push(cx.subscribe_in(
-                                    &input,
-                                    window,
-                                    move |this, _, event: &InputEvent, _window, cx| {
-                                        if matches!(event, InputEvent::Change) {
-                                            if let Some(form) = &mut this.quick_form {
-                                                form.missing_inputs.remove(&field_name);
-                                            }
-                                            cx.notify();
-                                        }
-                                    },
-                                ));
-                                form.fields.push(PendingField::Textarea {
-                                    name,
-                                    input,
-                                    optional,
-                                    has_default,
-                                });
-                            } else {
-                                let input = cx.new(|cx| {
-                                    let state =
-                                        InputState::new(window, cx).placeholder(labels.input_hint);
-                                    match default {
-                                        Some(val) => state.default_value(val),
-                                        None => state,
-                                    }
-                                });
-                                form._subs.push(cx.subscribe_in(
-                                    &input,
-                                    window,
-                                    move |this, _, event: &InputEvent, _window, cx| {
-                                        if matches!(event, InputEvent::Change) {
-                                            if let Some(form) = &mut this.quick_form {
-                                                form.missing_inputs.remove(&field_name);
-                                            }
-                                            cx.notify();
-                                        }
-                                    },
-                                ));
-                                form.fields.push(PendingField::Input {
-                                    name,
-                                    input,
-                                    optional,
-                                    has_default,
-                                });
-                            }
-                        }
-                        FormField::Select {
-                            key,
-                            label: custom_label,
-                            options,
-                        } if !form.values.contains_key(&key) => {
-                            select_seen += 1;
-                            let label = select_group_label(
-                                lang,
-                                &prompt.text,
-                                &key,
-                                custom_label,
-                                select_total,
-                                select_seen,
-                            );
-                            form.values.insert(key.clone(), options[0].clone());
-                            form.fields.push(PendingField::Select {
-                                key,
-                                label,
-                                options,
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-                self.pop = None;
-                self.clear_inline_triggers();
-                match form.fields.first() {
-                    Some(PendingField::Input { input, .. }) => {
-                        input.update(cx, |input, cx| input.focus(window, cx));
-                    }
-                    Some(PendingField::Textarea { input, .. }) => {
-                        input.update(cx, |input, cx| input.focus(window, cx));
-                    }
-                    Some(PendingField::Select { .. }) => {
-                        self.focus.get("choice:0:0", cx).focus(window, cx);
-                    }
-                    None => self.focus.get_non_tab("form-overlay", cx).focus(window, cx),
-                }
-                self.quick_form = Some(form);
-                cx.notify();
+                    window,
+                    cx,
+                );
                 return false;
             }
         }
@@ -997,7 +1073,7 @@ impl PromptLens {
             let s = self.st.read(cx);
             (s.quick_vars(&prompt.text, cx), s.append_mode)
         };
-        let append = if force_composer {
+        let append = if force_composer || external_confirm {
             false
         } else {
             append || append_mode
@@ -1005,6 +1081,8 @@ impl PromptLens {
         let mut run = run_quick(&prompt, &vars);
         if force_composer {
             run.mode = DeliveryMode::Insert;
+        } else if external_confirm {
+            run.mode = DeliveryMode::Send;
         }
         // Text entered into a field must never trigger a second clipboard expansion.
         if !values.is_empty() {
@@ -1243,6 +1321,44 @@ impl PromptLens {
         };
         self.st.update(cx, |s, cx| s.save_quick_prompt(prompt, cx));
         self.refocus(window, cx);
+        cx.notify();
+    }
+
+    pub fn restore_quick_revision(
+        &mut self,
+        id: String,
+        revision_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let restored = self.st.update(cx, |s, cx| {
+            s.restore_quick_prompt_revision(&id, revision_index, cx)
+        });
+        let Some(restored) = restored else {
+            return;
+        };
+        let title = restored.title.clone();
+        let text = restored.text.clone();
+        let newest_rev = restored.revisions.len().checked_sub(1);
+        if let Some(edit) = &mut self.quick_edit {
+            edit.initial.title = title.clone();
+            edit.initial.text = text.clone();
+            edit.error = None;
+            edit.selected_revision = newest_rev;
+        }
+        self.inp
+            .quick_title
+            .update(cx, |i, cx| i.set_value(title, window, cx));
+        self.inp
+            .quick_text
+            .update(cx, |i, cx| i.set_value(text, window, cx));
+        let msg = self
+            .st
+            .read(cx)
+            .l()
+            .t("ui.quick_history_restored")
+            .to_string();
+        self.st.update(cx, |s, cx| s.notify_user(msg, cx));
         cx.notify();
     }
 
@@ -1724,11 +1840,151 @@ fn pick_row<T: IntoElement>(ui: &Ui, label: &'static str, chips: Vec<T>) -> AnyE
         .into_any_element()
 }
 
+fn quick_history_drawer(
+    this: &PromptLens,
+    ui: &Ui,
+    prompt: &QuickPrompt,
+    edit: &QuickEdit,
+    viewport_w: f32,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let revisions = &prompt.revisions;
+    if revisions.is_empty() {
+        return div()
+            .p(px(10.))
+            .rounded(px(RADIUS_SM))
+            .border_1()
+            .border_color(p.border())
+            .bg(p.surface())
+            .child(
+                ui.micro(ui.l.t("ui.quick_history_empty"))
+                    .text_color(p.muted()),
+            )
+            .into_any_element();
+    }
+
+    let selected_idx = edit
+        .selected_revision
+        .filter(|&i| i < revisions.len())
+        .unwrap_or(revisions.len() - 1);
+    let selected = &revisions[selected_idx];
+    let current_title = this.inp.quick_title.read(cx).value().trim().to_string();
+    let current_text = this.inp.quick_text.read(cx).value().to_string();
+    let diff = comparison::changes(&selected.text, &current_text);
+    let stack_sides = comparison::should_stack_sides((viewport_w - SIDEBAR_WIDTH - 96.0).max(0.0));
+    let prompt_id = prompt.id.clone();
+
+    let rev_rows: Vec<_> = revisions
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(idx, rev)| {
+            let active = idx == selected_idx;
+            let when = ago(ui.l.lang(), rev.saved_at);
+            let preview = quick_preview_line(&rev.text, 90);
+            div()
+                .id(("qe-rev", idx))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(RADIUS_SM))
+                .border_1()
+                .border_color(if active { p.primary() } else { p.border() })
+                .bg(if active { p.hover() } else { p.surface() })
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.hover()).border_color(p.border_control()))
+                .focusable_ring(this.focus.get(format!("qe-rev:{idx}"), cx), p)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(ui.label(rev.title.clone()).text_color(if active {
+                            p.text()
+                        } else {
+                            p.text2()
+                        }))
+                        .child(ui.micro(when).text_color(p.muted())),
+                )
+                .child(
+                    ui.micro(preview)
+                        .text_color(p.muted())
+                        .overflow_hidden()
+                        .whitespace_nowrap(),
+                )
+                .on_activate(cx, move |this, _w, cx| {
+                    if let Some(e) = &mut this.quick_edit {
+                        e.selected_revision = Some(idx);
+                    }
+                    cx.notify();
+                })
+        })
+        .collect();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .p(px(10.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.surface())
+        .child(
+            div()
+                .id("qe-rev-list")
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .max_h(px(180.))
+                .overflow_y_scroll()
+                .children(rev_rows),
+        )
+        .when(selected.title != current_title, |d| {
+            let label = ui.l.f(
+                "ui.quick_history_title_changed",
+                &[("title", &selected.title)],
+            );
+            d.child(ui.micro(label).text_color(p.text2()))
+        })
+        .when(diff.truncated_large, |d| {
+            d.child(comparison::large_diff_banner(ui, 10., 6.))
+        })
+        .child(comparison::side_by_side_diff_cards(
+            ui,
+            &diff.edits,
+            ui.l.t("ui.quick_history_before"),
+            &selected.text,
+            ui.l.t("ui.quick_history_after"),
+            &current_text,
+            stack_sides,
+        ))
+        .child(
+            div().flex().justify_end().child(
+                ui.btn_primary(
+                    "qe-rev-restore",
+                    ui.l.t("ui.quick_history_restore"),
+                    None,
+                    this.focus.get("qe-rev-restore", cx),
+                )
+                .on_activate(cx, move |this, window, cx| {
+                    this.restore_quick_revision(prompt_id.clone(), selected_idx, window, cx);
+                }),
+            ),
+        )
+        .into_any_element()
+}
+
 fn quick_editor(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
     edit: &QuickEdit,
+    viewport_w: f32,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
@@ -1865,6 +2121,10 @@ fn quick_editor(
         .collect();
 
     let has_project = s.project.is_some();
+    let existing_prompt = edit
+        .id
+        .as_deref()
+        .and_then(|id| s.quick_lib.prompts.iter().find(|p| p.id == id));
     div()
         .flex()
         .flex_col()
@@ -1874,6 +2134,33 @@ fn quick_editor(
         .border_1()
         .border_color(p.primary())
         .bg(p.card())
+        .when_some(existing_prompt, |d, prompt| {
+            let count = prompt.revisions.len().to_string();
+            let label = ui.l.f("ui.quick_history", &[("n", &count)]);
+            let newest = prompt.revisions.len().checked_sub(1);
+            d.child(
+                div().flex().items_center().justify_end().child(
+                    ui.pill(
+                        "qe-history-toggle",
+                        label,
+                        edit.history_open,
+                        this.focus.get("qe-history-toggle", cx),
+                    )
+                    .on_activate(cx, move |this, _w, cx| {
+                        if let Some(e) = &mut this.quick_edit {
+                            e.history_open = !e.history_open;
+                            if e.history_open && e.selected_revision.is_none() {
+                                e.selected_revision = newest;
+                            }
+                        }
+                        cx.notify();
+                    }),
+                ),
+            )
+            .when(edit.history_open, |d| {
+                d.child(quick_history_drawer(this, ui, prompt, edit, viewport_w, cx))
+            })
+        })
         .child(ui.field_label(ui.l.t("ui.quick_title_label")))
         .child(framed_input(ui, &this.inp.quick_title))
         .child(ui.field_label(ui.l.t("ui.quick_trigger_label")))
@@ -2457,7 +2744,7 @@ pub fn render(
         .children(
             this.quick_edit
                 .as_ref()
-                .map(|e| quick_editor(this, ui, s, e, cx)),
+                .map(|e| quick_editor(this, ui, s, e, viewport_w, cx)),
         )
         .children(
             this.folder_edit
