@@ -27,6 +27,8 @@ pub mod context_journey_qa;
 pub mod context_map;
 pub mod context_premortem;
 pub mod context_readiness;
+pub mod context_retrospective;
+pub mod context_routine;
 pub mod context_validity;
 pub mod error;
 pub mod eval_judge;

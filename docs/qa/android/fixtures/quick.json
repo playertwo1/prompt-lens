@@ -1104,6 +1104,36 @@
         "text": "Prepare recovery for the delivery below, without running it and without publishing.\n\nDescribe the restore point, the data to preserve, the authorized action, and the check after return. Say what each step confirms.\n\nDo not delete data unless it is clear that it can be discarded. If there is no way to know the return point, say that recovery is unknown and stop, instead of inventing steps.\n\nKeep the order and the restrictions of the request. Return the script and the unknowns. If the delivery is missing, say what is missing and stop.\n\n{{clipboard}}",
         "title": "Prepare a rollback plan",
         "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "context-quality",
+        "icon": "",
+        "id": "ctx-rotina",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Turn the process below into a routine preview. Do not execute anything.\n\nExtract the slices, who owns each one, the inputs, the outputs, and the checks. Separate a fixed rule from a value that changes on each run. If a step is placed before the input it needs, say which input is missing. The work split is text only.\n\nDo not start execution and do not create an executor. Do not save the routine if the person cancels. Do not create a variant that exists only for one project. Reordering must not close a cycle or leave a field with no producer. Restoring the previous order returns fields and owners.\n\nKeep the order and the restrictions of the request. Return the preview and the dependencies. If the process is missing, say what is missing and stop.\n\n{{clipboard}}",
+        "title": "Turn into a routine",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "context-quality",
+        "icon": "",
+        "id": "ctx-retrospectiva",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Draw learning from the finished run below, without saving a preference.\n\nTie each revised decision, rework, and failure to a documented event. Separate what was a circumstance of this run from what can be a reusable suggestion. An ambiguous instruction may become a request for clarification. A passing outage does not become a rule. If the request stresses the process or what can be reused, start there. Show the suggested difference and a case that would catch a regression, without applying anything.\n\nAdopting the suggestion needs an explicit yes. If it is rejected, memory and the original texts stay as they are.\n\nKeep the order and the restrictions of the request. Return the retrospective and the proposal, ready to be undone. If what happened is missing, say what is missing and stop.\n\n{{clipboard}}",
+        "title": "Learn from this run",
+        "updatedAt": 1700000000
       }
     ]
   },
@@ -1537,6 +1567,36 @@
         "text": "Prepare recovery for the delivery below, without running it and without publishing.\n\nDescribe the restore point, the data to preserve, the authorized action, and the check after return. Say what each step confirms.\n\nDo not delete data unless it is clear that it can be discarded. If there is no way to know the return point, say that recovery is unknown and stop, instead of inventing steps.\n\nKeep the order and the restrictions of the request. Return the script and the unknowns. If the delivery is missing, say what is missing and stop.\n\n{{clipboard}}",
         "title": "Prepare a rollback plan",
         "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "context-quality",
+        "icon": "",
+        "id": "ctx-rotina",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Turn the process below into a routine preview. Do not execute anything.\n\nExtract the slices, who owns each one, the inputs, the outputs, and the checks. Separate a fixed rule from a value that changes on each run. If a step is placed before the input it needs, say which input is missing. The work split is text only.\n\nDo not start execution and do not create an executor. Do not save the routine if the person cancels. Do not create a variant that exists only for one project. Reordering must not close a cycle or leave a field with no producer. Restoring the previous order returns fields and owners.\n\nKeep the order and the restrictions of the request. Return the preview and the dependencies. If the process is missing, say what is missing and stop.\n\n{{clipboard}}",
+        "title": "Turn into a routine",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "context-quality",
+        "icon": "",
+        "id": "ctx-retrospectiva",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Draw learning from the finished run below, without saving a preference.\n\nTie each revised decision, rework, and failure to a documented event. Separate what was a circumstance of this run from what can be a reusable suggestion. An ambiguous instruction may become a request for clarification. A passing outage does not become a rule. If the request stresses the process or what can be reused, start there. Show the suggested difference and a case that would catch a regression, without applying anything.\n\nAdopting the suggestion needs an explicit yes. If it is rejected, memory and the original texts stay as they are.\n\nKeep the order and the restrictions of the request. Return the retrospective and the proposal, ready to be undone. If what happened is missing, say what is missing and stop.\n\n{{clipboard}}",
+        "title": "Learn from this run",
+        "updatedAt": 1700000000
       }
     ]
   },
@@ -1969,6 +2029,36 @@
         },
         "text": "Prepare a recuperação da entrega abaixo, sem executá-la e sem publicar.\n\nDescreva o ponto de restauração, os dados a preservar, a ação autorizada e a verificação depois da volta. Diga o que cada passo confirma.\n\nNão apague dado sem estar claro que ele pode ser descartado. Se não houver como saber o ponto de retorno, diga que a recuperação é desconhecida e pare, em vez de inventar passos.\n\nMantenha a ordem e as restrições do pedido. Entregue o roteiro e as incógnitas. Se faltar a entrega, diga o que falta e pare.\n\n{{clipboard}}",
         "title": "Prepare um plano de reversão",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "context-quality",
+        "icon": "",
+        "id": "ctx-rotina",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Transforme o processo abaixo numa prévia de rotina. Não execute nada.\n\nExtraia as fatias, quem responde por cada uma, as entradas, as saídas e as verificações. Separe regra fixa de dado que muda a cada execução. Se uma etapa ficar antes da entrada de que precisa, diga qual entrada falta. A divisão do trabalho sai só como texto.\n\nNão inicie a execução e não crie um executor. Não grave a rotina se a pessoa cancelar. Não crie uma variante exclusiva de um projeto. Reordenar não pode fechar um ciclo nem deixar um campo sem quem o produz. Voltar à ordem anterior devolve campos e responsáveis.\n\nMantenha a ordem e as restrições do pedido. Entregue a prévia e as dependências. Se faltar o processo, diga o que falta e pare.\n\n{{clipboard}}",
+        "title": "Transforme em rotina",
+        "updatedAt": 1700000000
+      },
+      {
+        "color": "",
+        "confirm2Clicks": false,
+        "deliveryMode": "insert",
+        "folderId": "context-quality",
+        "icon": "",
+        "id": "ctx-retrospectiva",
+        "pinSlot": null,
+        "scope": {
+          "kind": "global"
+        },
+        "text": "Extraia aprendizado da execução encerrada abaixo, sem gravar preferência.\n\nRelacione decisão revista, retrabalho e falha a um evento documentado. Separe o que foi circunstância desta vez do que serve como sugestão reutilizável. Instrução ambígua pode virar um pedido de esclarecimento. Indisponibilidade passageira não vira regra. Se o pedido enfatizar o processo ou o que dá para reusar, comece por isso. Mostre a diferença sugerida e um caso que pegaria regressão, sem aplicar nada.\n\nIncorporar a sugestão exige um sim explícito. Se for recusada, memória e textos originais ficam como estão.\n\nMantenha a ordem e as restrições do pedido. Entregue a retrospectiva e a proposta, pronta para ser desfeita. Se faltar o que aconteceu, diga o que falta e pare.\n\n{{clipboard}}",
+        "title": "Aprenda com esta execução",
         "updatedAt": 1700000000
       }
     ]
