@@ -1778,6 +1778,39 @@ const TABLE: &[Entry] = &[
         "Sync file saved.",
     ),
     (
+        "ui.sync_file_cleared",
+        "Sync desativado (arquivo removido).",
+        "Sync disabled (file cleared).",
+    ),
+    ("ui.sync_browse", "Escolher…", "Browse…"),
+    ("ui.sync_clear", "Limpar", "Clear"),
+    ("ui.syncing", "Sincronizando…", "Syncing…"),
+    (
+        "ui.sync_status_unconfigured",
+        "Sync desativado — escolha um arquivo JSON para ativar.",
+        "Sync disabled — choose a JSON file to enable.",
+    ),
+    (
+        "ui.sync_status_no_scope",
+        "Nenhum domínio selecionado — ative ao menos um escopo acima.",
+        "No domains selected — enable at least one scope above.",
+    ),
+    (
+        "ui.sync_status_ready",
+        "Pronto para sincronizar.",
+        "Ready to sync.",
+    ),
+    (
+        "ui.sync_status_last",
+        "Último sync às {at}: {summary}",
+        "Last synced at {at}: {summary}",
+    ),
+    (
+        "ui.sync_status_error",
+        "Erro no sync: {error}",
+        "Sync error: {error}",
+    ),
+    (
         "ui.sync_path_placeholder",
         r"C:\Users\você\OneDrive\PromptLens\sync.json",
         r"C:\Users\you\OneDrive\PromptLens\sync.json",

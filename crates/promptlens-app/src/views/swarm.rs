@@ -170,6 +170,16 @@ impl View {
             .slice_warnings(self.draft_revision, &self.draft.slices)
     }
 
+    pub(super) fn cached_runs(
+        &self,
+        hub: &AgentHub,
+    ) -> std::sync::Arc<[std::sync::Arc<promptlens_core::swarm::SwarmRun>]> {
+        let rev = hub.swarm().revision();
+        self.cache
+            .borrow_mut()
+            .cached_runs(rev, || hub.swarm().runs())
+    }
+
     pub fn subscribe(
         &self,
         window: &mut Window,
@@ -696,9 +706,7 @@ pub fn render(
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let (id, columns) = match (&this.areas.swarm.screen, s.agents()) {
-        (Screen::Runs, Some(hub))
-            if !hub.swarm().runs().is_empty() || hub.swarm().unreadable() > 0 =>
-        {
+        (Screen::Runs, Some(hub)) if hub.swarm().has_runs() || hub.swarm().unreadable() > 0 => {
             ("swarm-runs", Some(run::render_runs(this, ui, s, hub, cx)))
         }
         (Screen::Run(run_id), Some(hub)) => (

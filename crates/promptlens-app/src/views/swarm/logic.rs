@@ -228,6 +228,7 @@ pub fn preview_prompt(draft: &SwarmPromptDraft, lang: Lang) -> String {
 pub struct BuilderCache {
     preview: Option<(u64, Lang, SharedString)>,
     warnings: Option<(u64, Vec<SliceWarning>)>,
+    runs: Option<(u64, std::sync::Arc<[std::sync::Arc<SwarmRun>]>)>,
 }
 
 impl BuilderCache {
@@ -245,6 +246,21 @@ impl BuilderCache {
             let owners: Vec<String> = slices.iter().map(|s| s.owns.clone()).collect();
             compute_slice_warnings(&owners)
         })
+    }
+
+    pub fn cached_runs(
+        &mut self,
+        revision: u64,
+        compute: impl FnOnce() -> Vec<std::sync::Arc<SwarmRun>>,
+    ) -> std::sync::Arc<[std::sync::Arc<SwarmRun>]> {
+        if let Some((cached_rev, cached)) = &self.runs
+            && *cached_rev == revision
+        {
+            return std::sync::Arc::clone(cached);
+        }
+        let runs: std::sync::Arc<[std::sync::Arc<SwarmRun>]> = compute().into();
+        self.runs = Some((revision, std::sync::Arc::clone(&runs)));
+        runs
     }
 
     fn preview_prompt_with(
@@ -996,5 +1012,23 @@ mod tests {
         assert_eq!(warning_calls, 2);
         assert_ne!(first_en, updated_en);
         assert_eq!(w1, w3);
+
+        let mut runs_calls = 0usize;
+        let r1 = cache.cached_runs(10, || {
+            runs_calls += 1;
+            Vec::new()
+        });
+        let r2 = cache.cached_runs(10, || {
+            runs_calls += 1;
+            Vec::new()
+        });
+        assert_eq!(runs_calls, 1);
+        assert!(std::sync::Arc::ptr_eq(&r1, &r2));
+        let r3 = cache.cached_runs(11, || {
+            runs_calls += 1;
+            Vec::new()
+        });
+        assert_eq!(runs_calls, 2);
+        assert!(!std::sync::Arc::ptr_eq(&r1, &r3));
     }
 }

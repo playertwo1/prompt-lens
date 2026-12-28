@@ -123,42 +123,6 @@ class GitHubRepository(
         }
     }
 
-    suspend fun pollDeviceFlowOnce(
-        clientId: String = oauthClientId,
-        deviceCode: String,
-    ): GitHubAccount? {
-        val trimmedClientId = clientId.trim()
-        if (trimmedClientId.isEmpty()) {
-            throw GitHubError.PolicyViolation("GitHub OAuth client ID is not configured")
-        }
-        val epoch = accountStore.currentEpoch()
-        return when (val result = api.pollDeviceAccessToken(trimmedClientId, deviceCode)) {
-            is DeviceTokenPollResult.Authorized -> {
-                if (!accountStore.isOperationEpochCurrent(epoch)) {
-                    throw CancellationException("GitHub device flow cancelled")
-                }
-                val token = result.accessToken
-                val user = api.fetchUser(token).copy(authMethod = GitHubAuthMethod.OAUTH_DEVICE_FLOW)
-                val repos = api.fetchRepositories(token)
-                if (!accountStore.setConnected(user, token, repos, expectedEpoch = epoch)) {
-                    throw CancellationException("GitHub device flow cancelled")
-                }
-                user
-            }
-            DeviceTokenPollResult.Pending, is DeviceTokenPollResult.SlowDown -> null
-            DeviceTokenPollResult.Expired -> {
-                val err = GitHubError.DeviceFlowExpired()
-                accountStore.setDeviceFlowError(GitHubDeviceFlowError.EXPIRED, err.message, expectedEpoch = epoch)
-                throw err
-            }
-            DeviceTokenPollResult.Denied -> {
-                val err = GitHubError.DeviceFlowDenied()
-                accountStore.setDeviceFlowError(GitHubDeviceFlowError.DENIED, err.message, expectedEpoch = epoch)
-                throw err
-            }
-        }
-    }
-
     suspend fun awaitDeviceFlowAuthorization(
         prompt: GitHubDeviceCodePrompt,
         clientId: String = oauthClientId,

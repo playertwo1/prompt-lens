@@ -179,6 +179,7 @@ fun EditorPanel(
         text = draft.text,
         hasMissingVariables = missing.isNotEmpty(),
         operation = state.operation,
+        hasPendingClarify = clarifyQuestions.isNotEmpty(),
     )
     val counter = stringResource(R.string.editor_counter, draft.text.length, "${DRAFT_COUNTER_LIMIT / 1000}k")
 
@@ -472,12 +473,13 @@ private fun ClarifyPanel(
     }
 }
 
-/** Habilita Melhorar apenas com texto, sem variáveis pendentes e sem execução ativa. */
+/** Habilita Melhorar apenas com texto, sem variáveis pendentes, sem clarify aberto e sem execução ativa. */
 internal fun canImproveDraft(
     text: String,
     hasMissingVariables: Boolean,
     operation: ImproveState,
-): Boolean = text.isNotBlank() && !hasMissingVariables && operation !is ImproveState.Running
+    hasPendingClarify: Boolean = false,
+): Boolean = text.isNotBlank() && !hasMissingVariables && !hasPendingClarify && operation !is ImproveState.Running
 
 /** Mensagem visível para cada motivo de recusa de anexo. */
 internal fun RejectReason.messageRes(): Int = when (this) {

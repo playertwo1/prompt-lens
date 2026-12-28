@@ -157,7 +157,7 @@ pub(super) fn render_runs(
         )
         .child(area::project_context(ui, s));
 
-    let runs = swarm.runs();
+    let runs = this.areas.swarm.cached_runs(hub);
     let mut main = div()
         .child(area::main_title(ui, l.t("ui.swarm_runs")))
         .children(
@@ -173,7 +173,7 @@ pub(super) fn render_runs(
             l.f("ui.swarm_unreadable", &[("n", &unreadable.to_string())]),
         ));
     }
-    let rows = runs.into_iter().map(|run| {
+    let rows = runs.iter().map(|run| {
         let state = logic::run_state(&run);
         let mut parts = vec![
             l.t(logic::plan_label(&run.plan)).to_string(),

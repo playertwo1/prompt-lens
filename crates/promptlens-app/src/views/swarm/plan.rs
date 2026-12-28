@@ -81,7 +81,7 @@ pub fn render_side(
     }
 
     if let Some(hub) = s.agents() {
-        let runs = hub.swarm().runs();
+        let runs = this.areas.swarm.cached_runs(hub);
         if !runs.is_empty() {
             side = side.child(
                 div().pt(px(10.)).pb(px(2.)).child(

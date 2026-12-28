@@ -189,9 +189,6 @@ pub fn floating_height(s: &AppState, composer_lines: usize) -> f32 {
     if s.context.len() > 3 {
         h += 28.0;
     }
-    if !s.clarify.questions.is_empty() {
-        h += 88.0 + s.clarify.questions.len() as f32 * 56.0;
-    }
     h.clamp(FLOATING_SIZE.1, FLOATING_MAX_HEIGHT)
 }
 
@@ -1020,6 +1017,7 @@ impl PromptLens {
             packed_preview_cache: RefCell::new(None),
             item_preview_cache: RefCell::new(None),
             model_picker_cache: RefCell::new(None),
+            account_model_picker_cache: RefCell::new(None),
             result_scroll: ScrollHandle::new(),
             last_result_text: None,
             result_scroll_layout_key: None,

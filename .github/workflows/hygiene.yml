@@ -18,8 +18,11 @@ jobs:
   hygiene:
     name: Repository Hygiene Checks
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Check tracked file sizes, media budget, disallowed binaries, and crate-wide allow attributes
         shell: bash
@@ -87,3 +90,6 @@ jobs:
           done < <(git ls-files -z -- '*.rs')
 
           exit "$failed"
+
+      - name: Validate GitHub Actions workflow timeouts and checkout hardening
+        run: python3 -B scripts/check_workflows.py

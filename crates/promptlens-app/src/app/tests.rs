@@ -39,10 +39,56 @@ fn floating_height_scales_with_content_and_clamps_to_max() {
 #[test]
 fn clarify_only_asks_where_the_card_is_drawn() {
     use crate::state::ClarifyState;
+    assert!(ClarifyState::card_visible(Mode::Mini, Tab::Improve));
     assert!(ClarifyState::card_visible(Mode::Floating, Tab::Improve));
     assert!(ClarifyState::card_visible(Mode::Workbench, Tab::Improve));
     assert!(!ClarifyState::card_visible(Mode::Workbench, Tab::History));
-    assert!(!ClarifyState::card_visible(Mode::Mini, Tab::Improve));
+}
+
+#[test]
+fn account_model_picker_cache_reuses_rc_and_invalidates_on_limit_or_revision() {
+    use crate::views::models::{
+        ModelPickerCache, cached_ranked_models_with_limit_in, model_matches_id,
+    };
+    use promptlens_core::providers::ModelInfo;
+
+    let models = vec![
+        ModelInfo {
+            id: "alpha".into(),
+            name: "Alpha".into(),
+        },
+        ModelInfo {
+            id: "beta:latest".into(),
+            name: "Beta".into(),
+        },
+        ModelInfo {
+            id: "gamma".into(),
+            name: "Gamma".into(),
+        },
+    ];
+    let cache = ModelPickerCache::default();
+    let first = cached_ranked_models_with_limit_in(&cache, 1, &models, "", "alpha", "", 2);
+    let second = cached_ranked_models_with_limit_in(&cache, 1, &models, "", "alpha", "", 2);
+    assert!(std::rc::Rc::ptr_eq(&first, &second));
+    assert_eq!(first.visible.len(), 2);
+    assert_eq!(first.remaining_count, 1);
+
+    let expanded = cached_ranked_models_with_limit_in(&cache, 1, &models, "", "alpha", "", 3);
+    assert!(!std::rc::Rc::ptr_eq(&first, &expanded));
+    assert_eq!(expanded.visible.len(), 3);
+
+    let zero = cached_ranked_models_with_limit_in(&cache, 1, &models, "", "alpha", "", 0);
+    assert!(zero.visible.is_empty());
+    assert_eq!(zero.matched_count, 3);
+    assert_eq!(zero.remaining_count, 3);
+
+    let rev2 = cached_ranked_models_with_limit_in(&cache, 2, &models, "", "alpha", "", 2);
+    assert!(!std::rc::Rc::ptr_eq(&first, &rev2));
+
+    assert!(model_matches_id("alpha", "alpha"));
+    assert!(model_matches_id("models/alpha", "alpha"));
+    assert!(model_matches_id("beta", "beta:latest"));
+    assert!(!model_matches_id("gamma", "beta:latest"));
 }
 
 #[test]

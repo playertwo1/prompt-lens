@@ -93,6 +93,19 @@ pub(crate) fn pending_sync_path_to_apply(
     Some((!trimmed.is_empty()).then(|| trimmed.to_string()))
 }
 
+pub(crate) fn sync_action_states(
+    input_raw: &str,
+    saved: Option<&str>,
+    scope: promptlens_core::storage::SyncScope,
+    in_flight: bool,
+) -> (bool, bool) {
+    let has_path =
+        !input_raw.trim().is_empty() || saved.is_some_and(|path| !path.trim().is_empty());
+    let can_sync_now = !in_flight && has_path && scope.any();
+    let can_transfer = !in_flight && scope.any();
+    (can_sync_now, can_transfer)
+}
+
 fn text_row(
     this: &PromptLens,
     ui: &Ui,
@@ -340,9 +353,62 @@ impl PromptLens {
         self.inp
             .sync_path
             .update(cx, |i, cx| i.set_value(v.clone(), window, cx));
+        let cleared = v.is_empty();
         self.st.update(cx, |s, cx| {
-            s.set_sync_path(Some(v), cx);
-            let msg = s.l().t("ui.sync_file_saved").to_string();
+            s.set_sync_path((!cleared).then_some(v), cx);
+            let key = if cleared {
+                "ui.sync_file_cleared"
+            } else {
+                "ui.sync_file_saved"
+            };
+            let msg = s.l().t(key).to_string();
+            s.notify_user(msg, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn browse_sync_path(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let current = self.inp.sync_path.read(cx).value().trim().to_string();
+        let current_path = std::path::PathBuf::from(&current);
+        let start_dir = current_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| std::env::var_os("USERPROFILE").map(std::path::PathBuf::from))
+            .unwrap_or_default();
+        let suggested = current_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("promptlens-sync.json")
+            .to_string();
+        let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let path_str = path.to_string_lossy().into_owned();
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.inp
+                        .sync_path
+                        .update(cx, |i, cx| i.set_value(path_str.clone(), window, cx));
+                    this.st.update(cx, |s, cx| {
+                        s.set_sync_path(Some(path_str), cx);
+                        let msg = s.l().t("ui.sync_file_saved").to_string();
+                        s.notify_user(msg, cx);
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn clear_sync_path(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.inp
+            .sync_path
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.st.update(cx, |s, cx| {
+            s.set_sync_path(None, cx);
+            let msg = s.l().t("ui.sync_file_cleared").to_string();
             s.notify_user(msg, cx);
         });
         cx.notify();
@@ -1227,24 +1293,85 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
             .into_any_element(),
     ];
 
+    let sync_raw = this.inp.sync_path.read(cx).value().to_string();
+    let sync_saved = s.settings.sync_file_path.as_deref();
+    let sync_dirty = is_text_setting_dirty(&sync_raw, sync_saved.unwrap_or(""));
+    let sync_has_path =
+        !sync_raw.trim().is_empty() || sync_saved.is_some_and(|path| !path.trim().is_empty());
+    let (can_sync_now, can_sync_transfer) = sync_action_states(
+        &sync_raw,
+        sync_saved,
+        s.settings.sync_scope,
+        s.sync_ui.in_flight,
+    );
+    let sync_apply_focus = this.focus.get("apply-sync", cx);
+    let sync_apply_btn = if sync_dirty {
+        ui.btn_primary("apply-sync", ui.l.t("ui.apply"), None, sync_apply_focus)
+    } else {
+        ui.btn_secondary("apply-sync", ui.l.t("ui.apply"), sync_apply_focus)
+    }
+    .on_activate(cx, |this, window, cx| {
+        this.apply_sync_path_input(window, cx)
+    });
+    let sync_status_el = if s.sync_ui.in_flight {
+        ui.micro(ui.l.t("ui.syncing")).text_color(p.text2())
+    } else if let Some(err) = &s.sync_ui.last_error {
+        ui.micro(ui.l.f("ui.sync_status_error", &[("error", err)]))
+            .text_color(p.danger())
+    } else if !sync_has_path {
+        ui.micro(ui.l.t("ui.sync_status_unconfigured"))
+            .text_color(p.muted())
+    } else if !s.settings.sync_scope.any() {
+        ui.micro(ui.l.t("ui.sync_status_no_scope"))
+            .text_color(p.muted())
+    } else if let (Some(at), Some(summary)) = (&s.sync_ui.last_synced_at, &s.sync_ui.last_summary) {
+        ui.micro(ui.l.f("ui.sync_status_last", &[("at", at), ("summary", summary)]))
+            .text_color(p.text2())
+    } else {
+        ui.micro(ui.l.t("ui.sync_status_ready"))
+            .text_color(p.muted())
+    };
     let sync_rows: Vec<AnyElement> = vec![
-        text_row(
-            this,
-            ui,
-            (
-                "apply-sync",
-                "ui.sync_file",
-                is_text_setting_dirty(
-                    &this.inp.sync_path.read(cx).value(),
-                    s.settings.sync_file_path.as_deref().unwrap_or(""),
-                ),
-            ),
-            &this.inp.sync_path,
-            Some(ui.l.t("ui.sync_note").to_string()),
-            |this, window, cx| this.apply_sync_path_input(window, cx),
-            cx,
-        )
-        .into_any_element(),
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px(px(14.))
+            .py(px(10.))
+            .child(ui.field_label(ui.l.t("ui.sync_file")))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().child(framed_input_state(
+                        ui,
+                        ui.l.t("ui.sync_file"),
+                        &this.inp.sync_path,
+                        false,
+                    )))
+                    .child(sync_apply_btn)
+                    .child(
+                        ui.btn_secondary(
+                            "sync-browse",
+                            ui.l.t("ui.sync_browse"),
+                            this.focus.get("sync-browse", cx),
+                        )
+                        .on_activate(cx, |this, window, cx| this.browse_sync_path(window, cx)),
+                    )
+                    .when(sync_has_path, |d| {
+                        d.child(
+                            ui.btn_secondary(
+                                "sync-clear",
+                                ui.l.t("ui.sync_clear"),
+                                this.focus.get("sync-clear", cx),
+                            )
+                            .on_activate(cx, |this, window, cx| this.clear_sync_path(window, cx)),
+                        )
+                    }),
+            )
+            .child(ui.micro(ui.l.t("ui.sync_note")).text_color(p.muted()))
+            .into_any_element(),
         toggle_row(
             this,
             ui,
@@ -1289,35 +1416,55 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
         .into_any_element(),
         div()
             .flex()
-            .flex_wrap()
+            .flex_col()
             .gap(px(8.))
             .px(px(14.))
             .py(px(10.))
             .child(
-                ui.btn_primary(
-                    "sync-now",
-                    ui.l.t("ui.sync_now"),
-                    None,
-                    this.focus.get("sync-now", cx),
-                )
-                .on_activate(cx, |this, window, cx| this.sync_now(window, cx)),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(
+                        ui.btn_primary_state(
+                            "sync-now",
+                            if s.sync_ui.in_flight {
+                                ui.l.t("ui.syncing")
+                            } else {
+                                ui.l.t("ui.sync_now")
+                            },
+                            None,
+                            can_sync_now,
+                            this.focus.get("sync-now", cx),
+                        )
+                        .when(can_sync_now, |d| {
+                            d.on_activate(cx, |this, window, cx| this.sync_now(window, cx))
+                        }),
+                    )
+                    .child(
+                        ui.btn_secondary_state(
+                            "sync-export",
+                            ui.l.t("ui.sync_export"),
+                            can_sync_transfer,
+                            this.focus.get("sync-export", cx),
+                        )
+                        .when(can_sync_transfer, |d| {
+                            d.on_activate(cx, |this, _w, cx| this.export_sync(cx))
+                        }),
+                    )
+                    .child(
+                        ui.btn_secondary_state(
+                            "sync-import",
+                            ui.l.t("ui.sync_import"),
+                            can_sync_transfer,
+                            this.focus.get("sync-import", cx),
+                        )
+                        .when(can_sync_transfer, |d| {
+                            d.on_activate(cx, |this, _w, cx| this.import_sync(cx))
+                        }),
+                    ),
             )
-            .child(
-                ui.btn_secondary(
-                    "sync-export",
-                    ui.l.t("ui.sync_export"),
-                    this.focus.get("sync-export", cx),
-                )
-                .on_activate(cx, |this, _w, cx| this.export_sync(cx)),
-            )
-            .child(
-                ui.btn_secondary(
-                    "sync-import",
-                    ui.l.t("ui.sync_import"),
-                    this.focus.get("sync-import", cx),
-                )
-                .on_activate(cx, |this, _w, cx| this.import_sync(cx)),
-            )
+            .child(sync_status_el)
             .into_any_element(),
     ];
 
@@ -1621,7 +1768,7 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
 mod tests {
     use super::{
         apply_timeout_value, clear_timeout_error, is_text_setting_dirty, parse_timeout_seconds,
-        pending_sync_path_to_apply, validate_custom_style_input,
+        pending_sync_path_to_apply, sync_action_states, validate_custom_style_input,
     };
     use crate::i18n::L;
     use crate::state::{MAX_TIMEOUT_SECONDS, MIN_TIMEOUT_SECONDS};
@@ -1669,6 +1816,33 @@ mod tests {
     }
 
     #[test]
+    fn sync_action_states_respect_path_scope_and_in_flight() {
+        let all = promptlens_core::storage::SyncScope::default();
+        let none = promptlens_core::storage::SyncScope {
+            rules: false,
+            structures: false,
+            quick_prompts: false,
+        };
+        assert_eq!(sync_action_states("", None, all, false), (false, true));
+        assert_eq!(
+            sync_action_states(r"C:\sync.json", None, all, false),
+            (true, true)
+        );
+        assert_eq!(
+            sync_action_states("", Some(r"C:\sync.json"), all, false),
+            (true, true)
+        );
+        assert_eq!(
+            sync_action_states(r"C:\sync.json", None, none, false),
+            (false, false)
+        );
+        assert_eq!(
+            sync_action_states(r"C:\sync.json", None, all, true),
+            (false, false)
+        );
+    }
+
+    #[test]
     fn settings_save_toast_strings_exist_in_both_languages() {
         let builtin_apps = super::BUILTIN_CTRL_SHIFT_V_APPS.join(", ");
         for lang in [Lang::PtBr, Lang::En] {
@@ -1678,6 +1852,13 @@ mod tests {
                 "ui.editor_saved",
                 "ui.cli_template_saved",
                 "ui.sync_file_saved",
+                "ui.sync_file_cleared",
+                "ui.sync_browse",
+                "ui.sync_clear",
+                "ui.syncing",
+                "ui.sync_status_unconfigured",
+                "ui.sync_status_no_scope",
+                "ui.sync_status_ready",
                 "ui.paste_custom_apps_saved",
             ] {
                 let text = l.t(key);

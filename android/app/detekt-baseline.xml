@@ -215,7 +215,6 @@
     <ID>ThrowsCount:GitHubRepository.kt$GitHubRepository$suspend fun connectWithPersonalToken(token: String): GitHubAccount</ID>
     <ID>ThrowsCount:GitHubRepository.kt$GitHubRepository$suspend fun fetchSelectiveFiles(paths: List&lt;String&gt;): GitHubProjectContext</ID>
     <ID>ThrowsCount:GitHubRepository.kt$GitHubRepository$suspend fun loadBranchTree(repo: GitHubRepoSummary, branch: GitHubBranch)</ID>
-    <ID>ThrowsCount:GitHubRepository.kt$GitHubRepository$suspend fun pollDeviceFlowOnce( clientId: String = oauthClientId, deviceCode: String, ): GitHubAccount?</ID>
     <ID>ThrowsCount:GitHubRepository.kt$GitHubRepository$suspend fun refreshRepositories(): List&lt;GitHubRepoSummary&gt;</ID>
     <ID>ThrowsCount:GitHubRepository.kt$GitHubRepository$suspend fun selectRepository(repo: GitHubRepoSummary)</ID>
     <ID>ThrowsCount:GitHubRepository.kt$GitHubRepository$suspend fun startDeviceFlow(clientId: String = oauthClientId): GitHubDeviceCodePrompt</ID>

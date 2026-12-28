@@ -237,6 +237,7 @@ impl AppState {
         let job = crate::engine::FreshReaderJob {
             backend,
             candidate,
+            lang: self.lang,
             profiles: self.profiles.clone(),
             clis: self.clis.clone(),
             preferred,
