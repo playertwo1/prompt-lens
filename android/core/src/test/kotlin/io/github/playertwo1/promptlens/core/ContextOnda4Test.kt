@@ -220,4 +220,26 @@ class ContextOnda4Test {
             },
         )
     }
+
+    @Test
+    fun s30CompatibilidadeNaoVerificadaGeraInsufficientEvidenceENaoBlocked() {
+        val reqUncheckedCompat = RequirementTrace(
+            requirementId = "REQ-COMPAT",
+            changeRef = "commit-2",
+            proofState = RequirementProofState.PASSED,
+            compatibilityVerified = false,
+        )
+        val knownRollback = RollbackPlanInput(
+            restorePoint = "tag v0.9.0",
+            authorizedAction = "git revert commit-2",
+            postReturnCheck = "Executar :core:test",
+        )
+        val report = assessDeliveryReadiness(
+            DeliveryReadinessInput("rel-compat", listOf(reqUncheckedCompat), rollbackPlan = knownRollback),
+        )
+        assertEquals(ReadinessStatus.INSUFFICIENT_EVIDENCE, report.status)
+        assertTrue(report.blockers.isEmpty())
+        assertEquals(1, report.missingEvidence.size)
+        assertTrue(report.missingEvidence.single().contains("REQ-COMPAT"))
+    }
 }

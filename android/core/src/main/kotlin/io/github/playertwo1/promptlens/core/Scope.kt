@@ -321,12 +321,11 @@ private fun modePhrase(mode: ScopeMode, pt: Boolean): String = when (mode) {
     }
 }
 
-private const val PT_PREFIX = "\n\nEscopo: "
-private const val EN_PREFIX = "\n\nScope: "
 private const val PT_LIMITS_PREFIX = "- Limites do pedido, valem em qualquer escopo: \""
 private const val EN_LIMITS_PREFIX = "- Limits in the request, valid in any scope: \""
 private const val PT_ORDER_LINE = "- Mantenha a ordem pedida."
 private const val EN_ORDER_LINE = "- Keep the requested order."
+private val SCOPE_SEPARATORS = listOf("\n\n", "\r\n\r\n")
 
 private fun isKnownScopeBlock(block: String, pt: Boolean): Boolean {
     val lines = block.split('\n')
@@ -347,19 +346,25 @@ private fun isKnownScopeBlock(block: String, pt: Boolean): Boolean {
 }
 
 /**
- * Remove o bloco final de escopo conhecido e devolve o texto original exato (byte a byte).
- * Se não houver bloco conhecido no fim, devolve [text] inalterado.
+ * Remove todos os blocos finais de escopo conhecidos (em loop, igual ao Rust) e devolve o texto
+ * original exato (byte a byte). Se não houver bloco conhecido no fim, devolve [text] inalterado.
  */
 fun stripScope(text: String): String {
-    val ptIdx = text.lastIndexOf(PT_PREFIX)
-    val enIdx = text.lastIndexOf(EN_PREFIX)
-    val (idx, pt) = when {
-        ptIdx < 0 && enIdx < 0 -> return text
-        ptIdx > enIdx -> ptIdx to true
-        else -> enIdx to false
+    var cur = text
+    while (true) {
+        var stripped: String? = null
+        for (sep in SCOPE_SEPARATORS) {
+            val pos = cur.lastIndexOf(sep)
+            if (pos >= 0) {
+                val candidate = cur.substring(pos + sep.length)
+                if (isKnownScopeBlock(candidate, pt = true) || isKnownScopeBlock(candidate, pt = false)) {
+                    stripped = cur.substring(0, pos)
+                    break
+                }
+            }
+        }
+        cur = stripped ?: return cur
     }
-    val block = text.substring(idx + 2)
-    return if (isKnownScopeBlock(block, pt)) text.substring(0, idx) else text
 }
 
 /**

@@ -175,6 +175,51 @@ class ContextOnda3Test {
     }
 
     @Test
+    fun temporarioNaoSobrescreveRegraPermanenteNemDeExecucao() {
+        val globalRule = KnowledgeItem(
+            id = "global-rule",
+            topic = "formato-saida",
+            content = "JSON estruturado",
+            scope = KnowledgeScope.GLOBAL,
+            origin = "user-pref",
+            createdAtEpochMs = 100L,
+        )
+        val projectRule = KnowledgeItem(
+            id = "project-rule",
+            topic = "formato-saida",
+            content = "Markdown conciso",
+            scope = KnowledgeScope.PROJECT,
+            origin = "repo/rules.md",
+            createdAtEpochMs = 200L,
+            projectId = "A",
+        )
+        val tempNote = KnowledgeItem(
+            id = "temp-note",
+            topic = "formato-saida",
+            content = "Rascunho temporário",
+            scope = KnowledgeScope.TEMPORARY,
+            origin = "session",
+            createdAtEpochMs = 900L,
+            projectId = "A",
+            expiresAtEpochMs = 2_000L,
+        )
+
+        val preview = KnowledgeStore()
+            .upsert(globalRule)
+            .upsert(projectRule)
+            .upsert(tempNote)
+            .preview(ValidityQuery(projectId = "A", nowEpochMs = 1_000L))
+
+        assertEquals(0, KnowledgeScope.TEMPORARY.priority)
+        assertEquals("project-rule", preview.resolvedByTopic["formato-saida"]?.id)
+        assertEquals(KnowledgeScope.PROJECT, preview.resolvedByTopic["formato-saida"]?.scope)
+        val conflict = preview.conflicts.single()
+        assertEquals("project-rule", conflict.winnerId)
+        assertFalse(conflict.sessionOnlyOverride)
+        assertTrue("temp-note" in conflict.overriddenIds)
+    }
+
+    @Test
     fun cps21RedigeSegredosReconferindoRevisaoEProvasEBloqueiaDespachoDuplicado() {
         val rawToken = "ghp_1234567890abcdefghij1234567890abcd"
         val pkg = HandoffPackage(

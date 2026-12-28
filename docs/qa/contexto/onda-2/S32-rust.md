@@ -12,7 +12,7 @@ Data: 28/12/2026 · Branch: `feat/contexto-s19-s32` · Base HEAD: `1b740cbb0e12c
 ## Separação de provas
 
 - **Avaliação sintética / testes unitários Rust**: `PASS` (7 testes em `eval_lab::tests` + paridade `context_quality` + suíte completa `promptlens-core` verde).
-- **Execução real da tarefa (LLM / agente destinatário)**: `NOT_RUN` (não executada nesta prova de núcleo; registrada explicitamente como `NOT_RUN` nos relatórios sintéticos).
+- **Execução real da tarefa (LLM / agente destinatário)**: executada separadamente em [`modelo-real.md`](./modelo-real.md) / [`rodadas.json`](./rodadas.json) com `gpt-6-luna` (`2/3 PASS` nos checks automáticos; `3/3 rc=0`, detalhe da revisão textual em `modelo-real.md`). A prova deste arquivo (`S32-rust.md`) continua estritamente sintética no núcleo Rust.
 - **Aceite humano**: `NOT_RUN`.
 
 ## Tabela por caso (CPS32 e protocolo S32)

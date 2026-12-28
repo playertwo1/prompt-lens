@@ -2,13 +2,16 @@ package io.github.playertwo1.promptlens.core
 
 import java.util.Locale
 
-/** Escopo de validade de um item de conhecimento (S20). Quanto maior [priority], mais específico. */
+/**
+ * Escopo de validade de um item de conhecimento (S20). Quanto maior [priority], mais específico.
+ * `TEMPORARY` tem precedência 0 para não sobrescrever regras permanentes (alinhado ao Rust).
+ */
 enum class KnowledgeScope(val priority: Int, val permanent: Boolean) {
     GLOBAL(priority = 1, permanent = true),
     PROJECT(priority = 2, permanent = true),
     FEATURE(priority = 3, permanent = true),
     RUN(priority = 4, permanent = false),
-    TEMPORARY(priority = 5, permanent = false),
+    TEMPORARY(priority = 0, permanent = false),
 }
 
 /** Item classificado por origem, data, projeto, validade e reutilização (S20.1). */

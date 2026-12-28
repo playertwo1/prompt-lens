@@ -135,7 +135,7 @@ fun assessDeliveryReadiness(input: DeliveryReadinessInput): DeliveryReadinessRep
             RequirementProofState.PASSED -> Unit
         }
         if (!req.compatibilityVerified) {
-            blockers += "Compatibilidade não verificada ou quebrada em ${req.requirementId}"
+            missingEvidence += "Compatibilidade ainda não verificada em ${req.requirementId}"
         }
         if (req.required && !req.documentationUpdated) {
             missingEvidence += "Documentação pendente para ${req.requirementId}"

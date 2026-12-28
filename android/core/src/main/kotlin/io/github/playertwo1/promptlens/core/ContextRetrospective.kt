@@ -221,21 +221,26 @@ fun applyRetrospectiveDecision(
         snapshot.prompts
     }
 
-    val scope = if (projectId != null) KnowledgeScope.PROJECT else KnowledgeScope.GLOBAL
-    val newKnowledge = KnowledgeItem(
-        id = "retro-${suggestion.id}",
-        topic = suggestion.regressionCase.title,
-        content = suggestion.summary,
-        scope = scope,
-        origin = "retrospective:${suggestion.sourceEventId}",
-        createdAtEpochMs = nowEpochMs,
-        projectId = projectId,
-        reusable = true,
-        active = true,
-    )
+    val updatedMemory = if (suggestion.targetPromptId == null) {
+        val scope = if (projectId != null) KnowledgeScope.PROJECT else KnowledgeScope.GLOBAL
+        val newKnowledge = KnowledgeItem(
+            id = "retro-${suggestion.id}",
+            topic = suggestion.regressionCase.title,
+            content = suggestion.summary,
+            scope = scope,
+            origin = "retrospective:${suggestion.sourceEventId}",
+            createdAtEpochMs = nowEpochMs,
+            projectId = projectId,
+            reusable = true,
+            active = true,
+        )
+        snapshot.memory.upsert(newKnowledge)
+    } else {
+        snapshot.memory
+    }
 
     val updatedSnapshot = RetrospectiveWorkspaceSnapshot(
-        memory = snapshot.memory.upsert(newKnowledge),
+        memory = updatedMemory,
         prompts = updatedPrompts,
     )
 

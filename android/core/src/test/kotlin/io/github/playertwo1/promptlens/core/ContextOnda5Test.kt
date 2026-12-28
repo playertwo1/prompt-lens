@@ -227,7 +227,52 @@ class ContextOnda5Test {
         assertEquals(snapshot, approved.rollbackSnapshot)
         assertTrue(approved.snapshot.prompts.first().text.contains("migração de dados"))
         assertEquals(1, approved.snapshot.prompts.first().revisions.size)
+        assertEquals(originalMemory, approved.snapshot.memory)
+    }
+
+    @Test
+    fun cps31SugestaoSemTargetPromptIdAtualizaMemoriaEPreservaPrompts() {
+        val originalPrompt = QuickPrompt(
+            id = "prompt-plano",
+            title = "Planejar entrega",
+            text = "Monte o plano da entrega atual.",
+            folderId = CONTEXT_QUALITY_FOLDER_ID,
+            updatedAt = 100L,
+        )
+        val originalMemory = KnowledgeStore(
+            items = listOf(
+                KnowledgeItem(
+                    id = "mem-1",
+                    topic = "Estilo de revisão",
+                    content = "Sempre citar arquivo e linha",
+                    scope = KnowledgeScope.PROJECT,
+                    origin = "user",
+                    createdAtEpochMs = 100L,
+                    projectId = "prompt-lens",
+                ),
+            ),
+        )
+        val snapshot = RetrospectiveWorkspaceSnapshot(
+            memory = originalMemory,
+            prompts = listOf(originalPrompt),
+        )
+        val events = listOf(
+            DocumentedRunEvent(
+                id = "ev-proc",
+                kind = RetrospectiveEventKind.REWORK,
+                summary = "Checklist sem etapa de rollback",
+                documentedRef = "docs/qa/exec-44.md#L7",
+                circumstance = RetrospectiveCircumstance.REUSABLE_PROCESS_GAP,
+                targetPromptId = null,
+                proposedClarification = "Sempre documentar plano de rollback antes de publicar.",
+            ),
+        )
+        val suggestion = buildRetrospective("run-44", events, snapshot.prompts).reusableSuggestions.single()
+        val approved = applyRetrospectiveDecision(snapshot, suggestion, SuggestionDecision.APPROVED, 300L, "prompt-lens")
+        assertTrue(approved.applied)
+        assertEquals(listOf(originalPrompt), approved.snapshot.prompts)
         assertEquals(2, approved.snapshot.memory.items.size)
+        assertTrue(approved.snapshot.memory.items.any { it.id == "retro-sug-ev-proc" })
     }
 
     @Test

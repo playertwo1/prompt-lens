@@ -13,7 +13,7 @@ Data: 28/12/2026 · Branch: `feat/contexto-s19-s32` · Base HEAD: `e66bdbd9e2629
 ## Separação de provas
 
 - **Avaliação sintética / testes unitários Rust**: `PASS` (11 novos testes em `context_map`, `context_validity`, `context_handoff` e `context_audit` + paridade `context_quality` + suíte completa `promptlens-core` verde: `949 passed; 0 failed; 8 ignored` + `1 passed` doc-test).
-- **Execução real (LLM / agente destinatário / fluxo completo de UI)**: `NOT_RUN`.
+- **Execução real (LLM / agente destinatário)**: executada separadamente em [`modelo-real.md`](./modelo-real.md) / [`rodadas.json`](./rodadas.json) com `gpt-6-luna` (`4/4 PASS`, incluindo `s22_auditar_docs_readonly` em repositório temporário inalterado). Fluxo completo de UI, emulador/TalkBack e aceite humano permanecem `NOT_RUN`.
 - **Aceite humano**: `NOT_RUN`.
 
 ## Tabela por caso (CPS19–CPS22 e atalhos)

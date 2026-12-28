@@ -115,4 +115,14 @@ class ScopeTest {
         assertTrue(applied.startsWith(original))
         assertEquals(original, stripScope(applied))
     }
+
+    @Test
+    fun stripScopeRemoveMultiplosBlocosEmLoopECrlf() {
+        val original = "Ajuste a validação de entrada."
+        val once = applyScope(original, ScopeMode.ESSENCIAL, "pt")
+        val block = once.removePrefix("$original\n\n")
+        val doubled = "$once\r\n\r\n$block"
+        assertEquals(original, stripScope(doubled))
+        assertEquals(applyScope(original, ScopeMode.EXPANDIDO, "pt"), applyScope(doubled, ScopeMode.EXPANDIDO, "pt"))
+    }
 }

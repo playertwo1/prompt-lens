@@ -12,7 +12,7 @@ Data: 28/12/2026 · Branch: `feat/contexto-s19-s32` · Base HEAD: `2c9dae41036c5
 
 - **Avaliação sintética / testes unitários Rust**: `PASS` (4 novos testes em `context_routine` e `context_retrospective` + paridade completa `S19`–`S32` em `quick.rs` + suíte completa `promptlens-core` verde: `961 passed; 0 failed; 8 ignored` + `1 passed` doc-test).
 - **Piloto de variante por projeto em S23 (condição S18)**: `NOT_RUN` (mantido `project_variant_allowed = false`; bloqueia apenas o aceite de variante exclusiva por projeto até piloto em dois projetos reais).
-- **Execução real (LLM / agente destinatário / fluxo completo de UI)**: `NOT_RUN`.
+- **Execução real (LLM / agente destinatário)**: executada separadamente em [`modelo-real.md`](./modelo-real.md) / [`rodadas.json`](./rodadas.json) com `gpt-6-luna` (`2/2 PASS`, cobrindo `ctx-rotina` e `ctx-retrospectiva`). Fluxo completo de UI, emulador/TalkBack, piloto S23/S18 e aceite humano permanecem `NOT_RUN`.
 - **Aceite humano**: `NOT_RUN`.
 
 ## Tabela por caso (CPS23, CPS31 e atalhos)
