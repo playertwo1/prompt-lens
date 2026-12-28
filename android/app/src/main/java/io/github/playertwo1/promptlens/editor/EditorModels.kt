@@ -47,6 +47,11 @@ sealed interface ResultSource {
     data class Provider(val name: String) : ResultSource
 }
 
+/** Entradas mascaradas usadas na conferência local de fidelidade. Só em memória; nunca gravadas. */
+data class FidelityInputs(val request: String, val context: String) {
+    override fun toString(): String = "FidelityInputs(redacted)"
+}
+
 data class ImproveResult(
     val draftId: String,
     val revision: Long,
@@ -56,6 +61,8 @@ data class ImproveResult(
     val sensitive: Boolean = false,
     /** Conferência automática contra o pedido e o contexto enviados. Só em memória; nunca é gravada. */
     val fidelity: FidelityReport? = null,
+    /** Pedido e contexto mascarados mantidos só em memória para reavaliar fidelidade ao editar. */
+    val fidelityInputs: FidelityInputs? = null,
 )
 
 /** Motivo de falha exibido ao usuário. [RedactionFailed] bloqueia o envio (falha fechada). */
@@ -72,6 +79,7 @@ enum class FailureReason {
     Refused,
     OutputLimit,
     RequestTooLarge,
+
     /** A conta escolhida está pausada ou desconectada: pede nova escolha, sem trocar em silêncio. */
     ChosenUnavailable,
 
@@ -87,7 +95,7 @@ enum class FailureReason {
 
 sealed interface ImproveState {
     data object Idle : ImproveState
-    data class Running(val operationId: String) : ImproveState
+    data class Running(val operationId: String, val previousResult: ImproveResult? = null) : ImproveState
     data class Done(val result: ImproveResult) : ImproveState
     data class Failed(val reason: FailureReason) : ImproveState
 }
@@ -109,11 +117,18 @@ data class UndoPoint(val previousText: String, val acceptedText: String)
  */
 data class ReceivedText(val text: String)
 
+/** Erro tipado do leitor novo (R13), sempre traduzido via recursos de string na UI. */
+sealed interface FreshReaderError {
+    data class Failed(val reason: FailureReason) : FreshReaderError
+    data object EmptyResponse : FreshReaderError
+    data object Unexpected : FreshReaderError
+}
+
 /** Estado em memória do cartão opcional "Leitor novo" (R13). Nunca é persistido. */
 data class FreshReaderState(
     val busy: Boolean = false,
     val output: String? = null,
-    val error: String? = null,
+    val error: FreshReaderError? = null,
     val forText: String = "",
 )
 
@@ -157,9 +172,7 @@ interface PromptImprover {
      * Executa o teste opcional do leitor novo (R13) enviando apenas [candidate],
      * sem o pedido original, contexto ou histórico.
      */
-    suspend fun runFreshReader(candidate: String): String {
-        throw NoProviderException()
-    }
+    suspend fun runFreshReader(candidate: String): String = throw NoProviderException()
 }
 
 /** Resultado de um envio: o texto e a origem fixada no momento do envio, nunca a escolha de depois. */

@@ -1,11 +1,8 @@
 package io.github.playertwo1.promptlens.ui.screens
 
-import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
-import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -60,6 +57,8 @@ import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.editor.ReceivedTextContent
 import io.github.playertwo1.promptlens.ui.editor.ResultContent
 import io.github.playertwo1.promptlens.ui.editor.improveFailureMessage
+import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
+import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 /**
@@ -277,13 +276,23 @@ private fun ResultReadyRow(onClick: () -> Unit) {
     }
 }
 
-/** Primeiro acesso sem texto: atalhos iniciais para projeto e balão flutuante. */
+/** Primeiro acesso sem texto: atalhos iniciais para enxame, projeto e balão flutuante. */
 @Composable
 private fun FirstAccessRows(
     onOpenProjects: () -> Unit,
     onOpenBalloon: () -> Unit,
 ) {
+    val openSwarm = LocalSwarmHost.current?.openStandalone
     LensSectionTitle(text = stringResource(R.string.inicio_start_here))
+    if (openSwarm != null) {
+        ActionRow(
+            icon = R.drawable.ic_grid,
+            title = stringResource(R.string.start_swarm_creator),
+            supporting = stringResource(R.string.start_swarm_creator_detail),
+            onClick = openSwarm,
+        )
+        LensRowDivider()
+    }
     ActionRow(
         icon = R.drawable.ic_nav_folder,
         title = stringResource(R.string.start_select_project),
@@ -364,7 +373,9 @@ private fun ResultPane(
     onSentToAgent: (String) -> Unit,
 ) {
     val state by session.state.collectAsStateWithLifecycle()
-    if (state.operation is ImproveState.Done) {
+    val hasResult = state.operation is ImproveState.Done ||
+        (state.operation as? ImproveState.Running)?.previousResult != null
+    if (hasResult) {
         ResultContent(
             session = session,
             onAccepted = {},

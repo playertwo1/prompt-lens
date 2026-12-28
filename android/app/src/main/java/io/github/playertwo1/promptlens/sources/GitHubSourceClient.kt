@@ -1,8 +1,6 @@
 package io.github.playertwo1.promptlens.sources
 
 import io.github.playertwo1.promptlens.project.ProjectStore
-import java.io.IOException
-import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -15,6 +13,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Response
+import java.io.IOException
+import java.net.URLEncoder
 
 /** Repositório ao alcance da conta. O [id] não muda quando o repositório é renomeado ou transferido. */
 data class GitHubRepoItem(
@@ -62,20 +62,16 @@ class GitHubSourceClient(
         mapError = ::mapError,
     )
 
-    suspend fun repositories(page: Int): RemoteResult<GitHubPage<GitHubRepoItem>> =
-        page("$base/user/repos?per_page=$PAGE_SIZE&sort=pushed&page=$page", ::repo)
+    suspend fun repositories(page: Int): RemoteResult<GitHubPage<GitHubRepoItem>> = page("$base/user/repos?per_page=$PAGE_SIZE&sort=pushed&page=$page", ::repo)
 
-    suspend fun repository(id: Long): RemoteResult<GitHubRepoItem> =
-        get("$base/repositories/$id") { body, _ -> (body as? JsonObject)?.let(::repo) }
+    suspend fun repository(id: Long): RemoteResult<GitHubRepoItem> = get("$base/repositories/$id") { body, _ -> (body as? JsonObject)?.let(::repo) }
 
-    suspend fun branches(repoId: Long, page: Int): RemoteResult<GitHubPage<String>> =
-        page("$base/repositories/$repoId/branches?per_page=$PAGE_SIZE&page=$page") { it.text("name") }
+    suspend fun branches(repoId: Long, page: Int): RemoteResult<GitHubPage<String>> = page("$base/repositories/$repoId/branches?per_page=$PAGE_SIZE&page=$page") { it.text("name") }
 
     /** Commit atual da branch. [SourceState.Removed] quando ela não existe mais. */
-    suspend fun head(repoId: Long, branch: String): RemoteResult<String> =
-        get("$base/repositories/$repoId/git/ref/heads/${encodePath(branch)}") { body, _ ->
-            ((body as? JsonObject)?.get("object") as? JsonObject)?.text("sha")
-        }
+    suspend fun head(repoId: Long, branch: String): RemoteResult<String> = get("$base/repositories/$repoId/git/ref/heads/${encodePath(branch)}") { body, _ ->
+        ((body as? JsonObject)?.get("object") as? JsonObject)?.text("sha")
+    }
 
     /** Uma pasta, um nível por vez: o repositório inteiro nunca é baixado. [treeish] é um commit ou uma árvore. */
     suspend fun folder(repoId: Long, treeish: String, parent: String = ""): RemoteResult<GitHubFolder> {
@@ -129,11 +125,10 @@ class GitHubSourceClient(
     }
 
     /** Texto de [path] em [commit]. Arquivo ausente nessa revisão é [SourceState.Removed]. */
-    suspend fun file(repoId: Long, path: String, commit: String): RemoteResult<RemoteText> =
-        when (val found = locate(repoId, path, commit)) {
-            is RemoteResult.Failure -> found
-            is RemoteResult.Ok -> blob(repoId, found.value.sha)
-        }
+    suspend fun file(repoId: Long, path: String, commit: String): RemoteResult<RemoteText> = when (val found = locate(repoId, path, commit)) {
+        is RemoteResult.Failure -> found
+        is RemoteResult.Ok -> blob(repoId, found.value.sha)
+    }
 
     private suspend fun locate(repoId: Long, path: String, commit: String): RemoteResult<GitHubEntry> {
         val segments = path.split('/')
@@ -168,12 +163,11 @@ class GitHubSourceClient(
         }
     }
 
-    private suspend fun <T> page(url: String, map: (JsonObject) -> T?): RemoteResult<GitHubPage<T>> =
-        get(url) { body, response ->
-            (body as? JsonArray)?.let { array ->
-                GitHubPage(array.mapNotNull { (it as? JsonObject)?.let(map) }, response.header("Link").orEmpty().contains("rel=\"next\""))
-            }
+    private suspend fun <T> page(url: String, map: (JsonObject) -> T?): RemoteResult<GitHubPage<T>> = get(url) { body, response ->
+        (body as? JsonArray)?.let { array ->
+            GitHubPage(array.mapNotNull { (it as? JsonObject)?.let(map) }, response.header("Link").orEmpty().contains("rel=\"next\""))
         }
+    }
 
     /** [parse] devolve nulo quando a resposta não tem a forma esperada. */
     private suspend fun <T : Any> get(
@@ -249,16 +243,15 @@ class GitHubSourceClient(
         null
     }
 
-    private fun JsonObject.text(key: String): String? =
-        (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
     private fun JsonObject.flag(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
 
-    private fun encodePath(path: String): String =
-        path.split('/').joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+    private fun encodePath(path: String): String = path.split('/').joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
 
     companion object {
         const val DEFAULT_BASE_URL = "https://api.github.com"
+
         /** O GitHub responde 409 quando o repositório ainda não tem nenhum commit. */
         const val EMPTY_REPOSITORY = "empty_repository"
         private const val PAGE_SIZE = 50

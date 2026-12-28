@@ -26,8 +26,7 @@ class PayloadBuilderTest {
         structureId = structureId,
     )
 
-    private fun attachment(id: String, name: String, text: String) =
-        Attachment(id, name, AttachmentKind.File, text)
+    private fun attachment(id: String, name: String, text: String) = Attachment(id, name, AttachmentKind.File, text)
 
     private fun ready(result: PayloadResult): PreparedPayload {
         if (result !is PayloadResult.Ready) throw AssertionError("esperava Ready e veio $result")
@@ -139,5 +138,44 @@ class PayloadBuilderTest {
     fun byteCountMatchesSystemAndUser() {
         val payload = ready(PayloadBuilder().build(draft("ação com acentuação: é ç ã")))
         assertEquals((payload.system + payload.user).toByteArray(Charsets.UTF_8).size, payload.bytes)
+    }
+
+    @Test
+    fun refinementIncludesPreviousPromptAndInstructionAndRedactsSecrets() {
+        val payload = ready(
+            PayloadBuilder().build(
+                draft = draft("corrigir src/busca.kt"),
+                priorResult = "Prompt anterior com $fakeToken",
+                refinement = "Restaure src/busca.kt sem usar $fakeToken",
+            ),
+        )
+
+        assertTrue(payload.user.contains("<previous_prompt>"))
+        assertTrue(payload.user.contains("<refinement_instruction>"))
+        assertTrue(payload.user.contains("Restaure src/busca.kt"))
+        listOf(payload.system, payload.user, payload.preview).forEach { visible ->
+            assertFalse("segredo vazou no refinamento", visible.contains(fakeToken))
+        }
+        assertTrue(payload.maskedSecrets >= 2)
+    }
+
+    @Test
+    fun redactionFailureInRefinementBlocksSend() {
+        var calls = 0
+        val failingOnRefinement = object : Redactor {
+            override fun text(text: String): io.github.playertwo1.promptlens.core.RedactionReport {
+                calls += 1
+                if (calls == 3) error("falha no refinamento")
+                return CoreRedactor.text(text)
+            }
+
+            override fun attachment(name: String, text: String) = CoreRedactor.attachment(name, text)
+        }
+        val result = PayloadBuilder(failingOnRefinement).build(
+            draft = draft("pedido"),
+            priorResult = "anterior",
+            refinement = "ajuste",
+        )
+        assertEquals(PayloadResult.Blocked(FailureReason.RedactionFailed), result)
     }
 }

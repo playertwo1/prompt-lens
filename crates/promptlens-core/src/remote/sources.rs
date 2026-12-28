@@ -8,8 +8,8 @@ use super::device::{DeviceLogin, DevicePrompt, Pace};
 use super::drive::{DriveClient, RemoteItem, is_readable};
 use super::excerpts::SourceAttachmentId;
 use super::github::{
-    GitHubClient, GitHubEndpoints, GitHubFolder, GitHubPage, GitHubRepo, file_name,
-    is_linkable_path, is_sha, target,
+    GitHubBatchCache, GitHubClient, GitHubEndpoints, GitHubFolder, GitHubPage, GitHubRepo,
+    file_name, is_linkable_path, is_sha, target,
 };
 use super::http::{BoxFuture, RemoteResult, TokenError, TokenSource, build_client};
 use super::loopback::{Answer, Loopback, ReturnPage};
@@ -1083,10 +1083,12 @@ impl ProjectSources {
                 None => {}
             }
         }
+        let batch = Arc::new(GitHubBatchCache::default());
         let mut checks = JoinSet::new();
         for (source_id, stale_accepted) in used {
             let sources = self.clone();
-            checks.spawn(async move { sources.check_one(source_id, stale_accepted).await });
+            let batch = batch.clone();
+            checks.spawn(async move { sources.check_one(source_id, stale_accepted, batch).await });
         }
         let mut worst = SourceCheck::Ok;
         while let Some(check) = checks.join_next().await {
@@ -1095,7 +1097,12 @@ impl ProjectSources {
         worst
     }
 
-    async fn check_one(&self, source_id: String, stale_accepted: bool) -> SourceCheck {
+    async fn check_one(
+        &self,
+        source_id: String,
+        stale_accepted: bool,
+        batch: Arc<GitHubBatchCache>,
+    ) -> SourceCheck {
         let source = self
             .inner
             .store
@@ -1108,7 +1115,7 @@ impl ProjectSources {
             return SourceCheck::Blocked;
         };
         let epoch = self.inner.core.gate.epoch(&source.account);
-        let state = self.inner.reader.check(&source).await;
+        let state = self.inner.reader.check(&source, Some(batch)).await;
         let sources = self.clone();
         blocking(move || {
             sources.settle(&source, state, epoch);

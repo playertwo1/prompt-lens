@@ -1,6 +1,5 @@
 package io.github.playertwo1.promptlens.core
 
-import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -11,15 +10,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class AgentHintsTest {
     private val dateRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
 
-    private fun fixture(): File =
-        listOf("../../docs/qa/refinamento", "../docs/qa/refinamento", "docs/qa/refinamento")
-            .map { File(it, "dicas-destino.json") }
-            .firstOrNull { it.isFile }
-            ?: error("Fixture dicas-destino.json não encontrada a partir de ${File(".").absolutePath}")
+    private fun fixture(): File = listOf("../../docs/qa/refinamento", "../docs/qa/refinamento", "docs/qa/refinamento")
+        .map { File(it, "dicas-destino.json") }
+        .firstOrNull { it.isFile }
+        ?: error("Fixture dicas-destino.json não encontrada a partir de ${File(".").absolutePath}")
 
     private fun JsonObject.nullableString(key: String): String? {
         val el = this[key] ?: return null

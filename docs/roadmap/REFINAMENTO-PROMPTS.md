@@ -1,6 +1,6 @@
 # PromptLens · Refinamento de enxames e prompts
 
-**Estado** · Aprovada e em execução desde 25/12/2026 · Base analisada: `6ca4180` (v0.3.9) · [Roadmap principal](../../ROADMAP.md) · [Evolução da V1](EVOLUCAO-V1.md)
+**Estado** · R1–R13 concluídas em 25/12/2026 · ajustes medidos em 27/12/2026 · Base analisada: `6ca4180` (v0.3.9) · [Roadmap principal](../../ROADMAP.md) · [Evolução da V1](EVOLUCAO-V1.md)
 
 **Princípio mantido** — O PromptLens só cria prompts. Quem executa e coordena os agentes é a ferramenta que recebe o texto. Nenhuma fatia inventa tipo de enxame, comando ou ID de modelo.
 
@@ -83,6 +83,8 @@
   - **Justificativa** — Interagir melhorou o desempenho em até 74% nos pedidos incompletos, mas os modelos têm dificuldade de reconhecer quais são [C4]. Relevância e facilidade de resposta definem uma boa pergunta [P8].
   - **Benefício** — Menos suposição e retrabalho. O risco é incomodar; medir a taxa de perguntas dispensadas.
   - **Andamento de 25/12/2026** — Concluída no núcleo (`clarify.rs` / `Clarify.kt`) e nas telas do Windows (`views/improve/clarify.rs`, `composer.rs`) e do Android (`EditorPanel.kt`), com 15 casos compartilhados em `docs/qa/refinamento/perguntas-casos.json` idênticos em Rust e Kotlin, botão "Seguir assim mesmo", contadores em memória de oferta/dispensa e correção pós-auditoria independente. Taxa de dispensa em uso real: NOT_RUN.
+  - **Correção de 26/12/2026** — Defeito da v0.4.0 no Windows: as perguntas só eram desenhadas na janela expandida; na compacta, a que abre por padrão, um pedido vago não fazia nada nem avisava. Agora o cartão aparece na compacta, com altura suficiente, e o Mini melhora direto, sem perguntar. Enter no campo de resposta envia, e cada campo tem o nome da própria pergunta no leitor de tela (Windows e Android). Conferido na janela real do Windows com modelo falso local; Enter no campo de resposta: NOT_RUN na janela.
+  - **Correção de 27/12/2026** — Dois defeitos do Android achados no emulador: abrir o app a frio por Modos ou Contas do balão derrubava o app; e o seletor de arquivos aberto por "Anexar" no balão fechava sozinho quando demorava mais de 1,6 s para aparecer. Corrigidos e cobertos pelos testes de rota pendente e de rotação do seletor. Perguntas, resposta, Leitor novo e lista de modos do enxame conferidos na tela com melhorador simulado; TalkBack: NOT_RUN.
 
 - [x] **R8 · Dicas por destino, com data e fonte**
   - **Melhorar** — Mover as dicas para uma tabela com destino, modelo opcional, fonte e data. Incluir Antigravity. Só criar dica por modelo quando o R1 mostrar o problema. Testar pedido antes ou depois do contexto longo.
@@ -111,9 +113,13 @@
   - **Benefício** — Testes voltam a cobrir a tela real.
   - **Andamento de 25/12/2026** — Concluída: `SwarmFlowTest` (7/7) e `JourneyFlowTest` (6/6) aprovados no emulador (`emulator-5554`, API 36); `E6-ENXAME.md`, `EVOLUCAO-V1.md` e `docs/qa/evolucao-v1/E6.md` alinhados ao criador de prompts; removidos `SwarmPlanScreens.kt` (1.086 linhas sem uso), o parâmetro morto `onOpenAccounts` de `SwarmRoutes.kt`, os testes legados em `SwarmPlanLogicTest.kt` e 109 strings órfãs em `strings_swarm_plan.xml` / `strings_swarm_routine.xml` (PT e EN), preservando as telas de histórico (`SwarmRunContent` / `SwarmArtifactContent`) para dados salvos.
 
+### Ajuste de 26/12/2026: pedido que voltava quase igual
+
+O dono relatou resultado curto demais, quase igual ao pedido. Causa provável: a regra de continuação de conversa do prompt-base mandava manter "uma ou duas frases" em qualquer mensagem parecida com continuação, mesmo com trabalho novo ("continue com o roadmap, utilize subagentes baratos, você audita e revisa": 83 → 250 caracteres). A regra agora vale só para resposta sem trabalho próprio ("sim, pode seguir"); mensagem que diz o que fazer ou como vira prompt completo. Igual em Rust, Kotlin e fixture. Casos em [casos-continuacao.json](../qa/refinamento/casos-continuacao.json). O defeito foi reproduzido com um pedido do mesmo tipo, não com o texto exato do dono. Medido com modelo real: ver [avaliação](../qa/refinamento/avaliacao-2026-12-25.md). Respostas sem trabalho continuam curtas, e pedidos comuns não pioraram.
+
 ### Fatias acrescentadas em 25/12/2026
 
-Vieram do estudo do Elephant-Goldfish Model [O7], um pacote de instruções em que um revisor sem a conversa confere o documento do autor. A primeira etapa da R12 foi aprovada e feita. A segunda etapa, a R13 e os ajustes abaixo são propostas, ainda sem aprovação.
+Vieram do estudo do Elephant-Goldfish Model [O7], um pacote de instruções em que um revisor sem a conversa confere o documento do autor. A R12 e a R13 estão concluídas; a segunda etapa da R12 foi medida, reprovada e revertida. Os ajustes abaixo eram propostas para as fatias então abertas.
 
 - [x] **R12 · Verificador independente e achado com origem** (prioridade alta, esforço pequeno, depende da R4)
   - **Problema** — O texto gerado pede um verificador, mas não diz o que ele recebe nem quando pode reprovar. Um worker que não respondeu pode passar despercebido.
@@ -152,8 +158,6 @@ Vieram do estudo do Elephant-Goldfish Model [O7], um pacote de instruções em q
 ## Ordem sugerida
 
 R1 → R3 e R4 juntas → R2 → R5 → R6 → R7 → R8 → R9 → R10. R11 pode entrar a qualquer momento. R3 e R4 mudam o mesmo gerador nas duas plataformas, por isso ficam com um só responsável.
-
-Se as propostas forem aprovadas: ajustes da R1 → R6 → R7 → piloto da R13 com a segunda etapa da R12 → R8 → R10.
 
 ## Fontes
 

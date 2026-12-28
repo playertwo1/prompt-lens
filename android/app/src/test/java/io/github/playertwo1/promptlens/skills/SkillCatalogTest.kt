@@ -1,7 +1,6 @@
 package io.github.playertwo1.promptlens.skills
 
 import io.github.playertwo1.promptlens.library.LibraryFile
-import java.io.IOException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,14 +8,21 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class SkillCatalogTest {
     private class Memory(var bytes: ByteArray? = null) : LibraryFile {
         var fail = false
         var quarantined = 0
         override fun read() = bytes
-        override fun write(bytes: ByteArray) { if (fail) throw IOException("cheio") else this.bytes = bytes }
-        override fun quarantine(): Boolean { quarantined++; bytes = null; return true }
+        override fun write(bytes: ByteArray) {
+            if (fail) throw IOException("cheio") else this.bytes = bytes
+        }
+        override fun quarantine(): Boolean {
+            quarantined++
+            bytes = null
+            return true
+        }
     }
 
     private val plain = "---\nname: Tom de Voz\ndescription: >\n  Escreve como a marca\nversion: 2.1\nlicense: MIT\n---\n# Tom\nFrases curtas."

@@ -45,7 +45,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("improve.ab_assertions_pass", "✓ {passed}/{total}"),
     ("improve.ab_assertions_fail", "✕ {passed}/{total}"),
     ("improve.ab_assert_contains_ph", "Required output text…"),
-    ("improve.ab_assert_forbidden_ph", "Forbidden regex…"),
+    (
+        "improve.ab_assert_forbidden_ph",
+        "Forbidden regexes (one per line)…",
+    ),
     ("improve.ab_assert_max_chars_ph", "Max chars"),
     ("improve.ab_assert_max_ms_ph", "Max ms"),
     ("improve.base_label", "Base: {name}"),
@@ -206,7 +209,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     (
         "rules.eval_case_regex_ph",
-        "Forbidden regexes (comma-separated)",
+        "Forbidden regexes (one per line)",
     ),
     ("rules.eval_case_cmd_ph", "Expected command (e.g. /tdd)"),
     ("rules.eval_case_lang_ph", "Language (auto, pt, en, vi)"),
@@ -306,7 +309,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("rules.eval_out_forbidden_label", "Output forbidden regex"),
     (
         "rules.eval_out_forbidden_ph",
-        "Forbidden regex on output (comma-separated)",
+        "Forbidden regex on output (one per line)",
     ),
     ("rules.eval_out_sections_label", "Required sections"),
     (

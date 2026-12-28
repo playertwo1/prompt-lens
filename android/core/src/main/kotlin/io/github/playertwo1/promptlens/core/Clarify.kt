@@ -10,6 +10,13 @@ package io.github.playertwo1.promptlens.core
 private const val MAX_QUESTIONS = 3
 
 private val SWARM_PREFIXES = setOf("/swarm", "/boost", "/teamwork", "@subagent")
+private val SDD_PREFIXES = listOf(
+    "/speckit.",
+    "/speckit-",
+    "/openspec.",
+    "/openspec:",
+    "/openspec-",
+)
 
 private val KNOWN_EXTENSIONS = listOf(
     ".rs", ".kt", ".ts", ".tsx", ".js", ".py", ".md", ".json", ".xml", ".sql", ".yaml", ".yml",
@@ -116,6 +123,7 @@ private fun isSkipCommand(trimmed: String): Boolean {
     val first = trimmed.split(Regex("\\s+")).firstOrNull().orEmpty()
     val lower = first.lowercase()
     if (lower in SWARM_PREFIXES) return true
+    if (SDD_PREFIXES.any { lower.startsWith(it) }) return true
     return sddPhaseHint(first, null) != null
 }
 
@@ -161,26 +169,23 @@ private fun hasConcreteReference(text: String): Boolean {
     }
 }
 
-private fun isIdentifierWord(word: String): Boolean =
-    word !in TARGET_STOPWORDS && word.count { it.isLetterOrDigit() } >= 2
+private fun isIdentifierWord(word: String): Boolean = word !in TARGET_STOPWORDS && word.count { it.isLetterOrDigit() } >= 2
+
+private fun hasNamedTargetAt(words: List<String>, index: Int): Boolean {
+    if (words[index] !in TARGET_NOUNS) return false
+    val next = words.getOrNull(index + 1) ?: return false
+    return isIdentifierWord(next) ||
+        (next in TARGET_CONNECTORS && words.getOrNull(index + 2)?.let(::isIdentifierWord) == true)
+}
 
 private fun hasNamedTarget(text: String): Boolean {
     val words = text.splitWhitespace()
         .map { trimEdge(it).lowercase() }
         .filter { it.isNotEmpty() }
-    for (i in words.indices) {
-        if (words[i] !in TARGET_NOUNS) continue
-        val next = words.getOrNull(i + 1) ?: continue
-        if (isIdentifierWord(next)) return true
-        if (next in TARGET_CONNECTORS && words.getOrNull(i + 2)?.let(::isIdentifierWord) == true) {
-            return true
-        }
-    }
-    return false
+    return words.indices.any { hasNamedTargetAt(words, it) }
 }
 
-private fun String.splitWhitespace(): List<String> =
-    trim().let { if (it.isEmpty()) emptyList() else it.split(Regex("\\s+")).filter(String::isNotEmpty) }
+private fun String.splitWhitespace(): List<String> = trim().let { if (it.isEmpty()) emptyList() else it.split(Regex("\\s+")).filter(String::isNotEmpty) }
 
 private fun hasAny(lower: String, keywords: List<String>): Boolean = keywords.any { it in lower }
 
@@ -189,12 +194,12 @@ private fun sentenceOrLineCount(text: String): Int {
     var hasContent = false
     for (i in text.indices) {
         val c = text[i]
+        val isSentenceBreak = c == '\n' ||
+            c == '!' ||
+            c == '?' ||
+            (c == '.' && (i + 1 >= text.length || text[i + 1].isWhitespace()))
         when {
-            c == '\n' || c == '!' || c == '?' -> if (hasContent) {
-                count++
-                hasContent = false
-            }
-            c == '.' && (i + 1 >= text.length || text[i + 1].isWhitespace()) -> if (hasContent) {
+            isSentenceBreak -> if (hasContent) {
                 count++
                 hasContent = false
             }
@@ -242,7 +247,8 @@ fun clarifyQuestions(prompt: String, isContinuation: Boolean, lang: String): Lis
     val wordCount = trimmed.splitWhitespace().size
     val segments = sentenceOrLineCount(trimmed)
 
-    if (hasRef && (doneOk || (wordCount >= 28 && segments >= 2))) return emptyList()
+    val isDetailed = wordCount >= 28 && segments >= 2
+    if (hasRef && (doneOk || isDetailed)) return emptyList()
 
     val pt = isPt(lang)
     val targetOk = hasRef || hasNamedTarget(trimmed)

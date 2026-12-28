@@ -131,6 +131,17 @@ A conferência da R5 acusou 18 das 60 respostas da atual e 3 das 60 da v3. Foram
   - **Boost:** **Enxuto 3 × 0 Detalhado** (225 vs 472 chars, −52%).
   - **Teamwork:** **Enxuto 3 × 0 Detalhado** (544 vs 625 chars, −13%).
 
+### Pedido que voltava quase igual (26 e 27/12/2026)
+
+- **Defeito reproduzido:** com a base anterior (`bf744a5a0621`), "pode começar pelo windows e depois use o emulador no android" voltou com 57 a 82 caracteres na maioria das execuções, quase a mesma frase.
+- **Tentativas:** a 1ª regra nova exagerou (até 2.408 caracteres, juiz 3 × 12); a 2ª acertou o tamanho, mas não mudou o pedido acima. A 3ª (`6dcc9d1e0b8f`) foi mantida.
+- **Condições:** `claude-opus-5-5` médio na geração, `claude-sonnet-5-6` como juiz cego, [casos-continuacao.json](casos-continuacao.json) com 3 repetições. Seis casos (`n-*`) foram escritos antes da medição da 3ª regra e não serviram para ajustá-la. Um desligamento do PC interrompeu parte das execuções; os seis casos afetados foram refeitos por inteiro.
+- **Tamanho em mensagens com trabalho novo:** de 60–507 para 509–1.539 caracteres. Uma das 24 execuções ainda voltou quase igual (64 caracteres).
+- **Respostas curtas** ("sim, pode seguir", "manda ver", "gostei mais da segunda", "opção 2"): continuam curtas, até 83 caracteres.
+- **Juiz cego nessas mensagens:** prefere a base anterior na maioria dos casos, por achar proporcional devolver a frase quase intacta. A decisão segue o relato do dono, que pediu mais alteração, e não o juiz.
+- **Pedidos comuns** (20 de [casos-melhorar.json](casos-melhorar.json), 1 repetição): nova 13 × 5 anterior, 2 empates, sem piora nas asserções. Com uma repetição, serve só para afastar piora grande.
+- **Consumo de todas as rodadas:** 317 chamadas, cerca de 542 mil tokens.
+
 ## Não executado
 
 - Comparação com outros provedores além do Claude CLI local: NOT_RUN.

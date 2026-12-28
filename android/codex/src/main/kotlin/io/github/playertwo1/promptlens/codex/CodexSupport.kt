@@ -1,15 +1,15 @@
 package io.github.playertwo1.promptlens.codex
 
-import java.io.ByteArrayOutputStream
-import java.security.MessageDigest
-import java.security.SecureRandom
-import java.util.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import okhttp3.ResponseBody
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 
 internal val CodexJson: Json = Json { ignoreUnknownKeys = true }
 
@@ -32,12 +32,10 @@ internal object Crypto {
     fun sha256Hex(text: String): String = sha256(text).joinToString("") { "%02x".format(it) }
 
     /** Compara em tempo constante para valores de tamanho conhecido (state, nonce). */
-    fun equalsConstantTime(a: String, b: String): Boolean =
-        MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+    fun equalsConstantTime(a: String, b: String): Boolean = MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
 }
 
-internal fun JsonObject.str(key: String): String? =
-    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+internal fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
 internal fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
 
