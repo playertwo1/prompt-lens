@@ -6,9 +6,10 @@ use promptlens_core::i18n::Lang;
 use promptlens_core::swarm::advisor::{SliceWarning, slice_warnings as compute_slice_warnings};
 use promptlens_core::swarm::templates::WorkerSlice;
 use promptlens_core::swarm::{
-    ArtifactRef, SwarmArtifact, SwarmMode, SwarmPlan, SwarmPromptDraft, SwarmReview, SwarmRole,
-    SwarmRun, SwarmTarget, SwarmTaskSpec, SwarmTaskStatus, SwarmTemplateGroup, SwarmTemplateId,
-    TeamworkPath, Verdict, WorkspaceIsolation, render_swarm_prompt,
+    ArtifactRef, SwarmArtifact, SwarmContextNote, SwarmMode, SwarmPlan, SwarmPromptDraft,
+    SwarmReview, SwarmRole, SwarmRun, SwarmTarget, SwarmTaskSpec, SwarmTaskStatus,
+    SwarmTemplateGroup, SwarmTemplateId, TeamworkPath, Verdict, WorkspaceIsolation,
+    render_swarm_prompt,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -113,28 +114,72 @@ pub fn template_verify_key(id: SwarmTemplateId) -> &'static str {
     }
 }
 
-pub fn slices_label_key(id: SwarmTemplateId) -> &'static str {
+pub fn slices_label_key(id: SwarmTemplateId, teamwork_path: TeamworkPath) -> &'static str {
     match id {
         SwarmTemplateId::SwarmParallelImpl => "ui.swarm_slices_files",
         SwarmTemplateId::SwarmCrossModel => "ui.swarm_slices_modules",
         SwarmTemplateId::SwarmInvestigation => "ui.swarm_slices_hypotheses",
         SwarmTemplateId::SwarmTestRepair => "ui.swarm_slices_packages",
         SwarmTemplateId::Boost => "ui.swarm_slices_focus",
+        SwarmTemplateId::Teamwork if teamwork_path == TeamworkPath::IterativeCoding => {
+            "ui.swarm_slices_iterative_steps"
+        }
         SwarmTemplateId::Teamwork => "ui.swarm_slices_milestones",
         SwarmTemplateId::Subagents => "ui.swarm_slices_scope",
     }
 }
 
-pub fn slices_hint_key(id: SwarmTemplateId) -> &'static str {
+pub fn slices_hint_key(id: SwarmTemplateId, teamwork_path: TeamworkPath) -> &'static str {
     match id {
         SwarmTemplateId::SwarmParallelImpl => "ui.swarm_slices_files_hint",
         SwarmTemplateId::SwarmCrossModel => "ui.swarm_slices_modules_hint",
         SwarmTemplateId::SwarmInvestigation => "ui.swarm_slices_hypotheses_hint",
         SwarmTemplateId::SwarmTestRepair => "ui.swarm_slices_packages_hint",
         SwarmTemplateId::Boost => "ui.swarm_slices_focus_hint",
+        SwarmTemplateId::Teamwork if teamwork_path == TeamworkPath::IterativeCoding => {
+            "ui.swarm_slices_iterative_steps_hint"
+        }
         SwarmTemplateId::Teamwork => "ui.swarm_slices_milestones_hint",
         SwarmTemplateId::Subagents => "ui.swarm_slices_scope_hint",
     }
+}
+
+/// Verdadeiro quando há algum campo preenchido, nota de contexto ou opção diferente do padrão.
+pub fn has_clearable_content(draft: &SwarmPromptDraft) -> bool {
+    let default = SwarmPromptDraft::for_template(draft.template);
+    !draft.goal.trim().is_empty()
+        || !draft.slices.is_empty()
+        || !draft.constraints.is_empty()
+        || !draft.verification.trim().is_empty()
+        || !draft.verifier_model.trim().is_empty()
+        || !draft.teamwork_done.trim().is_empty()
+        || !draft.teamwork_keep.trim().is_empty()
+        || !draft.teamwork_check.trim().is_empty()
+        || (!draft.subagent_target.trim().is_empty()
+            && draft.subagent_target.trim() != default.subagent_target)
+        || !draft.context_notes.is_empty()
+        || draft.target != default.target
+        || draft.workspace_isolation != default.workspace_isolation
+        || draft.teamwork_path != default.teamwork_path
+        || draft.lean_mode != default.lean_mode
+}
+
+/// Verdadeiro quando o compositor de Melhorar já tem texto diferente e precisa de confirmação.
+pub fn needs_improve_overwrite_confirm(composer_text: &str, incoming: &str) -> bool {
+    !composer_text.trim().is_empty() && composer_text != incoming
+}
+
+/// Prepara um rascunho limpo para delegação, limpando campos de sessões anteriores.
+pub fn delegated_draft(
+    current: &SwarmPromptDraft,
+    goal: &str,
+    context_notes: Vec<SwarmContextNote>,
+) -> SwarmPromptDraft {
+    let mut next = SwarmPromptDraft::for_template(current.template);
+    next.target = current.target;
+    next.goal = goal.to_string();
+    next.context_notes = context_notes;
+    next
 }
 
 pub fn template_glyph(id: SwarmTemplateId) -> &'static str {
@@ -996,5 +1041,171 @@ mod tests {
         assert_eq!(warning_calls, 2);
         assert_ne!(first_en, updated_en);
         assert_eq!(w1, w3);
+    }
+
+    #[test]
+    fn slices_keys_switch_to_iterative_steps_for_teamwork_iterative_coding() {
+        assert_eq!(
+            slices_label_key(SwarmTemplateId::Teamwork, TeamworkPath::IterativeCoding),
+            "ui.swarm_slices_iterative_steps"
+        );
+        assert_eq!(
+            slices_hint_key(SwarmTemplateId::Teamwork, TeamworkPath::IterativeCoding),
+            "ui.swarm_slices_iterative_steps_hint"
+        );
+        for lang in [Lang::PtBr, Lang::En] {
+            let l = L(lang);
+            let label = l.t(slices_label_key(
+                SwarmTemplateId::Teamwork,
+                TeamworkPath::IterativeCoding,
+            ));
+            let hint = l.t(slices_hint_key(
+                SwarmTemplateId::Teamwork,
+                TeamworkPath::IterativeCoding,
+            ));
+            assert_ne!(label.as_ref(), "ui.swarm_slices_iterative_steps");
+            assert_ne!(hint.as_ref(), "ui.swarm_slices_iterative_steps_hint");
+        }
+        for path in [
+            TeamworkPath::DistributedCoding,
+            TeamworkPath::DocumentReview,
+            TeamworkPath::MathProof,
+        ] {
+            assert_eq!(
+                slices_label_key(SwarmTemplateId::Teamwork, path),
+                "ui.swarm_slices_milestones"
+            );
+            assert_eq!(
+                slices_hint_key(SwarmTemplateId::Teamwork, path),
+                "ui.swarm_slices_milestones_hint"
+            );
+        }
+        // Non-Teamwork templates ignore TeamworkPath.
+        assert_eq!(
+            slices_label_key(
+                SwarmTemplateId::SwarmParallelImpl,
+                TeamworkPath::IterativeCoding
+            ),
+            "ui.swarm_slices_files"
+        );
+        assert_eq!(
+            slices_hint_key(
+                SwarmTemplateId::SwarmParallelImpl,
+                TeamworkPath::IterativeCoding
+            ),
+            "ui.swarm_slices_files_hint"
+        );
+    }
+
+    #[test]
+    fn clearable_content_skips_confirmation_only_when_empty() {
+        let empty = SwarmPromptDraft::for_template(SwarmTemplateId::Teamwork);
+        assert!(!has_clearable_content(&empty));
+
+        let mut with_whitespace_goal = empty.clone();
+        with_whitespace_goal.goal = "   \n ".to_string();
+        assert!(!has_clearable_content(&with_whitespace_goal));
+
+        let mut with_goal = empty.clone();
+        with_goal.goal = "Ship fix".to_string();
+        assert!(has_clearable_content(&with_goal));
+
+        let mut with_note = empty.clone();
+        with_note.context_notes.push(SwarmContextNote {
+            label: "Chat".to_string(),
+            text: "User: hi".to_string(),
+            source: None,
+        });
+        assert!(has_clearable_content(&with_note));
+
+        let mut with_teamwork_path = empty.clone();
+        with_teamwork_path.teamwork_path = TeamworkPath::IterativeCoding;
+        assert!(has_clearable_content(&with_teamwork_path));
+
+        let mut with_custom_subagent = empty;
+        with_custom_subagent.subagent_target = "browser".to_string();
+        assert!(has_clearable_content(&with_custom_subagent));
+    }
+
+    #[test]
+    fn improve_overwrite_guard_only_triggers_for_different_non_empty_composer() {
+        assert!(!needs_improve_overwrite_confirm("", "/swarm build"));
+        assert!(!needs_improve_overwrite_confirm("   \n\t ", "/swarm build"));
+        assert!(!needs_improve_overwrite_confirm(
+            "/swarm build",
+            "/swarm build"
+        ));
+        assert!(needs_improve_overwrite_confirm(
+            "existing draft",
+            "/swarm build"
+        ));
+    }
+
+    #[test]
+    fn delegated_draft_clears_stale_fields_and_preserves_template_and_target() {
+        let stale = SwarmPromptDraft {
+            template: SwarmTemplateId::Teamwork,
+            target: SwarmTarget::CodexSubagents,
+            goal: "Old goal".to_string(),
+            slices: vec![filled("src/old.rs", "old")],
+            constraints: vec!["No deps".to_string()],
+            verification: "cargo test".to_string(),
+            workspace_isolation: WorkspaceIsolation::PerWorkerCopy,
+            verifier_model: "claude-opus".to_string(),
+            teamwork_path: TeamworkPath::IterativeCoding,
+            teamwork_done: "old done".to_string(),
+            teamwork_keep: "old keep".to_string(),
+            teamwork_check: "old check".to_string(),
+            subagent_target: "browser".to_string(),
+            context_notes: vec![SwarmContextNote {
+                label: "Old note".to_string(),
+                text: "old".to_string(),
+                source: None,
+            }],
+            lean_mode: true,
+        };
+        let new_notes = vec![SwarmContextNote {
+            label: "New chat".to_string(),
+            text: "You: investigate crash".to_string(),
+            source: None,
+        }];
+        let next = delegated_draft(&stale, "Investigate crash", new_notes.clone());
+        assert_eq!(next.template, SwarmTemplateId::Teamwork);
+        assert_eq!(next.target, SwarmTarget::CodexSubagents);
+        assert_eq!(next.goal, "Investigate crash");
+        assert_eq!(next.context_notes, new_notes);
+        assert!(next.slices.is_empty());
+        assert!(next.constraints.is_empty());
+        assert!(next.verification.is_empty());
+        assert!(next.verifier_model.is_empty());
+        assert_eq!(next.workspace_isolation, WorkspaceIsolation::Shared);
+        assert_eq!(next.teamwork_path, TeamworkPath::DistributedCoding);
+        assert!(next.teamwork_done.is_empty());
+        assert!(next.teamwork_keep.is_empty());
+        assert!(next.teamwork_check.is_empty());
+        assert_eq!(next.subagent_target, "research");
+        assert!(!next.lean_mode);
+    }
+
+    #[test]
+    fn save_to_quick_calls_edit_quick_before_switching_tab() {
+        let swarm_src = include_str!("../swarm.rs");
+        let start = swarm_src
+            .find("pub(super) fn save_to_quick(")
+            .expect("save_to_quick should exist");
+        let end = swarm_src[start..]
+            .find("pub(super) fn clear_fields(")
+            .expect("clear_fields should follow save_to_quick");
+        let fn_body = &swarm_src[start..start + end];
+        let edit_pos = fn_body
+            .find("this.edit_quick(")
+            .expect("save_to_quick should call edit_quick");
+        let tab_pos = fn_body
+            .find("this.set_tab(Tab::Quick")
+            .expect("save_to_quick should switch to Tab::Quick when edit_quick succeeds");
+        assert!(
+            edit_pos < tab_pos,
+            "edit_quick must be called before set_tab(Tab::Quick, ...)"
+        );
     }
 }
