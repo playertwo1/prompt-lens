@@ -2,7 +2,7 @@
 
 [Roadmap](../../ROADMAP.md) · [Referência fixada em 571736d](https://github.com/github/spec-kit/tree/571736d35db0f0611f2faf90bc0703f2eb632670)
 
-S6 e S7 concluídas. Retomar as verificações .4 de S8–S18, priorizando S10 e S12 conforme as dependências. Conferir a condição do piloto antes de aceitar S18. [Continuação S19–S32](CONTEXTO.md). Os IDs preservam a trilha anterior e não impõem ordem de entrega.
+S6 e S7 concluídas. Em `78b1568` (2026-12-28), as provas automatizadas de S8–S18 foram revalidadas com 0 falhas (`promptlens-core` 961/961, `promptlens-app` 36/36 nos recortes, Android `:core:test` 65/65, `:app:testDebugUnitTest` 1088/1088 incluindo `SwarmRoutineVariantTest` 20/20 no Windows, e `:app:compileDebugAndroidTestKotlin`). As verificações `.4` de S8–S18 permanecem em aberto apenas para itens `NOT_RUN` (aparelho/TalkBack, Narrador real, movimento reduzido do Windows, aceite humano/contas reais e piloto humano em projetos reais para S18). [Continuação S19–S32](CONTEXTO.md). Os IDs preservam a trilha anterior e não impõem ordem de entrega.
 
 | Fatia | Resultado | Dependência | Aceite | Estado |
 |---|---|---|---|---|
