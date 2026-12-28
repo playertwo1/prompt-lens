@@ -339,8 +339,9 @@ private fun UseExcerpts(
             onSelect = { destination = chat.id },
         )
     }
-    val tokens = estimateTokens(text)
-    val over = chosen == null && text.length > budgetForLevel(editorState.draft.level)
+    val tokenEncoding by editor.tokenEncoding.collectAsStateWithLifecycle()
+    val tokens = remember(text, tokenEncoding) { estimateTokens(text, tokenEncoding) }
+    val over = chosen == null && tokens > budgetForLevel(editorState.draft.level)
     LensCaption(
         stringResource(if (over) R.string.source_budget_over else R.string.source_budget, tokens),
         Modifier.padding(top = 10.dp, bottom = 12.dp),

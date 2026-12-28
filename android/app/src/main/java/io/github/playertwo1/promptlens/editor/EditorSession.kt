@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.editor
 
 import io.github.playertwo1.promptlens.core.FidelityReport
+import io.github.playertwo1.promptlens.core.TokenEncoding
 import io.github.playertwo1.promptlens.core.appendToDraft
 import io.github.playertwo1.promptlens.core.checkFidelity
 import io.github.playertwo1.promptlens.core.finishOutput
@@ -50,6 +51,10 @@ class EditorSession(
     private val payloadBuilder: PayloadBuilder = PayloadBuilder(),
     private val clock: () -> LocalDateTime = { LocalDateTime.now() },
     private val sourceGate: SourceGate = SourceGate.Open,
+    private val tokenEncodingFlow: StateFlow<TokenEncoding> = MutableStateFlow(TokenEncoding.DEFAULT),
+    private val onTokenEncodingChange: (TokenEncoding) -> Unit = { encoding ->
+        (tokenEncodingFlow as? MutableStateFlow)?.value = encoding
+    },
 ) {
     private val lock = Any()
     private var job: Job? = null
@@ -77,6 +82,10 @@ class EditorSession(
         ),
     )
     val state: StateFlow<EditorUiState> = _state.asStateFlow()
+
+    val tokenEncoding: StateFlow<TokenEncoding> get() = tokenEncodingFlow
+
+    fun setTokenEncoding(encoding: TokenEncoding) = onTokenEncodingChange(encoding)
 
     val source: ResultSource get() = improver.source
 

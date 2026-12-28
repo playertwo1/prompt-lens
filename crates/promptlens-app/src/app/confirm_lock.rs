@@ -417,7 +417,7 @@ impl PromptLens {
             let xml = self.packed_context_xml(s);
             let format = s.context_export_format;
             let items = s.active_context_count();
-            let tokens = xml.chars().count().div_ceil(4);
+            let tokens = promptlens_core::tokens::count_tokens(&xml, s.token_encoding());
             let secrets = s.active_context_secrets();
             (xml, format, items, tokens, secrets)
         };

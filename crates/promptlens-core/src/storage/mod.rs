@@ -22,6 +22,7 @@ use crate::fallback::{FallbackOn, Telemetry};
 use crate::presets::{Profile, normalize_profile};
 use crate::quick::{QuickLibrary, sanitize_library};
 use crate::rules::{Rule, Structure, sanitize_rules, sanitize_structures};
+use crate::tokens::TokenEncoding;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -422,6 +423,9 @@ pub struct Settings {
     pub structure_id: Option<String>,
     pub agent: Option<String>,
     pub context_level: String,
+    /// Codificação BPE usada para contagem e orçamento de tokens (`o200k_base` ou `cl100k_base`).
+    #[serde(rename = "bpeEncoding")]
+    pub token_encoding: TokenEncoding,
     pub fallback_enabled: bool,
     pub fallback_on: FallbackOn,
     pub timeout_seconds: u64,
@@ -586,6 +590,7 @@ impl Default for Settings {
             structure_id: None,
             agent: None,
             context_level: "standard".into(),
+            token_encoding: TokenEncoding::default(),
             fallback_enabled: true,
             fallback_on: FallbackOn::Transient,
             timeout_seconds: 60,

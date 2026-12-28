@@ -202,8 +202,11 @@ class AppGraph(
         payloadBuilder = PayloadBuilder(
             rules = { library.state.value.rules },
             activeProject = { projects.state.value.activeProject?.let { OriginProject(it.id, it.name, it.accessible) } },
+            tokenEncoding = { settings.tokenEncoding.value },
         ),
         sourceGate = sourceGate,
+        tokenEncodingFlow = settings.tokenEncoding,
+        onTokenEncodingChange = settings::setTokenEncoding,
     )
 
     init {

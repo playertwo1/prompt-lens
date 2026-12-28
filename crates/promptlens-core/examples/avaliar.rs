@@ -21,9 +21,10 @@
 use promptlens_core::{
     context::CancellationToken,
     eval_judge::{
-        BaseVersion, CallEstimate, ComparisonOptions, ComparisonReport, FreshReaderReport,
-        FreshReaderVerdict, MAX_REPEAT, Verdict, approx_tokens, compare_bases, estimate_comparison,
-        estimate_fresh_reader, parse_fresh_reader_cases_json, run_fresh_reader_pilot,
+        ASSUMED_OUTPUT_TOKENS, BaseVersion, CallEstimate, ComparisonOptions, ComparisonReport,
+        FreshReaderReport, FreshReaderVerdict, MAX_REPEAT, Verdict, approx_tokens, compare_bases,
+        estimate_comparison, estimate_fresh_reader, parse_fresh_reader_cases_json,
+        run_fresh_reader_pilot,
     },
     eval_live::{
         DEFAULT_LIVE_EVAL_CONCURRENCY, LiveEvalOptions, LiveStructureEvalReport,
@@ -514,10 +515,12 @@ fn estimate_structures(
                 e.generation_calls += 1;
                 e.input_chars += input.system.chars().count() + input.user.chars().count();
                 e.output_chars += promptlens_core::eval_judge::ASSUMED_OUTPUT_CHARS;
+                e.approx_tokens += approx_tokens(&input.system)
+                    + approx_tokens(&input.user)
+                    + ASSUMED_OUTPUT_TOKENS;
             }
         }
     }
-    e.approx_tokens = approx_tokens(e.input_chars + e.output_chars);
     e
 }
 

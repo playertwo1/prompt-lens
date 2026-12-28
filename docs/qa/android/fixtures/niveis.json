@@ -60,7 +60,7 @@
     "nivel": "deep",
     "nivel_efetivo": "deep",
     "notas": [],
-    "orcamento_chars": 28000,
+    "orcamento_chars": 7000,
     "rank": 3,
     "segredos_mascarados": 1,
     "total_chars": 292
@@ -68,81 +68,89 @@
   "fit_budget": [
     {
       "caso": "ordem-por-prioridade",
-      "orcamento": 1000,
+      "orcamento": 500,
       "saida": [
         {
-          "chars": 200,
-          "content": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+          "chars": 199,
+          "content": "rule0 rule1 rule2 rule3 rule4 rule5 rule6 rule7 rule8 rule9 rule10 rule11 rule12 rule13 rule14 rule15 rule16 rule17 rule18 rule19 rule20 rule21 rule22 rule23 rule24 rule25 rule26 rule27 rule28 rule29",
           "id": "rules:AGENTS.md",
           "kind": "rules",
-          "note": null
+          "note": null,
+          "tokens": 60
         },
         {
-          "chars": 50,
-          "content": "ssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "chars": 109,
+          "content": "stack0 stack1 stack2 stack3 stack4 stack5 stack6 stack7 stack8 stack9 stack10 stack11 stack12 stack13 stack14",
           "id": "stack",
           "kind": "stack",
-          "note": null
+          "note": null,
+          "tokens": 30
         },
         {
-          "chars": 100,
-          "content": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "chars": 129,
+          "content": "tree0 tree1 tree2 tree3 tree4 tree5 tree6 tree7 tree8 tree9 tree10 tree11 tree12 tree13 tree14 tree15 tree16 tree17 tree18 tree19",
           "id": "tree",
           "kind": "tree",
-          "note": null
+          "note": null,
+          "tokens": 40
         }
       ]
     },
     {
       "caso": "corta-com-trimmed",
-      "orcamento": 1000,
+      "orcamento": 250,
       "saida": [
         {
-          "chars": 500,
-          "content": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "chars": 309,
+          "content": "stack0 stack1 stack2 stack3 stack4 stack5 stack6 stack7 stack8 stack9 stack10 stack11 stack12 stack13 stack14 stack15 stack16 stack17 stack18 stack19 stack20 stack21 stack22 stack23 stack24 stack25 stack26 stack27 stack28 stack29 stack30 stack31 stack32 stack33 stack34 stack35 stack36 stack37 stack38 stack39",
           "id": "stack",
           "kind": "stack",
-          "note": null
+          "note": null,
+          "tokens": 80
         },
         {
-          "chars": 500,
-          "content": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n…(trimmed to fit)",
+          "chars": 574,
+          "content": "file0 file1 file2 file3 file4 file5 file6 file7 file8 file9 file10 file11 file12 file13 file14 file15 file16 file17 file18 file19 file20 file21 file22 file23 file24 file25 file26 file27 file28 file29 file30 file31 file32 file33 file34 file35 file36 file37 file38 file39 file40 file41 file42 file43 file44 file45 file46 file47 file48 file49 file50 file51 file52 file53 file54 file55 file56 file57 file58 file59 file60 file61 file62 file63 file64 file65 file66 file67 file68 file69 file70 file71 file72 file73 file74 file75 file76 file77 file78 file79 file80\n…(trimmed to fit)",
           "id": "file:a.rs",
           "kind": "file",
-          "note": "trimmed"
+          "note": "trimmed",
+          "tokens": 170
         }
       ]
     },
     {
       "caso": "pula-item-sem-espaco-e-segue",
-      "orcamento": 1000,
+      "orcamento": 160,
       "saida": [
         {
-          "chars": 800,
-          "content": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "chars": 469,
+          "content": "stack0 stack1 stack2 stack3 stack4 stack5 stack6 stack7 stack8 stack9 stack10 stack11 stack12 stack13 stack14 stack15 stack16 stack17 stack18 stack19 stack20 stack21 stack22 stack23 stack24 stack25 stack26 stack27 stack28 stack29 stack30 stack31 stack32 stack33 stack34 stack35 stack36 stack37 stack38 stack39 stack40 stack41 stack42 stack43 stack44 stack45 stack46 stack47 stack48 stack49 stack50 stack51 stack52 stack53 stack54 stack55 stack56 stack57 stack58 stack59",
           "id": "stack",
           "kind": "stack",
-          "note": null
+          "note": null,
+          "tokens": 120
         },
         {
-          "chars": 150,
-          "content": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "chars": 8,
+          "content": "src/ (1)",
           "id": "tree",
           "kind": "tree",
-          "note": null
+          "note": null,
+          "tokens": 5
         }
       ]
     },
     {
       "caso": "fronteira-exata",
-      "orcamento": 100,
+      "orcamento": 2,
       "saida": [
         {
-          "chars": 100,
-          "content": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "chars": 11,
+          "content": "hello world",
           "id": "stack",
           "kind": "stack",
-          "note": null
+          "note": null,
+          "tokens": 2
         }
       ]
     },
@@ -180,7 +188,7 @@
       "nivel": "basic",
       "nivel_efetivo": "basic",
       "notas": [],
-      "orcamento_chars": 1000,
+      "orcamento_chars": 250,
       "rank": 1,
       "segredos_mascarados": 0,
       "total_chars": 10
@@ -237,7 +245,7 @@
       "nivel": "standard",
       "nivel_efetivo": "standard",
       "notas": [],
-      "orcamento_chars": 12000,
+      "orcamento_chars": 3000,
       "rank": 2,
       "segredos_mascarados": 0,
       "total_chars": 247
@@ -321,7 +329,7 @@
       "nivel": "deep",
       "nivel_efetivo": "deep",
       "notas": [],
-      "orcamento_chars": 28000,
+      "orcamento_chars": 7000,
       "rank": 3,
       "segredos_mascarados": 0,
       "total_chars": 430
@@ -405,7 +413,7 @@
       "nivel": "max",
       "nivel_efetivo": "max",
       "notas": [],
-      "orcamento_chars": 45000,
+      "orcamento_chars": 11250,
       "rank": 4,
       "segredos_mascarados": 0,
       "total_chars": 430
@@ -422,28 +430,28 @@
     },
     {
       "arquivos_relevantes": 0,
-      "chars": 1000,
+      "chars": 250,
       "diff_chars": 5000,
       "nivel": "basic",
       "trecho_chars": 1400
     },
     {
       "arquivos_relevantes": 0,
-      "chars": 12000,
+      "chars": 3000,
       "diff_chars": 5000,
       "nivel": "standard",
       "trecho_chars": 1400
     },
     {
       "arquivos_relevantes": 6,
-      "chars": 28000,
+      "chars": 7000,
       "diff_chars": 5000,
       "nivel": "deep",
       "trecho_chars": 1400
     },
     {
       "arquivos_relevantes": 10,
-      "chars": 45000,
+      "chars": 11250,
       "diff_chars": 9000,
       "nivel": "max",
       "trecho_chars": 1800
@@ -467,7 +475,7 @@
     "notas": [
       "note.project_files_off"
     ],
-    "orcamento_chars": 12000,
+    "orcamento_chars": 3000,
     "rank": 2,
     "segredos_mascarados": 0,
     "total_chars": 10
@@ -490,7 +498,7 @@
     "notas": [
       "note.no_project"
     ],
-    "orcamento_chars": 12000,
+    "orcamento_chars": 3000,
     "rank": 2,
     "segredos_mascarados": 0,
     "total_chars": 30

@@ -36,6 +36,7 @@ tasks.named("processTestResources") {
 }
 
 dependencies {
+    implementation(libs.jtokkit)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.serialization.json)
 }

@@ -615,6 +615,7 @@ impl PromptLens {
             }
             if s.context.is_empty() {
                 this.preview_context_payload = false;
+                this.show_token_tree = false;
             }
             if s.omitted_context.is_empty() {
                 this.show_omitted_context = false;
@@ -977,6 +978,9 @@ impl PromptLens {
             preview_context_id: None,
             preview_context_payload: false,
             show_omitted_context: false,
+            show_token_tree: false,
+            collapsed_token_dirs: std::collections::HashSet::new(),
+            token_tree_min_tokens: 0,
             inspect_pre_send_secrets: false,
             pop_sel: 0,
             overlay_focus: cx.focus_handle(),

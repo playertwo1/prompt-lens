@@ -511,12 +511,17 @@ pub fn quick_prompts_popover(
         .into_any_element()
 }
 
-pub fn format_ctx_budget(l: L, used_chars: usize, budget_chars: usize) -> String {
-    i18n::format_context_budget(l.lang(), used_chars, budget_chars, false)
+pub fn format_ctx_budget(l: L, used_tokens: usize, budget_tokens: usize) -> String {
+    i18n::format_context_budget(l.lang(), used_tokens, budget_tokens, None)
 }
 
-pub fn format_ctx_budget_chars(l: L, used_chars: usize, budget_chars: usize) -> String {
-    i18n::format_context_budget(l.lang(), used_chars, budget_chars, true)
+pub fn format_ctx_budget_chars(
+    l: L,
+    used_tokens: usize,
+    budget_tokens: usize,
+    used_chars: usize,
+) -> String {
+    i18n::format_context_budget(l.lang(), used_tokens, budget_tokens, Some(used_chars))
 }
 
 pub fn level_popover(
@@ -528,7 +533,7 @@ pub fn level_popover(
     cx: &Context<PromptLens>,
 ) -> AnyElement {
     let p = ui.p;
-    let budget_text = format_ctx_budget(ui.l, s.context_chars(), s.level.budget());
+    let budget_text = format_ctx_budget(ui.l, s.context_tokens(), s.effective_context_budget());
     let checklist: [(&str, Level); 7] = [
         ("ui.ctx_basic", Level::Basic),
         ("ui.ctx_item_rules", Level::PROJECT_FILES),

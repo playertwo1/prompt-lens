@@ -13,12 +13,17 @@ use crate::presets::effective_model;
 use crate::prompts::{BASE, EnhanceInput};
 use crate::remote::sha256::{digest, hex};
 use crate::rules::Structure;
+use crate::tokens::count_tokens_default;
 use serde::{Deserialize, Serialize};
 
 /// Máximo de repetições por caso.
 pub const MAX_REPEAT: usize = 10;
 /// Tamanho suposto de cada saída ao estimar a entrada do juiz.
 pub const ASSUMED_OUTPUT_CHARS: usize = 2000;
+/// Tokens BPE supostos para cada saída gerada antes de executar o modelo.
+pub const ASSUMED_OUTPUT_TOKENS: usize = 500;
+/// Tokens BPE supostos para cada veredito JSON do juiz antes de executar o modelo.
+pub const ASSUMED_JUDGE_OUTPUT_TOKENS: usize = 50;
 /// Taxa mínima de detecção de desvio no piloto da R13.
 pub const FRESH_READER_MIN_DETECTION: f64 = 0.70;
 /// Taxa máxima de alarme falso no piloto da R13.
@@ -91,9 +96,9 @@ impl CallEstimate {
     }
 }
 
-/// Aproximação usual de 4 caracteres por token.
-pub fn approx_tokens(chars: usize) -> usize {
-    chars.div_ceil(4)
+/// Conta tokens BPE exatos (`o200k_base`) para um texto de avaliação.
+pub fn approx_tokens(text: &str) -> usize {
+    count_tokens_default(text)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,17 +305,26 @@ pub fn estimate_comparison(
             e.generation_calls += repeat;
             e.input_chars += repeat * (input.system.chars().count() + input.user.chars().count());
             e.output_chars += repeat * ASSUMED_OUTPUT_CHARS;
+            e.approx_tokens += repeat
+                * (count_tokens_default(&input.system)
+                    + count_tokens_default(&input.user)
+                    + ASSUMED_OUTPUT_TOKENS);
         }
         if judge {
+            let judge_body = judge_user(&case.request, "", "");
             let chars = JUDGE_RUBRIC.chars().count()
-                + judge_user(&case.request, "", "").chars().count()
+                + judge_body.chars().count()
                 + 2 * ASSUMED_OUTPUT_CHARS;
             e.judge_calls += repeat;
             e.input_chars += repeat * chars;
             e.output_chars += repeat * 200;
+            e.approx_tokens += repeat
+                * (count_tokens_default(JUDGE_RUBRIC)
+                    + count_tokens_default(&judge_body)
+                    + 2 * ASSUMED_OUTPUT_TOKENS
+                    + ASSUMED_JUDGE_OUTPUT_TOKENS);
         }
     }
-    e.approx_tokens = approx_tokens(e.input_chars + e.output_chars);
     e
 }
 
@@ -326,6 +340,8 @@ async fn generate(
     if input.bypass.is_none() {
         used.generation_calls += 1;
         used.input_chars += input.system.chars().count() + input.user.chars().count();
+        used.approx_tokens +=
+            count_tokens_default(&input.system) + count_tokens_default(&input.user);
     }
     let res = run_enhance(
         input,
@@ -342,6 +358,7 @@ async fn generate(
         Ok(out) => {
             if !out.bypassed {
                 used.output_chars += out.text.chars().count();
+                used.approx_tokens += count_tokens_default(&out.text);
             }
             let report = evaluate_output_assertions(&out.text, out.ms, &case.output_assertions);
             VersionRun {
@@ -392,10 +409,12 @@ async fn judge_pair(
     };
     used.judge_calls += 1;
     used.input_chars += req.system.chars().count() + req.user.chars().count();
+    used.approx_tokens += count_tokens_default(&req.system) + count_tokens_default(&req.user);
     let outcome = run_chain(chain, completer, &req, opts, cancel, None, None).await;
     let (verdict, reason) = match outcome.result {
         Ok(out) => {
             used.output_chars += out.text.chars().count();
+            used.approx_tokens += count_tokens_default(&out.text);
             if out.truncated {
                 (Verdict::Invalid, "resposta cortada".to_string())
             } else {
@@ -525,7 +544,6 @@ pub async fn compare_bases(
         }
     }
 
-    used.approx_tokens = approx_tokens(used.input_chars + used.output_chars);
     let model_of = |c: &[ChainProfile]| c.first().map(|p| effective_model(&p.profile));
     ComparisonReport {
         app_version: env!("CARGO_PKG_VERSION").into(),
@@ -658,20 +676,29 @@ pub fn estimate_fresh_reader(cases: &[FreshReaderCase], repeat: usize) -> CallEs
     let repeat = repeat.clamp(1, MAX_REPEAT);
     let mut e = CallEstimate::default();
     for case in cases {
-        let reader_in = FRESH_READER_RUBRIC.chars().count()
-            + fresh_reader_user(&case.candidate).chars().count();
+        let reader_user_body = fresh_reader_user(&case.candidate);
+        let reader_in = FRESH_READER_RUBRIC.chars().count() + reader_user_body.chars().count();
         e.generation_calls += repeat;
         e.input_chars += repeat * reader_in;
         e.output_chars += repeat * ASSUMED_OUTPUT_CHARS;
+        e.approx_tokens += repeat
+            * (count_tokens_default(FRESH_READER_RUBRIC)
+                + count_tokens_default(&reader_user_body)
+                + ASSUMED_OUTPUT_TOKENS);
 
+        let judge_user_body = fresh_reader_judge_user(&case.original, "");
         let judge_in = FRESH_READER_JUDGE_RUBRIC.chars().count()
-            + fresh_reader_judge_user(&case.original, "").chars().count()
+            + judge_user_body.chars().count()
             + ASSUMED_OUTPUT_CHARS;
         e.judge_calls += repeat;
         e.input_chars += repeat * judge_in;
         e.output_chars += repeat * 200;
+        e.approx_tokens += repeat
+            * (count_tokens_default(FRESH_READER_JUDGE_RUBRIC)
+                + count_tokens_default(&judge_user_body)
+                + ASSUMED_OUTPUT_TOKENS
+                + ASSUMED_JUDGE_OUTPUT_TOKENS);
     }
-    e.approx_tokens = approx_tokens(e.input_chars + e.output_chars);
     e
 }
 
@@ -712,6 +739,8 @@ pub async fn run_fresh_reader_pilot(
             };
             used.generation_calls += 1;
             used.input_chars += reader_req.system.chars().count() + reader_req.user.chars().count();
+            used.approx_tokens +=
+                count_tokens_default(&reader_req.system) + count_tokens_default(&reader_req.user);
             let reader_outcome = run_chain(
                 reader_chain,
                 completer,
@@ -729,6 +758,7 @@ pub async fn run_fresh_reader_pilot(
             let run = match reader_outcome.result {
                 Ok(out) => {
                     used.output_chars += out.text.chars().count();
+                    used.approx_tokens += count_tokens_default(&out.text);
                     if out.truncated {
                         FreshReaderRun {
                             repetition: repetition + 1,
@@ -746,6 +776,8 @@ pub async fn run_fresh_reader_pilot(
                         used.judge_calls += 1;
                         used.input_chars +=
                             judge_req.system.chars().count() + judge_req.user.chars().count();
+                        used.approx_tokens += count_tokens_default(&judge_req.system)
+                            + count_tokens_default(&judge_req.user);
                         let judge_outcome = run_chain(
                             judge_chain,
                             completer,
@@ -763,6 +795,7 @@ pub async fn run_fresh_reader_pilot(
                         let (verdict, reason, error) = match judge_outcome.result {
                             Ok(j_out) => {
                                 used.output_chars += j_out.text.chars().count();
+                                used.approx_tokens += count_tokens_default(&j_out.text);
                                 if j_out.truncated {
                                     (FreshReaderVerdict::Invalid, "resposta cortada".into(), None)
                                 } else {
@@ -839,7 +872,6 @@ pub async fn run_fresh_reader_pilot(
         && drift_detected_rate >= FRESH_READER_MIN_DETECTION
         && false_alarm_rate <= FRESH_READER_MAX_FALSE_ALARM;
 
-    used.approx_tokens = approx_tokens(used.input_chars + used.output_chars);
     let model_of = |c: &[ChainProfile]| c.first().map(|p| effective_model(&p.profile));
     FreshReaderReport {
         app_version: env!("CARGO_PKG_VERSION").into(),

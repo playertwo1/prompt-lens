@@ -131,6 +131,15 @@ android {
         buildConfig = true
     }
 
+    packaging {
+        resources {
+            excludes += setOf(
+                "com/knuddels/jtokkit/p50k_base.tiktoken",
+                "com/knuddels/jtokkit/r50k_base.tiktoken",
+            )
+        }
+    }
+
     sourceSets {
         getByName("androidTest") {
             kotlin.srcDir("../core/src/sharedFixtureTest/kotlin")
