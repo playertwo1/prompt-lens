@@ -298,7 +298,7 @@
     "achado1VarianteSalvaEntraNoPlanoNovoNoProjetoAENaoNoBComTrocaDeProjeto": "PASS",
     "cps18BaseMudouConflitoBloqueiaDisparoNaoMoveParaOFimEDesfazerRestauraBase": "PASS",
     "achado7ModoPrivadoMostraEstadoAtivoPeloPlanoAtualComDesfazerDisponivel": "PASS",
-    "writeFileAtomicallyParaleloNaoCorrompeJsonENaoDeixaResiduoTmp": "FAIL: java.lang.AssertionError: Gravações paralelas não devem falhar expected null, but was:<java.nio.file.AccessDeniedException: C:\\Users\\notefael\\AppData\\Local\\Temp",
+    "writeFileAtomicallyParaleloNaoCorrompeJsonENaoDeixaResiduoTmp": "FAIL: java.lang.AssertionError: Gravações paralelas não devem falhar expected null, but was:<java.nio.file.AccessDeniedException: C:\\Users\\<USER>\\AppData\\Local\\Temp",
     "cps18PrivacidadeAntesDaEntregaValeSoNoProjetoAEPreviaMostraOrdemCustoEResponsaveis": "PASS",
     "salvarAntesOuDuranteRestorePreservaDiscoENovaVariante": "PASS",
     "desfazerDuranteStartNaoRessuscitaVarianteReaplicada": "PASS",

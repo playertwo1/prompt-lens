@@ -3,7 +3,7 @@
 - **Branch**: `feat/contexto-s19-s32`
 - **Revisão base**: `2c9dae4`
 - **Data**: 2026-12-28
-- **Ambiente**: Windows · Gradle (`.\gradlew.bat`, `ANDROID_HOME=C:\Users\notefael\AppData\Local\Android\Sdk`) · testes unitários JVM e verificação estática (sem aparelho/emulador)
+- **Ambiente**: Windows · Gradle (`.\gradlew.bat`, `ANDROID_HOME=<ANDROID_SDK>`) · testes unitários JVM e verificação estática (sem aparelho/emulador)
 - **Separação de prova**: os resultados `PASS` abaixo são exclusivamente de testes automatizados sintéticos em JVM e verificação estática. Variante por projeto em S23 (piloto S18), execução em emulador/aparelho, leitor de tela real (TalkBack) e aceite humano seguem `NOT_RUN`.
 
 ## Alterações em `android/`
@@ -17,8 +17,8 @@
 ## Comandos executados e contagens reais
 
 ```powershell
-$env:ANDROID_HOME = "C:\Users\notefael\AppData\Local\Android\Sdk"
-Set-Location C:\Users\notefael\projetos\prompt-lens\android
+$env:ANDROID_HOME = "<ANDROID_SDK>"
+Set-Location android
 .\gradlew.bat :core:test :app:testDebugUnitTest --tests "*library*" spotlessCheck detekt --console=plain --continue
 ```
 

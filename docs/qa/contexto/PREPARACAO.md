@@ -11,7 +11,7 @@
 ### 1. Rust (`promptlens-core`)
 
 ```powershell
-python "C:\Users\notefael\AppData\Local\Temp\claude\e3355b37c3c01dcd\b38af57c-ce6e-4009-8053-3f55bcdb6864\scratchpad\pesado.py" C:\Users\notefael\projetos\prompt-lens cargo test --locked -p promptlens-core -- skills swarm prompts fidelity
+python "<TEMP_SCRATCH>" <REPO_ROOT> cargo test --locked -p promptlens-core -- skills swarm prompts fidelity
 ```
 
 - **Saída**: `0` em `97s`
@@ -22,7 +22,7 @@ python "C:\Users\notefael\AppData\Local\Temp\claude\e3355b37c3c01dcd\b38af57c-ce
 ### 2. Android (`:core:test` e `:app:testDebugUnitTest`)
 
 ```powershell
-python "C:\Users\notefael\AppData\Local\Temp\claude\e3355b37c3c01dcd\b38af57c-ce6e-4009-8053-3f55bcdb6864\scratchpad\pesado.py" C:\Users\notefael\projetos\prompt-lens\android C:\Users\notefael\projetos\prompt-lens\android\gradlew.bat :core:test :app:testDebugUnitTest --tests "*skills*" --tests "*swarm*" --console=plain
+python "<TEMP_SCRATCH>" android android\gradlew.bat :core:test :app:testDebugUnitTest --tests "*skills*" --tests "*swarm*" --console=plain
 ```
 
 - **Saída**: `1` em `156s` (`BUILD FAILED in 2m 35s`)
