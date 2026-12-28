@@ -3835,3 +3835,31 @@ fn agent_handoff_action_keys_localize_in_both_languages() {
         }
     }
 }
+
+#[test]
+fn scope_action_keys_localize_in_both_languages() {
+    for lang in [Lang::PtBr, Lang::En] {
+        let l = L(lang);
+        for key in [
+            "ui.scope_btn",
+            "ui.scope_title",
+            "ui.scope_mode_essencial",
+            "ui.scope_mode_equilibrado",
+            "ui.scope_mode_expandido",
+            "ui.scope_mode_livre",
+            "ui.scope_requirements",
+            "ui.scope_exclusions",
+            "ui.scope_suggestions",
+            "ui.scope_none",
+            "ui.scope_diff",
+            "ui.scope_no_changes",
+            "ui.scope_apply",
+            "ui.scope_original",
+            "ui.scope_cancel",
+        ] {
+            let val = l.t(key);
+            assert_ne!(val, key, "missing translation for {key} in {lang:?}");
+            assert!(!val.is_empty());
+        }
+    }
+}

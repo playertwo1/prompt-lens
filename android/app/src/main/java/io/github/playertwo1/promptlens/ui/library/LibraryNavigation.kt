@@ -91,6 +91,7 @@ fun NavGraphBuilder.libraryRoutes(
                 onOpenPrompt = { id, slot ->
                     navController.navigate(LensRoutes.promptRoute(id ?: LensRoutes.NEW_PROMPT_ID, slot))
                 },
+                onRestoreStarters = { repo.restoreStarterPack() },
                 onInsertPrompt = { prompt ->
                     val resolved = runQuick(prompt, phoneVariables(LocalDateTime.now())).text
                     if (resolved.isNotBlank()) {

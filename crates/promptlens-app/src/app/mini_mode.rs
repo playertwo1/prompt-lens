@@ -477,6 +477,15 @@ impl PromptLens {
         if self.area_escape(window, cx) {
             return;
         }
+        let scope_open = {
+            let s = self.st.read(cx);
+            s.mode == Mode::Workbench && s.tab == Tab::Improve && s.scope_preview.is_some()
+        };
+        if scope_open && self.quick_form.is_none() && self.pop.is_none() {
+            self.st.update(cx, |s, cx| s.cancel_scope_preview(cx));
+            self.focus_composer(window, cx);
+            return;
+        }
         let (draft_open, mode, tab, has_visible_result, busy, clarify_open, ab_busy, ab_open) = {
             let s = self.st.read(cx);
             (

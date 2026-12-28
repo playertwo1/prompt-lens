@@ -23,6 +23,7 @@ mod prefs;
 mod project;
 mod quick_prompts;
 mod rules;
+mod scope;
 mod sync;
 mod types;
 
@@ -33,6 +34,7 @@ use models::attempt_reason;
 use models::model_line;
 pub use models::{ago, format_warnings};
 pub use rules::{EvalMode, LiveEvalRunState};
+pub use scope::ScopePreviewState;
 pub use types::*;
 
 use crate::app::set_capture_selection;
@@ -419,6 +421,7 @@ pub struct AppState {
     pub fidelity: Option<Fidelity>,
     pub fresh_reader: FreshReaderUiState,
     pub clarify: ClarifyState,
+    pub scope_preview: Option<ScopePreviewState>,
     pub undo: VecDeque<UndoEntry>,
     pub(crate) enhance_gen: u64,
     enhance_active_turn: Option<ActiveTurnHandle>,
@@ -821,6 +824,7 @@ impl AppState {
             fidelity: None,
             fresh_reader: FreshReaderUiState::default(),
             clarify: ClarifyState::default(),
+            scope_preview: None,
             undo: VecDeque::new(),
             enhance_gen: 0,
             enhance_active_turn: None,

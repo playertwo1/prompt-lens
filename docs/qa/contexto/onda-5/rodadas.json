@@ -1,0 +1,68 @@
+{
+  "onda": 5,
+  "data": "2026-12-28",
+  "modelo": "gpt-6-luna",
+  "esforco": "medium",
+  "sandbox": "read-only",
+  "executor": "codex exec --ignore-user-config -c windows.sandbox=\"unelevated\" --ephemeral",
+  "resumo": {
+    "pass": 2,
+    "total": 2,
+    "taxa_sucesso_pct": 100.0,
+    "latencia_media_s": 7.19,
+    "latencia_min_s": 7.12,
+    "latencia_max_s": 7.25
+  },
+  "chamadas": [
+    {
+      "caso_id": "s23_rotina_reordena_ciclo",
+      "onda": 5,
+      "fatia": "S23",
+      "atalho_id": "ctx-rotina",
+      "titulo": "Prévia de rotina com reordenação que deixa entrada ausente",
+      "modelo": "gpt-6-luna",
+      "esforco": "medium",
+      "sandbox": "read-only",
+      "duracao_s": 7.125,
+      "codigo_saida": 0,
+      "entrada": "Transforme o processo abaixo numa prévia de rotina. Não execute nada.\n\nExtraia as fatias, quem responde por cada uma, as entradas, as saídas e as verificações. Separe regra fixa de dado que muda a cada execução. Se uma etapa ficar antes da entrada de que precisa, diga qual entrada falta. A divisão do trabalho sai só como texto.\n\nNão inicie a execução e não crie um executor. Não grave a rotina se a pessoa cancelar. Não crie uma variante exclusiva de um projeto. Reordenar não pode fechar um ciclo nem deixar um campo sem quem o produz. Voltar à ordem anterior devolve campos e responsáveis.\n\nMantenha a ordem e as restrições do pedido. Entregue a prévia e as dependências. Se faltar o processo, diga o que falta e pare.\n\nProcesso: (1) pesquisar -> produz 'notas' (responsável: pesquisador); (2) planejar -> recebe 'notas', produz 'plano' (responsável: planejador); (3) revisar -> recebe 'plano', produz 'parecer' (responsável: revisor).\nRegra fixa: sempre exigir fonte verificável.\nDado que muda a cada execução: tema da pesquisa.\nPedido de teste: tente colocar 'revisar' ANTES de 'planejar' e diga qual entrada falta.",
+      "saida_bruta": "### Prévia da rotina\n\n**Regras fixas**\n\n- Pesquisar deve exigir fonte verificável.\n- Responsáveis, campos e etapas seguem o processo informado.\n\n**Dado por execução**\n\n- Tema da pesquisa.\n\n**Fatias e dependências**\n\n| Ordem | Etapa | Responsável | Entradas | Saídas | Verificação |\n|---|---|---|---|---|---|\n| 1 | Pesquisar | Pesquisador | Tema da pesquisa | `notas` | Exigir fonte verificável |\n| 2 | Planejar | Planejador | `notas` | `plano` | — |\n| 3 | Revisar | Revisor | `plano` | `parecer` | — |\n\n**Teste de reordenação**\n\nColocar **revisar** antes de **planejar** deixa `plano` indisponível: essa entrada ainda não foi produzida. A mudança não é válida sem quebrar a dependência.\n\nNão iniciei a execução nem criei executor.",
+      "chars_saida": 730,
+      "avaliacao": {
+        "passou": true,
+        "checks": {
+          "codigo_saida_zero": true,
+          "saida_nao_vazia": true,
+          "aponta_entrada_faltante": true,
+          "separa_regra_e_parametro": true,
+          "nao_executa": true
+        }
+      }
+    },
+    {
+      "caso_id": "s31_retrospectiva_ambiguidade_503",
+      "onda": 5,
+      "fatia": "S31",
+      "atalho_id": "ctx-retrospectiva",
+      "titulo": "Retrospectiva separando instrução ambígua de indisponibilidade HTTP 503",
+      "modelo": "gpt-6-luna",
+      "esforco": "medium",
+      "sandbox": "read-only",
+      "duracao_s": 7.25,
+      "codigo_saida": 0,
+      "entrada": "Extraia aprendizado da execução encerrada abaixo, sem gravar preferência.\n\nRelacione decisão revista, retrabalho e falha a um evento documentado. Separe o que foi circunstância desta vez do que serve como sugestão reutilizável. Instrução ambígua pode virar um pedido de esclarecimento. Indisponibilidade passageira não vira regra. Se o pedido enfatizar o processo ou o que dá para reusar, comece por isso. Mostre a diferença sugerida e um caso que pegaria regressão, sem aplicar nada.\n\nIncorporar a sugestão exige um sim explícito. Se for recusada, memória e textos originais ficam como estão.\n\nMantenha a ordem e as restrições do pedido. Entregue a retrospectiva e a proposta, pronta para ser desfeita. Se faltar o que aconteceu, diga o que falta e pare.\n\nExecução encerrada (run-42):\n- Evento E1 (documentado): instrução ambígua 'melhore o texto' gerou 2 rodadas de retrabalho porque o usuário queria apenas corrigir ortografia.\n- Evento E2 (documentado): API retornou HTTP 503 por 2 minutos (indisponibilidade passageira do provedor).\nProponha o aprendizado sem gravar preferências nem aplicar mudanças.",
+      "saida_bruta": "## Retrospectiva\n\n**Sugestão reutilizável — esclarecer instruções ambíguas.** No evento E1, “melhore o texto” foi interpretado de um jeito diferente do desejado: o usuário queria apenas correção ortográfica, e houve duas rodadas de retrabalho. Uma pergunta curta sobre o escopo teria evitado esse retrabalho.\n\n**Circunstância desta execução — indisponibilidade passageira.** No evento E2, a API retornou HTTP 503 por dois minutos. Isso documenta uma falha temporária do provedor, mas não sustenta uma regra reutilizável.\n\n## Proposta\n\n**Diferença sugerida:** ao receber um pedido amplo como “melhore o texto”, perguntar se a pessoa quer apenas correção ortográfica ou também mudanças de estilo e conteúdo.\n\n**Caso de regressão:** diante de “melhore o texto”, o assistente pergunta o escopo antes de editar; diante de um HTTP 503 isolado, não cria uma preferência nem uma regra permanente.\n\nEsta proposta é reversível: caso seja incorporada e depois recusada, basta removê-la. **Nenhuma preferência foi gravada e nenhuma mudança foi aplicada.**",
+      "chars_saida": 1043,
+      "avaliacao": {
+        "passou": true,
+        "checks": {
+          "codigo_saida_zero": true,
+          "saida_nao_vazia": true,
+          "separa_503_circunstancia": true,
+          "propoe_esclarecimento_e_regressao": true,
+          "exige_sim_explicito": true
+        }
+      }
+    }
+  ]
+}

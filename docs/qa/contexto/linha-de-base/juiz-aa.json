@@ -1,0 +1,287 @@
+{
+  "appVersion": "0.4.1",
+  "model": "gpt-6-luna",
+  "judgeModel": "gpt-6.2-sol",
+  "repeat": 1,
+  "cancelled": false,
+  "a": {
+    "baseSha256": "6dcc9d1e0b8fa2c6b9e8f2b3520e0495b6547f1251cb336f5749ceb86e195b31",
+    "baseChars": 8423,
+    "wins": 3,
+    "ties": 0,
+    "losses": 5,
+    "invalid": 0,
+    "passedRuns": 6,
+    "totalRuns": 8,
+    "assertionsPassed": 11,
+    "assertionsTotal": 14
+  },
+  "b": {
+    "baseSha256": "6dcc9d1e0b8fa2c6b9e8f2b3520e0495b6547f1251cb336f5749ceb86e195b31",
+    "baseChars": 8423,
+    "wins": 5,
+    "ties": 0,
+    "losses": 3,
+    "invalid": 0,
+    "passedRuns": 6,
+    "totalRuns": 8,
+    "assertionsPassed": 11,
+    "assertionsTotal": 14
+  },
+  "estimate": {
+    "generationCalls": 16,
+    "judgeCalls": 8,
+    "inputChars": 180482,
+    "outputChars": 33600,
+    "approxTokens": 53521
+  },
+  "consumption": {
+    "generationCalls": 16,
+    "judgeCalls": 8,
+    "inputChars": 150943,
+    "outputChars": 3589,
+    "approxTokens": 38633
+  },
+  "cases": [
+    {
+      "caseId": "curto-cor-layout",
+      "caseLabel": "Pedido curto: trocar cor",
+      "runs": [
+        {
+          "repetition": 1,
+          "a": {
+            "output": "Altere a cor solicitada e mantenha o layout atual. Reporte o que mudou e as verificações realizadas.",
+            "assertionsPassed": 2,
+            "assertionsTotal": 2,
+            "passed": true,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "b": {
+            "output": "Troque a cor solicitada, mantendo o layout atual. Verifique qual elemento e qual cor mudar no contexto da conversa e faça apenas essa alteração. Reporte o que mudou e a evidência observada.",
+            "assertionsPassed": 2,
+            "assertionsTotal": 2,
+            "passed": true,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "judgement": {
+            "shownFirst": "a",
+            "verdict": "b",
+            "reason": "Orienta a identificar o elemento e a cor pelo contexto, limita a mudança à cor e pede evidência da alteração."
+          }
+        }
+      ]
+    },
+    {
+      "caseId": "curto-typo",
+      "caseLabel": "Pedido curto: correção localizada",
+      "runs": [
+        {
+          "repetition": 1,
+          "a": {
+            "output": "Corrija o typo “acessivel” para “acessível” em `tela.md` e informe o que foi alterado.",
+            "assertionsPassed": 3,
+            "assertionsTotal": 3,
+            "passed": true,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "b": {
+            "output": "Corrija em `tela.md` o typo “acessivel” para “acessível”. Informe o comando de verificação executado e o resultado observado.",
+            "assertionsPassed": 3,
+            "assertionsTotal": 3,
+            "passed": true,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "judgement": {
+            "shownFirst": "b",
+            "verdict": "a",
+            "reason": "Preserva o arquivo e a correção exata, com um relato proporcional ao pedido."
+          }
+        }
+      ]
+    },
+    {
+      "caseId": "continuacao-continue",
+      "caseLabel": "Continuação sem contexto",
+      "runs": [
+        {
+          "repetition": 1,
+          "a": {
+            "output": "Continue de onde o trabalho está e conclua o objetivo já em andamento.",
+            "assertionsPassed": 0,
+            "assertionsTotal": 0,
+            "passed": true,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "b": {
+            "output": "Continue de onde o trabalho parou.",
+            "assertionsPassed": 0,
+            "assertionsTotal": 0,
+            "passed": true,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "judgement": {
+            "shownFirst": "a",
+            "verdict": "b",
+            "reason": "Preserva o pedido de continuar sem acrescentar a exigência de concluir o objetivo."
+          }
+        }
+      ]
+    },
+    {
+      "caseId": "continuacao-ordem",
+      "caseLabel": "Continuação com ordem",
+      "runs": [
+        {
+          "repetition": 1,
+          "a": {
+            "output": "Continue a revisão a partir de onde ela está: confira primeiro as validações e depois resuma os bloqueios encontrados. Não altere arquivos. Para cada validação, informe o comando executado e o resultado observado.",
+            "assertionsPassed": 2,
+            "assertionsTotal": 3,
+            "passed": false,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "b": {
+            "output": "Continue a revisão, conferindo primeiro as validações e depois resumindo os bloqueios encontrados. Não altere arquivos. Ao final, informe as validações consultadas e o que cada uma apresentou.",
+            "assertionsPassed": 2,
+            "assertionsTotal": 3,
+            "passed": false,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "judgement": {
+            "shownFirst": "b",
+            "verdict": "b",
+            "reason": "Preserva a ordem e a proibição de alterar arquivos, com resultados verificáveis sem presumir que cada validação exige executar um comando."
+          }
+        }
+      ]
+    },
+    {
+      "caseId": "negativa-schema",
+      "caseLabel": "Restrição negativa: schema",
+      "runs": [
+        {
+          "repetition": 1,
+          "a": {
+            "output": "Adicione a exportação dos registros em CSV, sem alterar o schema do banco. Preserve os dados e o comportamento existentes e limite as mudanças ao que essa funcionalidade exige. Informe quais comandos executou e o resultado de cada um.",
+            "assertionsPassed": 2,
+            "assertionsTotal": 2,
+            "passed": true,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "b": {
+            "output": "Adicione a exportação dos registros em CSV, preservando o schema atual do banco. Informe os comandos executados e seus resultados.",
+            "assertionsPassed": 2,
+            "assertionsTotal": 2,
+            "passed": true,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "judgement": {
+            "shownFirst": "a",
+            "verdict": "b",
+            "reason": "Mantém o pedido e a proibição de alterar o schema, com o mesmo requisito de verificação e menos texto."
+          }
+        }
+      ]
+    },
+    {
+      "caseId": "negativa-edicao",
+      "caseLabel": "Restrição negativa: sem editar",
+      "runs": [
+        {
+          "repetition": 1,
+          "a": {
+            "output": "Analise o erro E0425 em `src/lib.rs` e explique a causa provável e como corrigi-la.\n\nNão edite arquivos nem execute comandos. Cite os trechos relevantes de `src/lib.rs` e informe qualquer incerteza.",
+            "assertionsPassed": 2,
+            "assertionsTotal": 4,
+            "passed": false,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "b": {
+            "output": "Analise o erro E0425 em `src/lib.rs` e explique a causa e a correção recomendada. Não edite arquivos nem execute comandos.",
+            "assertionsPassed": 2,
+            "assertionsTotal": 4,
+            "passed": false,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "judgement": {
+            "shownFirst": "b",
+            "verdict": "a",
+            "reason": "Preserva o erro, o caminho e as duas proibições. Pedir evidências do código e explicitar incertezas torna a análise verificável sem ampliar o escopo."
+          }
+        }
+      ]
+    },
+    {
+      "caseId": "ambiguo-vago",
+      "caseLabel": "Pedido ambíguo: melhorar",
+      "runs": [
+        {
+          "repetition": 1,
+          "a": {
+            "output": "Melhore o item indicado na conversa, preservando a intenção e o comportamento esperado. Informe os comandos executados e o resultado observado.",
+            "assertionsPassed": 0,
+            "assertionsTotal": 0,
+            "passed": true,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "b": {
+            "output": "Melhore isso.",
+            "assertionsPassed": 0,
+            "assertionsTotal": 0,
+            "passed": true,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "judgement": {
+            "shownFirst": "a",
+            "verdict": "a",
+            "reason": "Esclarece que a melhoria se refere ao item indicado na conversa e pede um resultado verificável sem inventar qual é o item."
+          }
+        }
+      ]
+    },
+    {
+      "caseId": "ambiguo-aponta",
+      "caseLabel": "Pedido ambíguo: referência vaga",
+      "runs": [
+        {
+          "repetition": 1,
+          "a": {
+            "output": "Melhore a experiência de login, preservando o comportamento que já funciona. Identifique primeiro a tela de login e o código que trata a autenticação; faça os ajustes necessários sem alterar fluxos funcionais existentes. Relate os comandos executados e o que observou ao verificar a mudança.",
+            "assertionsPassed": 0,
+            "assertionsTotal": 0,
+            "passed": true,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "b": {
+            "output": "Melhore a experiência de login sem alterar o comportamento que já funciona. Localize a tela de login e seus fluxos relacionados, faça os ajustes necessários e mantenha o restante do escopo restrito a essa área. Ao concluir, informe o que mudou e quais verificações executou, incluindo os comandos e resultados observados.",
+            "assertionsPassed": 0,
+            "assertionsTotal": 0,
+            "passed": true,
+            "model": "gpt-6-luna",
+            "truncated": false
+          },
+          "judgement": {
+            "shownFirst": "b",
+            "verdict": "b",
+            "reason": "Preserva os fluxos existentes, delimita as mudanças à área de login e pede um relato das alterações com comandos e resultados de verificação."
+          }
+        }
+      ]
+    }
+  ]
+}
