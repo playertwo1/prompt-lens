@@ -23,12 +23,12 @@ class QuickContextTest {
     private fun JsonObject.str(key: String): String = getValue(key).jsonPrimitive.content
 
     @Test
-    fun starterPackIncluiDezoitoAtalhosDasOndas1A3IguaisAoAtalhosJson() {
-        val includedSlices = setOf("S19", "S20", "S21", "S22", "S24", "S26", "S28", "S32")
+    fun starterPackIncluiVinteETresAtalhosDasOndas1A4IguaisAoAtalhosJson() {
+        val includedSlices = setOf("S19", "S20", "S21", "S22", "S24", "S25", "S26", "S27", "S28", "S29", "S30", "S32")
         val expected = atalhosDoc.getValue("atalhos").jsonArray
             .map { it.jsonObject }
             .filter { it.str("fatia") in includedSlices }
-        assertEquals(18, expected.size)
+        assertEquals(23, expected.size)
 
         val pt = starterPack(StarterLanguage.PT_BR, 100L)
         val en = starterPack(StarterLanguage.EN, 100L)
@@ -37,8 +37,8 @@ class QuickContextTest {
         assertEquals(listOf(STARTER_FOLDER_ID, CONTEXT_QUALITY_FOLDER_ID), en.folders.map { it.id })
         assertEquals(listOf("Pacote Inicial", "Contexto e qualidade"), pt.folders.map { it.name })
         assertEquals(listOf("Starter Pack", "Context and quality"), en.folders.map { it.name })
-        assertEquals(22, pt.prompts.size)
-        assertEquals(22, en.prompts.size)
+        assertEquals(27, pt.prompts.size)
+        assertEquals(27, en.prompts.size)
 
         for (item in expected) {
             val id = item.str("id")
@@ -85,7 +85,7 @@ class QuickContextTest {
 
         val mergedOnce = mergeStarterPack(existing, StarterLanguage.PT_BR, 20L)
         assertEquals(2, mergedOnce.folders.size)
-        assertEquals(22, mergedOnce.prompts.size)
+        assertEquals(27, mergedOnce.prompts.size)
 
         val editedStarter = mergedOnce.prompts.first { it.id == "starter-fix-bug" }
         assertEquals("Meu Fix", editedStarter.title)
@@ -107,7 +107,7 @@ class QuickContextTest {
 
         val mergedTwice = mergeStarterPack(mergedOnce, StarterLanguage.PT_BR, 30L)
         assertEquals(2, mergedTwice.folders.size)
-        assertEquals(22, mergedTwice.prompts.size)
+        assertEquals(27, mergedTwice.prompts.size)
         assertEquals(mergedOnce.prompts.map { it.id }, mergedTwice.prompts.map { it.id })
     }
 
@@ -126,6 +126,11 @@ class QuickContextTest {
             "ctx-organizar-contexto",
             "ctx-continuar-sessao",
             "ctx-auditar-docs",
+            "ctx-revisar-arquitetura",
+            "ctx-pre-mortem",
+            "ctx-jornada-usuario",
+            "ctx-prontidao",
+            "ctx-reversao",
         )
         for (id in ids) {
             val prompt = pt.prompts.first { it.id == id }
@@ -136,5 +141,8 @@ class QuickContextTest {
         val mapRun = runQuick(pt.prompts.first { it.id == "ctx-mapear-projeto" }, vars)
         assertTrue(mapRun.text.contains("prompt-lens"))
         assertTrue(mapRun.text.contains("feat/contexto-s19-s32"))
+        val archRun = runQuick(pt.prompts.first { it.id == "ctx-revisar-arquitetura" }, vars)
+        assertTrue(archRun.text.contains("prompt-lens"))
+        assertTrue(archRun.text.contains("feat/contexto-s19-s32"))
     }
 }

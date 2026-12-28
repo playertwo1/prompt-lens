@@ -2,7 +2,7 @@
 
 [Roadmap](../../ROADMAP.md) · [S6–S18](SPEC-KIT.md) · [R1–R13](REFINAMENTO-PROMPTS.md) · [Preparação e validação](contexto/BASE.md)
 
-**Planejada em 27/12/2026.** A linha de base de S32.1 está capturada. As ondas 1, 2 e 3 estão concluídas. Seguir pela onda 4. As ondas indicam prioridade. Só os pré-requisitos da fatia bloqueiam seu aceite. Dentro da onda, itens independentes podem avançar em paralelo.
+**Planejada em 27/12/2026.** A linha de base de S32.1 está capturada. As ondas 1 a 4 estão concluídas. Seguir pela onda 5. As ondas indicam prioridade. Só os pré-requisitos da fatia bloqueiam seu aceite. Dentro da onda, itens independentes podem avançar em paralelo.
 
 **Preparação concluída em 28/12/2026** — [Atalhos](../qa/contexto/ATALHOS.md) · [Verificações S6–S18](../qa/contexto/PREPARACAO.md) · [Linha de base S32.1](../qa/contexto/linha-de-base/S32.1.md). S9, S15 e S16 passam em teste sintético. Lacunas viram casos obrigatórios em S24, S26, S27 e S28. A variante por projeto em S23 está bloqueada pela falha de gravação no Android e pela falta de piloto real.
 
@@ -16,10 +16,10 @@
 | 3 | [S20](contexto/S20.md) | Validade do conhecimento | S19 | [CPS20](contexto/S20.md#cps20) | [Concluída](../qa/contexto/onda-3/rust.md); execução real e aceite humano NOT_RUN |
 | 3 | [S21](contexto/S21.md) | Retomada independente de sessão | S9, S20 | [CPS21](contexto/S21.md#cps21) | [Concluída](../qa/contexto/onda-3/rust.md); execução real e aceite humano NOT_RUN |
 | 3 | [S22](contexto/S22.md) | Auditoria da documentação e memória | S20 | [CPS22](contexto/S22.md#cps22) | [Concluída](../qa/contexto/onda-3/rust.md); execução real e aceite humano NOT_RUN |
-| 4 | [S25](contexto/S25.md) | Revisão de arquitetura | S19, S24 | [CPS25](contexto/S25.md#cps25) | Não iniciada |
-| 4 | [S27](contexto/S27.md) | Pré-mortem do plano | S24, S26 | [CPS27](contexto/S27.md#cps27) | Não iniciada |
-| 4 | [S29](contexto/S29.md) | QA por jornada | S28 | [CPS29](contexto/S29.md#cps29) | Não iniciada |
-| 4 | [S30](contexto/S30.md) | Prontidão e reversão | S29, S7 | [CPS30](contexto/S30.md#cps30) | Não iniciada |
+| 4 | [S25](contexto/S25.md) | Revisão de arquitetura | S19, S24 | [CPS25](contexto/S25.md#cps25) | [Concluída](../qa/contexto/onda-4/rust.md) · [Android](../qa/contexto/onda-4/android.md); execução real e aceite humano NOT_RUN |
+| 4 | [S27](contexto/S27.md) | Pré-mortem do plano | S24, S26 | [CPS27](contexto/S27.md#cps27) | [Concluída](../qa/contexto/onda-4/rust.md) · [Android](../qa/contexto/onda-4/android.md); execução real e aceite humano NOT_RUN |
+| 4 | [S29](contexto/S29.md) | QA por jornada | S28 | [CPS29](contexto/S29.md#cps29) | [Concluída](../qa/contexto/onda-4/rust.md) · [Android](../qa/contexto/onda-4/android.md); execução real e aceite humano NOT_RUN |
+| 4 | [S30](contexto/S30.md) | Prontidão e reversão | S29, S7 | [CPS30](contexto/S30.md#cps30) | [Concluída](../qa/contexto/onda-4/rust.md) · [Android](../qa/contexto/onda-4/android.md); execução real e aceite humano NOT_RUN |
 | 5 | [S23](contexto/S23.md) | Processo em rotina editável | S17, S26 | [CPS23](contexto/S23.md#cps23) | Não iniciada |
 | 5 | [S31](contexto/S31.md) | Retrospectiva e aprendizagem | S20, S30 | [CPS31](contexto/S31.md#cps31) | Não iniciada |
 

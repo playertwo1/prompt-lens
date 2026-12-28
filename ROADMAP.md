@@ -9,9 +9,9 @@
 | Refinamento · R1–R13 | Medir, recomendar o modo, detalhar o contrato dos workers, verificar com evidência e conferir a fidelidade dos prompts. | Concluído em 25/12/2026; ajustes de 27/12/2026 medidos | [Fatias, comparação e fontes](docs/roadmap/REFINAMENTO-PROMPTS.md) |
 | Especificações · S0–S5 | Regras, cenários, provas e funcionalidade ativa | Concluída | [Índice S0–S5](#desenvolvimento-orientado-a-especificações) |
 | Spec Kit · S6–S18 | Editor, entrevistas, diagnóstico e rotinas | S6–S7 concluídas · S8–S18 em andamento | [Índice e evidências](docs/roadmap/SPEC-KIT.md) |
-| Contexto e qualidade · S19–S32 | Revisão, medição, retomada, QA e aprendizagem | Ondas 1, 2 e 3 concluídas (execução real e aceite humano NOT_RUN) · próxima: onda 4 | [Índice por onda](docs/roadmap/CONTEXTO.md) · [Preparação](docs/roadmap/contexto/BASE.md) |
+| Contexto e qualidade · S19–S32 | Revisão, medição, retomada, QA e aprendizagem | Ondas 1 a 4 concluídas (execução real e aceite humano NOT_RUN) · próxima: onda 5 | [Índice por onda](docs/roadmap/CONTEXTO.md) · [Preparação](docs/roadmap/contexto/BASE.md) |
 
-**Ponto de retomada** — Para a evolução, consultar o [aceite E3](docs/qa/evolucao-v1/E3.md). Na trilha S, fechar as verificações .4 pendentes conforme as dependências. Na trilha S19–S32, a [linha de base S32.1](docs/qa/contexto/linha-de-base/S32.1.md) está capturada e as ondas 1 (S24, S26, S28), 2 (S32) e 3 (S19–S22 — execução real e aceite humano NOT_RUN) estão concluídas. O próximo trabalho é a [onda 4](docs/roadmap/CONTEXTO.md): S25, S27, S29 e S30. O prompt do Claude abaixo continua restrito a E0–E9.
+**Ponto de retomada** — Para a evolução, consultar o [aceite E3](docs/qa/evolucao-v1/E3.md). Na trilha S, fechar as verificações .4 pendentes conforme as dependências. Na trilha S19–S32, a [linha de base S32.1](docs/qa/contexto/linha-de-base/S32.1.md) está capturada e as ondas 1 (S24, S26, S28), 2 (S32), 3 (S19–S22) e 4 (S25, S27, S29, S30 — execução real e aceite humano NOT_RUN) estão concluídas. O próximo trabalho é a [onda 5](docs/roadmap/CONTEXTO.md): S23 e S31. O prompt do Claude abaixo continua restrito a E0–E9.
 
 ## Desenvolvimento orientado a especificações
 
