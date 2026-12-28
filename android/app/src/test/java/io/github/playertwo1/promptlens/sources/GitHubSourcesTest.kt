@@ -429,6 +429,28 @@ class GitHubSourcesTest {
     }
 
     @Test
+    fun staleRejectedFailureInLinkerAfterReSignInDoesNotRevokeRestoredAccount() = runBlocking {
+        val source = link("atlas", "README.md").single()
+        assertEquals("# Atlas\n\nLeia primeiro.", sources.read(source).content)
+
+        val gate = CountDownLatch(1)
+        hub.holdRepos = gate
+        linker.open("atlas")
+        assertTrue(hub.reposReached.await(5, TimeUnit.SECONDS))
+
+        // Account is restored (re-signed in) while the previous repositories() request is still in-flight
+        sources.accountRestored(source.account)
+        gate.countDown()
+
+        val failed = settled { it.failure == GitHubFailure.Rejected }
+        assertEquals(GitHubFailure.Rejected, failed.failure)
+        assertTrue(blocked.isEmpty())
+        assertNull(sources.health.value[source.id])
+        assertTrue(File(dir, "cache").walkTopDown().any { it.isFile })
+        assertEquals(SourceState.Ok, sources.read(source).state)
+    }
+
+    @Test
     fun keystoreGitHubAccountsCachesReadsUpdatesImmediatelyAndRetriesAfterIoError() = runBlocking {
         val vaultDir = File(dir, "gh-vault").apply { mkdirs() }
         val keys = CountingKeys()
@@ -530,28 +552,6 @@ class GitHubSourcesTest {
             failCreate?.let { throw it }
             return key ?: KeyGenerator.getInstance("AES").apply { init(256) }.generateKey().also { key = it }
         }
-    }
-
-    @Test
-    fun staleRejectedFailureInLinkerAfterReSignInDoesNotRevokeRestoredAccount() = runBlocking {
-        val source = link("atlas", "README.md").single()
-        assertEquals("# Atlas\n\nLeia primeiro.", sources.read(source).content)
-
-        val gate = CountDownLatch(1)
-        hub.holdRepos = gate
-        linker.open("atlas")
-        assertTrue(hub.reposReached.await(5, TimeUnit.SECONDS))
-
-        // Account is restored (re-signed in) while the previous repositories() request is still in-flight
-        sources.accountRestored(source.account)
-        gate.countDown()
-
-        val failed = settled { it.failure == GitHubFailure.Rejected }
-        assertEquals(GitHubFailure.Rejected, failed.failure)
-        assertTrue(blocked.isEmpty())
-        assertNull(sources.health.value[source.id])
-        assertTrue(File(dir, "cache").walkTopDown().any { it.isFile })
-        assertEquals(SourceState.Ok, sources.read(source).state)
     }
 
     private companion object {
