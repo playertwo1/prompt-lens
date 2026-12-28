@@ -1,6 +1,5 @@
 package io.github.playertwo1.promptlens.ui.editor
 
-import android.content.ClipboardManager
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -9,7 +8,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -22,8 +20,22 @@ import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
-/** Achados a mostrar: só com algo encontrado e enquanto o texto ainda é o que foi conferido. */
-internal fun visibleFidelity(result: ImproveResult, current: String): FidelityReport? = result.fidelity?.takeIf { current == result.text && (it.missing.isNotEmpty() || it.added.isNotEmpty()) }
+/** Achados a mostrar: permanece visível enquanto houver itens pendentes, inclusive durante edição manual. */
+internal fun visibleFidelity(result: ImproveResult): FidelityReport? = result.fidelity?.takeIf { it.missing.isNotEmpty() || it.added.isNotEmpty() }
+
+/** Combina o pedido de correção com o texto já digitado no campo de refinamento, sem apagar notas manuais. */
+internal fun mergeCorrectionIntoRefinement(
+    existing: String,
+    correction: String,
+    correctionIntro: String,
+): String {
+    val trimmed = existing.trim()
+    return if (trimmed.isEmpty() || trimmed.contains(correctionIntro)) {
+        correction
+    } else {
+        "$trimmed\n\n$correction"
+    }
+}
 
 /** Pedido de correção para a pessoa revisar e enviar. */
 internal fun correctionText(
@@ -42,15 +54,18 @@ internal fun correctionText(
 }
 
 /**
- * Painel recolhível perto do resultado. Não há campo de refinamento nesta tela (a aba Editar altera o
- * próprio resultado), então "Preparar correção" copia o texto. Nada é enviado.
+ * Painel recolhível perto do resultado. "Preparar correção" preenche e foca o campo inline de
+ * refinamento para a pessoa revisar antes de enviar. Nada é enviado automaticamente.
  */
 @Composable
-internal fun FidelityPanel(result: ImproveResult, current: String) {
-    val report = visibleFidelity(result, current) ?: return
-    val context = LocalContext.current
-    var open by remember(report) { mutableStateOf(false) }
-    var copied by remember(report) { mutableStateOf(false) }
+internal fun FidelityPanel(
+    result: ImproveResult,
+    onPrepareCorrection: (String) -> Unit,
+    enabled: Boolean = true,
+) {
+    val report = visibleFidelity(result) ?: return
+    var open by remember(result.draftId, result.revision, result.text) { mutableStateOf(false) }
+    var prepared by remember(report) { mutableStateOf(false) }
     val missing = stringResource(R.string.fidelity_missing, report.missing.size)
     val added = stringResource(R.string.fidelity_added, report.added.size)
     val summary = listOfNotNull(
@@ -63,7 +78,6 @@ internal fun FidelityPanel(result: ImproveResult, current: String) {
         stringResource(R.string.fidelity_correction_restore),
         stringResource(R.string.fidelity_correction_remove),
     )
-    val clipLabel = stringResource(R.string.clip_result_label)
 
     LensCard(modifier = Modifier.testTag("fidelity_panel")) {
         LensListRow(
@@ -90,16 +104,14 @@ internal fun FidelityPanel(result: ImproveResult, current: String) {
             LensSecondaryButton(
                 text = stringResource(R.string.fidelity_prepare),
                 onClick = {
-                    val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    if (clipboard != null) {
-                        clipboard.setPrimaryClip(clipFor(clipLabel, correction, sensitive = result.sensitive))
-                        copied = true
-                    }
+                    onPrepareCorrection(correction)
+                    prepared = true
                 },
-                icon = R.drawable.ic_copy,
+                enabled = enabled,
+                icon = R.drawable.ic_spark,
                 modifier = Modifier.padding(top = 12.dp).testTag("fidelity_prepare"),
             )
-            if (copied) LensCaption(stringResource(R.string.fidelity_copied), modifier = Modifier.padding(top = 8.dp))
+            if (prepared) LensCaption(stringResource(R.string.fidelity_prepared), modifier = Modifier.padding(top = 8.dp))
         }
     }
 }

@@ -189,6 +189,9 @@ pub fn floating_height(s: &AppState, composer_lines: usize) -> f32 {
     if s.context.len() > 3 {
         h += 28.0;
     }
+    if !s.clarify.questions.is_empty() {
+        h += 88.0 + s.clarify.questions.len() as f32 * 56.0;
+    }
     h.clamp(FLOATING_SIZE.1, FLOATING_MAX_HEIGHT)
 }
 
@@ -541,17 +544,27 @@ impl PromptLens {
             struct_sections: textarea(window, cx, "", (6, 12)),
             eval_case_request: input(window, cx, &lang.t("rules.eval_case_request_ph")),
             eval_case_must_keep: input(window, cx, &lang.t("rules.eval_case_terms_ph")),
-            eval_case_forbidden: input(window, cx, &lang.t("rules.eval_case_regex_ph")),
+            eval_case_forbidden: textarea(window, cx, &lang.t("rules.eval_case_regex_ph"), (2, 5)),
             eval_case_lead_cmd: input(window, cx, &lang.t("rules.eval_case_cmd_ph")),
             eval_case_language: input(window, cx, &lang.t("rules.eval_case_lang_ph")),
             eval_case_max_chars: input(window, cx, &lang.t("rules.eval_case_max_ph")),
             eval_case_out_contains: input(window, cx, &lang.t("rules.eval_out_contains_ph")),
-            eval_case_out_forbidden: input(window, cx, &lang.t("rules.eval_out_forbidden_ph")),
+            eval_case_out_forbidden: textarea(
+                window,
+                cx,
+                &lang.t("rules.eval_out_forbidden_ph"),
+                (2, 5),
+            ),
             eval_case_out_sections: input(window, cx, &lang.t("rules.eval_out_sections_ph")),
             eval_case_out_max_chars: input(window, cx, &lang.t("rules.eval_case_max_ph")),
             eval_case_out_max_latency: input(window, cx, &lang.t("rules.eval_out_max_latency_ph")),
             ab_assert_contains: input(window, cx, &lang.t("improve.ab_assert_contains_ph")),
-            ab_assert_forbidden: input(window, cx, &lang.t("improve.ab_assert_forbidden_ph")),
+            ab_assert_forbidden: textarea(
+                window,
+                cx,
+                &lang.t("improve.ab_assert_forbidden_ph"),
+                (2, 4),
+            ),
             ab_assert_max_chars: input(window, cx, &lang.t("improve.ab_assert_max_chars_ph")),
             ab_assert_max_latency: input(window, cx, &lang.t("improve.ab_assert_max_ms_ph")),
             clarify_answers: [
@@ -696,17 +709,6 @@ impl PromptLens {
                 _ => {}
             },
         ));
-        for answer in &inp.clarify_answers {
-            subs.push(cx.subscribe_in(
-                answer,
-                window,
-                |this, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.submit_clarify_answers(window, cx);
-                    }
-                },
-            ));
-        }
         subs.push(cx.observe(&inp.composer, |this, _, cx| {
             this.sync_inline_triggers(cx);
         }));
@@ -727,6 +729,30 @@ impl PromptLens {
                 _ => {}
             },
         ));
+        for (idx, answer_inp) in inp.clarify_answers.iter().enumerate() {
+            subs.push(cx.subscribe_in(
+                answer_inp,
+                window,
+                move |this, _, event: &InputEvent, window, cx| {
+                    if matches!(
+                        event,
+                        InputEvent::PressEnter {
+                            secondary: false,
+                            shift: false,
+                        }
+                    ) {
+                        let count = this.st.read(cx).clarify.questions.len();
+                        if idx + 1 < count
+                            && let Some(next) = this.inp.clarify_answers.get(idx + 1)
+                        {
+                            next.update(cx, |i, cx| i.focus(window, cx));
+                        } else {
+                            this.submit_clarify_answers(window, cx);
+                        }
+                    }
+                },
+            ));
+        }
         subs.push(cx.subscribe_in(
             &inp.history_search,
             window,
@@ -834,9 +860,7 @@ impl PromptLens {
         for (field, entity) in [
             ("struct_label", &inp.struct_label),
             ("eval_case_request", &inp.eval_case_request),
-            ("eval_case_forbidden", &inp.eval_case_forbidden),
             ("eval_case_max_chars", &inp.eval_case_max_chars),
-            ("eval_case_out_forbidden", &inp.eval_case_out_forbidden),
             ("eval_case_out_max_chars", &inp.eval_case_out_max_chars),
             ("eval_case_out_max_latency", &inp.eval_case_out_max_latency),
             ("quick_trigger", &inp.quick_trigger),
@@ -908,6 +932,9 @@ impl PromptLens {
         for (field, entity) in [
             ("rule_body", &inp.rule_body),
             ("struct_sections", &inp.struct_sections),
+            ("eval_case_forbidden", &inp.eval_case_forbidden),
+            ("eval_case_out_forbidden", &inp.eval_case_out_forbidden),
+            ("ab_assert_forbidden", &inp.ab_assert_forbidden),
             ("quick_text", &inp.quick_text),
             ("custom_style_instructions", &inp.custom_style_instructions),
         ] {
@@ -939,6 +966,7 @@ impl PromptLens {
             inline_triggers: InlineTriggerState::default(),
             comparing: false,
             ab_panel_open: false,
+            ab_assert_forbidden_error: None,
             agent_skill: None,
             models_account: None,
             models_account_visible_limit: crate::views::models::MODEL_PICKER_MAX_VISIBLE,

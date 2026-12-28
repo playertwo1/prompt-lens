@@ -253,6 +253,7 @@
     <ID>TooGenericExceptionCaught:SwarmHub.kt$SwarmHub$failure: Exception</ID>
     <ID>TooGenericExceptionThrown:OAuthFallbackCoordinatorTest.kt$OAuthFallbackCoordinatorTest$throw RuntimeException( "token exchange failed access_token=$secretAccess email=$secretEmail url=https://auth.example.com/cb?code=abc", )</ID>
     <ID>TooGenericExceptionThrown:SessionAttachmentsTest.kt$SessionAttachmentsTest$throw RuntimeException("falha")</ID>
+    <ID>TooManyFunctions:EditorSession.kt$EditorSession</ID>
     <ID>TooManyFunctions:GitHubApiClient.kt$GitHubApiClient</ID>
     <ID>TooManyFunctions:SessionStore.kt$SessionStore</ID>
     <ID>TooManyFunctions:SkillSessions.kt$SkillSessions</ID>

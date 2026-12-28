@@ -35,6 +35,20 @@
     "expected": []
   },
   {
+    "id": "comando-openspec-archive-com-texto",
+    "prompt": "/openspec.archive auth-migration",
+    "is_continuation": false,
+    "lang": "en",
+    "expected": []
+  },
+  {
+    "id": "comando-speckit-taskstoissues-com-texto",
+    "prompt": "/speckit.taskstoissues 42",
+    "is_continuation": false,
+    "lang": "en",
+    "expected": []
+  },
+  {
     "id": "pedido-claro-arquivo-e-teste",
     "prompt": "Corrige o timeout em src/client.rs e roda os testes de integração.",
     "is_continuation": false,

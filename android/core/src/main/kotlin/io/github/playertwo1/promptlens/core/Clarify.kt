@@ -10,6 +10,13 @@ package io.github.playertwo1.promptlens.core
 private const val MAX_QUESTIONS = 3
 
 private val SWARM_PREFIXES = setOf("/swarm", "/boost", "/teamwork", "@subagent")
+private val SDD_PREFIXES = listOf(
+    "/speckit.",
+    "/speckit-",
+    "/openspec.",
+    "/openspec:",
+    "/openspec-",
+)
 
 private val KNOWN_EXTENSIONS = listOf(
     ".rs", ".kt", ".ts", ".tsx", ".js", ".py", ".md", ".json", ".xml", ".sql", ".yaml", ".yml",
@@ -116,6 +123,7 @@ private fun isSkipCommand(trimmed: String): Boolean {
     val first = trimmed.split(Regex("\\s+")).firstOrNull().orEmpty()
     val lower = first.lowercase()
     if (lower in SWARM_PREFIXES) return true
+    if (SDD_PREFIXES.any { lower.startsWith(it) }) return true
     return sddPhaseHint(first, null) != null
 }
 
@@ -186,12 +194,12 @@ private fun sentenceOrLineCount(text: String): Int {
     var hasContent = false
     for (i in text.indices) {
         val c = text[i]
+        val isSentenceBreak = c == '\n' ||
+            c == '!' ||
+            c == '?' ||
+            (c == '.' && (i + 1 >= text.length || text[i + 1].isWhitespace()))
         when {
-            c == '\n' || c == '!' || c == '?' -> if (hasContent) {
-                count++
-                hasContent = false
-            }
-            c == '.' && (i + 1 >= text.length || text[i + 1].isWhitespace()) -> if (hasContent) {
+            isSentenceBreak -> if (hasContent) {
                 count++
                 hasContent = false
             }

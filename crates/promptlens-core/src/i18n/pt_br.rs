@@ -48,7 +48,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "improve.ab_assert_contains_ph",
         "Texto obrigatório na saída…",
     ),
-    ("improve.ab_assert_forbidden_ph", "Regex proibida…"),
+    (
+        "improve.ab_assert_forbidden_ph",
+        "Regex proibidas (uma por linha)…",
+    ),
     ("improve.ab_assert_max_chars_ph", "Máx. chars"),
     ("improve.ab_assert_max_ms_ph", "Máx. ms"),
     ("improve.base_label", "Base: {name}"),
@@ -209,7 +212,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("rules.eval_case_terms_ph", "Termos (separados por vírgula)"),
     (
         "rules.eval_case_regex_ph",
-        "Regex proibidas (separadas por vírgula)",
+        "Regex proibidas (uma por linha)",
     ),
     ("rules.eval_case_cmd_ph", "Comando esperado (ex.: /tdd)"),
     ("rules.eval_case_lang_ph", "Idioma (auto, pt, en, vi)"),
@@ -324,7 +327,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("rules.eval_out_forbidden_label", "Regex proibida na saída"),
     (
         "rules.eval_out_forbidden_ph",
-        "Regex proibida na saída (separada por vírgula)",
+        "Regex proibida na saída (uma por linha)",
     ),
     ("rules.eval_out_sections_label", "Seções obrigatórias"),
     (
