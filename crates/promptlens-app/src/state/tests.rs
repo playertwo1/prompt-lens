@@ -5971,7 +5971,7 @@ fn quick_import_warnings_lifecycle_tracks_fixes_deletes_clean_imports_and_dismis
             "id": "imp-collide",
             "name": "Imported Sig",
             "keyword": ";SIG",
-            "text": "Hello {uuid} and {date offset=\"+1d\"}"
+            "text": "Hello {date timezone=\"UTC\"} and {argument name=\"q\" percent-encoded=\"true\"}"
         },
         {
             "id": "imp-invalid",
@@ -5983,7 +5983,7 @@ fn quick_import_warnings_lifecycle_tracks_fixes_deletes_clean_imports_and_dismis
             "id": "existing-1",
             "name": "Duplicate Existing ID",
             "keyword": "bad trigger",
-            "text": "Ignored {uuid}"
+            "text": "Ignored {date timezone=\"UTC\"}"
         }
     ]"#;
 
@@ -6023,7 +6023,11 @@ fn quick_import_warnings_lifecycle_tracks_fixes_deletes_clean_imports_and_dismis
             && matches!(
                 &w.kind,
                 QuickImportWarningKind::UnsupportedPlaceholders { tokens }
-                if tokens == &vec!["{uuid}".to_string(), "{date offset=\"+1d\"}".to_string()]
+                if tokens
+                    == &vec![
+                        "{date timezone=\"UTC\"}".to_string(),
+                        "{argument name=\"q\" percent-encoded=\"true\"}".to_string()
+                    ]
             )
     }));
     assert!(summary.warnings.iter().any(|w| {
@@ -6040,12 +6044,13 @@ fn quick_import_warnings_lifecycle_tracks_fixes_deletes_clean_imports_and_dismis
     assert!(state.toggle_quick_import_warnings_expanded());
     assert!(state.quick_import_warnings.as_ref().unwrap().expanded);
 
-    // Saving imp-collide with a new trigger and fixing only `{uuid}` clears the trigger collision
-    // warning and trims `{uuid}` while keeping the remaining raw placeholder token.
+    // Saving imp-collide with a new trigger and fixing only `{date timezone="UTC"}` clears the
+    // trigger collision warning and trims `{date timezone="UTC"}` while keeping the remaining raw
+    // placeholder token.
     let mut partial_fix = QuickPrompt::new(
         "imp-collide",
         "Imported Sig Renamed",
-        "Hello fixed and {date offset=\"+1d\"}",
+        "Hello fixed and {argument name=\"q\" percent-encoded=\"true\"}",
         20,
     );
     partial_fix.trigger = Some(";sig2".into());
@@ -6061,7 +6066,7 @@ fn quick_import_warnings_lifecycle_tracks_fixes_deletes_clean_imports_and_dismis
     assert_eq!(
         remaining_placeholder.kind,
         QuickImportWarningKind::UnsupportedPlaceholders {
-            tokens: vec!["{date offset=\"+1d\"}".into()],
+            tokens: vec!["{argument name=\"q\" percent-encoded=\"true\"}".into()],
         }
     );
 

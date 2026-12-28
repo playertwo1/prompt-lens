@@ -262,7 +262,6 @@ impl BuilderCache {
         self.runs = Some((revision, std::sync::Arc::clone(&runs)));
         runs
     }
-
     fn preview_prompt_with(
         &mut self,
         revision: u64,
@@ -1012,7 +1011,6 @@ mod tests {
         assert_eq!(warning_calls, 2);
         assert_ne!(first_en, updated_en);
         assert_eq!(w1, w3);
-
         let mut runs_calls = 0usize;
         let r1 = cache.cached_runs(10, || {
             runs_calls += 1;

@@ -174,7 +174,7 @@ pub(super) fn render_runs(
         ));
     }
     let rows = runs.iter().map(|run| {
-        let state = logic::run_state(&run);
+        let state = logic::run_state(run);
         let mut parts = vec![
             l.t(logic::plan_label(&run.plan)).to_string(),
             l.t(state.label()).to_string(),

@@ -179,7 +179,6 @@ impl View {
             .borrow_mut()
             .cached_runs(rev, || hub.swarm().runs())
     }
-
     pub fn subscribe(
         &self,
         window: &mut Window,

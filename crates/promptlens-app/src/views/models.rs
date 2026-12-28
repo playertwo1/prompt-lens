@@ -257,6 +257,7 @@ pub fn apply_models_account_selection(
 }
 
 /// Resultado filtrado e ranqueado do seletor inline de modelos.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RankedModels<'a> {
     pub visible: Vec<&'a ModelInfo>,
@@ -424,6 +425,7 @@ pub fn cached_ranked_models_in(
 /// 4) correspondências por substring em ordem alfabética.
 ///
 /// Limita as linhas visíveis a `max_visible` para manter a UI leve e permitir paginação incremental.
+#[cfg(test)]
 pub fn filter_and_rank_models_with_limit<'a>(
     models: &'a [ModelInfo],
     query: &str,
