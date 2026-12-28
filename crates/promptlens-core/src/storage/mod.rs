@@ -33,6 +33,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 pub const MAX_RECENT_PROJECTS: usize = 20;
 pub const SESSION_DRAFT_FILE: &str = "session-draft.json";
+pub const SWARM_DRAFT_FILE: &str = "swarm-draft.json";
 
 /// Qual arquivo protegido foi recusado pela guarda de segredos em texto claro.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +43,7 @@ pub enum SecretGuardTarget {
     Prefs,
     SyncFile,
     SessionDraft,
+    SwarmDraft,
     McpServers,
 }
 
@@ -53,6 +55,7 @@ impl fmt::Display for SecretGuardTarget {
             Self::Prefs => write!(f, "ui-prefs.json"),
             Self::SyncFile => write!(f, "sync.json"),
             Self::SessionDraft => write!(f, "session-draft.json"),
+            Self::SwarmDraft => write!(f, "swarm-draft.json"),
             Self::McpServers => write!(f, "mcp-servers.json"),
         }
     }
@@ -728,6 +731,37 @@ pub fn save_session_draft(dir: &Path, draft: &SessionDraft) -> Result<()> {
 /// Remove `session-draft.json` após entrega bem-sucedida ou limpeza explícita.
 pub fn clear_session_draft(dir: &Path) -> Result<()> {
     let path = dir.join(SESSION_DRAFT_FILE);
+    let path_lock = atomic_write_lock(&path);
+    let _path_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Lê o último rascunho não-privado do Criador de Enxame em `swarm-draft.json`, se existir.
+pub fn load_swarm_draft(dir: &Path) -> Result<Option<crate::swarm::SwarmPromptDraft>> {
+    read_json_optional(&dir.join(SWARM_DRAFT_FILE))
+}
+
+/// Salva o rascunho do Criador de Enxame atomicamente (sem `context_notes` e com guarda de segredos).
+/// Quando o rascunho volta ao padrão vazio, remove eventual arquivo anterior.
+pub fn save_swarm_draft(dir: &Path, draft: &crate::swarm::SwarmPromptDraft) -> Result<()> {
+    let sanitized = draft.without_context_notes();
+    if sanitized.is_effectively_empty() {
+        return clear_swarm_draft(dir);
+    }
+    write_json_atomic(
+        &dir.join(SWARM_DRAFT_FILE),
+        &sanitized,
+        Some(SecretGuardTarget::SwarmDraft),
+    )
+}
+
+/// Remove `swarm-draft.json` do diretório de dados local.
+pub fn clear_swarm_draft(dir: &Path) -> Result<()> {
+    let path = dir.join(SWARM_DRAFT_FILE);
     let path_lock = atomic_write_lock(&path);
     let _path_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
     match std::fs::remove_file(&path) {
@@ -2114,5 +2148,70 @@ mod tests {
         let imp2 = s_b.import_eval_cases_json(&leaky_file).unwrap();
         assert_eq!(imp2.pulled, 1);
         assert_eq!(imp2.skipped_secrets, 1);
+    }
+
+    #[test]
+    fn swarm_draft_round_trips_strips_context_notes_clears_and_blocks_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_swarm_draft(dir.path()).unwrap().is_none());
+
+        let mut draft =
+            crate::swarm::SwarmPromptDraft::for_template(crate::swarm::SwarmTemplateId::Teamwork);
+        draft.target = crate::swarm::SwarmTarget::CodexSubagents;
+        draft.goal = "Refactor auth pipeline".into();
+        draft.slices = vec![crate::swarm::WorkerSlice {
+            name: "auth".into(),
+            owns: "crates/auth".into(),
+            avoid: "crates/ui".into(),
+            depends_on: "".into(),
+            done_when: "tests pass".into(),
+            returns: "summary".into(),
+        }];
+        draft.constraints = vec!["No new deps".into()];
+        draft.verification = "cargo test".into();
+        draft.teamwork_done = "All green".into();
+        draft.context_notes = vec![crate::swarm::SwarmContextNote {
+            label: "Sensitive attachment".into(),
+            text: "Must never be persisted to disk".into(),
+            source: None,
+        }];
+
+        save_swarm_draft(dir.path(), &draft).unwrap();
+        assert!(dir.path().join(SWARM_DRAFT_FILE).is_file());
+
+        let loaded = load_swarm_draft(dir.path()).unwrap().unwrap();
+        assert_eq!(loaded.template, draft.template);
+        assert_eq!(loaded.target, draft.target);
+        assert_eq!(loaded.goal, draft.goal);
+        assert_eq!(loaded.slices, draft.slices);
+        assert_eq!(loaded.constraints, draft.constraints);
+        assert_eq!(loaded.verification, draft.verification);
+        assert_eq!(loaded.teamwork_done, draft.teamwork_done);
+        assert!(
+            loaded.context_notes.is_empty(),
+            "context_notes must never be persisted"
+        );
+
+        let raw = std::fs::read_to_string(dir.path().join(SWARM_DRAFT_FILE)).unwrap();
+        assert!(!raw.contains("Sensitive attachment"));
+        assert!(!raw.contains("Must never be persisted"));
+
+        // Secret guard rejects secret-bearing swarm draft.
+        let secret = concat!("sk-ant-", "api03-abcdefghijklmnopqrstuvwxyz0123456789");
+        let mut leaky = draft.clone();
+        leaky.goal = format!("Use key {secret}");
+        let err = save_swarm_draft(dir.path(), &leaky).unwrap_err();
+        assert!(matches!(
+            err,
+            StorageError::SecretDetected(SecretGuardTarget::SwarmDraft)
+        ));
+
+        // Saving an empty default draft removes swarm-draft.json.
+        save_swarm_draft(dir.path(), &crate::swarm::SwarmPromptDraft::default()).unwrap();
+        assert!(!dir.path().join(SWARM_DRAFT_FILE).exists());
+        assert!(load_swarm_draft(dir.path()).unwrap().is_none());
+
+        // Clearing a missing file is a no-op.
+        clear_swarm_draft(dir.path()).unwrap();
     }
 }

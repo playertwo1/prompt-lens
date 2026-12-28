@@ -55,6 +55,7 @@ class EditorSession(
     private var job: Job? = null
     private var fidelityJob: Job? = null
     private var freshReaderJob: Job? = null
+    private var freshReaderRequestId: Long = 0L
 
     /** Origens que a pessoa viu na última prévia. O envio recusa uma vez se elas mudaram depois. */
     private var previewedOrigins: List<InstructionOrigin>? = null
@@ -202,6 +203,7 @@ class EditorSession(
             fidelityJob = null
             val operationId = newId()
             val snapshot = s.draft
+            freshReaderRequestId += 1L
             freshReaderJob?.cancel()
             freshReaderJob = null
             _state.value = s.copy(
@@ -230,6 +232,7 @@ class EditorSession(
             if (unresolvedVariables(s.draft.text, clock()).isNotEmpty()) return
             fidelityJob?.cancel()
             fidelityJob = null
+            freshReaderRequestId += 1L
             freshReaderJob?.cancel()
             freshReaderJob = null
             val operationId = newId()
@@ -274,6 +277,7 @@ class EditorSession(
             val s = _state.value
             val done = s.operation as? ImproveState.Done ?: return
             if (s.freshReader.forText != text) {
+                freshReaderRequestId += 1L
                 freshReaderJob?.cancel()
                 freshReaderJob = null
             }
@@ -310,6 +314,7 @@ class EditorSession(
             if (s.operation !is ImproveState.Done) return
             fidelityJob?.cancel()
             fidelityJob = null
+            freshReaderRequestId += 1L
             freshReaderJob?.cancel()
             freshReaderJob = null
             _state.value = s.copy(
@@ -330,6 +335,7 @@ class EditorSession(
             fidelityJob = null
             val accepted = s.resultEdit ?: done.result.text
             val previous = s.draft.text
+            freshReaderRequestId += 1L
             freshReaderJob?.cancel()
             freshReaderJob = null
             _state.value = s.copy(
@@ -349,45 +355,88 @@ class EditorSession(
      * Envia apenas o prompt final melhorado, nunca o pedido original nem o histórico.
      */
     fun runFreshReader() {
-        val candidate = synchronized(lock) {
+        synchronized(lock) {
             val s = _state.value
             val done = s.operation as? ImproveState.Done ?: return
             if (s.freshReader.busy) return
-            val text = s.resultEdit ?: done.result.text
-            if (text.isBlank()) return
+            val candidate = s.resultEdit ?: done.result.text
+            if (candidate.isBlank()) return
+            freshReaderJob?.cancel()
+            val requestId = freshReaderRequestId + 1L
+            freshReaderRequestId = requestId
             _state.value = s.copy(
-                freshReader = FreshReaderState(busy = true, forText = text),
+                freshReader = FreshReaderState(busy = true, forText = candidate),
             )
-            text
-        }
-        freshReaderJob = scope.launch {
-            val outcome = try {
-                Result.success(improver.runFreshReader(candidate))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Result.failure(error)
+            freshReaderJob = scope.launch {
+                val outcome = try {
+                    Result.success(improver.runFreshReader(candidate))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+                synchronized(lock) {
+                    if (freshReaderRequestId != requestId) return@synchronized
+                    val latest = _state.value
+                    val latestDone = latest.operation as? ImproveState.Done ?: return@synchronized
+                    val currentText = latest.resultEdit ?: latestDone.result.text
+                    if (currentText != candidate || !latest.freshReader.busy) return@synchronized
+                    freshReaderJob = null
+                    _state.value = latest.copy(
+                        freshReader = outcome.fold(
+                            onSuccess = { raw ->
+                                val trimmed = raw.trim()
+                                if (trimmed.isEmpty()) {
+                                    FreshReaderState(
+                                        busy = false,
+                                        error = FreshReaderError.EmptyResponse,
+                                        forText = candidate,
+                                    )
+                                } else {
+                                    FreshReaderState(busy = false, output = trimmed, forText = candidate)
+                                }
+                            },
+                            onFailure = { failure ->
+                                val typedError = when (failure) {
+                                    is NoProviderException -> FreshReaderError.Failed(FailureReason.NoProvider)
+                                    is ImproveFailedException -> FreshReaderError.Failed(failure.reason)
+                                    else -> FreshReaderError.Unexpected
+                                }
+                                FreshReaderState(
+                                    busy = false,
+                                    error = typedError,
+                                    forText = candidate,
+                                )
+                            },
+                        ),
+                    )
+                }
             }
-            synchronized(lock) {
-                val s = _state.value
-                val done = s.operation as? ImproveState.Done ?: return@synchronized
-                val currentText = s.resultEdit ?: done.result.text
-                if (currentText != candidate || !s.freshReader.busy) return@synchronized
-                freshReaderJob = null
-                _state.value = s.copy(
-                    freshReader = outcome.fold(
-                        onSuccess = {
-                            FreshReaderState(busy = false, output = it.trim(), forText = candidate)
-                        },
-                        onFailure = {
-                            FreshReaderState(
-                                busy = false,
-                                error = it.message ?: "Erro ao consultar leitor novo.",
-                                forText = candidate,
-                            )
-                        },
-                    ),
-                )
+        }
+    }
+
+    /** Cancela a consulta em andamento do leitor novo e limpa o cartão sem alterar o prompt. */
+    fun cancelFreshReader() {
+        synchronized(lock) {
+            val s = _state.value
+            freshReaderRequestId += 1L
+            freshReaderJob?.cancel()
+            freshReaderJob = null
+            if (s.freshReader != FreshReaderState()) {
+                _state.value = s.copy(freshReader = FreshReaderState())
+            }
+        }
+    }
+
+    /** Dispensa o cartão do leitor novo sem alterar o prompt melhorado. */
+    fun dismissFreshReader() {
+        synchronized(lock) {
+            val s = _state.value
+            freshReaderRequestId += 1L
+            freshReaderJob?.cancel()
+            freshReaderJob = null
+            if (s.freshReader != FreshReaderState()) {
+                _state.value = s.copy(freshReader = FreshReaderState())
             }
         }
     }
@@ -586,6 +635,7 @@ class EditorSession(
         fidelityJob = null
         val keepRunning = s.operation is ImproveState.Running
         if (!keepRunning) {
+            freshReaderRequestId += 1L
             freshReaderJob?.cancel()
             freshReaderJob = null
         }

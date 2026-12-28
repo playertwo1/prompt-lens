@@ -818,5 +818,8 @@
     <string name="fresh_reader_btn">Fresh reader</string>
     <string name="fresh_reader_loading">Reading as a fresh reader…</string>
     <string name="fresh_reader_title">Fresh reader</string>
+    <string name="fresh_reader_dismiss">Dismiss</string>
+    <string name="fresh_reader_error_empty">The model returned an empty response.</string>
+    <string name="fresh_reader_error_unexpected">Could not run fresh reader.</string>
     <string name="fresh_reader_hint">Only the final prompt was sent (no original request or history). Uses 1 call and never modifies the prompt.</string>
 </resources>

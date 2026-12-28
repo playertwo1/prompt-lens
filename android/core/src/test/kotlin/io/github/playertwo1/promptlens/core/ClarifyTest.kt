@@ -58,4 +58,25 @@ class ClarifyTest {
         }
         assertEquals(emptyList<String>(), failures)
     }
+
+    @Test
+    fun pulaTodosOsPrefixosSddComArgumentosEMantemSlashComum() {
+        val sddCommands = listOf(
+            "/speckit.taskstoissues 42",
+            "/speckit-custom add login screen",
+            "/openspec.archive auth-migration",
+            "/openspec:explore auth-migration",
+            "/openspec-verify auth-migration",
+            "/OpenSpec.Archive auth-migration",
+        )
+        for (command in sddCommands) {
+            assertEquals(
+                "esperava pular comando SDD: $command",
+                emptyList<ClarifyQuestion>(),
+                clarifyQuestions(command, isContinuation = false, lang = "en"),
+            )
+        }
+        val nonSdd = clarifyQuestions("/custom add a button", isContinuation = false, lang = "en")
+        assertTrue("comando slash não-SDD com argumentos ainda deve gerar perguntas", nonSdd.isNotEmpty())
+    }
 }

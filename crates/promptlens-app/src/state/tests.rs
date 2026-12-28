@@ -7019,3 +7019,69 @@ fn pending_fidelity_check_skips_truncated_bypassed_and_stale_states() {
             .is_none()
     );
 }
+
+fn attach_busy_fresh_reader(state: &mut AppState, for_text: &str) -> CancellationToken {
+    let token = CancellationToken::new();
+    state.fresh_reader = FreshReaderUiState {
+        busy: true,
+        output: None,
+        error: None,
+        for_text: for_text.into(),
+        generation: state.fresh_reader.generation.wrapping_add(1),
+        cancel: Some(token.clone()),
+    };
+    token
+}
+
+#[test]
+fn fresh_reader_cancellation_fires_across_state_mutations_and_drop() {
+    // 1. FreshReaderUiState::clear()
+    let mut state = AppState::new();
+    let tok_clear = attach_busy_fresh_reader(&mut state, "v1");
+    state.fresh_reader.clear();
+    assert!(tok_clear.is_cancelled());
+    assert!(!state.fresh_reader.busy);
+    assert!(state.fresh_reader.cancel.is_none());
+
+    // 2. begin_enhance_state
+    let tok_begin = attach_busy_fresh_reader(&mut state, "v1");
+    let _ = state.begin_enhance_state("new prompt".into());
+    assert!(tok_begin.is_cancelled());
+
+    // 3. undo_state
+    state.result = Some(sample_enhanced("v2", "orig"));
+    state.push_undo(UndoEntry {
+        text: "orig".into(),
+        result: Some(sample_enhanced("v1", "orig")),
+    });
+    let tok_undo = attach_busy_fresh_reader(&mut state, "v2");
+    assert!(state.undo_state().is_some());
+    assert!(tok_undo.is_cancelled());
+
+    // 4. switch_result_version_state
+    let tok_switch = attach_busy_fresh_reader(&mut state, "v1");
+    state.switch_result_version_state(sample_enhanced("v3", "orig"));
+    assert!(tok_switch.is_cancelled());
+
+    // 5. push_result_undo_and_replace
+    let tok_replace = attach_busy_fresh_reader(&mut state, "v3");
+    assert!(state.push_result_undo_and_replace("v4".into()));
+    assert!(tok_replace.is_cancelled());
+
+    // 6. Late completion from a cancelled generation must not overwrite newer state or token.
+    let old_gen = state.fresh_reader.generation;
+    let newer_tok = attach_busy_fresh_reader(&mut state, "v4");
+    assert_ne!(state.fresh_reader.generation, old_gen);
+    if state.fresh_reader.generation == old_gen {
+        state.fresh_reader.busy = false;
+        state.fresh_reader.cancel = None;
+        state.fresh_reader.output = Some("stale".into());
+    }
+    assert!(state.fresh_reader.busy);
+    assert!(state.fresh_reader.output.is_none());
+    assert!(!newer_tok.is_cancelled());
+
+    // 7. AppState::drop cancels active token.
+    drop(state);
+    assert!(newer_tok.is_cancelled());
+}

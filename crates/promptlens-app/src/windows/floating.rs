@@ -325,8 +325,11 @@ fn footer_input(
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
+    let clarify_open = !s.phase.busy() && !s.clarify.questions.is_empty();
     let enter_label = if unconfigured {
         ui.l.t("ui.setup_configure")
+    } else if clarify_open {
+        ui.l.t("ui.clarify_submit")
     } else {
         ui.l.t("ui.improve")
     };
@@ -346,9 +349,14 @@ fn footer_input(
                 .flex_none()
                 .items_center()
                 .gap(px(16.))
-                .child(shortcut_hint(ui, "Tab", ui.l.t("ui.tab_navigate")))
+                .when(!clarify_open, |d| {
+                    d.child(shortcut_hint(ui, "Tab", ui.l.t("ui.tab_navigate")))
+                })
                 .child(shortcut_hint(ui, "Enter", enter_label))
-                .when(!unconfigured, |d| {
+                .when(clarify_open, |d| {
+                    d.child(shortcut_hint(ui, "Esc", ui.l.t("ui.fresh_reader_dismiss")))
+                })
+                .when(!unconfigured && !clarify_open, |d| {
                     d.child(shortcut_hint(ui, "Ctrl+Enter", ui.l.t("ui.paste_back")))
                 }),
         )
@@ -441,6 +449,24 @@ mod tests {
         assert!(
             scrollable >= 200.0,
             "result_scroll remaining height {scrollable}px < 200px floor"
+        );
+    }
+
+    #[test]
+    fn floating_result_scroll_retains_half_body_height_with_fresh_reader_card() {
+        let header = TITLEBAR_HEIGHT + 4.0 + 1.0;
+        let body_py = 24.0;
+        let footer = 64.0;
+        let card_head = 28.0;
+        let card_gaps = 18.0;
+        let followup_bar = 38.0;
+        let fresh_reader_card_max = 112.0 + 52.0;
+        let available_without_card =
+            FLOATING_MAX_HEIGHT - header - body_py - footer - card_head - card_gaps - followup_bar;
+        let remaining_with_card = available_without_card - fresh_reader_card_max;
+        assert!(
+            remaining_with_card >= available_without_card * 0.5,
+            "result_card_body height {remaining_with_card}px < 50% of {available_without_card}px"
         );
     }
 

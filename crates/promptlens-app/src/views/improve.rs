@@ -16,7 +16,7 @@ use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Role, Styled, Toggled, div, prelude::*, px,
 };
-use gpui_component::input::Input;
+use gpui_component::input::{Input, Textarea};
 use promptlens_core::rules::find_structure;
 
 pub(crate) const STACKED_BREAKPOINT: f32 = 960.0;
@@ -1250,9 +1250,28 @@ fn ab_model_pair_bar(
                         )
                         .child(
                             div()
+                                .flex()
+                                .flex_col()
                                 .flex_1()
                                 .min_w(px(140.))
-                                .child(Input::new(&this.inp.ab_assert_forbidden)),
+                                .gap(px(2.))
+                                .child(
+                                    ui.field_frame_state(this.ab_assert_forbidden_error.is_some())
+                                        .child(crate::widgets::reveal_input(
+                                            &this.inp.ab_assert_forbidden,
+                                        ))
+                                        .child(
+                                            Textarea::new(&this.inp.ab_assert_forbidden)
+                                                .aria_label(
+                                                    ui.l.t("improve.ab_assert_forbidden_ph"),
+                                                )
+                                                .appearance(false)
+                                                .bordered(false),
+                                        ),
+                                )
+                                .when_some(this.ab_assert_forbidden_error.clone(), |d, err| {
+                                    d.child(ui.field_error(err))
+                                }),
                         )
                         .child(
                             div()
@@ -1402,7 +1421,9 @@ fn left_column(
                                 ),
                             )
                         })
-                        .child(primary_action),
+                        .when(s.phase.busy() || s.clarify.questions.is_empty(), |d| {
+                            d.child(primary_action)
+                        }),
                 ),
         )
         .when(ab_bar_visible, |d| {

@@ -280,13 +280,17 @@ pub struct PendingHistoryClear {
 pub struct FreshReaderUiState {
     pub busy: bool,
     pub output: Option<String>,
-    pub error: Option<String>,
+    pub error: Option<crate::engine::FreshReaderError>,
     pub for_text: String,
     pub(crate) generation: u64,
+    pub(crate) cancel: Option<CancellationToken>,
 }
 
 impl FreshReaderUiState {
     pub fn clear(&mut self) {
+        if let Some(token) = self.cancel.take() {
+            token.cancel();
+        }
         self.busy = false;
         self.output = None;
         self.error = None;
@@ -1072,6 +1076,7 @@ pub fn build_continuation_prompt(lang: Lang, original: &str, partial: &str) -> S
 
 impl Drop for AppState {
     fn drop(&mut self) {
+        self.fresh_reader.clear();
         let _ = self.flush_pending_history_clear();
     }
 }

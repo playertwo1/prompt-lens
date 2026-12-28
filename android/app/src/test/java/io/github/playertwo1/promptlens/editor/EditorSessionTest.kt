@@ -27,14 +27,25 @@ class EditorSessionTest {
         override val source: ResultSource = ResultSource.Synthetic,
     ) : PromptImprover {
         val calls = mutableListOf<PreparedPayload>()
+        val freshReaderCalls = mutableListOf<String>()
         var gate = CompletableDeferred<Unit>()
         var failure: Throwable? = null
+        var freshReaderGate: CompletableDeferred<Unit>? = null
+        var freshReaderResponse: String = "resposta do leitor novo"
+        var freshReaderFailure: Throwable? = null
 
         override suspend fun improve(payload: PreparedPayload): ImprovedText {
             calls += payload
             gate.await()
             failure?.let { throw it }
             return ImprovedText("resultado para: ${payload.request}", source)
+        }
+
+        override suspend fun runFreshReader(candidate: String): String {
+            freshReaderCalls += candidate
+            freshReaderGate?.await()
+            freshReaderFailure?.let { throw it }
+            return freshReaderResponse
         }
     }
 
@@ -623,5 +634,89 @@ class EditorSessionTest {
         val afterRestore = (session.state.value.operation as ImproveState.Done).result
         assertTrue(afterRestore.fidelity!!.missing.isEmpty())
         assertEquals(1, improver.calls.size)
+    }
+
+    @Test
+    fun cancelFreshReaderStopsInFlightCallAndLeavesResultUntouched() = runTest {
+        val improver = ScriptedImprover()
+        val session = session(improver)
+        session.updateText("corrigir busca")
+        session.improve()
+        improver.gate.complete(Unit)
+        advanceUntilIdle()
+
+        val initial = (session.state.value.operation as ImproveState.Done).result
+        val gate = CompletableDeferred<Unit>()
+        improver.freshReaderGate = gate
+
+        session.runFreshReader()
+        assertTrue(session.state.value.freshReader.busy)
+
+        session.cancelFreshReader()
+        assertEquals(FreshReaderState(), session.state.value.freshReader)
+        assertEquals(initial, (session.state.value.operation as ImproveState.Done).result)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(FreshReaderState(), session.state.value.freshReader)
+        assertEquals(initial, (session.state.value.operation as ImproveState.Done).result)
+    }
+
+    @Test
+    fun dismissFreshReaderClearsOutputWithoutModifyingResult() = runTest {
+        val improver = ScriptedImprover()
+        val session = session(improver)
+        session.updateText("corrigir busca")
+        session.improve()
+        improver.gate.complete(Unit)
+        advanceUntilIdle()
+
+        val initial = (session.state.value.operation as ImproveState.Done).result
+        improver.freshReaderResponse = "  leitura limpa  "
+        session.runFreshReader()
+        advanceUntilIdle()
+
+        assertEquals("leitura limpa", session.state.value.freshReader.output)
+        assertEquals(listOf(initial.text), improver.freshReaderCalls)
+
+        session.dismissFreshReader()
+        assertEquals(FreshReaderState(), session.state.value.freshReader)
+        assertEquals(initial, (session.state.value.operation as ImproveState.Done).result)
+    }
+
+    @Test
+    fun freshReaderMapsEmptyAndTypedErrors() = runTest {
+        val improver = ScriptedImprover()
+        val session = session(improver)
+        session.updateText("corrigir busca")
+        session.improve()
+        improver.gate.complete(Unit)
+        advanceUntilIdle()
+
+        improver.freshReaderResponse = "   "
+        session.runFreshReader()
+        advanceUntilIdle()
+        assertEquals(FreshReaderError.EmptyResponse, session.state.value.freshReader.error)
+
+        improver.freshReaderFailure = NoProviderException()
+        session.runFreshReader()
+        advanceUntilIdle()
+        assertEquals(
+            FreshReaderError.Failed(FailureReason.NoProvider),
+            session.state.value.freshReader.error,
+        )
+
+        improver.freshReaderFailure = ImproveFailedException(FailureReason.ServiceUnavailable)
+        session.runFreshReader()
+        advanceUntilIdle()
+        assertEquals(
+            FreshReaderError.Failed(FailureReason.ServiceUnavailable),
+            session.state.value.freshReader.error,
+        )
+
+        improver.freshReaderFailure = IllegalStateException("boom")
+        session.runFreshReader()
+        advanceUntilIdle()
+        assertEquals(FreshReaderError.Unexpected, session.state.value.freshReader.error)
     }
 }

@@ -34,9 +34,10 @@ pub use routine::*;
 pub use run::*;
 pub use store::{SwarmFileStore, SwarmLoad, SwarmStore};
 pub use templates::{
-    SwarmContextNote, SwarmPromptDraft, SwarmPromptSpec, SwarmTarget, SwarmTemplateGroup,
-    SwarmTemplateId, TeamworkPath, WorkerSlice, WorkspaceIsolation, all_swarm_template_specs,
-    render_swarm_prompt, sanitize_subagent_target, swarm_template_spec,
+    SwarmContextNote, SwarmPromptDraft, SwarmPromptSpec, SwarmRenderMode, SwarmTarget,
+    SwarmTemplateGroup, SwarmTemplateId, TeamworkPath, WorkerSlice, WorkspaceIsolation,
+    all_swarm_template_specs, render_swarm_prompt, render_swarm_prompt_with_mode,
+    sanitize_subagent_target, swarm_template_spec,
 };
 pub use variant::*;
 

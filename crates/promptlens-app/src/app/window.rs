@@ -362,6 +362,7 @@ pub(super) enum EscapeAction {
     StopEditingDraft,
     CloseInlineEdit,
     CancelEnhance,
+    DismissClarify,
     CancelAbCompare,
     DismissAbCompare,
     ExitCompare,
@@ -391,6 +392,7 @@ pub(super) fn escape_action(
     editing_draft: bool,
     inline_edit_open: bool,
     busy: bool,
+    clarify_open: bool,
     ab_busy: bool,
     ab_open: bool,
     comparing: bool,
@@ -411,6 +413,8 @@ pub(super) fn escape_action(
         EscapeAction::CloseInlineEdit
     } else if improve_surface_active && busy {
         EscapeAction::CancelEnhance
+    } else if improve_surface_active && clarify_open {
+        EscapeAction::DismissClarify
     } else if improve_surface_active && ab_busy {
         EscapeAction::CancelAbCompare
     } else if improve_surface_active && ab_open {

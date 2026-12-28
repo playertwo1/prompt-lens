@@ -1,6 +1,6 @@
 # V2 — PromptLens para Android
 
-**Visual V2 aprovado · implementação não iniciada · 15/12/2026** · [Roadmap](../../ROADMAP.md) · [Decisões D1–D23](../questionario/2026-12-15-android.md)
+**Publicada na v0.3.6 · visual aprovado em 15/12/2026** · [Roadmap](../../ROADMAP.md) · [Decisões D1–D23](../questionario/2026-12-15-android.md)
 
 [**Comece pelo plano consolidado e prompt de execução**](EXECUCAO-ANDROID.md) · 39 fatias · 253 tarefas · 10 marcos.
 

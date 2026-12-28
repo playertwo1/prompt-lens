@@ -72,6 +72,7 @@ class SwarmHub(
     private val ids: () -> String = { UUID.randomUUID().toString() },
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val isRetired: (AccountRef, String) -> Boolean = { _, _ -> false },
+    private val promptDraftStore: SwarmPromptDraftStore? = null,
 ) {
     private class Entry(val engine: SwarmEngine, val watcher: Job)
 
@@ -120,11 +121,14 @@ class SwarmHub(
     val draft: StateFlow<SwarmDraft?> = _draft.asStateFlow()
 
     /**
-     * Rascunho do Criador de Prompts de Enxame: vive apenas em memória, ligado ao `plan.id`.
-     * Nunca vai para `SavedStateHandle` nem para o disco (protege anexos grandes e conversas privadas).
+     * Rascunho do Criador de Prompts de Enxame ligado ao `plan.id`.
+     * Rascunhos privados e `contextNotes` (anexos/conversas) nunca vão para `SavedStateHandle` nem para o disco.
      */
     private val _promptDraft = MutableStateFlow<Pair<String, SwarmPromptDraft>?>(null)
     val promptDraft: StateFlow<Pair<String, SwarmPromptDraft>?> = _promptDraft.asStateFlow()
+
+    @Volatile
+    private var persistedPromptDraft: SwarmPromptDraft? = null
 
     private val _unreadable = MutableStateFlow(0)
 
@@ -247,26 +251,45 @@ class SwarmHub(
     fun ensurePromptDraft(planId: String, initial: () -> SwarmPromptDraft): SwarmPromptDraft {
         val current = _promptDraft.value
         if (current != null && current.first == planId) return current.second
-        val created = initial()
-        _promptDraft.value = planId to created
-        return created
+        val base = initial()
+        val draftPrivate = _draft.value?.takeIf { it.plan.id == planId }?.isPrivate == true || isPrivate(planId)
+        val restored = if (!draftPrivate && base.isEffectivelyEmpty()) {
+            persistedPromptDraft?.copy(contextNotes = base.contextNotes) ?: base
+        } else {
+            base
+        }
+        _promptDraft.value = planId to restored
+        return restored
     }
 
-    /** Atualiza o rascunho de prompt em memória para o [planId]. */
+    /** Atualiza o rascunho de prompt em memória para o [planId] e persiste localmente quando não-privado. */
     fun editPromptDraft(
         planId: String,
         initial: () -> SwarmPromptDraft,
         change: (SwarmPromptDraft) -> SwarmPromptDraft,
     ) {
+        var updated: SwarmPromptDraft? = null
         _promptDraft.update { current ->
             val base = if (current != null && current.first == planId) current.second else initial()
-            planId to change(base)
+            val next = change(base)
+            updated = next
+            planId to next
+        }
+        val draftPrivate = _draft.value?.takeIf { it.plan.id == planId }?.isPrivate == true || isPrivate(planId)
+        val toPersist = updated?.withoutContextNotes()
+        if (!draftPrivate && toPersist != null && promptDraftStore != null) {
+            persistedPromptDraft = if (toPersist.isEffectivelyEmpty()) null else toPersist
+            scope.launch(io) {
+                promptDraftStore.save(toPersist)
+            }
         }
     }
 
     /** Traz as execuções guardadas. As vencidas pelo prazo de [retentionDays] são apagadas. */
     suspend fun restore(retentionDays: Int) {
         val (stored, unreadable) = withContext(io) { store.load() }
+        val loadedPromptDraft = promptDraftStore?.let { withContext(io) { it.load() } }
+        persistedPromptDraft = loadedPromptDraft
         variantLock.withLock {
             val variantsLoad = withContext(io) { store.loadVariantsResult() }
             withContext(scope.coroutineContext.minusKey(Job)) {
