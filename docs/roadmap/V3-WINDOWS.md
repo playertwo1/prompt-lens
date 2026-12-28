@@ -1,6 +1,6 @@
 # V3 — Windows Agente Completo
 
-**Futura / Aguardando conclusão das fatias ativas** · [Roadmap](../../ROADMAP.md) · [V1](V1-STANDALONE.md) · [V2](V2-ANDROID.md) · [Método S1–S4](EXECUCAO-ANDROID.md)
+**Concluída · W1–W8** · [Roadmap](../../ROADMAP.md) · [V1](V1-STANDALONE.md) · [V2](V2-ANDROID.md) · [Método S1–S4](EXECUCAO-ANDROID.md)
 
 ## Condição de início
 
