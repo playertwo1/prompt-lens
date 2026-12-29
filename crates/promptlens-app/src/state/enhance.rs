@@ -483,6 +483,19 @@ impl AppState {
         true
     }
 
+    /// Diretiva de Enxame do Melhorar. Seleção inválida encerra o pedido com erro visível em vez de
+    /// seguir sem enxame; o `Err` diz se a tela mudou.
+    pub(super) fn swarm_directive_for_gen(
+        &mut self,
+        generation: u64,
+    ) -> Result<Option<String>, bool> {
+        promptlens_core::swarm::try_build_swarm_system_directive(
+            &self.improve_swarm_mode,
+            self.lang,
+        )
+        .map_err(|err| self.apply_join_error_for_gen(generation, err.message(self.lang)))
+    }
+
     pub fn enhance(&mut self, prompt: String, cx: &mut Context<Self>) {
         self.enhance_inner(prompt, None, cx);
     }
@@ -806,6 +819,16 @@ impl AppState {
                 }
             }
         };
+        let swarm_directive = match self.swarm_directive_for_gen(generation) {
+            Ok(directive) => directive,
+            Err(changed) => {
+                if changed {
+                    cx.emit(StateEvent::EnhanceFinished);
+                    cx.notify();
+                }
+                return;
+            }
+        };
         let resolved = self.resolve_editor_instructions(&prompt);
         let rules = resolved.raw_active_rules;
         let (var_root, var_workspace) = (request.root.clone(), request.workspace_name.clone());
@@ -893,6 +916,7 @@ impl AppState {
                 timeout_s: settings.timeout_seconds,
                 allow_env: settings.allow_env_keys,
                 skill_directive,
+                swarm_directive,
             };
             let (stream_tx, stream_rx) = stream_channel();
             let handle = promptlens_core::runtime::shared().spawn(run_job(

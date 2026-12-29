@@ -54,6 +54,7 @@ pub struct RunJob {
     pub timeout_s: u64,
     pub allow_env: bool,
     pub skill_directive: Option<String>,
+    pub swarm_directive: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1311,6 +1312,7 @@ pub async fn run_job(
     params.refinement = prepared.refinement.as_deref();
     params.continuation = job.continuation;
     params.skill_directive = job.skill_directive.as_deref();
+    params.swarm_directive = job.swarm_directive.as_deref();
     let input = build_enhance_input(&params);
 
     let (result, updated_telemetry) = execute_enhance_chain(
@@ -2558,6 +2560,7 @@ mod tests {
             timeout_s: 5,
             allow_env: false,
             skill_directive: None,
+            swarm_directive: None,
         };
 
         let runtime = promptlens_core::runtime::shared();

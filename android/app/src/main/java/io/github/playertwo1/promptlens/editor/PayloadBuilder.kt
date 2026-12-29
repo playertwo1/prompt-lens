@@ -35,6 +35,8 @@ import io.github.playertwo1.promptlens.skills.SkillDynamicPromptBuilder
 import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import io.github.playertwo1.promptlens.skills.sanitizeProjectLabel
 import io.github.playertwo1.promptlens.skills.skillDigest
+import io.github.playertwo1.promptlens.swarm.SwarmDynamicPromptBuilder
+import io.github.playertwo1.promptlens.swarm.SwarmSelectionMode
 import java.time.LocalDateTime
 
 /** Fonte do envio: o rascunho (attachmentId = null) ou um anexo incluído. */
@@ -243,16 +245,14 @@ class PayloadBuilder(
             activeRules = resolvedRules.activeTexts,
             priorResult = redacted.priorReport?.text,
             refinement = redacted.refinementReport?.text,
-            forceNoBypass = draft.skillSelection != SkillSelectionMode.Off,
+            forceNoBypass = draft.skillSelection != SkillSelectionMode.Off || draft.swarmSelection != SwarmSelectionMode.Off,
         )
-        val skillDirective = when (val resolvedSkill = resolveSkillDirective(draft.skillSelection)) {
-            SkillDirectiveResolution.Off -> null
-            is SkillDirectiveResolution.Ready -> resolvedSkill.directive
-            SkillDirectiveResolution.MissingSkill -> return PayloadResult.Blocked(FailureReason.SkillUnavailable)
-            SkillDirectiveResolution.RedactionFailed -> return PayloadResult.Blocked(FailureReason.RedactionFailed)
+        val directives = when (val resolved = resolveDirectives(draft, baseEnvelope.activeCommand)) {
+            is DirectivesResolution.Ready -> resolved.directives
+            is DirectivesResolution.Failed -> return PayloadResult.Blocked(resolved.reason)
         }
-        // Ponto de encaixe limpo para diretivas adicionais (ex.: Enxame na próxima etapa).
-        val mergedSystem = mergeSystemDirectives(baseEnvelope.system, skillDirective)
+        val harmony = if (directives.size > 1) HARMONY_DIRECTIVE else null
+        val mergedSystem = mergeSystemDirectives(baseEnvelope.system, directives + listOfNotNull(harmony))
         val envelope = Envelope(
             system = mergedSystem,
             user = baseEnvelope.user,
@@ -284,7 +284,7 @@ class PayloadBuilder(
                 origins = origins,
                 systemContext = resolvedRules.activeTexts +
                     structure?.sections.orEmpty() +
-                    listOfNotNull(skillDirective),
+                    directives,
             ),
         )
     }
@@ -363,6 +363,28 @@ class PayloadBuilder(
         return Envelope(system, user, null, null)
     }
 
+    private sealed interface DirectivesResolution {
+        data class Ready(val directives: List<String>) : DirectivesResolution
+        data class Failed(val reason: FailureReason) : DirectivesResolution
+    }
+
+    /** Diretivas ativas de Skills e de Enxame, nessa ordem. Qualquer uma indisponível bloqueia o envio. */
+    private fun resolveDirectives(draft: Draft, activeCommand: String?): DirectivesResolution {
+        val skill = when (val resolved = resolveSkillDirective(draft.skillSelection)) {
+            SkillDirectiveResolution.Off -> null
+            is SkillDirectiveResolution.Ready -> resolved.directive
+            SkillDirectiveResolution.MissingSkill -> return DirectivesResolution.Failed(FailureReason.SkillUnavailable)
+            SkillDirectiveResolution.RedactionFailed -> return DirectivesResolution.Failed(FailureReason.RedactionFailed)
+        }
+        val swarm = when (val resolved = SwarmDynamicPromptBuilder.resolveSystemDirective(draft.swarmSelection, activeCommand)) {
+            SwarmDynamicPromptBuilder.SwarmDirectiveResult.Off -> null
+            is SwarmDynamicPromptBuilder.SwarmDirectiveResult.Ready -> resolved.directive
+            SwarmDynamicPromptBuilder.SwarmDirectiveResult.EmptySelection ->
+                return DirectivesResolution.Failed(FailureReason.SwarmUnavailable)
+        }
+        return DirectivesResolution.Ready(listOfNotNull(skill, swarm))
+    }
+
     private sealed interface SkillDirectiveResolution {
         data object Off : SkillDirectiveResolution
         data class Ready(val directive: String) : SkillDirectiveResolution
@@ -391,8 +413,8 @@ class PayloadBuilder(
         }
     }
 
-    private fun mergeSystemDirectives(baseSystem: String, vararg directives: String?): String {
-        val extras = directives.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+    private fun mergeSystemDirectives(baseSystem: String, directives: List<String>): String {
+        val extras = directives.map(String::trim).filter(String::isNotEmpty)
         if (extras.isEmpty()) return baseSystem
         return (listOf(baseSystem.trimEnd()) + extras).joinToString("\n\n")
     }
@@ -401,6 +423,10 @@ class PayloadBuilder(
         const val FILE_KIND = "file"
         const val SNIPPET_KIND = "snippet"
         const val TRIMMED_NOTE = "trimmed"
+
+        /** Só com Skills e Enxame ativos juntos: um único prompt, sem duas respostas nem seções repetidas. */
+        const val HARMONY_DIRECTIVE =
+            "Skills e Enxame estão ativos juntos. Entregue um único prompt final: as Skills definem a estratégia do conteúdo e o Enxame define a equipe e a coordenação. Distribua as etapas das Skills entre os subagentes, sem repetir seções, e registre conflitos insolúveis em uma só seção `## Pontos em aberto`."
     }
 }
 

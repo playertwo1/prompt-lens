@@ -34,8 +34,9 @@ use crate::skills::sections::{
 };
 use crate::skills::session::SkillState;
 use crate::swarm::{
-    CompleterAgent, SwarmAccess, SwarmEnhanceResult, SwarmEnhanceSource, SwarmFileStore, SwarmHub,
-    SwarmPromptDraft, SwarmServices, SwarmStart, enhance_swarm_draft,
+    CompleterAgent, SwarmAccess, SwarmEnhanceError, SwarmEnhanceRequest, SwarmEnhanceResult,
+    SwarmFileStore, SwarmHub, SwarmServices, SwarmStart, build_swarm_enhance_prompt,
+    enhance_with_swarm,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -587,22 +588,22 @@ impl AgentHub {
         self.swarm.start().await
     }
 
-    /// Aprimora um rascunho de Enxame, tentando os provedores habilitados na ordem até um responder.
-    /// Sem conta configurada ou se todas falharem, retorna o molde local com segurança.
-    pub async fn enhance_swarm_draft(
+    /// Gera um prompt de Enxame com IA, tentando as contas habilitadas na ordem até uma responder.
+    /// Sem conta ativa ou se todas falharem, devolve erro: nunca um molde fixo.
+    pub async fn enhance_with_swarm(
         &self,
-        draft: &SwarmPromptDraft,
-        lang: &str,
+        req: &SwarmEnhanceRequest,
         cancel: &CancellationToken,
-    ) -> SwarmEnhanceResult {
+    ) -> Result<SwarmEnhanceResult, SwarmEnhanceError> {
+        // Pedido inválido falha antes de abrir o cofre de chaves.
+        build_swarm_enhance_prompt(req)?;
         let HubConfig {
             profiles, timeout, ..
         } = self.accounts.config();
-        let completer = Some(self.completer.as_ref());
-        let mut failed = None;
+        let mut last_error = SwarmEnhanceError::NoProvider;
         for profile in profiles.into_iter().filter(|p| p.enabled) {
             if cancel.is_cancelled() {
-                break;
+                return Err(SwarmEnhanceError::Cancelled);
             }
             let accounts = Arc::clone(&self.accounts);
             let entry = tokio::task::spawn_blocking(move || accounts.entry(&account_of(&profile)))
@@ -612,17 +613,20 @@ impl AgentHub {
             if entry.is_none() {
                 continue;
             }
-            let result =
-                enhance_swarm_draft(draft, lang, completer, entry.as_ref(), timeout, cancel).await;
-            if result.source == SwarmEnhanceSource::Ai {
-                return result;
+            match enhance_with_swarm(
+                req,
+                self.completer.as_ref(),
+                entry.as_ref(),
+                timeout,
+                cancel,
+            )
+            .await
+            {
+                Err(error) if error != SwarmEnhanceError::Cancelled => last_error = error,
+                done => return done,
             }
-            failed = Some(result);
         }
-        match failed {
-            Some(result) => result,
-            None => enhance_swarm_draft(draft, lang, completer, None, timeout, cancel).await,
-        }
+        Err(last_error)
     }
 
     /// Gera ou aprimora um prompt dinamicamente usando Skills (embutidas e importadas).

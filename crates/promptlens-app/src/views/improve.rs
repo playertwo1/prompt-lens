@@ -1476,6 +1476,7 @@ fn left_column(
         .children(clarify::panel(this, ui, s, cx))
         .children(deepen::strip(this, ui, s, cx))
         .child(skills_mode_strip(this, ui, s, cx))
+        .child(swarm_mode_strip(this, ui, s, cx))
         .child(options_row(this, ui, s, viewport_w, cx))
         .child(context_checklist(this, ui, s, stacked, cx))
 }
@@ -1633,6 +1634,101 @@ fn skills_mode_strip(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Prom
     }
 
     row
+}
+
+/// Seleção rápida do Enxame no Melhorar, independente da faixa de Skills.
+fn swarm_mode_strip(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> Div {
+    use crate::views::swarm::{template_glyph, template_title_key};
+    use promptlens_core::swarm::{SwarmSelectionMode, SwarmTemplateId};
+
+    let l = ui.l;
+    let mode = &s.improve_swarm_mode;
+    // Trocar entre Manual e Combinado mantém o que já estava escolhido.
+    let picked = match mode {
+        SwarmSelectionMode::Manual(id) => vec![*id],
+        SwarmSelectionMode::Combined(ids) if !ids.is_empty() => ids.clone(),
+        _ => vec![this.areas.swarm.draft().template],
+    };
+    let mut row = div().flex().flex_wrap().items_center().gap(px(6.)).child(
+        ui.micro(l.t("ui.swarm_improve_label"))
+            .text_color(ui.p.muted()),
+    );
+    for (key, glyph, label, next) in [
+        (
+            "improve-swarm-off",
+            "○",
+            SharedString::from("Off"),
+            SwarmSelectionMode::Off,
+        ),
+        (
+            "improve-swarm-manual",
+            "⚡",
+            l.t("ui.swarm_mode_manual"),
+            SwarmSelectionMode::Manual(picked[0]),
+        ),
+        (
+            "improve-swarm-combined",
+            "⇄",
+            l.t("ui.swarm_mode_combined"),
+            SwarmSelectionMode::Combined(picked),
+        ),
+        (
+            "improve-swarm-auto",
+            "✦",
+            l.t("ui.swarm_mode_auto"),
+            SwarmSelectionMode::Auto,
+        ),
+    ] {
+        let active = std::mem::discriminant(mode) == std::mem::discriminant(&next);
+        row = row.child(
+            area::chip(ui, key, glyph, label, active, this.focus.get(key, cx)).on_activate(
+                cx,
+                move |this, _, cx| {
+                    if !active {
+                        let next = next.clone();
+                        this.st.update(cx, |s, cx| {
+                            s.improve_swarm_mode = next;
+                            cx.notify();
+                        });
+                    }
+                },
+            ),
+        );
+    }
+    if matches!(mode, SwarmSelectionMode::Off | SwarmSelectionMode::Auto) {
+        return row;
+    }
+
+    let mut picker = div().flex().flex_wrap().items_center().gap(px(4.));
+    for id in SwarmTemplateId::ALL {
+        let active = match mode {
+            SwarmSelectionMode::Manual(current) => *current == id,
+            SwarmSelectionMode::Combined(ids) => ids.contains(&id),
+            _ => false,
+        };
+        let key = format!("improve-swarm-pick:{}", id.as_str());
+        picker = picker.child(
+            area::chip(
+                ui,
+                SharedString::from(key.clone()),
+                if active { "✓" } else { template_glyph(id) },
+                l.t(template_title_key(id)),
+                active,
+                this.focus.get(key, cx),
+            )
+            .on_activate(cx, move |this, _, cx| {
+                this.st.update(cx, |s, cx| {
+                    match &mut s.improve_swarm_mode {
+                        SwarmSelectionMode::Manual(current) => *current = id,
+                        SwarmSelectionMode::Combined(ids) => crate::views::swarm::toggle(ids, id),
+                        _ => {}
+                    }
+                    cx.notify();
+                });
+            }),
+        );
+    }
+    div().flex().flex_col().gap(px(6.)).child(row).child(picker)
 }
 
 pub(crate) mod clarify;

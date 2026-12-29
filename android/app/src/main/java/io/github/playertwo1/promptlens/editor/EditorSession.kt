@@ -14,6 +14,7 @@ import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
+import io.github.playertwo1.promptlens.swarm.SwarmSelectionMode
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -117,6 +118,11 @@ class EditorSession(
     /** Define o modo dinâmico de Skills para o envio do Melhorar. */
     fun setSkillSelection(selection: SkillSelectionMode) = changeDraft { d ->
         if (d.skillSelection == selection) null else d.copy(skillSelection = selection)
+    }
+
+    /** Define o modo dinâmico de Enxame para o envio do Melhorar, independente das Skills. */
+    fun setSwarmSelection(selection: SwarmSelectionMode) = changeDraft { d ->
+        if (d.swarmSelection == selection) null else d.copy(swarmSelection = selection)
     }
 
     /** Soma o anexo ao rascunho se couber no teto total. Não cria revisão para duplicatas. */

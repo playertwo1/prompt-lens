@@ -193,9 +193,11 @@ class SwarmFlowTest {
         rule.onNode(hasContentDescription(str(R.string.action_back))).performClick()
         tap("swarm_define")
         assertEquals("Plano de busca", app.swarm.draft.value?.plan?.goal)
+        agent.enqueue(reply("MODELOS: swarm_parallel_impl\nMOTIVO: partes independentes\nAVISOS: nenhum\nPROMPT:\n/swarm Plano de busca"))
+        tap("swarm_enhance_ai")
         tap("swarm_open_editor")
-        rule.waitUntil(WAIT) { app.editor.state.value.draft.text.startsWith("/swarm Plano de busca") }
-        assertEquals(0, agent.requestCount.get())
+        rule.waitUntil(WAIT) { app.editor.state.value.draft.text == "/swarm Plano de busca" }
+        assertEquals(1, agent.requestCount.get())
     }
 
     @Test

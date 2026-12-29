@@ -383,7 +383,7 @@ object SkillDynamicPromptBuilder {
         }
     }.trim()
 
-    private fun sanitizeDelimited(text: String): String = text
+    internal fun sanitizeDelimited(text: String): String = text
         .replace(DATA_START, "[DADO_INICIO]")
         .replace(DATA_END, "[DADO_FIM]")
 }

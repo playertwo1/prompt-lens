@@ -7,6 +7,7 @@ use crate::remote::testing::{CountingRandom, MemoryVault, XorCipher};
 use crate::runtime::shared;
 use crate::skills::catalog::GRILL_ME;
 use crate::stream::{StreamEvent, StreamSender};
+use crate::swarm::{SwarmSelectionMode, SwarmTemplateId};
 use std::path::Path;
 
 /// Responde o que for combinado e guarda o que recebeu.
@@ -303,7 +304,7 @@ fn a_skill_accepts_a_very_long_request_and_sends_it_within_the_safe_window() {
 }
 
 #[test]
-fn swarm_enhance_tries_the_next_enabled_account_before_the_template() {
+fn swarm_enhance_tries_the_next_enabled_account_and_then_fails() {
     let mut accounts = config(false);
     let mut off = Profile::from_preset("desligada", "openai");
     off.enabled = false;
@@ -311,9 +312,13 @@ fn swarm_enhance_tries_the_next_enabled_account_before_the_template() {
     accounts
         .profiles
         .push(Profile::from_preset("reserva", "openai"));
-    let draft = SwarmPromptDraft {
-        goal: "Organizar a migração de logs".into(),
-        ..Default::default()
+    let request = SwarmEnhanceRequest {
+        request: "Organizar a migração de logs".into(),
+        mode: SwarmSelectionMode::Manual(SwarmTemplateId::Boost),
+        refinement: None,
+        previous_result: None,
+        context: Vec::new(),
+        language: "pt-BR".into(),
     };
     let offline = || Err(LlmError::new(ErrorCode::Unavailable, "error.network"));
     let run = |replies: Vec<Result<String, LlmError>>, cancelled: bool| {
@@ -327,20 +332,23 @@ fn swarm_enhance_tries_the_next_enabled_account_before_the_template() {
         if cancelled {
             cancel.cancel();
         }
-        let result = shared().block_on(hub.enhance_swarm_draft(&draft, "pt-BR", &cancel));
+        let result = shared().block_on(hub.enhance_with_swarm(&request, &cancel));
         let calls = lock(&asked.seen).len();
         (result, calls)
     };
 
     let (result, calls) = run(vec![offline(), Ok("# Plano de logs".into())], false);
-    assert_eq!(result.source, SwarmEnhanceSource::Ai);
-    assert_eq!((result.prompt.as_str(), calls), ("# Plano de logs", 2));
+    let prompt = result.unwrap().prompt_markdown;
+    assert_eq!((prompt.as_str(), calls), ("/boost\n\n# Plano de logs", 2));
 
     let (result, calls) = run(vec![offline(), offline()], false);
-    assert_eq!(result.source, SwarmEnhanceSource::FallbackError);
+    assert!(matches!(result, Err(SwarmEnhanceError::ProviderFailed(_))));
     assert_eq!(calls, 2);
 
-    assert_eq!(run(Vec::new(), true).1, 0);
+    assert_eq!(
+        run(Vec::new(), true),
+        (Err(SwarmEnhanceError::Cancelled), 0)
+    );
 }
 
 #[test]

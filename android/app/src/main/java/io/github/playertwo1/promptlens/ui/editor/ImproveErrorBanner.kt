@@ -40,6 +40,7 @@ fun improveRecoveryAction(reason: FailureReason): ImproveRecoveryAction? = when 
     FailureReason.SourceUnconfirmed,
     FailureReason.OriginsChanged,
     FailureReason.SkillUnavailable,
+    FailureReason.SwarmUnavailable,
     -> null
 }
 
@@ -63,6 +64,7 @@ fun improveFailureMessage(reason: FailureReason): Int = when (reason) {
     FailureReason.SourceUnconfirmed -> R.string.source_send_unconfirmed
     FailureReason.OriginsChanged -> R.string.origins_changed_review
     FailureReason.SkillUnavailable -> R.string.skill_unavailable
+    FailureReason.SwarmUnavailable -> R.string.swarm_unavailable
 }
 
 /**

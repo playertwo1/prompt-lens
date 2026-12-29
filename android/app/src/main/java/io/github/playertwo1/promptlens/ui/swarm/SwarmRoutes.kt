@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -22,7 +23,6 @@ import io.github.playertwo1.promptlens.library.LibraryRepository
 import io.github.playertwo1.promptlens.navigation.LensDestination
 import io.github.playertwo1.promptlens.navigation.LensRoutes
 import io.github.playertwo1.promptlens.swarm.ArtifactRef
-import io.github.playertwo1.promptlens.swarm.SwarmEnhanceResult
 import io.github.playertwo1.promptlens.swarm.SwarmProject
 import io.github.playertwo1.promptlens.swarm.SwarmPromptEnhancer
 import io.github.playertwo1.promptlens.swarm.SwarmRun
@@ -118,8 +118,6 @@ private fun NavGraphBuilder.swarmPlanRoute(
             }
         }
         var saveStatus by remember { mutableStateOf(SwarmPromptSaveStatus.Idle) }
-        var enhancedResult by remember { mutableStateOf<SwarmEnhanceResult?>(null) }
-        var enhancing by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
         val enhancer = remember(graph.improver) { SwarmPromptEnhancer(graph.improver) }
         val lang = remember { promptLangTag() }
@@ -135,16 +133,30 @@ private fun NavGraphBuilder.swarmPlanRoute(
             LaunchedEffect(current.plan.id) {
                 hub.ensurePromptDraft(current.plan.id, initialDraft)
             }
+            val dynamic = rememberSaveable(current.plan.id, saver = SwarmDynamicState.saver(current.isPrivate)) { SwarmDynamicState() }
+            // Editar o resultado ou gerar outro invalida o aviso de "salvo".
+            LaunchedEffect(dynamic.markdown) { saveStatus = SwarmPromptSaveStatus.Idle }
             SwarmPromptBuilderContent(
                 draft = promptDraft,
                 leftOut = current.leftOut,
                 saveStatus = saveStatus,
                 onEdit = { change ->
                     saveStatus = SwarmPromptSaveStatus.Idle
-                    enhancedResult = null
                     hub.editPromptDraft(current.plan.id, initialDraft, change)
                 },
-                onCopyPrompt = { _ -> },
+                onGenerate = {
+                    if (dynamic.canGenerate(promptDraft.goal)) {
+                        dynamic.generating = true
+                        scope.launch {
+                            try {
+                                val mode = dynamic.selection(promptDraft.template)
+                                dynamic.apply(enhancer.enhance(promptDraft, mode, dynamic.adjustment, lang))
+                            } finally {
+                                dynamic.generating = false
+                            }
+                        }
+                    }
+                },
                 onOpenInEditor = { prompt ->
                     graph.editor.replaceText(prompt)
                     onOpenEditor()
@@ -157,21 +169,7 @@ private fun NavGraphBuilder.swarmPlanRoute(
                     )
                 },
                 onBack = back,
-                enhancedResult = enhancedResult,
-                enhancing = enhancing,
-                onEnhanceWithAi = {
-                    if (!enhancing) {
-                        enhancing = true
-                        scope.launch {
-                            try {
-                                enhancedResult = enhancer.enhance(promptDraft, lang)
-                            } finally {
-                                enhancing = false
-                            }
-                        }
-                    }
-                },
-                onClearEnhanced = { enhancedResult = null },
+                state = dynamic,
             )
         }
     }

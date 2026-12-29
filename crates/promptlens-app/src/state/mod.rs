@@ -396,6 +396,8 @@ pub struct AppState {
     pub quick: QuickSel,
     /// Modo de aplicação dinâmica de Skills no Melhorar (`Off` por padrão).
     pub improve_skill_mode: promptlens_core::skills::enhance::SkillSelectionMode,
+    /// Modo do Enxame no Melhorar (`Off` por padrão); pode valer junto com Skills.
+    pub improve_swarm_mode: promptlens_core::swarm::SwarmSelectionMode,
     pub attachments: Vec<SavedAttachment>,
     /// Menções `@` efêmeras anexadas apenas ao prompt atual (nunca persistidas em `always_include`).
     pub ephemeral_mentions: Vec<EphemeralMention>,
@@ -803,6 +805,7 @@ impl AppState {
             level: Level::Standard,
             quick: QuickSel::Auto,
             improve_skill_mode: promptlens_core::skills::enhance::SkillSelectionMode::Off,
+            improve_swarm_mode: promptlens_core::swarm::SwarmSelectionMode::Off,
             attachments: Vec::new(),
             ephemeral_mentions: Vec::new(),
             context: Vec::new(),

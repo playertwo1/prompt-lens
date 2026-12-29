@@ -33,6 +33,8 @@ pub struct EnhanceParams<'a> {
     pub continuation: bool,
     /// Diretiva opcional de Skills dinâmicas injetada no prompt de sistema.
     pub skill_directive: Option<&'a str>,
+    /// Diretiva opcional de Enxame; pode valer junto com `skill_directive`.
+    pub swarm_directive: Option<&'a str>,
 }
 
 impl<'a> EnhanceParams<'a> {
@@ -53,6 +55,7 @@ impl<'a> EnhanceParams<'a> {
             refinement: None,
             continuation: false,
             skill_directive: None,
+            swarm_directive: None,
         }
     }
 }
@@ -112,6 +115,7 @@ pub fn build_enhance_input(p: &EnhanceParams<'_>) -> EnhanceInput {
         custom: p.custom_instructions,
         rules: &p.rules,
         skill_directive: p.skill_directive,
+        swarm_directive: p.swarm_directive,
     });
     let user = build_user_message_with_refinement(
         &p.context.items,
@@ -423,5 +427,40 @@ mod tests {
         let with_skill = build_enhance_input(&params);
         assert!(with_skill.system.contains("Skill ativa (Manual)"));
         assert!(with_skill.system.contains(crate::skills::catalog::PLAN));
+    }
+
+    #[test]
+    fn skill_and_swarm_directives_work_alone_and_together() {
+        use crate::swarm::{SwarmSelectionMode, SwarmTemplateId, try_build_swarm_system_directive};
+        let ctx = block();
+        let swarm = try_build_swarm_system_directive(
+            &SwarmSelectionMode::Manual(SwarmTemplateId::Boost),
+            crate::i18n::Lang::PtBr,
+        )
+        .unwrap()
+        .unwrap();
+        let system = |prompt: &str, skill: Option<&str>, swarm: Option<&str>| {
+            let mut params = EnhanceParams::new(prompt, &ctx);
+            params.skill_directive = skill;
+            params.swarm_directive = swarm;
+            build_enhance_input(&params).system
+        };
+        let joint = "Skills and swarm are both active";
+
+        let off = system("fix login", None, None);
+        assert!(!off.contains("Enxame ativo") && !off.contains(joint));
+        assert_eq!(off, system("fix login", Some("  "), Some("  ")));
+
+        let only_swarm = system("fix login", None, Some(&swarm));
+        assert!(only_swarm.contains("Enxame ativo") && !only_swarm.contains(joint));
+        assert!(!only_swarm.contains("[["));
+
+        let both = system("fix login", Some("Skill ativa X"), Some(&swarm));
+        let at = |text: &str| both.find(text).expect("present");
+        assert!(at("Skill ativa X") < at("Enxame ativo") && at("Enxame ativo") < at(joint));
+
+        let with_command = system("/tdd fix login", None, Some(&swarm));
+        assert!(with_command.contains("already starts with `/tdd`"));
+        assert!(!only_swarm.contains("already starts with"));
     }
 }

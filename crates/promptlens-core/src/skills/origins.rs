@@ -643,6 +643,7 @@ pub fn resolve_editor(input: &EditorResolutionInput<'_>) -> ResolvedEditor {
         custom: input.custom_instructions,
         rules: &active_rules,
         skill_directive: None,
+        swarm_directive: None,
     });
 
     let safe_project = input

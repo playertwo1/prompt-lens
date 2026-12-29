@@ -369,6 +369,7 @@ fun EditorPanel(
             availableSkills = availableSkills,
             onSelect = session::setSkillSelection,
         )
+        EditorSwarmSelector(selection = draft.swarmSelection, onSelect = session::setSwarmSelection)
         attachmentError?.let { LensNote(stringResource(it)) }
         if (state.undo != null && state.undo?.acceptedText == draft.text) {
             Row(

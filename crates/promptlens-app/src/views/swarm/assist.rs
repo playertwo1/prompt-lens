@@ -286,6 +286,7 @@ pub fn advisor_panel(this: &PromptLens, ui: &Ui, lang: &str, cx: &Context<Prompt
                     this.focus.get("swarm-advisor-use", cx),
                 )
                 .on_activate(cx, move |this, window, cx| {
+                    super::set_mode(this, logic::GenMode::Manual, cx);
                     super::select_template(this, id, window, cx);
                 }),
             ),

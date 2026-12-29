@@ -877,6 +877,7 @@ pub(crate) fn assemble_eval_prompt(
         custom: &ctx.custom_instructions,
         rules: &ctx.rules,
         skill_directive: None,
+        swarm_directive: None,
     });
     let user = build_user_message(&[], &request_body, &[], &[]);
 

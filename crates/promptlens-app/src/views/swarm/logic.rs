@@ -1,15 +1,13 @@
 //! Regras puras do Criador de Prompts de Enxame e leitura do histórico salvo (sem janela e sem serviço).
 
 use crate::i18n::L;
-use gpui::SharedString;
 use promptlens_core::i18n::Lang;
 use promptlens_core::swarm::advisor::{SliceWarning, slice_warnings as compute_slice_warnings};
 use promptlens_core::swarm::templates::WorkerSlice;
 use promptlens_core::swarm::{
     ArtifactRef, SwarmArtifact, SwarmContextNote, SwarmMode, SwarmPlan, SwarmPromptDraft,
-    SwarmReview, SwarmRole, SwarmRun, SwarmTarget, SwarmTaskSpec, SwarmTaskStatus,
+    SwarmReview, SwarmRole, SwarmRun, SwarmSelectionMode, SwarmTaskSpec, SwarmTaskStatus,
     SwarmTemplateGroup, SwarmTemplateId, TeamworkPath, Verdict, WorkspaceIsolation,
-    render_swarm_prompt,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -46,6 +44,35 @@ pub fn back_of(screen: &Screen) -> Option<Screen> {
 }
 
 // --- Criador de Prompts ---
+
+/// Modo do gerador na tela Enxame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GenMode {
+    Manual,
+    Combined,
+    Auto,
+}
+
+pub fn selection(
+    mode: GenMode,
+    template: SwarmTemplateId,
+    combined: &[SwarmTemplateId],
+) -> SwarmSelectionMode {
+    match mode {
+        GenMode::Manual => SwarmSelectionMode::Manual(template),
+        GenMode::Combined => SwarmSelectionMode::Combined(combined.to_vec()),
+        GenMode::Auto => SwarmSelectionMode::Auto,
+    }
+}
+
+/// Marca o modelo no fim da lista, ou desmarca se já estava nela.
+pub fn toggle(list: &mut Vec<SwarmTemplateId>, id: SwarmTemplateId) {
+    if let Some(at) = list.iter().position(|item| *item == id) {
+        list.remove(at);
+    } else {
+        list.push(id);
+    }
+}
 
 pub fn lang_code(lang: Lang) -> &'static str {
     match lang {
@@ -201,15 +228,6 @@ pub fn group_label_key(group: SwarmTemplateGroup) -> &'static str {
     }
 }
 
-pub fn target_label_key(target: SwarmTarget) -> &'static str {
-    match target {
-        SwarmTarget::Antigravity => "ui.swarm_target_antigravity",
-        SwarmTarget::CodexSubagents => "ui.swarm_target_codex_subagents",
-        SwarmTarget::ClaudeSubagents => "ui.swarm_target_claude_subagents",
-        SwarmTarget::ClaudeAgentTeams => "ui.swarm_target_claude_agent_teams",
-    }
-}
-
 pub fn workspace_label_key(ws: WorkspaceIsolation) -> &'static str {
     match ws {
         WorkspaceIsolation::Shared => "ui.swarm_ws_shared",
@@ -264,28 +282,14 @@ pub fn merge_slices(old: &[WorkerSlice], lines: &[String]) -> Vec<WorkerSlice> {
         .collect()
 }
 
-pub fn preview_prompt(draft: &SwarmPromptDraft, lang: Lang) -> String {
-    render_swarm_prompt(draft, lang_code(lang))
-}
-
-/// Cache derivado do rascunho atual do Criador de Prompts, indexado por revisão e idioma.
+/// Cache derivado do rascunho atual do Criador de Prompts, indexado por revisão.
 #[derive(Debug, Default)]
 pub struct BuilderCache {
-    preview: Option<(u64, Lang, SharedString)>,
     warnings: Option<(u64, Vec<SliceWarning>)>,
     runs: Option<(u64, std::sync::Arc<[std::sync::Arc<SwarmRun>]>)>,
 }
 
 impl BuilderCache {
-    pub fn preview_prompt(
-        &mut self,
-        revision: u64,
-        draft: &SwarmPromptDraft,
-        lang: Lang,
-    ) -> SharedString {
-        self.preview_prompt_with(revision, lang, || preview_prompt(draft, lang))
-    }
-
     pub fn slice_warnings(&mut self, revision: u64, slices: &[WorkerSlice]) -> Vec<SliceWarning> {
         self.slice_warnings_with(revision, || {
             let owners: Vec<String> = slices.iter().map(|s| s.owns.clone()).collect();
@@ -307,22 +311,6 @@ impl BuilderCache {
         self.runs = Some((revision, std::sync::Arc::clone(&runs)));
         runs
     }
-    fn preview_prompt_with(
-        &mut self,
-        revision: u64,
-        lang: Lang,
-        compute: impl FnOnce() -> String,
-    ) -> SharedString {
-        if let Some((cached_rev, cached_lang, cached)) = &self.preview
-            && *cached_rev == revision
-            && *cached_lang == lang
-        {
-            return cached.clone();
-        }
-        let rendered: SharedString = compute().into();
-        self.preview = Some((revision, lang, rendered.clone()));
-        rendered
-    }
 
     fn slice_warnings_with(
         &mut self,
@@ -340,9 +328,10 @@ impl BuilderCache {
     }
 }
 
-pub fn quick_prompt_title(l: L, draft: &SwarmPromptDraft) -> String {
-    let base = l.t(template_title_key(draft.template));
-    let goal = draft.goal.trim();
+/// Título do Quick Prompt: modelo principal aplicado (ou "Enxame") e o começo do pedido.
+pub fn quick_prompt_title(l: L, applied: Option<SwarmTemplateId>, goal: &str) -> String {
+    let base = l.t(applied.map_or("ui.nav_swarm", template_title_key));
+    let goal = goal.trim();
     if goal.is_empty() {
         return base.to_string();
     }
@@ -888,6 +877,7 @@ pub fn markdown(l: L, run: &SwarmRun) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use promptlens_core::swarm::SwarmTarget;
 
     #[test]
     fn parse_lines_trims_and_skips_empty() {
@@ -950,28 +940,37 @@ mod tests {
     }
 
     #[test]
-    fn preview_renders_selected_template_in_app_language() {
-        let mut draft = SwarmPromptDraft::for_template(SwarmTemplateId::SwarmCrossModel);
-        draft.goal = "Audit cache invalidation".to_string();
-        draft.verifier_model = "gemini-pro".to_string();
-        let pt = preview_prompt(&draft, Lang::PtBr);
-        let en = preview_prompt(&draft, Lang::En);
-        assert!(pt.starts_with("/swarm Audit cache invalidation"));
-        assert!(pt.contains("gemini-pro"));
-        assert!(en.starts_with("/swarm Audit cache invalidation"));
-        assert!(en.contains("Cross-model verification"));
+    fn selection_follows_the_mode_and_toggle_keeps_the_order() {
+        use SwarmTemplateId::{Boost, Subagents, Teamwork};
+        let mut picked = vec![Boost];
+        toggle(&mut picked, Teamwork);
+        toggle(&mut picked, Subagents);
+        toggle(&mut picked, Boost);
+        assert_eq!(picked, [Teamwork, Subagents]);
+        assert_eq!(
+            selection(GenMode::Manual, Boost, &picked),
+            SwarmSelectionMode::Manual(Boost)
+        );
+        assert_eq!(
+            selection(GenMode::Combined, Boost, &picked),
+            SwarmSelectionMode::Combined(picked.clone())
+        );
+        assert_eq!(
+            selection(GenMode::Auto, Boost, &picked),
+            SwarmSelectionMode::Auto
+        );
     }
 
     #[test]
-    fn quick_prompt_title_uses_template_and_goal_summary() {
+    fn quick_prompt_title_uses_applied_template_and_goal_summary() {
         let l = L(Lang::PtBr);
-        let mut draft = SwarmPromptDraft::for_template(SwarmTemplateId::Boost);
-        assert_eq!(quick_prompt_title(l, &draft), "Boost");
-        draft.goal = "Corrigir deadlock no scheduler".to_string();
+        let boost = Some(SwarmTemplateId::Boost);
+        assert_eq!(quick_prompt_title(l, boost, " "), "Boost");
         assert_eq!(
-            quick_prompt_title(l, &draft),
+            quick_prompt_title(l, boost, "Corrigir deadlock no scheduler"),
             "Boost: Corrigir deadlock no scheduler"
         );
+        assert_eq!(quick_prompt_title(l, None, "Oi"), "Enxame: Oi");
     }
 
     #[test]
@@ -1000,31 +999,10 @@ mod tests {
     }
 
     #[test]
-    fn builder_cache_reuses_preview_and_warnings_until_revision_or_lang_changes() {
+    fn builder_cache_reuses_warnings_and_runs_until_revision_changes() {
         let mut cache = BuilderCache::default();
         let mut draft = SwarmPromptDraft::for_template(SwarmTemplateId::SwarmParallelImpl);
-        draft.goal = "Refactor cache".to_string();
         draft.slices = vec![filled("src/a.rs", "A"), filled("src/a.rs", "B")];
-
-        let mut preview_calls = 0usize;
-        let first_pt = cache.preview_prompt_with(0, Lang::PtBr, || {
-            preview_calls += 1;
-            preview_prompt(&draft, Lang::PtBr)
-        });
-        let second_pt = cache.preview_prompt_with(0, Lang::PtBr, || {
-            preview_calls += 1;
-            preview_prompt(&draft, Lang::PtBr)
-        });
-        assert_eq!(preview_calls, 1);
-        assert_eq!(first_pt, second_pt);
-
-        // Changing language invalidates preview even when draft_revision is unchanged.
-        let first_en = cache.preview_prompt_with(0, Lang::En, || {
-            preview_calls += 1;
-            preview_prompt(&draft, Lang::En)
-        });
-        assert_eq!(preview_calls, 2);
-        assert_ne!(first_pt, first_en);
 
         let mut warning_calls = 0usize;
         let w1 = cache.slice_warnings_with(0, || {
@@ -1041,20 +1019,13 @@ mod tests {
         assert_eq!(w1, w2);
         assert!(!w1.is_empty());
 
-        // Bumping draft_revision invalidates both preview and warnings.
-        draft.goal = "Updated goal".to_string();
-        let updated_en = cache.preview_prompt_with(1, Lang::En, || {
-            preview_calls += 1;
-            preview_prompt(&draft, Lang::En)
-        });
+        // Bumping draft_revision invalidates the warnings.
         let w3 = cache.slice_warnings_with(1, || {
             warning_calls += 1;
             let owners: Vec<String> = draft.slices.iter().map(|s| s.owns.clone()).collect();
             compute_slice_warnings(&owners)
         });
-        assert_eq!(preview_calls, 3);
         assert_eq!(warning_calls, 2);
-        assert_ne!(first_en, updated_en);
         assert_eq!(w1, w3);
         let mut runs_calls = 0usize;
         let r1 = cache.cached_runs(10, || {
