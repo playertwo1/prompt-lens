@@ -374,6 +374,16 @@ pub const TABLE: &[super::Entry] = &[
         "E.g. M1: Data contract\nM2: UI integration",
     ),
     (
+        "ui.swarm_slices_iterative_steps",
+        "Passos iterativos (opcional, um por linha)",
+        "Iterative steps (optional, one per line)",
+    ),
+    (
+        "ui.swarm_slices_iterative_steps_hint",
+        "Ex.: Passo 1: Contrato de dados\nPasso 2: Integração UI",
+        "E.g. Step 1: Data contract\nStep 2: UI integration",
+    ),
+    (
         "ui.swarm_slices_scope",
         "Escopo da delegação (opcional, um item por linha)",
         "Delegation scope (optional, one item per line)",
@@ -531,6 +541,11 @@ pub const TABLE: &[super::Entry] = &[
         "ui.swarm_open_improve",
         "Abrir em Melhorar",
         "Open in Enhance",
+    ),
+    (
+        "ui.swarm_open_improve_replace",
+        "Clique de novo para substituir o rascunho de Melhorar",
+        "Click again to replace the Enhance draft",
     ),
     (
         "ui.swarm_save_quick",
