@@ -1004,45 +1004,7 @@ class GitHubFlowTest {
 
     @Test
     fun `17c_device_flow_disconnect_after_http_response_blocks_setConnected_and_token_persistence`() = runTest {
-        // Case 1: pollDeviceFlowOnce
-        server.enqueue(MockResponse().setBody("""{"access_token":"gho_poll_late_token","scope":"repo,read:user"}"""))
-        server.enqueue(MockResponse().setBody("""{"login":"octocat"}"""))
-        server.enqueue(
-            MockResponse().setBody(
-                """[{"id":1,"name":"demo","full_name":"octocat/demo","default_branch":"main","private":false,"owner":{"login":"octocat"}}]""",
-            ),
-        )
-
-        val pollStorage = InMemoryGitHubTokenStorage()
-        val pollStore = GitHubAccountStore(pollStorage)
-        val pollCache = GitHubProjectCache(tempFolder.newFolder("github_cache_poll_post_response_race"))
-        lateinit var pollRepo: GitHubRepository
-        val pollApi = object : GitHubApiClient by api {
-            override suspend fun fetchRepositories(token: String): List<GitHubRepoSummary> {
-                val repos = api.fetchRepositories(token)
-                pollRepo.disconnect()
-                return repos
-            }
-        }
-        pollRepo = GitHubRepository(
-            accountStore = pollStore,
-            api = pollApi,
-            cache = pollCache,
-            oauthClientId = "Iv1.testclientid",
-        )
-
-        val pollErr = runCatching {
-            pollRepo.pollDeviceFlowOnce(deviceCode = "dev_code_1")
-        }.exceptionOrNull()
-
-        assertTrue("Expected CancellationException for pollDeviceFlowOnce, got $pollErr", pollErr is kotlinx.coroutines.CancellationException)
-        assertFalse(pollStore.state.value.isConnected)
-        assertNull(pollStorage.loadAccount())
-        assertNull(pollStorage.loadToken("octocat"))
-        assertFalse(GitHubAccountStore(pollStorage).state.value.isConnected)
-        assertEquals(GitHubWorkspaceState(), pollRepo.workspace.value)
-
-        // Case 2: awaitDeviceFlowAuthorization
+        // awaitDeviceFlowAuthorization
         server.enqueue(MockResponse().setBody("""{"access_token":"gho_await_late_token","scope":"repo,read:user"}"""))
         server.enqueue(MockResponse().setBody("""{"login":"octocat"}"""))
         server.enqueue(

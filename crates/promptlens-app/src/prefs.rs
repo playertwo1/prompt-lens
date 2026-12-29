@@ -209,6 +209,9 @@ pub struct Prefs {
     /// Prazo, em dias, do que está parado nas conversas. 0 guarda até apagar.
     #[serde(default)]
     pub agent_retention_days: u32,
+    /// Client ID público do OAuth App do GitHub (Device Flow). `None` usa o fallback de ambiente/build.
+    #[serde(default)]
+    pub github_oauth_client_id: Option<String>,
 }
 
 impl Default for Prefs {
@@ -240,6 +243,7 @@ impl Default for Prefs {
             mini_auto_hide: true,
             agent_history: false,
             agent_retention_days: 0,
+            github_oauth_client_id: None,
         }
     }
 }

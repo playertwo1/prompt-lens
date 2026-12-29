@@ -11,8 +11,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -253,8 +255,10 @@ class LibraryEditorScreenTest {
             .performClick()
         rule.onNodeWithText(str(R.string.rules_delete_title)).assertIsDisplayed()
 
-        // Cancel keeps the rule intact.
-        rule.onNode(hasText(str(R.string.action_cancel)) and hasClickAction()).performClick()
+        // Cancel keeps the rule intact (scoped to the confirmation dialog so it doesn't match the editor button).
+        rule.onNode(
+            hasText(str(R.string.action_cancel)) and hasClickAction() and hasAnyAncestor(isDialog()),
+        ).performClick()
         assertEquals(1, repo.state.value.rules.size)
 
         // Confirm deletes the rule.

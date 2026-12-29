@@ -53,11 +53,18 @@ impl AppState {
         );
     }
 
-    /// Repassa perfis, regras, consentimento e prazos ao serviço. Sem mudança, não faz nada.
+    /// Repassa perfis, regras, consentimento, prazos e Client ID do GitHub ao serviço.
     pub(super) fn configure_agents(&self) {
         *self.shared_rules.write().unwrap_or_else(|e| e.into_inner()) = self.rules.clone();
         if let Some(hub) = &self.agents {
             hub.configure(self.agent_config());
+            if let Some(sources) = hub.sources() {
+                let effective = crate::agents::resolve_github_client_id(
+                    self.prefs.github_oauth_client_id.as_deref(),
+                    crate::agents::github_env_client_id().as_deref(),
+                );
+                sources.set_github_client_id(effective.as_deref());
+            }
         }
     }
 

@@ -201,6 +201,16 @@ impl SwarmHub {
         self.0.services.bell.subscribe()
     }
 
+    /// Revisão atual do sino do enxame sem bloquear motores individuais.
+    pub fn revision(&self) -> u64 {
+        *self.0.services.bell.borrow()
+    }
+
+    /// Verdadeiro se existe ao menos uma execução registrada no enxame.
+    pub fn has_runs(&self) -> bool {
+        !self.state().entries.is_empty()
+    }
+
     /// Execuções, da mais recente para a mais antiga.
     pub fn runs(&self) -> Vec<Arc<SwarmRun>> {
         let mut runs: Vec<_> = self

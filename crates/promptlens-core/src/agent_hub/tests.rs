@@ -282,6 +282,68 @@ fn a_skill_asks_records_and_resumes_after_reopening() {
 }
 
 #[test]
+fn a_skill_accepts_a_very_long_request_and_sends_it_within_the_safe_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(model(&["{}"]));
+    let hub = open(dir.path(), &asked, config(false));
+    let id = hub.edit(|chat| chat.create(new_chat(&hub)));
+    let goal: String = (0..300)
+        .map(|i| format!("## Parte {i}\n{}\n\n", "detalhe ".repeat(150)))
+        .collect();
+    assert!(goal.chars().count() > crate::agent_chat::MAX_USER_CHARS);
+    shared()
+        .block_on(hub.step_skill(&id, |state, catalog| {
+            state.start(catalog, GRILL_ME, &goal, "")
+        }))
+        .unwrap();
+    settle(&hub, &id);
+    let sent = lock(&asked.seen)[0].1.user.clone();
+    assert!(sent.chars().count() <= crate::skills::protocol::SAFE_CONTEXT_CHARS);
+    assert!(sent.contains("## Parte 0\n") && sent.contains("## Parte 299\n"));
+}
+
+#[test]
+fn swarm_enhance_tries_the_next_enabled_account_before_the_template() {
+    let mut accounts = config(false);
+    let mut off = Profile::from_preset("desligada", "openai");
+    off.enabled = false;
+    accounts.profiles.insert(0, off);
+    accounts
+        .profiles
+        .push(Profile::from_preset("reserva", "openai"));
+    let draft = SwarmPromptDraft {
+        goal: "Organizar a migração de logs".into(),
+        ..Default::default()
+    };
+    let offline = || Err(LlmError::new(ErrorCode::Unavailable, "error.network"));
+    let run = |replies: Vec<Result<String, LlmError>>, cancelled: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let asked = Arc::new(Model {
+            replies: Mutex::new(replies),
+            ..Model::default()
+        });
+        let hub = open(dir.path(), &asked, accounts.clone());
+        let cancel = CancellationToken::new();
+        if cancelled {
+            cancel.cancel();
+        }
+        let result = shared().block_on(hub.enhance_swarm_draft(&draft, "pt-BR", &cancel));
+        let calls = lock(&asked.seen).len();
+        (result, calls)
+    };
+
+    let (result, calls) = run(vec![offline(), Ok("# Plano de logs".into())], false);
+    assert_eq!(result.source, SwarmEnhanceSource::Ai);
+    assert_eq!((result.prompt.as_str(), calls), ("# Plano de logs", 2));
+
+    let (result, calls) = run(vec![offline(), offline()], false);
+    assert_eq!(result.source, SwarmEnhanceSource::FallbackError);
+    assert_eq!(calls, 2);
+
+    assert_eq!(run(Vec::new(), true).1, 0);
+}
+
+#[test]
 fn attachments_go_masked_and_cannot_close_their_block() {
     let dir = tempfile::tempdir().unwrap();
     let seen = Arc::new(model(&["ok"]));
@@ -1132,4 +1194,115 @@ fn streaming_chunks_notify_ui_without_flushing_sqlite_every_debounce() {
         "um dois tres quatro cinco seis fim"
     );
     assert!(!hub.has_unsaved_history());
+}
+
+#[test]
+fn concurrent_edit_skill_calls_preserve_both_mutations_and_stay_in_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = Arc::new(model(&[]));
+    let hub = open(dir.path(), &m, config(false));
+    let id = hub.chat().create(new_chat(&hub));
+
+    let started = Arc::new(std::sync::Barrier::new(2));
+    let hub_a = Arc::clone(&hub);
+    let hub_b = Arc::clone(&hub);
+    let id_a = id.clone();
+    let id_b = id.clone();
+    let b_a = Arc::clone(&started);
+    let b_b = Arc::clone(&started);
+
+    let t1 = std::thread::spawn(move || {
+        hub_a
+            .edit_skill(&id_a, |state, _catalog| {
+                b_a.wait();
+                state.skill_pinned = true;
+            })
+            .unwrap();
+    });
+    let t2 = std::thread::spawn(move || {
+        b_b.wait();
+        hub_b
+            .edit_skill(&id_b, |state, _catalog| {
+                state.skill_once = true;
+            })
+            .unwrap();
+    });
+
+    t1.join().unwrap();
+    t2.join().unwrap();
+
+    let cached = hub.skill(&id).unwrap();
+    assert!(cached.skill_pinned);
+    assert!(cached.skill_once);
+
+    let stored_val = hub.chat().get(&id).unwrap().skill_state.unwrap();
+    let stored: SkillState = serde_json::from_value(stored_val).unwrap();
+    assert_eq!(cached, stored);
+}
+
+#[test]
+fn delete_and_close_racing_with_edit_skill_leave_no_orphaned_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = Arc::new(model(&[]));
+    let hub = open(dir.path(), &m, config(false));
+    let id_del = hub.chat().create(new_chat(&hub));
+
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let h1 = Arc::clone(&hub);
+    let h2 = Arc::clone(&hub);
+    let i1 = id_del.clone();
+    let i2 = id_del.clone();
+    let b1 = Arc::clone(&barrier);
+    let b2 = Arc::clone(&barrier);
+
+    let t_edit = std::thread::spawn(move || {
+        let _ = h1.edit_skill(&i1, |state, _| {
+            b1.wait();
+            state.skill_pinned = true;
+        });
+    });
+    let t_del = std::thread::spawn(move || {
+        b2.wait();
+        h2.delete_conversation(&i2);
+    });
+    t_edit.join().unwrap();
+    t_del.join().unwrap();
+    assert!(!lock(&hub.skills).contains_key(&id_del));
+
+    let id_close = hub.chat().create(new_chat(&hub));
+    let barrier2 = Arc::new(std::sync::Barrier::new(2));
+    let h3 = Arc::clone(&hub);
+    let h4 = Arc::clone(&hub);
+    let i3 = id_close.clone();
+    let i4 = id_close.clone();
+    let b3 = Arc::clone(&barrier2);
+    let b4 = Arc::clone(&barrier2);
+
+    let t_edit2 = std::thread::spawn(move || {
+        let _ = h3.edit_skill(&i3, |state, _| {
+            b3.wait();
+            state.skill_pinned = true;
+        });
+    });
+    let t_close = std::thread::spawn(move || {
+        b4.wait();
+        h4.close_conversation(&i4);
+    });
+    t_edit2.join().unwrap();
+    t_close.join().unwrap();
+    assert!(!lock(&hub.skills).contains_key(&id_close));
+}
+
+#[test]
+fn edit_skill_on_missing_conversation_returns_missing_without_caching_or_touching() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = Arc::new(model(&[]));
+    let hub = open(dir.path(), &m, config(false));
+    let rev_before = *hub.subscribe().borrow();
+    let res = hub.edit_skill("does-not-exist", |state, _| {
+        state.skill_pinned = true;
+    });
+    assert_eq!(res, Err(super::SkillEditError::Missing));
+    assert!(!lock(&hub.skills).contains_key("does-not-exist"));
+    assert_eq!(*hub.subscribe().borrow(), rev_before);
 }

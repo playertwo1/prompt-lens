@@ -81,7 +81,7 @@ pub fn render_side(
     }
 
     if let Some(hub) = s.agents() {
-        let runs = hub.swarm().runs();
+        let runs = this.areas.swarm.cached_runs(hub);
         if !runs.is_empty() {
             side = side.child(
                 div().pt(px(10.)).pb(px(2.)).child(
@@ -429,8 +429,13 @@ pub fn render_main(
 
     main = main.child(form);
 
-    // Prévia ao vivo (100% local, sem LLM).
+    // Prévia ao vivo (local por padrão; aprimoramento dinâmico quando processado pela IA).
     let rendered = view.preview_prompt(s.l().0);
+    let preview_note = if view.is_ai_enhanced() {
+        l.t("ui.swarm_preview_note_ai")
+    } else {
+        l.t("ui.swarm_preview_note")
+    };
     main = main.child(
         div()
             .flex()
@@ -448,7 +453,7 @@ pub fn render_main(
                         ui.label(l.t("ui.swarm_preview_title"))
                             .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(ui.micro(l.t("ui.swarm_preview_note")).text_color(p.muted())),
+                    .child(ui.micro(preview_note).text_color(p.muted())),
             )
             .child(
                 div()
@@ -474,6 +479,12 @@ pub fn render_main(
     } else {
         l.t("ui.swarm_copy_prompt")
     };
+    let enhance_label = if view.enhancing {
+        l.t("ui.swarm_enhancing")
+    } else {
+        l.t("ui.swarm_enhance_ai")
+    };
+    let can_enhance = s.agents().is_some() && !view.enhancing;
     let bar = div()
         .flex()
         .flex_wrap()
@@ -489,6 +500,15 @@ pub fn render_main(
                 this.focus.get("swarm-copy", cx),
             )
             .on_activate(cx, super::copy_prompt),
+        )
+        .child(
+            ui.btn_secondary_state(
+                "swarm-enhance-ai",
+                enhance_label,
+                can_enhance,
+                this.focus.get("swarm-enhance-ai", cx),
+            )
+            .when(can_enhance, |b| b.on_activate(cx, super::enhance_with_ai)),
         )
         .child({
             let armed = this.is_armed(super::IMPROVE_CONFIRM_KEY);

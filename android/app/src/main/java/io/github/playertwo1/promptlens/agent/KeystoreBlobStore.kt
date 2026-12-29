@@ -20,6 +20,7 @@ import kotlinx.serialization.json.put
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.GeneralSecurityException
@@ -190,15 +191,39 @@ internal fun writeFileAtomically(target: File, bytes: ByteArray) {
             out.flush()
             out.fd.sync()
         }
-        Files.move(
-            temp.toPath(),
-            target.toPath(),
-            StandardCopyOption.ATOMIC_MOVE,
-            StandardCopyOption.REPLACE_EXISTING,
-        )
+        moveAtomically(temp, target)
         moved = true
     } finally {
         if (!moved) temp.delete()
+    }
+}
+
+private const val MOVE_MAX_ATTEMPTS = 8
+private const val MOVE_INITIAL_BACKOFF_MS = 2L
+
+/** Um rename por vez no processo: threads do app não disputam o destino entre si. */
+private val MoveLock = Any()
+
+private fun moveAtomically(temp: File, target: File) {
+    var backoffMs = MOVE_INITIAL_BACKOFF_MS
+    var attempt = 1
+    while (true) {
+        try {
+            synchronized(MoveLock) {
+                Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+            return
+        } catch (err: AccessDeniedException) {
+            if (target.isDirectory || attempt >= MOVE_MAX_ATTEMPTS) throw err
+            Thread.sleep(backoffMs)
+            backoffMs = (backoffMs * 2).coerceAtMost(20L)
+            attempt++
+        }
     }
 }
 

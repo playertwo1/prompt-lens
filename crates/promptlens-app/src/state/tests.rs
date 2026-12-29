@@ -729,99 +729,90 @@ fn stream_batcher_coalesces_deltas_within_30ms_and_resets_immediately() {
 
 #[test]
 fn stream_consumer_does_not_wake_at_30ms_when_idle_and_flushes_pending_deltas() {
+    /// O que o consumidor fez, na ordem. Um timer só dispara quando o teste usa o seu `Sender`.
+    enum Step {
+        Armed(Duration, async_channel::Sender<()>),
+        Batch(Vec<StreamEvent>),
+        Idle,
+    }
+    fn armed(step: Step, expected: Duration) -> async_channel::Sender<()> {
+        match step {
+            Step::Armed(dur, fire) => {
+                assert_eq!(dur, expected);
+                fire
+            }
+            Step::Batch(batch) => panic!("lote inesperado: {batch:?}"),
+            Step::Idle => panic!("tique inesperado"),
+        }
+    }
+    fn batch(step: Step) -> Vec<StreamEvent> {
+        match step {
+            Step::Batch(batch) => batch,
+            _ => panic!("esperava um lote"),
+        }
+    }
     let rt = promptlens_core::runtime::shared();
     rt.block_on(async {
         let (tx, rx) = stream_channel();
-        let cancel = CancellationToken::new();
-        let armed_timers = Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
-        let batches = Arc::new(std::sync::Mutex::new(Vec::<Vec<StreamEvent>>::new()));
-        let idle_ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-
-        let armed_timers_bg = Arc::clone(&armed_timers);
-        let batches_bg = Arc::clone(&batches);
-        let idle_ticks_bg = Arc::clone(&idle_ticks);
-
+        let (steps_tx, steps) = async_channel::unbounded::<Step>();
+        let actions_tx = steps_tx.clone();
         let consumer = rt.spawn(async move {
             drive_stream_consumer(
                 rx,
-                cancel,
+                CancellationToken::new(),
                 |dur| {
-                    armed_timers_bg.lock().unwrap().push(dur);
+                    let (fire, fired) = async_channel::bounded::<()>(1);
+                    let _ = steps_tx.try_send(Step::Armed(dur, fire));
                     async move {
-                        // Use an async sleep via channel timeout on the shared runtime.
-                        let (done_tx, done_rx) = async_channel::bounded::<()>(1);
-                        std::thread::spawn(move || {
-                            std::thread::sleep(dur);
-                            let _ = done_tx.try_send(());
-                        });
-                        let _ = done_rx.recv().await;
+                        // Timer descartado pelo teste fica pendente, como um relógio que não venceu.
+                        if fired.recv().await.is_err() {
+                            std::future::pending::<()>().await;
+                        }
                     }
                 },
                 |action| {
-                    match action {
-                        StreamConsumerAction::Batch(batch) => {
-                            batches_bg.lock().unwrap().push(batch);
-                        }
-                        StreamConsumerAction::IdleTick => {
-                            idle_ticks_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        }
-                    }
+                    let _ = actions_tx.try_send(match action {
+                        StreamConsumerAction::Batch(batch) => Step::Batch(batch),
+                        StreamConsumerAction::IdleTick => Step::Idle,
+                    });
                     true
                 },
             )
             .await;
         });
+        // Se o consumidor terminar antes da hora, os canais fecham e o `recv` falha.
+        let next = || async { steps.recv().await.expect("o consumidor terminou antes") };
 
-        // Wait 140 ms with no stream events: should arm only the 200 ms idle timer, never 30 ms.
-        std::thread::sleep(Duration::from_millis(140));
-        {
-            let timers = armed_timers.lock().unwrap();
-            assert!(
-                !timers.contains(&STREAM_BATCH_CADENCE),
-                "idle consumer must not arm 30 ms polling timers: {timers:?}"
-            );
-            assert_eq!(timers.as_slice(), &[STREAM_IDLE_CLOCK_CADENCE]);
-        }
+        // Ocioso: só o relógio de 200 ms, e o tique rearma o mesmo relógio, nunca o de 30 ms.
+        let idle = armed(next().await, STREAM_IDLE_CLOCK_CADENCE);
+        idle.try_send(()).unwrap();
+        assert!(matches!(next().await, Step::Idle));
+        armed(next().await, STREAM_IDLE_CLOCK_CADENCE);
 
-        // Wait past the 200 ms idle cadence to confirm the coarse elapsed-clock tick fires once.
-        std::thread::sleep(Duration::from_millis(120));
-        assert!(
-            idle_ticks.load(std::sync::atomic::Ordering::SeqCst) >= 1,
-            "expected coarse 200 ms idle clock tick"
-        );
-        assert!(
-            !armed_timers.lock().unwrap().contains(&STREAM_BATCH_CADENCE),
-            "idle consumer still must not arm 30 ms timers"
-        );
-
-        // Emit Started (flushes immediately), then two rapid Deltas (coalesced via 30 ms timer).
-        tx.send(StreamEvent::Started {
+        // Started sai na hora, sem timer.
+        let started = StreamEvent::Started {
             profile_id: "p1".into(),
             model: "m1".into(),
-        })
-        .unwrap();
-        std::thread::sleep(Duration::from_millis(5));
+        };
+        tx.send(started.clone()).unwrap();
+        assert_eq!(batch(next().await), vec![started]);
+        armed(next().await, STREAM_IDLE_CLOCK_CADENCE);
+
+        // Deltas esperam o timer de 30 ms e saem juntos.
         tx.send(StreamEvent::Delta("Hel".into())).unwrap();
+        armed(next().await, STREAM_BATCH_CADENCE);
         tx.send(StreamEvent::Delta("lo".into())).unwrap();
-        std::thread::sleep(Duration::from_millis(60));
+        let flush = armed(next().await, STREAM_BATCH_CADENCE);
+        flush.try_send(()).unwrap();
+        assert_eq!(
+            batch(next().await),
+            vec![StreamEvent::Delta("Hello".into())]
+        );
+        armed(next().await, STREAM_IDLE_CLOCK_CADENCE);
+
         drop(tx);
         consumer.await.unwrap();
-
-        assert!(
-            armed_timers.lock().unwrap().contains(&STREAM_BATCH_CADENCE),
-            "pending deltas should arm the 30 ms flush timer"
-        );
-        let received = batches.lock().unwrap();
-        assert_eq!(
-            received.as_slice(),
-            &[
-                vec![StreamEvent::Started {
-                    profile_id: "p1".into(),
-                    model: "m1".into(),
-                }],
-                vec![StreamEvent::Delta("Hello".into())],
-            ]
-        );
+        assert!(steps.recv().await.is_err(), "nada mais deveria acontecer");
     });
 }
 
@@ -5971,7 +5962,7 @@ fn quick_import_warnings_lifecycle_tracks_fixes_deletes_clean_imports_and_dismis
             "id": "imp-collide",
             "name": "Imported Sig",
             "keyword": ";SIG",
-            "text": "Hello {uuid} and {date offset=\"+1d\"}"
+            "text": "Hello {date timezone=\"UTC\"} and {argument name=\"q\" percent-encoded=\"true\"}"
         },
         {
             "id": "imp-invalid",
@@ -5983,7 +5974,7 @@ fn quick_import_warnings_lifecycle_tracks_fixes_deletes_clean_imports_and_dismis
             "id": "existing-1",
             "name": "Duplicate Existing ID",
             "keyword": "bad trigger",
-            "text": "Ignored {uuid}"
+            "text": "Ignored {date timezone=\"UTC\"}"
         }
     ]"#;
 
@@ -6023,7 +6014,11 @@ fn quick_import_warnings_lifecycle_tracks_fixes_deletes_clean_imports_and_dismis
             && matches!(
                 &w.kind,
                 QuickImportWarningKind::UnsupportedPlaceholders { tokens }
-                if tokens == &vec!["{uuid}".to_string(), "{date offset=\"+1d\"}".to_string()]
+                if tokens
+                    == &vec![
+                        "{date timezone=\"UTC\"}".to_string(),
+                        "{argument name=\"q\" percent-encoded=\"true\"}".to_string()
+                    ]
             )
     }));
     assert!(summary.warnings.iter().any(|w| {
@@ -6040,12 +6035,13 @@ fn quick_import_warnings_lifecycle_tracks_fixes_deletes_clean_imports_and_dismis
     assert!(state.toggle_quick_import_warnings_expanded());
     assert!(state.quick_import_warnings.as_ref().unwrap().expanded);
 
-    // Saving imp-collide with a new trigger and fixing only `{uuid}` clears the trigger collision
-    // warning and trims `{uuid}` while keeping the remaining raw placeholder token.
+    // Saving imp-collide with a new trigger and fixing only `{date timezone="UTC"}` clears the
+    // trigger collision warning and trims `{date timezone="UTC"}` while keeping the remaining raw
+    // placeholder token.
     let mut partial_fix = QuickPrompt::new(
         "imp-collide",
         "Imported Sig Renamed",
-        "Hello fixed and {date offset=\"+1d\"}",
+        "Hello fixed and {argument name=\"q\" percent-encoded=\"true\"}",
         20,
     );
     partial_fix.trigger = Some(";sig2".into());
@@ -6061,7 +6057,7 @@ fn quick_import_warnings_lifecycle_tracks_fixes_deletes_clean_imports_and_dismis
     assert_eq!(
         remaining_placeholder.kind,
         QuickImportWarningKind::UnsupportedPlaceholders {
-            tokens: vec!["{date offset=\"+1d\"}".into()],
+            tokens: vec!["{argument name=\"q\" percent-encoded=\"true\"}".into()],
         }
     );
 

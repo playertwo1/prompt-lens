@@ -1309,7 +1309,7 @@ class SessionStore(
     companion object {
         /** Intervalo de agregação dos Delta: ~30 atualizações por segundo. */
         const val FLUSH_MS: Long = 34L
-        const val MAX_USER_CHARS: Int = 20_000
+        const val MAX_USER_CHARS: Int = 200_000
         const val MAX_CHAT_ATTACHMENT_CHARS: Int = 200_000
         const val MAX_RESPONSE_CHARS: Int = 200_000
         const val MAX_HISTORY_MESSAGES: Int = 24

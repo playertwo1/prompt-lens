@@ -11,6 +11,7 @@ pub mod advisor;
 pub mod agent;
 pub mod codec;
 pub mod engine;
+pub mod enhance;
 pub mod hub;
 pub mod models;
 pub mod plan;
@@ -24,9 +25,14 @@ pub mod variant;
 #[cfg(test)]
 mod tests;
 
+pub use advisor::*;
 pub use agent::{CompleterAgent, SwarmAgent, SwarmCall, SwarmCallError, call_profile};
 pub use codec::Decoded;
 pub use engine::{SwarmAccess, SwarmEngine, SwarmServices, SwarmSnapshot};
+pub use enhance::{
+    SwarmEnhanceResult, SwarmEnhanceSource, build_swarm_enhance_prompt, enhance_swarm_draft,
+    has_meaningful_input,
+};
 pub use hub::{SwarmDraft, SwarmHub, SwarmStart};
 pub use models::*;
 pub use plan::*;

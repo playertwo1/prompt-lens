@@ -153,16 +153,20 @@ class SkillSessions(
         val skill = catalog.find(skillId)?.takeIf { it.compatible } ?: return SendOutcome.SkillUnavailable
         if (current.interview == null && goal.isBlank()) return SendOutcome.EmptyText
         val masked = store.maskedPreview(goal) ?: return SendOutcome.RedactionFailed
-        if (masked.length > SessionStore.MAX_USER_CHARS) return SendOutcome.TooLarge
+        val preparedGoal = SkillTextCondenser.condenseForBudget(masked, SkillTextCondenser.SAFE_MODEL_CHARS)
+        val preparedTurn = SkillTextCondenser.condenseForBudget(
+            turn.ifBlank { preparedGoal },
+            SkillTextCondenser.SAFE_MODEL_CHARS,
+        )
         if (!store.isUsable(current.account)) return SendOutcome.AccountUnavailable
         if (store.isModelRetired(current.account, current.modelId)) return SendOutcome.ModelRetired
         val changed = store.updateInterview(sessionId) { old ->
             old?.copy(skill = skill.ref, status = InterviewStatus.Active, currentId = null, exhausted = false, cycle = null)
-                ?: Interview(skill = skill.ref, goal = masked)
+                ?: Interview(skill = skill.ref, goal = preparedGoal)
         } &&
             store.setSkill(sessionId, skill.ref)
         if (!changed) return SendOutcome.Busy
-        return advance(sessionId, turn.ifBlank { goal })
+        return advance(sessionId, preparedTurn)
     }
 
     /** Usa uma skill de orientação na conversa: só na próxima resposta ou até ser removida. */
@@ -323,11 +327,11 @@ class SkillSessions(
         if (session(sessionId)?.interview == null) return SendOutcome.SessionMissing
         if (updatedGoal.isBlank()) return SendOutcome.EmptyText
         val maskedGoal = store.maskedPreview(updatedGoal) ?: return SendOutcome.RedactionFailed
-        if (maskedGoal.length > SessionStore.MAX_USER_CHARS) return SendOutcome.TooLarge
+        val preparedGoal = SkillTextCondenser.condenseForBudget(maskedGoal, SkillTextCondenser.SAFE_MODEL_CHARS)
         val maskedNote = note?.takeIf { it.isNotBlank() }?.let {
             store.maskedPreview(it) ?: return SendOutcome.RedactionFailed
         }
-        return if (store.updateInterview(sessionId) { it?.fixFinding(findingId, maskedGoal, maskedNote) }) {
+        return if (store.updateInterview(sessionId) { it?.fixFinding(findingId, preparedGoal, maskedNote) }) {
             SendOutcome.LocalOnly
         } else {
             SendOutcome.Busy
@@ -482,5 +486,12 @@ class SkillSessions(
         proposal.edited?.let { return it }
         val text = session.messages.firstOrNull { it.id == proposal.messageId }?.text ?: return null
         return SkillProtocol.withOpenItems(text, interview, openHeading)
+    }
+
+    /** Documento final garantidamente estruturado em Markdown (`.md`) pronto para exportação/uso. */
+    fun proposalMarkdown(session: ChatSession, openHeading: String, fallbackTitle: String = ""): String? {
+        val text = proposalText(session, openHeading) ?: return null
+        val title = session.title.ifBlank { fallbackTitle }.ifBlank { "Documento" }
+        return SkillTextCondenser.ensureStructuredMarkdown(text, title)
     }
 }

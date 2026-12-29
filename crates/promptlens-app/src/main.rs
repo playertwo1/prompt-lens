@@ -508,16 +508,24 @@ async fn desktop(
                 pending_capture.cancel();
                 let prompt_id = request.prompt_id;
                 let target = request.target;
+                let backspace_count = request.backspace_count;
                 if let Some(open) = handle
                     && open
                         .update(cx, |root, window, cx| {
+                            let Ok(view) = root.view().clone().downcast::<PromptLens>() else {
+                                return;
+                            };
+                            if backspace_count > 0 && target.is_foreground() {
+                                let _ = target.erase_typed_chars(backspace_count);
+                            }
                             focus_editor(window, cx);
-                            let view = root.view().clone().downcast::<PromptLens>().ok().unwrap();
                             view.update(cx, |view, cx| {
                                 view.st.update(cx, |s, cx| s.refresh_live_vars(cx));
                                 if target.validate_target().is_ok() {
                                     view.previous = target;
                                 }
+                                let current_mode = view.st.read(cx).mode;
+                                view.reposition_on_active_monitor(current_mode, window, cx);
                                 view.open_external_trigger(&prompt_id, window, cx);
                             });
                         })
@@ -528,11 +536,15 @@ async fn desktop(
                 let task = cx.update(|cx| open_window(cx, Mode::Floating, target, None, None));
                 match task.await {
                     Ok(open) => {
+                        if backspace_count > 0 && target.is_foreground() {
+                            let _ = target.erase_typed_chars(backspace_count);
+                        }
                         let _ = open.update(cx, |root, window, cx| {
-                            let view = root.view().clone().downcast::<PromptLens>().ok().unwrap();
-                            view.update(cx, |view, cx| {
-                                view.open_external_trigger(&prompt_id, window, cx);
-                            });
+                            if let Ok(view) = root.view().clone().downcast::<PromptLens>() {
+                                view.update(cx, |view, cx| {
+                                    view.open_external_trigger(&prompt_id, window, cx);
+                                });
+                            }
                         });
                         handle = Some(open);
                     }

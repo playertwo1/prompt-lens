@@ -29,7 +29,8 @@ use crate::skills::sections::{
 };
 use crate::skills::session::SkillState;
 use crate::swarm::{
-    CompleterAgent, SwarmAccess, SwarmFileStore, SwarmHub, SwarmServices, SwarmStart,
+    CompleterAgent, SwarmAccess, SwarmEnhanceResult, SwarmEnhanceSource, SwarmFileStore, SwarmHub,
+    SwarmPromptDraft, SwarmServices, SwarmStart, enhance_swarm_draft,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -91,6 +92,13 @@ pub struct ChatDraft {
 /// O estado da skill foi gravado por uma versão mais nova e não pode ser alterado aqui.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SkillLocked;
+
+/// Erro ao editar o estado de skill de uma conversa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillEditError {
+    Locked,
+    Missing,
+}
 
 /// Identidade de um perfil de modelo.
 pub fn account_of(profile: &Profile) -> AccountRef {
@@ -387,7 +395,8 @@ impl AgentHub {
 
     /// Skill e decisões da conversa.
     pub fn skill(&self, conversation: &str) -> Result<SkillState, SkillLocked> {
-        if let Some(state) = lock(&self.skills).get(conversation) {
+        let skills = lock(&self.skills);
+        if let Some(state) = skills.get(conversation) {
             return Ok(state.clone());
         }
         let saved = self.chat.get(conversation).and_then(|c| c.skill_state);
@@ -402,13 +411,31 @@ impl AgentHub {
         &self,
         conversation: &str,
         change: impl FnOnce(&mut SkillState, &Catalog) -> R,
-    ) -> Result<R, SkillLocked> {
-        let mut state = self.skill(conversation)?;
-        let result = change(&mut state, &lock(&self.catalog));
-        let saved = serde_json::to_value(&state).map_err(|_| SkillLocked)?;
-        if self.chat.set_skill_state(conversation, Some(saved)).is_ok() {
-            lock(&self.skills).insert(conversation.to_owned(), state);
-        }
+    ) -> Result<R, SkillEditError> {
+        let result = {
+            let mut skills = lock(&self.skills);
+            let mut state = if let Some(cached) = skills.get(conversation) {
+                cached.clone()
+            } else {
+                let saved = self.chat.get(conversation).and_then(|c| c.skill_state);
+                saved.map_or_else(
+                    || Ok(SkillState::default()),
+                    |value| serde_json::from_value(value).map_err(|_| SkillEditError::Locked),
+                )?
+            };
+            let result = change(&mut state, &lock(&self.catalog));
+            let saved = serde_json::to_value(&state).map_err(|_| SkillEditError::Locked)?;
+            if self
+                .chat
+                .set_skill_state(conversation, Some(saved))
+                .is_err()
+            {
+                skills.remove(conversation);
+                return Err(SkillEditError::Missing);
+            }
+            skills.insert(conversation.to_owned(), state);
+            result
+        };
         self.touch();
         Ok(result)
     }
@@ -553,6 +580,44 @@ impl AgentHub {
             self.swarm.edit_draft(|draft| draft.is_private = true);
         }
         self.swarm.start().await
+    }
+
+    /// Aprimora um rascunho de Enxame, tentando os provedores habilitados na ordem até um responder.
+    /// Sem conta configurada ou se todas falharem, retorna o molde local com segurança.
+    pub async fn enhance_swarm_draft(
+        &self,
+        draft: &SwarmPromptDraft,
+        lang: &str,
+        cancel: &CancellationToken,
+    ) -> SwarmEnhanceResult {
+        let HubConfig {
+            profiles, timeout, ..
+        } = self.accounts.config();
+        let completer = Some(self.completer.as_ref());
+        let mut failed = None;
+        for profile in profiles.into_iter().filter(|p| p.enabled) {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let accounts = Arc::clone(&self.accounts);
+            let entry = tokio::task::spawn_blocking(move || accounts.entry(&account_of(&profile)))
+                .await
+                .ok()
+                .flatten();
+            if entry.is_none() {
+                continue;
+            }
+            let result =
+                enhance_swarm_draft(draft, lang, completer, entry.as_ref(), timeout, cancel).await;
+            if result.source == SwarmEnhanceSource::Ai {
+                return result;
+            }
+            failed = Some(result);
+        }
+        match failed {
+            Some(result) => result,
+            None => enhance_swarm_draft(draft, lang, completer, None, timeout, cancel).await,
+        }
     }
 
     fn watch_swarm(self: &Arc<Self>) {

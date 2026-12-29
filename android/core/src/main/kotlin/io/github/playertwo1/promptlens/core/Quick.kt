@@ -463,14 +463,14 @@ private val STARTER_EN = listOf(
     ),
 )
 
-/** Pacote inicial local (sem rede), com ids determinísticos e slots 1 a 4 fixados. */
+/** Pacote inicial local (sem rede), com ids determinísticos, slots 1 a 4 e atalhos de contexto. */
 fun starterPack(lang: StarterLanguage, now: Long): QuickLibrary {
     val (folderName, items) = when (lang) {
         StarterLanguage.PT_BR -> Pair("Pacote Inicial", STARTER_PT_BR)
         StarterLanguage.EN -> Pair("Starter Pack", STARTER_EN)
     }
     val folder = QuickFolder(STARTER_FOLDER_ID, folderName, updatedAt = now)
-    val prompts = items.map { item ->
+    val starterPrompts = items.map { item ->
         QuickPrompt(
             id = item.id,
             title = item.title,
@@ -480,7 +480,9 @@ fun starterPack(lang: StarterLanguage, now: Long): QuickLibrary {
             updatedAt = now,
         )
     }
-    return sanitizeLibrary(QuickLibrary(listOf(folder), prompts))
+    val folders = listOf(folder, contextQualityFolder(lang, now))
+    val prompts = starterPrompts + contextQualityPrompts(lang, now)
+    return sanitizeLibrary(QuickLibrary(folders, prompts))
 }
 
 /** Restaura o pacote inicial que falta, sem duplicar ids nem sobrescrever o que o usuário tem. */

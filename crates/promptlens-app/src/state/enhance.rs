@@ -237,6 +237,7 @@ impl AppState {
         let job = crate::engine::FreshReaderJob {
             backend,
             candidate,
+            lang: self.lang,
             profiles: self.profiles.clone(),
             clis: self.clis.clone(),
             preferred,
@@ -573,6 +574,7 @@ impl AppState {
         }
         self.enhance_gen = self.enhance_gen.wrapping_add(1);
         self.fidelity = None;
+        self.scope_preview = None;
         self.fresh_reader.clear();
         let generation = self.enhance_gen;
         self.enhance_active_turn = self.agent.begin_assistant_turn("");

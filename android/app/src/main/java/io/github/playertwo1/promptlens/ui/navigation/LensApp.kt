@@ -446,6 +446,8 @@ private fun LensNavHost(
                 val githubController = graph.githubController
                 val accountState by githubController.accountState.collectAsStateWithLifecycle()
                 val workspaceState by githubController.workspaceState.collectAsStateWithLifecycle()
+                val customClientId by githubController.customOAuthClientId.collectAsStateWithLifecycle()
+                val deviceFlowEnabled = customClientId.isNotEmpty() || githubController.isDeviceFlowConfigured
                 DetailFrame(
                     title = stringResource(R.string.github_title),
                     onBack = { navController.popBackStack() },
@@ -454,7 +456,7 @@ private fun LensNavHost(
                     GitHubPanel(
                         accountState = accountState,
                         workspaceState = workspaceState,
-                        deviceFlowEnabled = githubController.isDeviceFlowConfigured,
+                        deviceFlowEnabled = deviceFlowEnabled,
                         onStartDeviceFlow = { githubController.startDeviceFlow() },
                         onCancelDeviceFlow = { githubController.cancelDeviceFlow() },
                         onConnectToken = { token -> githubController.connectWithPersonalToken(token) },
@@ -470,6 +472,9 @@ private fun LensNavHost(
                             )
                         },
                         onCancelProposal = { githubController.cancelProposal() },
+                        customOAuthClientId = customClientId,
+                        onSaveOAuthClientId = { clientId -> githubController.saveCustomOAuthClientId(clientId) },
+                        onClearOAuthClientId = { githubController.clearCustomOAuthClientId() },
                     )
                 }
             }

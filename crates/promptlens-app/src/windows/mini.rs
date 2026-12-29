@@ -428,6 +428,8 @@ fn body(
     };
     let trigger_popover = inline_trigger_popover(this, ui, s, true, cx);
     let has_trigger_popover = trigger_popover.is_some();
+    let clarify_panel = crate::views::improve::clarify::panel(this, ui, s, cx);
+    let has_clarify = clarify_panel.is_some();
     div()
         .flex()
         .flex_col()
@@ -448,11 +450,13 @@ fn body(
                 .bg(p.card())
                 .px(px(10.))
                 .py(px(6.))
-                .max_h(px(if has_result || failed || has_trigger_popover {
-                    MINI_COMPOSER_COMPACT_MAX_H
-                } else {
-                    MINI_COMPOSER_IDLE_MAX_H
-                }))
+                .max_h(px(
+                    if has_result || failed || has_trigger_popover || has_clarify {
+                        MINI_COMPOSER_COMPACT_MAX_H
+                    } else {
+                        MINI_COMPOSER_IDLE_MAX_H
+                    },
+                ))
                 .overflow_y_scroll()
                 .capture_key_down(cx.listener(handle_inline_trigger_key_down))
                 .drag_over::<ExternalPaths>(move |d, _, _, _| d.bg(p.primary_tint()))
@@ -483,6 +487,16 @@ fn body(
                 .items_center()
                 .child(model_indicator(this, ui, s, cx)),
         )
+        .children(clarify_panel.map(|panel| {
+            div()
+                .id("mini-clarify")
+                .flex()
+                .flex_col()
+                .when(!has_result, |d| d.flex_1().min_h_0())
+                .when(has_result, |d| d.flex_none().max_h(px(140.)))
+                .overflow_y_scroll()
+                .child(panel)
+        }))
         .when(!status_items.is_empty(), |d| {
             let show_jump = busy && !this.stream_auto_follow && this.stream_has_scroll_more();
             d.child(
@@ -849,6 +863,7 @@ fn footer(
     }
     let can_deliver = has_delivery_text;
     let unconfigured = s.loaded && s.primary_model_line(ui.l.lang()).is_none();
+    let clarify_open = !s.phase.busy() && !s.clarify.questions.is_empty();
     let enhance_label = if unconfigured {
         ui.l.t("ui.setup_configure")
     } else {
@@ -859,10 +874,16 @@ fn footer(
     let paste_tip = format!("{paste_label} (Ctrl+Enter)");
     let enhance_focus = this.focus.get("mini-enhance", cx);
     let enhance = if has_result {
-        ui.btn_secondary("mini-enhance", enhance_label, enhance_focus)
+        ui.btn_secondary_state("mini-enhance", enhance_label, !clarify_open, enhance_focus)
             .child(ui.kbd("↵").px(px(4.)).flex_none())
     } else {
-        ui.btn_primary("mini-enhance", enhance_label, Some("↵"), enhance_focus)
+        ui.btn_primary_state(
+            "mini-enhance",
+            enhance_label,
+            Some("↵"),
+            !clarify_open,
+            enhance_focus,
+        )
     };
     let paste_focus = this.focus.get("mini-paste", cx);
     let paste = if has_result {
@@ -885,12 +906,14 @@ fn footer(
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(enhance_tip.clone()).build(window, cx)
             })
-            .on_activate(cx, move |this, window, cx| {
-                if unconfigured {
-                    this.open_provider_setup(window, cx)
-                } else {
-                    this.enhance(window, cx)
-                }
+            .when(!clarify_open, |d| {
+                d.on_activate(cx, move |this, window, cx| {
+                    if unconfigured {
+                        this.open_provider_setup(window, cx)
+                    } else {
+                        this.enhance(window, cx)
+                    }
+                })
             }),
     )
     .child(

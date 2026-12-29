@@ -124,4 +124,10 @@
     <string name="swarm_contract_depends">Depende de</string>
     <string name="swarm_contract_done">Pronto quando</string>
     <string name="swarm_contract_returns">Entrega</string>
+    <string name="swarm_tpl_ai_enhance">Aprimorar com IA</string>
+    <string name="swarm_tpl_ai_enhancing">Aprimorando com IA…</string>
+    <string name="swarm_tpl_ai_revert">Voltar ao modelo base</string>
+    <string name="swarm_tpl_ai_enhanced_note">Prompt aprimorado dinamicamente com IA conforme o seu objetivo e contexto.</string>
+    <string name="swarm_tpl_ai_fallback_no_provider">Nenhuma conta de IA conectada. Usando o modelo base como fallback seguro.</string>
+    <string name="swarm_tpl_ai_fallback_failed">Não foi possível aprimorar com IA agora. Usando o modelo base como fallback seguro.</string>
 </resources>

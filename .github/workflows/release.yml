@@ -16,6 +16,7 @@ jobs:
   build:
     name: Build Windows x64 release
     runs-on: windows-latest
+    timeout-minutes: 30
     outputs:
       release_version: ${{ steps.version.outputs.release_version }}
     permissions:
@@ -26,6 +27,8 @@ jobs:
     steps:
       - name: Checkout tag
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Verify tag format and Cargo.toml version parity
         id: version
@@ -97,6 +100,7 @@ jobs:
   publish:
     name: Attest and publish GitHub Release
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: [build, ci, lint, hygiene]
     permissions:
       contents: write

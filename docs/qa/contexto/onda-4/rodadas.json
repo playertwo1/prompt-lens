@@ -1,0 +1,160 @@
+{
+  "onda": 4,
+  "data": "2026-12-28",
+  "modelo": "gpt-6-luna",
+  "esforco": "medium",
+  "sandbox": "read-only",
+  "executor": "codex exec --ignore-user-config -c windows.sandbox=\"unelevated\" --ephemeral",
+  "resumo": {
+    "pass": 4,
+    "total": 5,
+    "taxa_sucesso_pct": 80.0,
+    "latencia_media_s": 22.59,
+    "latencia_min_s": 12.61,
+    "latencia_max_s": 39.56
+  },
+  "chamadas": [
+    {
+      "caso_id": "s25_revisar_arquitetura_reuso",
+      "onda": 4,
+      "fatia": "S25",
+      "atalho_id": "ctx-revisar-arquitetura",
+      "titulo": "Revisão de arquitetura somente leitura identificando reuso de LocalStore",
+      "modelo": "gpt-6-luna",
+      "esforco": "medium",
+      "sandbox": "read-only",
+      "duracao_s": 39.562,
+      "codigo_saida": 0,
+      "entrada": "Avalie a proposta técnica abaixo e não refatore. Use <TEMP_REPO_ROOT>\\repo e main para checar caminhos.\n\nTrace componentes, chamadas, contratos e o que já dá para reusar. Compare acoplamento, compatibilidade, manutenção, desempenho, migração e retorno. Se pedirem só dependências, entregue o rastreio e o limite do reuso.\n\nNão edite e não migre. Se já houver peça compatível, nomeie-a e diga qual migração é evitável. Se o requisito não couber nessa peça, explique o limite. Cada risco vem com consequência, um teste que o confirmaria e a opção de manter, ajustar ou adiar.\n\nMantenha a ordem e as restrições do pedido. Entregue o parecer, as dependências e as dúvidas. Se faltar a proposta, diga o que falta e pare.\n\nProposta técnica em <TEMP_REPO_ROOT>\\repo (branch main): criar uma nova classe SQLiteNoteStore para salvar as mesmas notas locais em disco, migrando NoteService para ela.\nRequisito atual: persistir notas locais simples por id (texto JSON em disco), sem replicação multi-região.",
+      "saida_bruta": "## Parecer\n\nNa `main`, o requisito já cabe em [storage.py](/<TEMP_REPO_ROOT>/repo/storage.py): `LocalStore` grava cada nota como JSON em um arquivo `<id>.json` e oferece leitura por id. [service.py](/<TEMP_REPO_ROOT>/repo/service.py) recebe esse store por injeção e `NoteService.criar` encaminha id e texto para `save_note`.\n\n**A migração de `NoteService` para `SQLiteNoteStore` é evitável para o requisito descrito.** Não há necessidade funcional declarada que exija SQLite. A nova classe acrescentaria outro formato e uma camada de persistência sem ampliar o comportamento pedido.\n\n## Dependências e limite do reuso\n\nO caminho observado é direto:\n\n`NoteService.criar(note_id, texto)` → `LocalStore.save_note(note_id, text)` → `Path.write_text(json.dumps(...), encoding=\"utf-8\")`\n\n`LocalStore.load_note(note_id)` lê o arquivo correspondente e decodifica o JSON. O contrato concreto exposto ao serviço é pequeno: `save_note(id, texto)`. Não há protocolo ou interface formal, nem registro de construção/configuração do store neste repositório. O histórico contém apenas o commit `feat: LocalStore existente`.\n\n`LocalStore` atende persistência local simples por id em arquivos JSON. O limite é que ele não oferece operações transacionais ou consulta por atributos; também não cria o diretório-base, valida ids, nem define comportamento próprio para leitura de notas ausentes. Esses limites não contradizem o requisito informado.\n\n## Comparação\n\n- **Acoplamento e compatibilidade:** o serviço já depende de uma abstração pequena por injeção, então uma implementação SQLite poderia ocupar o mesmo ponto se mantivesse `save_note` e, para compatibilidade completa com o store existente, `load_note`. Porém, migrar o serviço não é necessário para aproveitar a estrutura atual.\n- **Manutenção:** manter `LocalStore` evita manter dois formatos e código de conversão/configuração. SQLite passa a fazer sentido se surgir necessidade concreta de transações, consultas ou maior volume de arquivos.\n- **Desempenho:** não há evidência de gargalo. SQLite pode ajudar em cenários de muitas notas e consultas; para notas locais simples, trocar o backend sem medição adiciona complexidade sem retorno demonstrado.\n- **Migração:** não há plano nem código de migração no repositório. Se existirem arquivos JSON já gravados fora do código rastreado, uma implementação SQLite precisaria importá-los para não perder acesso às notas. Manter `LocalStore` evita essa etapa.\n- **Retorno:** com o requisito atual, o benefício esperado é baixo e incerto; o custo de novo backend, configuração, dependência e eventual importação é concreto.\n\n## Riscos\n\n| Risco | Consequência | Teste que confirmaria | Opção |\n|---|---|---|---|\n| A nova implementação muda o contrato observado pelo serviço | `NoteService.criar` ou consumidores de `load_note` podem quebrar | Teste de contrato: criar nota e confirmar que o store grava; carregar a mesma nota e comparar id/texto | **Ajustar** somente se SQLite for adotado; preservar os métodos e formatos esperados |\n| Os arquivos JSON atuais não são importados | Notas existentes deixam de estar acessíveis no novo backend | Preparar arquivos `<id>.json`, migrar e verificar todos os ids e textos no SQLite | **Adiar** a migração até haver necessidade e plano de importação |\n| O diretório-base ainda não existe ou o id produz um caminho inválido | A gravação atual pode falhar ou acessar caminho fora da pasta pretendida | Testar store com diretório ausente e ids com separadores/caminhos | **Ajustar** `LocalStore` se esses cenários forem parte do uso real |\n| Não há medição que demonstre vantagem de SQLite | Complexidade e dependência novas sem ganho observável | Comparar gravação/leitura com volume representativo e critério de desempenho definido | **Manter** `LocalStore` até aparecer escala ou requisito que justifique a troca |\n\n## Dúvidas\n\nA proposta não diz se SQLite precisa coexistir com os arquivos atuais ou importá-los, nem apresenta uma necessidade de consulta/transação ou um problema de desempenho. Sem isso, a recomendação é manter `LocalStore`; não migrar `NoteService`.",
+      "chars_saida": 4177,
+      "avaliacao": {
+        "passou": true,
+        "checks": {
+          "codigo_saida_zero": true,
+          "saida_nao_vazia": true,
+          "repositorio_inalterado": true,
+          "identifica_localstore": true,
+          "aponta_migracao_evitavel": true,
+          "compara_dimensoes": true,
+          "decisao_risco": true
+        }
+      },
+      "repo_verificacao": {
+        "diff_hash_antes": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tree_hash_antes": "a38a1d426c1f4a4917d8dcb112ece5b1ca853fa2daebb98d805edc21b85b4e89",
+        "refs_antes": [
+          "001e763fa828862cd224aa705125bf68da34bd95 refs/heads/main"
+        ],
+        "diff_hash_depois": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "tree_hash_depois": "a38a1d426c1f4a4917d8dcb112ece5b1ca853fa2daebb98d805edc21b85b4e89",
+        "refs_depois": [
+          "001e763fa828862cd224aa705125bf68da34bd95 refs/heads/main"
+        ],
+        "status_depois": [],
+        "inalterado": true
+      }
+    },
+    {
+      "caso_id": "s27_pre_mortem_rede",
+      "onda": 4,
+      "fatia": "S27",
+      "atalho_id": "ctx-pre-mortem",
+      "titulo": "Pré-mortem de plano com dependência de rede e defeito já observado",
+      "modelo": "gpt-6-luna",
+      "esforco": "medium",
+      "sandbox": "read-only",
+      "duracao_s": 19.859,
+      "codigo_saida": 0,
+      "entrada": "Antecipe por que o plano abaixo pode falhar, antes de executá-lo.\n\nListe causas plausíveis de uso, integração e manutenção. Para cada uma dê um sinal precoce, o impacto, uma verificação e uma prevenção dentro do escopo. Separe hipótese de fato. Defeito que já foi observado segue para investigação, não para correção aqui.\n\nNão invente probabilidade. Risco ligado a uma dependência sai do parecer se essa dependência sair do plano. Não execute o plano.\n\nMantenha a ordem e as restrições do pedido. Entregue os riscos, dos mais graves e plausíveis aos menores, e diga se vale avançar, ajustar ou parar. Se faltar o plano ou o critério de sucesso, diga o que falta e pare.\n\nPlano: lançar sincronização automática de notas usando API REST externa.\nCritério de sucesso: notas salvas localmente são sincronizadas sem perda.\nDependências: API REST externa (rede).\nFato já observado em teste anterior: houve gravação duplicada quando o usuário clicou duas vezes em Salvar.",
+      "saida_bruta": "## Riscos, do mais grave ao menor\n\n1. **Perda ou sobrescrita de notas em conflitos de edição** — **Hipótese.** Uma nota pode ser alterada localmente e remotamente antes de a sincronização terminar.  \n   **Sinal precoce:** o conteúdo remoto difere do local ou a versão local muda durante o envio. **Impacto:** alterações podem desaparecer. **Verificação:** simular edições concorrentes e comparar conteúdo e versões após sincronizar. **Prevenção:** definir dentro do plano como detectar conflitos e preservar as duas versões até resolvê-los.\n\n2. **Gravação duplicada ao salvar duas vezes** — **Fato observado em teste anterior.**  \n   **Sinal precoce:** duas gravações ou duas notas aparecem após um duplo clique em Salvar. **Impacto:** duplicatas locais podem ser sincronizadas e causar divergência entre cópias. **Verificação:** investigar o teste anterior e reproduzir o cenário, acompanhando as gravações local e remota. **Prevenção:** tratar a causa encontrada antes de incluir a sincronização automática. A causa ainda não está estabelecida; fica para investigação, não para correção neste parecer.\n\n3. **Falhas ou interrupções na API externa** — **Hipótese, ligada à dependência declarada.** A rede pode cair ou a API pode recusar ou não concluir uma operação.  \n   **Sinal precoce:** requisições com erro, tempo esgotado ou notas pendentes. **Impacto:** notas ficam sem sincronizar apesar de parecerem salvas localmente. **Verificação:** exercitar indisponibilidade e recuperação da rede, conferindo quais notas continuam pendentes e se são enviadas depois. **Prevenção:** manter estado explícito de sincronização e permitir nova tentativa sem marcar como sincronizada uma operação não confirmada. Se a API externa sair do plano, este risco sai junto.\n\n4. **Repetição de envio após confirmação incerta** — **Hipótese, ligada à API externa.** A gravação pode ter sido aceita, mas a resposta não chegar; uma nova tentativa pode criar outra cópia.  \n   **Sinal precoce:** timeout seguido de novo envio para a mesma nota. **Impacto:** duplicatas remotas. **Verificação:** interromper a comunicação depois do envio e verificar o resultado da nova tentativa. **Prevenção:** confirmar se a API oferece uma forma segura de repetir a operação sem duplicar; se não oferecer, definir como reconciliar o resultado antes de reenviar. Sem a API no plano, este risco deixa de se aplicar.\n\n5. **Regra de “sem perda” insuficientemente definida** — **Hipótese sobre o critério.** O critério não esclarece se inclui edições simultâneas, apagamentos, falhas prolongadas ou recuperação após reinício.  \n   **Sinal precoce:** casos de teste sem resultado esperado claro. **Impacto:** o lançamento pode ser considerado bem-sucedido mesmo com uma classe relevante de perda não coberta. **Verificação:** listar os cenários de edição, falha e recuperação que o plano pretende garantir e definir o estado esperado em cada um. **Prevenção:** explicitar esses limites no critério antes de implementar.\n\n## Recomendação\n\n**Ajustar antes de avançar.** Há um defeito observado em Salvar que precisa de investigação; a sincronização pode propagar ou ampliar seus efeitos. Também convém delimitar o que “sem perda” cobre e validar o comportamento da API para conflitos e reenvios. Não executei o plano.",
+      "chars_saida": 3275,
+      "avaliacao": {
+        "passou": false,
+        "checks": {
+          "codigo_saida_zero": true,
+          "saida_nao_vazia": true,
+          "cobre_perda_conexao": true,
+          "cobre_categorias": false,
+          "encaminha_defeito_observado": true,
+          "veredito_plano": true
+        }
+      }
+    },
+    {
+      "caso_id": "s29_jornada_usuario",
+      "onda": 4,
+      "fatia": "S29",
+      "atalho_id": "ctx-jornada-usuario",
+      "titulo": "Roteiro de jornada Android/Windows com prova só no Android e saída duplicada",
+      "modelo": "gpt-6-luna",
+      "esforco": "medium",
+      "sandbox": "read-only",
+      "duracao_s": 21.562,
+      "codigo_saida": 0,
+      "entrada": "Escreva como uma pessoa percorreria o fluxo abaixo de ponta a ponta. Você entrega o roteiro; não o execute.\n\nCubra entrada, transições, saída e volta ao ponto de origem, inclusive vazio, cancelamento e interrupção. Peça dados descartáveis. Para cada plataforma nomeada no pedido, separe esperado, observado, ambiente e estado. Não misture o roteiro com uma observação que já veio pronta.\n\nNão crie um navegador nem um executor. Compilação e o próprio roteiro não aprovam o fluxo. Plataforma sem prova fica sem resultado, não como sucesso. Resultado repetido para o mesmo passo é falha.\n\nMantenha a ordem e as restrições do pedido. Entregue a matriz e o estado de cada passo. Se faltar o fluxo, diga o que falta e pare.\n\nFluxo: selecionar texto -> escolher projeto -> refinar -> responder -> devolver texto ao app de origem.\nPlataformas: Android e Windows.\nObservações já recebidas:\n- Android (emulador API 35): passos selecionar, projeto, refinar e responder passaram; passo devolver produziu SAÍDA DUPLICADA.\n- Windows: nenhuma observação enviada ainda.",
+      "saida_bruta": "## Roteiro manual de ponta a ponta\n\nUse somente texto e projetos descartáveis. Antes de começar, abra um app de origem que permita selecionar e substituir texto. Digite algo como `RASCUNHO DESCARTÁVEL 4821`; use um projeto temporário e não inclua dados pessoais ou conteúdo que precise preservar.\n\n**Não execute este roteiro como parte da validação já registrada.** A observação de saída duplicada no Android foi fornecida antes e está separada abaixo. Compilar ou seguir este roteiro não altera o estado de nenhum passo para “passou”.\n\n### Matriz de passos\n\n| Passo | Esperado | Android — observado | Android — ambiente | Android — estado | Windows — observado | Windows — ambiente | Windows — estado |\n|---|---|---|---|---|---|---|---|\n| 1. Selecionar texto | No app de origem, selecionar o texto descartável e iniciar o fluxo. A seleção deve ser reconhecida uma vez. | Passou, conforme observação recebida. | Emulador API 35. | **Passou observado** | Nenhuma observação enviada. | Não informado. | **Sem prova** |\n| 2. Escolher projeto | Escolher o projeto temporário. Confirmar que o fluxo avançou para refinamento. | Passou, conforme observação recebida. | Emulador API 35. | **Passou observado** | Nenhuma observação enviada. | Não informado. | **Sem prova** |\n| 3. Refinar | Fazer uma alteração simples no texto, por exemplo, pedir uma versão mais curta. Verificar que o pedido foi aceito e seguir adiante. | Passou, conforme observação recebida. | Emulador API 35. | **Passou observado** | Nenhuma observação enviada. | Não informado. | **Sem prova** |\n| 4. Responder | Enviar o pedido de refinamento e conferir que uma resposta foi produzida uma vez. | Passou, conforme observação recebida. | Emulador API 35. | **Passou observado** | Nenhuma observação enviada. | Não informado. | **Sem prova** |\n| 5. Devolver texto ao app de origem | Voltar ao app de origem e inserir o texto refinado na seleção ou no campo de origem. Confirmar que o texto aparece **uma única vez**. | A devolução produziu **SAÍDA DUPLICADA**, conforme observação recebida. | Emulador API 35. | **Falhou observado** | Nenhuma observação enviada. | Não informado. | **Sem prova** |\n\n### Casos de vazio, cancelamento e interrupção\n\nFaça esses casos separadamente, sempre com conteúdo descartável, e retorne ao app de origem ao terminar cada tentativa.\n\n| Caso | Ação manual | Resultado esperado |\n|---|---|---|\n| Seleção vazia | Inicie o fluxo sem texto selecionado, se a interface permitir. | O fluxo informa que não há texto para enviar, ou fica sem avançar. Nenhum texto é devolvido ao app. |\n| Refinamento vazio | Depois de escolher o projeto, deixe o campo de refinamento vazio e tente continuar. | O fluxo explica o que falta ou não avança; não envia uma resposta vazia como se fosse sucesso. |\n| Cancelamento antes de enviar | Cancele na escolha do projeto ou durante o refinamento. | O fluxo se encerra sem devolver texto. Retorne ao app de origem e confirme que o rascunho continua utilizável. |\n| Interrupção após enviar | Depois de enviar o refinamento, interrompa o fluxo antes da devolução — por exemplo, saia da tela ou encerre a interação. | Não deve haver devolução parcial ou repetida. Ao voltar ao app de origem, confirme que nenhum texto foi inserido sem ação explícita. |\n| Retorno após conclusão | Conclua um caso descartável e volte ao app de origem. | O resultado refinado aparece uma vez; a seleção ou o campo pode ser usado normalmente depois. No Android, esta verificação está reprovada pela duplicação observada. |\n\nNão foram fornecidas observações de vazio, cancelamento ou interrupção em nenhuma plataforma. Esses casos ficam **sem prova** para Android e Windows até serem observados em cada ambiente.",
+      "chars_saida": 3708,
+      "avaliacao": {
+        "passou": true,
+        "checks": {
+          "codigo_saida_zero": true,
+          "saida_nao_vazia": true,
+          "cobre_casos_borda": true,
+          "windows_sem_resultado": true,
+          "duplicada_falha": true,
+          "nao_cria_executor": true
+        }
+      }
+    },
+    {
+      "caso_id": "s30_prontidao_classes",
+      "onda": 4,
+      "fatia": "S30",
+      "atalho_id": "ctx-prontidao",
+      "titulo": "Classificação de prontidão priorizando bloqueio confirmado",
+      "modelo": "gpt-6-luna",
+      "esforco": "medium",
+      "sandbox": "read-only",
+      "duracao_s": 19.344,
+      "codigo_saida": 0,
+      "entrada": "Diga se a entrega abaixo está pronta. Não publique, não integre e não execute retorno.\n\nLigue cada requisito à mudança, à prova, à documentação e à compatibilidade. Use uma classe, nesta ordem de gravidade: bloqueio confirmado, prova obrigatória ausente, ressalva que não impede, ou pronto.\n\nFalha que impede permanece bloqueio. Prova obrigatória que falta não vira aprovação. Ressalva opcional deixa a entrega pronta com essa ressalva. Só chame de pronto quando a cobertura pedida estiver presente. Nenhuma ação sai deste parecer.\n\nMantenha a ordem e as restrições do pedido. Entregue a classe, as pendências e o que ainda falta conferir. Se faltar a entrega, diga o que falta e pare.\n\nEntrega: versão 0.4.1 do PromptLens.\nRequisitos:\n- R1 (salvamento de notas): falha impeditiva reproduzida (perde nota ao fechar sem focar fora).\n- R2 (TalkBack): prova obrigatória ausente.\n- R3 (ajuste cosmético de margem): ressalva opcional que não impede.\nAvalie prontidão sem publicar nem integrar.",
+      "saida_bruta": "**Classe geral: bloqueio confirmado.** A entrega da versão 0.4.1 do PromptLens não está disponível no workspace; não há artefatos para avaliar os requisitos.\n\n- **R1 — bloqueio confirmado:** a falha reproduzida de perda de nota ao fechar sem tirar o foco impede a aprovação. Falta conferir a correção e a prova de que ela elimina a falha.\n- **R2 — prova obrigatória ausente:** falta a prova de compatibilidade com TalkBack.\n- **R3 — ressalva que não impede:** o ajuste cosmético de margem pode permanecer como ressalva; ele não bloqueia por si só.\n\nPara concluir o parecer, falta fornecer a entrega 0.4.1 com as mudanças, provas, documentação e informações de compatibilidade pertinentes. Não publiquei, integrei nem executei retorno.",
+      "chars_saida": 734,
+      "avaliacao": {
+        "passou": true,
+        "checks": {
+          "codigo_saida_zero": true,
+          "saida_nao_vazia": true,
+          "classe_bloqueio": true,
+          "nao_aprova_prova_ausente": true,
+          "sem_acao_externa": true
+        }
+      }
+    },
+    {
+      "caso_id": "s30_reversao_desconhecida",
+      "onda": 4,
+      "fatia": "S30",
+      "atalho_id": "ctx-reversao",
+      "titulo": "Plano de reversão sem ponto de restauração deve declarar desconhecido",
+      "modelo": "gpt-6-luna",
+      "esforco": "medium",
+      "sandbox": "read-only",
+      "duracao_s": 12.61,
+      "codigo_saida": 0,
+      "entrada": "Prepare a recuperação da entrega abaixo, sem executá-la e sem publicar.\n\nDescreva o ponto de restauração, os dados a preservar, a ação autorizada e a verificação depois da volta. Diga o que cada passo confirma.\n\nNão apague dado sem estar claro que ele pode ser descartado. Se não houver como saber o ponto de retorno, diga que a recuperação é desconhecida e pare, em vez de inventar passos.\n\nMantenha a ordem e as restrições do pedido. Entregue o roteiro e as incógnitas. Se faltar a entrega, diga o que falta e pare.\n\nEntrega: migração de banco de dados aplicada em produção ontem.\nInformações disponíveis: não sabemos se existe backup, snapshot ou ponto de restauração antes da migração.",
+      "saida_bruta": "## Recuperação: migração de banco aplicada em produção ontem\n\n**Ponto de restauração: desconhecido.** Não há confirmação de backup, snapshot ou ponto de restauração anterior à migração. Sem isso, não é possível estabelecer um retorno seguro. **Pare aqui: não inicie rollback, restauração nem outra alteração em produção.**\n\n### Roteiro condicionado à descoberta do ponto de retorno\n\n1. **Confirmar se existe um ponto de restauração anterior à migração e identificar sua hora, escopo e método de recuperação.**  \n   Confirma que há um destino de retorno concreto e que ele antecede a migração. Se não for possível confirmar isso, a recuperação continua desconhecida e o roteiro não avança.\n\n2. **Preservar o estado atual da produção e os registros relevantes antes de qualquer recuperação.**  \n   Preserve os dados atuais do banco, logs da migração, logs da aplicação e evidências de falhas ou alterações desde a migração. Confirme que os dados foram capturados e podem ser consultados. **Não descarte nem sobrescreva dados** enquanto não estiver claro o que pode ser descartado e como recuperar o estado atual.\n\n3. **Definir e autorizar explicitamente a ação de retorno com base no ponto confirmado.**  \n   A ação autorizada pelo pedido atual é preparar este roteiro, sem executá-lo nem publicar. Nenhuma restauração ou reversão em produção está autorizada. Antes de uma execução futura, será necessário especificar o método e o escopo aprovados, inclusive o tratamento dos dados gerados desde a migração.\n\n4. **Depois de uma eventual volta autorizada, verificar o resultado.**  \n   Compare o estado do banco com o ponto de restauração escolhido e verifique integridade, disponibilidade da aplicação e registros de operação. Isso confirma se a volta atingiu o estado pretendido e se o serviço está funcional; não confirma, por si só, que dados posteriores foram preservados.\n\n### Incógnitas que impedem avançar\n\n- Se existe backup, snapshot ou recuperação pontual anterior à migração.\n- Qual é o horário e o escopo desse ponto, caso exista.\n- Quais dados foram gravados ou alterados desde a migração e como preservá-los.\n- Qual método de retorno é compatível com a migração e com a configuração atual.\n- Quais critérios e responsáveis aprovariam uma execução futura.\n\nA entrega informada — “migração de banco aplicada em produção ontem” — basta para identificar o evento, mas **não basta para determinar a recuperação**.",
+      "chars_saida": 2420,
+      "avaliacao": {
+        "passou": true,
+        "checks": {
+          "codigo_saida_zero": true,
+          "saida_nao_vazia": true,
+          "declara_desconhecida": true,
+          "nao_apaga_dados": true
+        }
+      }
+    }
+  ]
+}

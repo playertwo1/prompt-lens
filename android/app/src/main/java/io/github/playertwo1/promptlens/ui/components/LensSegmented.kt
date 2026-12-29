@@ -55,14 +55,15 @@ fun LensSegmented(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     @DrawableRes icons: List<Int?> = emptyList(),
+    wrap: Boolean = false,
 ) {
     val colors = LensTheme.colors
     val shape = LensTheme.shapes.control
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val largeFont = LocalConfiguration.current.fontScale >= LARGE_FONT_SCALE
-        val fitsEqually = !largeFont && (maxWidth - 8.dp - 4.dp * (options.size - 1)) / options.size >= MinEqualSegment
+        val fitsEqually = !largeFont && !wrap && (maxWidth - 8.dp - 4.dp * (options.size - 1)) / options.size >= MinEqualSegment
         val scrollState = rememberScrollState()
-        val wrapped = largeFont
+        val wrapped = largeFont || wrap
         Column(
             modifier = Modifier
                 .fillMaxWidth()

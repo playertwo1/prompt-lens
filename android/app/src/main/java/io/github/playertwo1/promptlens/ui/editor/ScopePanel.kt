@@ -1,0 +1,234 @@
+package io.github.playertwo1.promptlens.ui.editor
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.core.DiffLine
+import io.github.playertwo1.promptlens.core.DiffLineKind
+import io.github.playertwo1.promptlens.core.ScopeMode
+import io.github.playertwo1.promptlens.core.applyScope
+import io.github.playertwo1.promptlens.core.diffLines
+import io.github.playertwo1.promptlens.core.isShortContinuation
+import io.github.playertwo1.promptlens.core.splitScope
+import io.github.playertwo1.promptlens.core.stripScope
+import io.github.playertwo1.promptlens.ui.components.LensCaption
+import io.github.playertwo1.promptlens.ui.components.LensCard
+import io.github.playertwo1.promptlens.ui.components.LensNote
+import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
+import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
+import io.github.playertwo1.promptlens.ui.components.LensSegmented
+import io.github.playertwo1.promptlens.ui.theme.LensTheme
+
+/**
+ * Painel de prévia do controle de amplitude (S26). Mostra os quatro modos, requisitos/limites/sugestões
+ * separados e a diferença contra o original sem alterar o rascunho até a confirmação.
+ */
+@Composable
+internal fun ScopePreviewPanel(
+    draftText: String,
+    localeTag: String,
+    onApply: (ScopeMode) -> Unit,
+    onOriginal: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LensTheme.colors
+    var selectedMode by rememberSaveable { mutableStateOf(ScopeMode.ESSENCIAL) }
+    val modes = ScopeMode.entries
+    val modeLabels = listOf(
+        stringResource(R.string.scope_mode_essential),
+        stringResource(R.string.scope_mode_balanced),
+        stringResource(R.string.scope_mode_expanded),
+        stringResource(R.string.scope_mode_free),
+    )
+    val baseText = remember(draftText) { stripScope(draftText) }
+    val parts = remember(baseText) { splitScope(baseText) }
+    val isContinuation = remember(baseText) { isShortContinuation(baseText) }
+    val previewText = remember(baseText, selectedMode, localeTag) {
+        applyScope(baseText, selectedMode, localeTag)
+    }
+    val diff = remember(baseText, previewText) { diffLines(before = baseText, after = previewText) }
+
+    LensCard(modifier = modifier.fillMaxWidth().testTag("scope_panel")) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = stringResource(R.string.scope_panel_title),
+                style = LensTheme.type.action,
+                color = colors.text,
+                modifier = Modifier.semantics { heading() },
+            )
+            LensSegmented(
+                options = modeLabels,
+                selectedIndex = modes.indexOf(selectedMode),
+                onSelect = { selectedMode = modes[it] },
+                wrap = true,
+            )
+            LensCaption(text = stringResource(selectedMode.descriptionRes()))
+            if (isContinuation) {
+                LensNote(text = stringResource(R.string.scope_short_continuation_note))
+            }
+            ScopePartList(
+                title = stringResource(R.string.scope_requirements_title),
+                items = parts.requirements,
+                tag = "scope_requirements",
+            )
+            ScopePartList(
+                title = stringResource(R.string.scope_exclusions_title),
+                items = parts.exclusions,
+                tag = "scope_exclusions",
+            )
+            ScopePartList(
+                title = stringResource(R.string.scope_suggestions_title),
+                items = parts.suggestions,
+                tag = "scope_suggestions",
+            )
+            ScopeDiffBlock(lines = diff)
+            LensPrimaryButton(
+                text = stringResource(R.string.scope_apply),
+                onClick = { onApply(selectedMode) },
+                modifier = Modifier.testTag("scope_apply"),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LensSecondaryButton(
+                    text = stringResource(R.string.scope_original),
+                    onClick = onOriginal,
+                    fillMaxWidth = false,
+                    modifier = Modifier.weight(1f).testTag("scope_original"),
+                )
+                TextButton(
+                    onClick = onCancel,
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        .testTag("scope_cancel"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        style = LensTheme.type.caption,
+                        color = colors.textSecondary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScopePartList(
+    title: String,
+    items: List<String>,
+    tag: String,
+) {
+    val colors = LensTheme.colors
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag(tag),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = title,
+            style = LensTheme.type.caption,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.text,
+        )
+        if (items.isEmpty()) {
+            LensCaption(text = stringResource(R.string.scope_section_empty))
+        } else {
+            items.forEach { item ->
+                Text(
+                    text = "• $item",
+                    style = LensTheme.type.body,
+                    color = colors.textSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScopeDiffBlock(lines: List<DiffLine>) {
+    val colors = LensTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.background, LensTheme.shapes.control)
+            .padding(8.dp)
+            .testTag("scope_diff"),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        LensCaption(
+            text = stringResource(R.string.scope_diff_title),
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
+        lines.forEach { line ->
+            ScopeDiffRow(line = line)
+        }
+    }
+}
+
+@Composable
+private fun ScopeDiffRow(line: DiffLine) {
+    val colors = LensTheme.colors
+    val prefix = when (line.kind) {
+        DiffLineKind.REMOVED -> "- "
+        DiffLineKind.ADDED -> "+ "
+        DiffLineKind.UNCHANGED -> "  "
+    }
+    val textColor = when (line.kind) {
+        DiffLineKind.REMOVED -> colors.error
+        DiffLineKind.ADDED -> colors.success
+        DiffLineKind.UNCHANGED -> colors.text
+    }
+    val bgColor = when (line.kind) {
+        DiffLineKind.REMOVED -> colors.error.copy(alpha = 0.12f)
+        DiffLineKind.ADDED -> colors.success.copy(alpha = 0.12f)
+        DiffLineKind.UNCHANGED -> colors.background
+    }
+    val description = when (line.kind) {
+        DiffLineKind.REMOVED -> stringResource(R.string.diff_removed, line.text)
+        DiffLineKind.ADDED -> stringResource(R.string.diff_added, line.text)
+        DiffLineKind.UNCHANGED -> line.text
+    }
+    Text(
+        text = "$prefix${line.text}",
+        style = LensTheme.type.code,
+        color = textColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(bgColor, RoundedCornerShape(4.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .semantics { contentDescription = description },
+    )
+}
+
+private fun ScopeMode.descriptionRes(): Int = when (this) {
+    ScopeMode.ESSENCIAL -> R.string.scope_mode_essential_desc
+    ScopeMode.EQUILIBRADO -> R.string.scope_mode_balanced_desc
+    ScopeMode.EXPANDIDO -> R.string.scope_mode_expanded_desc
+    ScopeMode.LIVRE -> R.string.scope_mode_free_desc
+}
