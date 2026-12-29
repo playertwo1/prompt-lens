@@ -262,4 +262,31 @@ class SwarmPlanLogicTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun acoesSecundariasEmpilhamEmTelaEstreitaOuFonteGrande() {
+        assertTrue(shouldStackSecondaryActions(availableWidthDp = 320f, fontScale = 1.0f))
+        assertTrue(shouldStackSecondaryActions(availableWidthDp = 360f, fontScale = 1.3f))
+        assertTrue(shouldStackSecondaryActions(availableWidthDp = 600f, fontScale = 1.3f))
+        assertTrue(shouldStackSecondaryActions(availableWidthDp = 600f, fontScale = 2.0f))
+        assertFalse(shouldStackSecondaryActions(availableWidthDp = 480f, fontScale = 1.0f))
+        assertFalse(shouldStackSecondaryActions(availableWidthDp = 440f, fontScale = 1.29f))
+    }
+
+    @Test
+    fun sanitizeSingleLineInputRemoveQuebrasSemAlterarTextoLimpo() {
+        assertEquals("Claude Opus", sanitizeSingleLineInput("Claude Opus"))
+        assertEquals("linha um linha dois", sanitizeSingleLineInput("linha um\nlinha dois"))
+        assertEquals("linha um linha dois", sanitizeSingleLineInput("linha um\r\nlinha dois"))
+        assertEquals("a b c", sanitizeSingleLineInput("a\r\n\r\nb\rc"))
+        assertEquals("research", sanitizeSingleLineInput("research"))
+    }
+
+    @Test
+    fun promptLangTagReconheceInglesEPortugues() {
+        assertEquals("en", promptLangTag(java.util.Locale.ENGLISH))
+        assertEquals("en", promptLangTag(java.util.Locale.US))
+        assertEquals("pt-BR", promptLangTag(java.util.Locale.forLanguageTag("pt-BR")))
+        assertEquals("pt-BR", promptLangTag(java.util.Locale.FRENCH))
+    }
 }

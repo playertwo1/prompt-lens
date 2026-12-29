@@ -310,7 +310,7 @@ impl Default for Environment {
 struct Core {
     client: Client,
     google: Option<GoogleOAuth>,
-    github_client_id: Option<String>,
+    github_client_id: Mutex<Option<String>>,
     env: Environment,
     accounts: Accounts,
     gate: Arc<AccessGate>,
@@ -485,7 +485,10 @@ impl ProjectSources {
         env: Environment,
     ) -> Result<Self, RemoteInitError> {
         let client = build_client().map_err(|_| RemoteInitError)?;
-        let configured = |id: &str| Some(id.trim().to_string()).filter(|id| !id.is_empty());
+        let configured = |id: &str| {
+            Some(id.trim().to_string())
+                .filter(|id| !id.is_empty() && !id.chars().any(char::is_whitespace))
+        };
         let core = Arc::new(Core {
             google: configured(&config.google_client_id).map(|client_id| GoogleOAuth {
                 client: client.clone(),
@@ -495,7 +498,7 @@ impl ProjectSources {
                     .filter(|secret| !secret.expose().is_empty()),
                 endpoints: env.google.clone(),
             }),
-            github_client_id: configured(&config.github_client_id),
+            github_client_id: Mutex::new(configured(&config.github_client_id)),
             client,
             env,
             accounts: Accounts(deps.vault),
@@ -542,7 +545,17 @@ impl ProjectSources {
 
     /// Há client id do GitHub para o fluxo de dispositivo. Um token colado funciona sem ele.
     pub fn is_github_login_configured(&self) -> bool {
-        self.inner.core.github_client_id.is_some()
+        lock(&self.inner.core.github_client_id).is_some()
+    }
+
+    /// Atualiza ou limpa o client id público do GitHub para o fluxo de dispositivo.
+    /// Passar `None` ou string vazia desabilita o fluxo de dispositivo até que outro id seja definido.
+    pub fn set_github_client_id(&self, client_id: Option<&str>) {
+        let normalized = client_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && !id.chars().any(char::is_whitespace))
+            .map(str::to_string);
+        *lock(&self.inner.core.github_client_id) = normalized;
     }
 
     /// Como o arquivo de vínculos foi encontrado ao abrir.
@@ -805,13 +818,13 @@ impl ProjectSources {
         on_prompt: impl FnOnce(DevicePrompt),
     ) -> Result<GitHubAccount, GitHubFailure> {
         let core = &self.inner.core;
+        let client_id = lock(&core.github_client_id)
+            .clone()
+            .ok_or(GitHubFailure::NotConfigured)?;
         let login = DeviceLogin {
             client: core.client.clone(),
             base: core.env.github.login.clone(),
-            client_id: core
-                .github_client_id
-                .clone()
-                .ok_or(GitHubFailure::NotConfigured)?,
+            client_id,
             pace: core.env.pace.clone(),
         };
         self.enter_github(async move { login.run(on_prompt).await })

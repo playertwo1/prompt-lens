@@ -79,6 +79,7 @@ pub struct View {
     source: Option<source::Detail>,
     token: Entity<InputState>,
     token_sub: Subscription,
+    client_id: Entity<InputState>,
     search: Entity<InputState>,
     last_ticket: u64,
 }
@@ -86,6 +87,9 @@ pub struct View {
 impl View {
     pub fn new(window: &mut Window, cx: &mut Context<PromptLens>, l: L) -> Self {
         let (token, token_sub) = token_input(window, cx, l);
+        let client_id = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(l.t("ui.projects_gh_client_id_label"))
+        });
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(l.t("ui.projects_gh_search")));
         Self {
@@ -98,6 +102,7 @@ impl View {
             source: None,
             token,
             token_sub,
+            client_id,
             search,
             last_ticket: 0,
         }
@@ -109,6 +114,15 @@ impl View {
         cx: &mut Context<PromptLens>,
     ) -> Vec<Subscription> {
         vec![
+            cx.subscribe_in(
+                &self.client_id,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => github::save_client_id(this, window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ),
             cx.subscribe_in(&self.search, window, |_, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -120,6 +134,9 @@ impl View {
     pub fn set_placeholders(&self, l: L, window: &mut Window, cx: &mut Context<PromptLens>) {
         self.token.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.projects_gh_token_label"), window, cx)
+        });
+        self.client_id.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.projects_gh_client_id_label"), window, cx)
         });
         self.search.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.projects_gh_search"), window, cx)
@@ -238,6 +255,15 @@ fn open(this: &mut PromptLens, screen: Screen, window: &mut Window, cx: &mut Con
     match screen {
         Screen::Drive => load_accounts(this, window, cx),
         Screen::GitHub => {
+            let saved = this
+                .st
+                .read(cx)
+                .prefs
+                .github_oauth_client_id
+                .clone()
+                .unwrap_or_default();
+            let input = this.areas.projects.client_id.clone();
+            input.update(cx, |i, cx| i.set_value(saved, window, cx));
             github::accounts_changed(this, window, cx);
             load_accounts(this, window, cx);
         }

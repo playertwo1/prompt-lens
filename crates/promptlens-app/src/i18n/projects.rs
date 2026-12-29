@@ -344,6 +344,87 @@ pub const TABLE: &[super::Entry] = &[
     ),
     ("ui.projects_gh_token_use", "Usar token", "Use token"),
     (
+        "ui.projects_gh_guide_toggle",
+        "Como configurar o acesso",
+        "How to set up access",
+    ),
+    (
+        "ui.projects_gh_guide_pat_title",
+        "Token pessoal (Fine-grained PAT)",
+        "Personal token (Fine-grained PAT)",
+    ),
+    (
+        "ui.projects_gh_guide_pat_body",
+        "1. Defina a validade.\n2. Em Repository access, escolha \"Only select repositories\".\n3. Em Repository permissions, marque \"Contents: Read-only\" (ou \"Read and write\" se quiser publicar).\n4. Gere o token e cole no campo acima.",
+        "1. Set an expiration.\n2. Under Repository access, choose \"Only select repositories\".\n3. Under Repository permissions, set \"Contents: Read-only\" (or \"Read and write\" if you want to publish).\n4. Generate the token and paste it in the field above.",
+    ),
+    (
+        "ui.projects_gh_guide_pat_open",
+        "Criar token no GitHub",
+        "Create token on GitHub",
+    ),
+    (
+        "ui.projects_gh_guide_oauth_title",
+        "Entrar com GitHub (Device Flow)",
+        "Sign in with GitHub (Device Flow)",
+    ),
+    (
+        "ui.projects_gh_guide_oauth_body",
+        "1. Crie um OAuth App no GitHub.\n2. Marque a opção \"Enable Device Flow\".\n3. Copie o Client ID público gerado e cole abaixo.",
+        "1. Create an OAuth App on GitHub.\n2. Check \"Enable Device Flow\".\n3. Copy the public Client ID and paste it below.",
+    ),
+    (
+        "ui.projects_gh_guide_oauth_open",
+        "Criar OAuth App no GitHub",
+        "Create OAuth App on GitHub",
+    ),
+    (
+        "ui.projects_gh_client_id_toggle",
+        "Client ID do Device Flow",
+        "Device Flow Client ID",
+    ),
+    (
+        "ui.projects_gh_client_id_label",
+        "Client ID do OAuth App (ex.: Iv1.… ou Ov23li…)",
+        "OAuth App Client ID (e.g. Iv1.… or Ov23li…)",
+    ),
+    (
+        "ui.projects_gh_client_id_save",
+        "Salvar Client ID",
+        "Save Client ID",
+    ),
+    (
+        "ui.projects_gh_client_id_saved",
+        "Client ID salvo neste computador.",
+        "Client ID saved on this computer.",
+    ),
+    (
+        "ui.projects_gh_client_id_invalid",
+        "Client ID inválido. Cole apenas o identificador do OAuth App (sem espaços).",
+        "Invalid Client ID. Paste only the OAuth App identifier (no spaces).",
+    ),
+    ("ui.projects_gh_client_id_clear", "Limpar", "Clear"),
+    (
+        "ui.projects_gh_client_id_source_saved",
+        "Usando o Client ID salvo neste computador.",
+        "Using the Client ID saved on this computer.",
+    ),
+    (
+        "ui.projects_gh_client_id_source_env",
+        "Usando o Client ID do ambiente/build (GITHUB_OAUTH_CLIENT_ID).",
+        "Using the environment/build Client ID (GITHUB_OAUTH_CLIENT_ID).",
+    ),
+    (
+        "ui.projects_gh_client_id_source_none",
+        "Nenhum Client ID configurado. Salve um abaixo ou use um token pessoal.",
+        "No Client ID configured. Save one below or use a personal token.",
+    ),
+    (
+        "ui.projects_gh_guide_open_failed",
+        "Não foi possível abrir o navegador. Abra {url}.",
+        "Could not open the browser. Go to {url}.",
+    ),
+    (
         "ui.projects_gh_checking",
         "Conferindo o token…",
         "Checking the token…",

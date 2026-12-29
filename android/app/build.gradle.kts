@@ -15,8 +15,8 @@ plugins {
 
 /**
  * Copia as fixtures versionadas (docs/qa/android/fixtures) para assets do androidTest.
- * Tarefa tipada: o AGP recebe a dependÃªncia pelo addGeneratedSourceDirectory, sem depender de
- * saÃ­das de outro projeto (core) que o lint do androidTest nÃ£o enxerga.
+ * Tarefa tipada: o AGP recebe a dependência pelo addGeneratedSourceDirectory, sem depender de
+ * saídas de outro projeto (core) que o lint do androidTest não enxerga.
  */
 abstract class CopyFixturesAssets : DefaultTask() {
     @get:InputDirectory
@@ -45,8 +45,8 @@ android {
         applicationId = "io.github.playertwo1.promptlens"
         minSdk = 26
         targetSdk = 37
-        versionCode = 4030000
-        versionName = "0.4.3"
+        versionCode = 4050000
+        versionName = "0.4.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         val githubOAuthClientId = (
@@ -60,7 +60,7 @@ android {
         buildConfigField("String", "GITHUB_OAUTH_CLIENT_ID", "\"$escapedGithubOAuthClientId\"")
     }
 
-    // Assinatura de release: propriedades/variÃ¡veis de ambiente ANDROID_KEYSTORE_* (CI) ou
+    // Assinatura de release: propriedades/variáveis de ambiente ANDROID_KEYSTORE_* (CI) ou
     // android/key.properties (local, fora do git). Sem eles o APK de release sai sem assinatura;
     // nunca cai na chave de debug.
     val releaseKeystorePath = (
@@ -168,7 +168,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.navigation.compose)
-    // Donos de Ã¡rvore de views para a janela do balÃ£o (setViewTree*Owner), sem reflexÃ£o.
+    // Donos de árvore de views para a janela do balão (setViewTree*Owner), sem reflexão.
     implementation(libs.androidx.lifecycle.runtime)
     implementation(libs.androidx.lifecycle.viewmodel)
     implementation(libs.androidx.activity)

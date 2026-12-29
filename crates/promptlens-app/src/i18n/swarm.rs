@@ -374,6 +374,16 @@ pub const TABLE: &[super::Entry] = &[
         "E.g. M1: Data contract\nM2: UI integration",
     ),
     (
+        "ui.swarm_slices_iterative_steps",
+        "Passos iterativos (opcional, um por linha)",
+        "Iterative steps (optional, one per line)",
+    ),
+    (
+        "ui.swarm_slices_iterative_steps_hint",
+        "Ex.: Passo 1: Contrato de dados\nPasso 2: Integração UI",
+        "E.g. Step 1: Data contract\nStep 2: UI integration",
+    ),
+    (
         "ui.swarm_slices_scope",
         "Escopo da delegação (opcional, um item por linha)",
         "Delegation scope (optional, one item per line)",
@@ -531,6 +541,11 @@ pub const TABLE: &[super::Entry] = &[
         "ui.swarm_open_improve",
         "Abrir em Melhorar",
         "Open in Enhance",
+    ),
+    (
+        "ui.swarm_open_improve_replace",
+        "Clique de novo para substituir o rascunho de Melhorar",
+        "Click again to replace the Enhance draft",
     ),
     (
         "ui.swarm_save_quick",
@@ -1001,4 +1016,31 @@ pub const TABLE: &[super::Entry] = &[
         "Open points",
     ),
     ("ui.swarm_routine_field_none", "Nenhum item.", "None."),
+    ("ui.swarm_enhance_ai", "Aprimorar com IA", "Enhance with AI"),
+    ("ui.swarm_enhancing", "Aprimorando…", "Enhancing…"),
+    (
+        "ui.swarm_preview_note_ai",
+        "Aprimorado pela IA conforme a intenção e o contexto.",
+        "Enhanced by AI for your intent and context.",
+    ),
+    (
+        "ui.swarm_enhance_empty",
+        "Descreva o objetivo ou adicione fatias antes de aprimorar com IA.",
+        "Describe a goal or add slices before enhancing with AI.",
+    ),
+    (
+        "ui.swarm_enhance_done",
+        "Prompt aprimorado dinamicamente pela IA.",
+        "Prompt dynamically enhanced by AI.",
+    ),
+    (
+        "ui.swarm_enhance_fallback_no_provider",
+        "Nenhum provedor de IA configurado; mantendo a versão local.",
+        "No AI provider configured; keeping the local version.",
+    ),
+    (
+        "ui.swarm_enhance_fallback_error",
+        "Não foi possível aprimorar com IA agora; mantendo a versão local.",
+        "Could not enhance with AI right now; keeping the local version.",
+    ),
 ];

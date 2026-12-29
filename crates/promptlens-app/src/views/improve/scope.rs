@@ -1,4 +1,4 @@
-//! Prévia inline de ajuste de escopo (CPS26) na tela Melhorar.
+//! Prévia de ajuste de escopo (CPS26) exibida no popover compartilhado `Pop::Scope`.
 
 use super::*;
 use crate::state::AppState;
@@ -6,7 +6,7 @@ use crate::theme::{RADIUS_SM, TEXT_SMALL};
 use crate::widgets::Ui;
 use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, div, px};
 use promptlens_core::scope::ScopeMode;
-use promptlens_core::skills::export::{DiffKind, line_diff};
+use promptlens_core::skills::export::DiffKind;
 
 fn mode_label_key(mode: ScopeMode) -> &'static str {
     match mode {
@@ -14,6 +14,15 @@ fn mode_label_key(mode: ScopeMode) -> &'static str {
         ScopeMode::Equilibrado => "ui.scope_mode_equilibrado",
         ScopeMode::Expandido => "ui.scope_mode_expandido",
         ScopeMode::Livre => "ui.scope_mode_livre",
+    }
+}
+
+fn mode_desc_key(mode: ScopeMode) -> &'static str {
+    match mode {
+        ScopeMode::Essencial => "ui.scope_mode_essencial_desc",
+        ScopeMode::Equilibrado => "ui.scope_mode_equilibrado_desc",
+        ScopeMode::Expandido => "ui.scope_mode_expandido_desc",
+        ScopeMode::Livre => "ui.scope_mode_livre_desc",
     }
 }
 
@@ -51,10 +60,10 @@ pub(crate) fn panel(
         return None;
     }
     let preview = s.scope_preview.as_ref()?;
-    let preview_text = s.scope_preview_text()?;
     let p = ui.p;
     let l = ui.l;
-    let changed = preview_text != preview.original;
+    let can_apply = preview.changed;
+    let can_restore = preview.has_existing_scope;
 
     let mut diff_box = div()
         .id("scope-diff-list")
@@ -70,10 +79,17 @@ pub(crate) fn panel(
         .border_color(p.border())
         .bg(p.surface());
 
-    if !changed {
-        diff_box = diff_box.child(ui.body_sm(l.t("ui.scope_no_changes")).text_color(p.muted()));
+    if !preview.changed {
+        let empty_key = if preview.is_short_continuation {
+            "ui.scope_short_continuation"
+        } else if preview.has_existing_scope {
+            "ui.scope_already_applied"
+        } else {
+            "ui.scope_no_changes"
+        };
+        diff_box = diff_box.child(ui.body_sm(l.t(empty_key)).text_color(p.muted()));
     } else {
-        for line in line_diff(&preview.original, &preview_text) {
+        for line in &preview.diff_lines {
             let (mark, color) = match line.kind {
                 DiffKind::Same => (" ", p.text2()),
                 DiffKind::Removed => ("−", p.danger()),
@@ -110,20 +126,33 @@ pub(crate) fn panel(
         .child(
             div()
                 .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.))
-                .children(ScopeMode::ALL.into_iter().enumerate().map(|(i, mode)| {
-                    ui.pill(
-                        ("scope-mode", i),
-                        l.t(mode_label_key(mode)),
-                        preview.mode == mode,
-                        this.focus.get(format!("scope-mode:{i}"), cx),
-                    )
-                    .on_activate(cx, move |this, _window, cx| {
-                        this.st.update(cx, |s, cx| s.select_scope_mode(mode, cx));
-                    })
-                })),
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.))
+                        .children(ScopeMode::ALL.into_iter().enumerate().map(|(i, mode)| {
+                            ui.pill(
+                                ("scope-mode", i),
+                                l.t(mode_label_key(mode)),
+                                preview.mode == mode,
+                                this.focus.get(format!("scope-mode:{i}"), cx),
+                            )
+                            .on_activate(
+                                cx,
+                                move |this, _window, cx| {
+                                    this.st.update(cx, |s, cx| s.select_scope_mode(mode, cx));
+                                },
+                            )
+                        })),
+                )
+                .child(
+                    ui.micro(l.t(mode_desc_key(preview.mode)))
+                        .text_color(p.muted()),
+                ),
         )
         .child(
             div()
@@ -164,26 +193,34 @@ pub(crate) fn panel(
                 .items_center()
                 .gap(px(8.))
                 .child(
-                    ui.btn_primary(
+                    ui.btn_primary_state(
                         "scope-apply",
                         l.t("ui.scope_apply"),
                         None,
+                        can_apply,
                         this.focus.get("scope-apply", cx),
                     )
-                    .on_activate(cx, |this, window, cx| {
-                        this.st.update(cx, |s, cx| s.apply_scope_preview(cx));
-                        this.focus_composer(window, cx);
+                    .when(can_apply, |b| {
+                        b.on_activate(cx, |this, window, cx| {
+                            this.st.update(cx, |s, cx| s.apply_scope_preview(cx));
+                            this.close_pop(window, cx);
+                            this.focus_composer(window, cx);
+                        })
                     }),
                 )
                 .child(
-                    ui.btn_secondary(
+                    ui.btn_secondary_state(
                         "scope-original",
                         l.t("ui.scope_original"),
+                        can_restore,
                         this.focus.get("scope-original", cx),
                     )
-                    .on_activate(cx, |this, window, cx| {
-                        this.st.update(cx, |s, cx| s.restore_scope_original(cx));
-                        this.focus_composer(window, cx);
+                    .when(can_restore, |b| {
+                        b.on_activate(cx, |this, window, cx| {
+                            this.st.update(cx, |s, cx| s.restore_scope_original(cx));
+                            this.close_pop(window, cx);
+                            this.focus_composer(window, cx);
+                        })
                     }),
                 )
                 .child(
@@ -193,7 +230,7 @@ pub(crate) fn panel(
                         this.focus.get("scope-cancel", cx),
                     )
                     .on_activate(cx, |this, window, cx| {
-                        this.st.update(cx, |s, cx| s.cancel_scope_preview(cx));
+                        this.close_pop(window, cx);
                         this.focus_composer(window, cx);
                     }),
                 ),

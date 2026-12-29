@@ -4,7 +4,7 @@
 //! T2/T16: resultado estruturado, banner de segredos mascarados e log de fallback.
 //! T9–T12: popovers de skills, CLI, projetos e nível de contexto (`views::shared::overlay`).
 
-use crate::app::PromptLens;
+use crate::app::{Pop, PromptLens};
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, TEXT_MICRO, TITLEBAR_HEIGHT};
 use crate::views::shared::{
@@ -184,9 +184,26 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                 .children(paste_recovery_banner(this, ui, s, cx))
                 .child(composer_card(this, ui, s, cx))
                 .children(crate::views::improve::clarify::panel(this, ui, s, cx))
-                .child(if has_slots {
-                    quick_pills(this, ui, s, cx).into_any_element()
-                } else {
+                .child({
+                    let has_draft = !this.composer_text(cx).trim().is_empty();
+                    let scope_open = this.pop == Some(Pop::Scope);
+                    let scope_btn = ui
+                        .btn_secondary_state(
+                            "floating-scope-toggle",
+                            ui.l.t("ui.scope_btn"),
+                            has_draft,
+                            this.focus.get("floating-scope-toggle", cx),
+                        )
+                        .when(scope_open, |b| {
+                            b.border_color(ui.p.primary())
+                                .bg(ui.p.primary_tint())
+                                .text_color(ui.p.primary())
+                        })
+                        .when(has_draft, |b| {
+                            b.on_activate(cx, |this, window, cx| {
+                                this.open_pop(Pop::Scope, window, cx);
+                            })
+                        });
                     div()
                         .flex()
                         .flex_wrap()
@@ -194,7 +211,16 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                         .justify_between()
                         .gap(px(8.))
                         .child(quick_pills(this, ui, s, cx))
-                        .child(quick_prompts_trigger(this, ui, false, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(scope_btn)
+                                .when(!has_slots, |d| {
+                                    d.child(quick_prompts_trigger(this, ui, false, cx))
+                                }),
+                        )
                         .into_any_element()
                 })
                 .children(slots)

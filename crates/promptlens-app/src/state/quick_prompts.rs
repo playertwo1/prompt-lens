@@ -20,9 +20,11 @@ impl AppState {
     }
 
     /// Variáveis vivas para disparar um Quick Prompt: lê `branch`/`workspace` de `live_vars` em
-    /// memória (zero I/O de disco ou git na thread de UI) e o clipboard só se o texto o mencionar.
+    /// memória (zero I/O de disco ou git na thread de UI) e o clipboard só se o texto o mencionar
+    /// (inclusive através de snippets aninhados).
     pub fn quick_vars(&self, text: &str, cx: &gpui::App) -> Variables {
-        let clipboard = if mentions_clipboard(text) {
+        let lookup = |target: &str| lookup_snippet_in_prompts(&self.quick_lib.prompts, target);
+        let clipboard = if mentions_clipboard_with_snippets(text, &lookup) {
             cx.read_from_clipboard().and_then(|item| item.text())
         } else {
             None
@@ -243,7 +245,8 @@ impl AppState {
         self.persist_and_sync(SyncDomain::Quick, cx, move |b| b.storage.save_quick(lib));
     }
 
-    /// Semeia o pacote inicial de Quick Prompts no primeiro uso, respeitando exclusão do usuário.
+    /// Semeia o pacote inicial de Quick Prompts no primeiro uso e aplica migrações aditivas de
+    /// novas versões do pacote inicial para usuários existentes, respeitando exclusão total.
     pub(super) fn seed_quick_starters(&mut self, cx: &mut Context<Self>) {
         let has_quick = !self.quick_lib.prompts.is_empty() || !self.quick_lib.folders.is_empty();
         let plan = seed_plan(
@@ -262,8 +265,23 @@ impl AppState {
                 let lib = starter_pack(self.lang, now_ms());
                 self.prefs.quick_auto_seeded = true;
                 self.prefs.quick_user_emptied = false;
+                self.prefs.quick_starter_pack_version = STARTER_PACK_VERSION;
                 self.save_prefs(cx);
                 self.persist_quick(lib, cx);
+                return;
+            }
+        }
+        if !self.prefs.quick_user_emptied
+            && self.prefs.quick_starter_pack_version < STARTER_PACK_VERSION
+        {
+            self.prefs.quick_starter_pack_version = STARTER_PACK_VERSION;
+            self.save_prefs(cx);
+            if has_quick {
+                let delta = context_quality_starter_pack(self.lang, now_ms());
+                let (merged, added) = merge_imported_library(self.quick_lib.clone(), delta);
+                if added > 0 {
+                    self.persist_quick(merged, cx);
+                }
             }
         }
     }
@@ -273,6 +291,7 @@ impl AppState {
         let lib = merge_starter_pack(self.quick_lib.clone(), self.lang, now_ms());
         self.prefs.quick_auto_seeded = true;
         self.prefs.quick_user_emptied = false;
+        self.prefs.quick_starter_pack_version = STARTER_PACK_VERSION;
         self.save_prefs(cx);
         self.persist_quick(lib, cx);
         let text = tx(self.lang, "ui.quick_restored").to_string();

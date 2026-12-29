@@ -21,12 +21,18 @@ pub enum DecodedKeyAction {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CapsLockTracker {
     active: bool,
+    pressed: bool,
 }
 
 impl CapsLockTracker {
     pub const fn new(initial_active: bool) -> Self {
+        Self::new_with_pressed(initial_active, false)
+    }
+
+    pub const fn new_with_pressed(initial_active: bool, initial_pressed: bool) -> Self {
         Self {
             active: initial_active,
+            pressed: initial_pressed,
         }
     }
 
@@ -34,10 +40,23 @@ impl CapsLockTracker {
         self.active
     }
 
-    /// Updates state when a `VK_CAPITAL` keydown arrives and returns the new toggle state.
+    pub const fn is_pressed(self) -> bool {
+        self.pressed
+    }
+
+    /// Updates state when a `VK_CAPITAL` keydown arrives (toggling only on a fresh press edge)
+    /// and returns the resulting toggle state.
     pub fn on_caps_lock_keydown(&mut self) -> bool {
-        self.active = !self.active;
+        if !self.pressed {
+            self.pressed = true;
+            self.active = !self.active;
+        }
         self.active
+    }
+
+    /// Clears the held-down flag when a `VK_CAPITAL` keyup arrives so the next press can toggle.
+    pub fn on_caps_lock_keyup(&mut self) {
+        self.pressed = false;
     }
 }
 
@@ -217,14 +236,33 @@ mod tests {
     fn caps_lock_tracker_toggles_cleanly_from_initial_state() {
         let mut tracker = CapsLockTracker::new(false);
         assert!(!tracker.is_active());
+        assert!(!tracker.is_pressed());
         assert!(tracker.on_caps_lock_keydown());
         assert!(tracker.is_active());
+        assert!(tracker.is_pressed());
+        // Held auto-repeats must not flip the toggle state.
+        assert!(tracker.on_caps_lock_keydown());
+        assert!(tracker.on_caps_lock_keydown());
+        assert!(tracker.is_active());
+        // Release re-arms the edge for the next toggle.
+        tracker.on_caps_lock_keyup();
+        assert!(!tracker.is_pressed());
         assert!(!tracker.on_caps_lock_keydown());
         assert!(!tracker.is_active());
 
         let mut initially_on = CapsLockTracker::new(true);
         assert!(initially_on.is_active());
         assert!(!initially_on.on_caps_lock_keydown());
+
+        // Starting with Caps Lock already held down must not double-toggle until released.
+        let mut held_at_start = CapsLockTracker::new_with_pressed(true, true);
+        assert!(held_at_start.is_active());
+        assert!(held_at_start.is_pressed());
+        assert!(held_at_start.on_caps_lock_keydown());
+        assert!(held_at_start.is_active());
+        held_at_start.on_caps_lock_keyup();
+        assert!(!held_at_start.on_caps_lock_keydown());
+        assert!(!held_at_start.is_active());
     }
 
     #[test]

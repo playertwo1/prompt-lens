@@ -379,6 +379,25 @@
     <string name="github_device_url_label">Endereço: %1$s</string>
     <string name="github_projects_entry">Repositórios GitHub</string>
     <string name="github_projects_entry_supporting">Conectar conta, escolher repositório e publicar Pull Requests</string>
+    <string name="github_guide_title">Como conseguir acesso ao GitHub</string>
+    <string name="github_guide_show">Mostrar guia</string>
+    <string name="github_guide_hide">Ocultar guia</string>
+    <string name="github_guide_pat_title">1. Token pessoal (Fine-grained PAT)</string>
+    <string name="github_guide_pat_steps">1. Escolha uma validade (ex.: 30 ou 90 dias).\n2. Em Repository access, marque Only select repositories.\n3. Em Repository permissions, defina Contents como Read-only (ou Read and write para publicar).\n4. Gere o token e cole no campo acima.</string>
+    <string name="github_guide_pat_link">Criar Fine-grained PAT no GitHub</string>
+    <string name="github_guide_oauth_title">2. Entrar com GitHub (Device Flow)</string>
+    <string name="github_guide_oauth_steps">1. Crie um OAuth App no GitHub.\n2. Marque a opção Enable Device Flow.\n3. Copie o Client ID gerado.\n4. Cole abaixo e salve para habilitar o botão Entrar com GitHub.</string>
+    <string name="github_guide_oauth_link">Criar OAuth App no GitHub</string>
+    <string name="github_client_id_label">Client ID do OAuth App (Device Flow)</string>
+    <string name="github_client_id_hint">Salvo localmente neste aparelho, com prioridade sobre o padrão do app.</string>
+    <string name="github_client_id_save">Salvar Client ID</string>
+    <string name="github_client_id_clear">Limpar</string>
+    <string name="github_client_id_saved">Client ID salvo. O login pelo navegador está habilitado.</string>
+    <string name="github_client_id_cleared">Client ID personalizado removido.</string>
+    <string name="github_client_id_invalid">Client ID inválido: não pode conter espaços.</string>
+    <string name="github_client_id_active_custom">Usando Client ID personalizado.</string>
+    <string name="github_client_id_active_default">Usando Client ID padrão do app.</string>
+    <string name="github_guide_link_invalid">O link não é seguro (HTTPS obrigatório).</string>
 
     <!-- Marco 4: Integração Android (A2a, A2b, A3b) -->
     <string name="cap_attach_image">Anexar imagem</string>
@@ -826,4 +845,6 @@
     <string name="fresh_reader_error_empty">O modelo devolveu uma resposta vazia.</string>
     <string name="fresh_reader_error_unexpected">Não foi possível consultar o leitor novo.</string>
     <string name="fresh_reader_hint">Só o prompt final foi enviado (sem pedido original nem histórico). Gasta 1 chamada e não altera o prompt.</string>
+    <string name="state_expanded">Expandido</string>
+    <string name="state_collapsed">Recolhido</string>
 </resources>

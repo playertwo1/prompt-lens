@@ -456,28 +456,25 @@ fn build_scope_block(parts: &ScopeParts, mode: ScopeMode, pt: bool) -> String {
     out
 }
 
-fn is_known_scope_block(block: &str) -> bool {
+fn parse_known_scope_block(block: &str) -> Option<ScopeMode> {
     let lines: Vec<&str> = block
         .split('\n')
         .map(|l| l.trim_end_matches('\r'))
         .collect();
     if lines.len() < 2 || lines.len() > 4 {
-        return false;
+        return None;
     }
-    let matched_header = ScopeMode::ALL.into_iter().find_map(|mode| {
+    let (mode, pt) = ScopeMode::ALL.into_iter().find_map(|mode| {
         let (pt_name, pt_phrase) = scope_copy(mode, true);
         if lines[0] == format!("Escopo: {pt_name}") && lines[1] == format!("- {pt_phrase}") {
-            return Some(true);
+            return Some((mode, true));
         }
         let (en_name, en_phrase) = scope_copy(mode, false);
         if lines[0] == format!("Scope: {en_name}") && lines[1] == format!("- {en_phrase}") {
-            return Some(false);
+            return Some((mode, false));
         }
         None
-    });
-    let Some(pt) = matched_header else {
-        return false;
-    };
+    })?;
     let limits_prefix = if pt {
         "- Limites do pedido, valem em qualquer escopo: \""
     } else {
@@ -500,7 +497,20 @@ fn is_known_scope_block(block: &str) -> bool {
     {
         idx += 1;
     }
-    idx == lines.len()
+    (idx == lines.len()).then_some(mode)
+}
+
+/// Detecta o modo de escopo ativo no bloco final conhecido, caso exista.
+pub fn detect_scope_mode(text: &str) -> Option<ScopeMode> {
+    for sep in ["\n\n", "\r\n\r\n"] {
+        if let Some(pos) = text.rfind(sep) {
+            let candidate = &text[pos + sep.len()..];
+            if let Some(mode) = parse_known_scope_block(candidate) {
+                return Some(mode);
+            }
+        }
+    }
+    None
 }
 
 /// Remove o bloco final conhecido de escopo, devolvendo o texto original exato.
@@ -511,7 +521,7 @@ pub fn strip_scope(text: &str) -> &str {
         for sep in ["\n\n", "\r\n\r\n"] {
             if let Some(pos) = cur.rfind(sep) {
                 let candidate = &cur[pos + sep.len()..];
-                if is_known_scope_block(candidate) {
+                if parse_known_scope_block(candidate).is_some() {
                     stripped = Some(&cur[..pos]);
                     break;
                 }
@@ -673,5 +683,17 @@ mod tests {
         assert!(!is_short_continuation(
             "continue sem alterar o layout e publique"
         ));
+    }
+
+    #[test]
+    fn detect_scope_mode_identifies_applied_mode_or_none() {
+        let base = "Adicione paginação na lista de pedidos sem alterar o schema";
+        assert_eq!(detect_scope_mode(base), None);
+        for mode in ScopeMode::ALL {
+            for lang in [Lang::PtBr, Lang::En] {
+                let scoped = apply_scope(base, mode, lang);
+                assert_eq!(detect_scope_mode(&scoped), Some(mode));
+            }
+        }
     }
 }

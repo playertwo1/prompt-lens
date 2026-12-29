@@ -236,7 +236,7 @@ internal object SkillFileCodec {
 
 /** Lê um SKILL.md: cabeçalho opcional entre `---` e instruções. Só texto, nada é executado. */
 internal object SkillFileParser {
-    const val MAX_CHARS = 32_000
+    const val MAX_CHARS = SkillTextCondenser.MAX_IMPORT_CHARS
     private val SCRIPT = Regex("""(^|[\s`(/])[\w./-]*(scripts/[\w./-]+|\w[\w-]*\.(py|sh|bash|ps1|js|mjs|ts|rb|exe|bat|cmd|pl|php|lua|zsh|fish|psm1|vbs|kts|jar|awk))\b""")
 
     /** Comando no começo da linha ou de um trecho de código. */
@@ -253,6 +253,11 @@ internal object SkillFileParser {
         if (body.isEmpty()) return null
         val name = header["name"] ?: body.lineSequence().first().trimStart('#', ' ').take(60)
         val id = slug(name).ifEmpty { return null }
+        val instructions = if (body.length > MAX_CHARS) {
+            SkillTextCondenser.condenseForBudget(body, MAX_CHARS)
+        } else {
+            body
+        }
         return Skill(
             id = id,
             version = header["version"]?.substringBefore('.')?.toIntOrNull()?.coerceAtLeast(1) ?: 1,
@@ -261,14 +266,13 @@ internal object SkillFileParser {
             group = SkillGroup.Imported,
             origin = SkillOrigin.Imported,
             capability = SkillCapability.GuidesChat,
-            instructions = body.take(MAX_CHARS),
+            instructions = instructions,
             license = header["license"]?.take(120),
             source = source?.take(200),
             language = header["language"]?.take(20),
             blocks = buildList {
                 if (TOOL_KEYS.any { !header[it].isNullOrBlank() }) add(SkillBlock.NeedsTools)
                 if (SCRIPT.containsMatchIn(body) || COMMAND.containsMatchIn(body)) add(SkillBlock.HasScripts)
-                if (body.length > MAX_CHARS) add(SkillBlock.TooLarge)
             },
         )
     }

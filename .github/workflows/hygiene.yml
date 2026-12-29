@@ -30,6 +30,7 @@ jobs:
           set -euo pipefail
           max_bytes=512000
           max_media_bytes=8388608
+          max_qa_json_bytes=204800
           media_bytes=0
           failed=0
 
@@ -67,18 +68,27 @@ jobs:
               failed=1
             fi
 
-            if [[ "$file" == docs/qa/android/capturas/*.png ]]; then
+            if [[ "$file" == docs/qa/*.json && size -gt max_qa_json_bytes ]]; then
+              echo "::error file=${file}::Tracked QA JSON file exceeds 200 KB (${size} bytes): ${file}. Keep raw model transcripts outside Git or summarize them."
+              failed=1
+            fi
+
+            if [[ "$file" == docs/qa/*.png || "$file" == docs/qa/*.gif || "$file" == docs/design/*.png || "$file" == docs/design/*.gif ]]; then
               base_name=$(basename "$file")
-              if ! git grep -Fq -- "$base_name" -- README.md docs/ ':!docs/qa/android/capturas/'; then
-                echo "::error file=${file}::Unreferenced Android QA capture tracked in Git: ${file}. Reference it in README.md or docs/ or remove the unused PNG."
+              if ! git grep -Fq -- "$base_name" -- README.md docs/ ":!${file}"; then
+                echo "::error file=${file}::Unreferenced documentation image tracked in Git: ${file}. Reference it in README.md or docs/ or remove the unused asset."
                 failed=1
               fi
             fi
           done < <(git ls-files -z)
 
+          media_pct=$((media_bytes * 100 / max_media_bytes))
+          echo "Tracked media budget: ${media_bytes} / ${max_media_bytes} bytes (${media_pct}%)"
           if (( media_bytes > max_media_bytes )); then
             echo "::error::Aggregate tracked media (.png, .gif, .ttf) exceeds ${max_media_bytes} bytes (${media_bytes} bytes). Recompress PNG/GIF assets, prune superseded captures, or subset fonts."
             failed=1
+          elif (( media_pct >= 85 )); then
+            echo "::warning::Aggregate tracked media (.png, .gif, .ttf) is at ${media_pct}% (${media_bytes} / ${max_media_bytes} bytes). Recompress assets before hitting the 8 MiB ceiling."
           fi
 
           disallowed_allow_pattern='^[[:space:]]*#[[:space:]]*![[:space:]]*\[[[:space:]]*(allow|cfg_attr[[:space:]]*\(.*,[[:space:]]*allow)[[:space:]]*\('

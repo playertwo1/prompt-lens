@@ -569,25 +569,33 @@ private fun ProviderSection(
             trailing = if (loginBusy || enteringKey) null else ({ SmallAction(stringResource(R.string.contas_connect), subject = title) { connect(null) } }),
         )
     }
-    if (keyAdapter != null && enteringKey) {
-        ClaudeKeyCard(
-            adapter = keyAdapter,
-            onConnected = { ref ->
-                enteringKey = false
-                onOpenCatalog(ref)
-            },
-            onCancel = { enteringKey = false },
-        )
-    }
-    if (geminiKeyAdapter != null && enteringKey) {
-        GeminiKeyCard(
-            adapter = geminiKeyAdapter,
-            onConnected = { ref ->
-                enteringKey = false
-                onOpenCatalog(ref)
-            },
-            onCancel = { enteringKey = false },
-        )
+    if (enteringKey) {
+        when {
+            keyAdapter != null -> ApiKeyCard(
+                bodyRes = R.string.claude_key_body,
+                openConsoleRes = R.string.claude_key_open,
+                consoleUrl = ANTHROPIC_KEYS_URL,
+                rejectedRes = R.string.claude_key_rejected,
+                onConnectKey = keyAdapter::connectKey,
+                onConnected = { ref ->
+                    enteringKey = false
+                    onOpenCatalog(ref)
+                },
+                onCancel = { enteringKey = false },
+            )
+            geminiKeyAdapter != null -> ApiKeyCard(
+                bodyRes = R.string.gemini_key_body,
+                openConsoleRes = R.string.gemini_key_open,
+                consoleUrl = GeminiApiAdapter.AI_STUDIO_KEYS_URL,
+                rejectedRes = R.string.gemini_key_rejected,
+                onConnectKey = geminiKeyAdapter::connectKey,
+                onConnected = { ref ->
+                    enteringKey = false
+                    onOpenCatalog(ref)
+                },
+                onCancel = { enteringKey = false },
+            )
+        }
     }
     if (waiting) {
         LensNote(text = stringResource(R.string.contas_login_waiting))

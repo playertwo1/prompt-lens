@@ -20,12 +20,44 @@ use gpui_component::input::{InputEvent, InputState, TextareaState};
 use model::{InterviewView, default_view};
 use panels::Panel;
 use promptlens_core::agent_hub::{Catalog, SendError};
+use promptlens_core::skills::export::{DiffLine, line_diff};
 use promptlens_core::skills::interview::AssessmentVerdict;
 use promptlens_core::skills::origins::InstructionOrigin;
 use promptlens_core::skills::sections::ALLOWED_ANCHOR;
 use promptlens_core::skills::session::{SkillError, SkillState, Step};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// Cache simples de `line_diff(before, after)` para evitar recalcular LCS O(N*M) a cada frame.
+#[derive(Default)]
+pub(super) struct CachedLineDiff {
+    before: String,
+    after: String,
+    lines: Rc<Vec<DiffLine>>,
+    valid: bool,
+}
+
+impl CachedLineDiff {
+    pub(super) fn get_or_compute(&mut self, before: &str, after: &str) -> Rc<Vec<DiffLine>> {
+        if !self.valid || self.before != before || self.after != after {
+            self.before.clear();
+            self.before.push_str(before);
+            self.after.clear();
+            self.after.push_str(after);
+            self.lines = Rc::new(line_diff(before, after));
+            self.valid = true;
+        }
+        Rc::clone(&self.lines)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.before.clear();
+        self.after.clear();
+        self.lines = Rc::default();
+        self.valid = false;
+    }
+}
 
 /// Mesmas medidas das colunas de `area::frame`; a conversa precisa da própria rolagem.
 const SIDE_WIDTH: f32 = 280.;
@@ -87,6 +119,8 @@ pub struct View {
     load_seq: u64,
     scroll: ScrollHandle,
     markdown: RefCell<HashMap<String, IncrementalMarkdown>>,
+    proposal_diff: RefCell<CachedLineDiff>,
+    finding_diff: RefCell<CachedLineDiff>,
     state_watch: Option<Subscription>,
 }
 
@@ -155,6 +189,8 @@ impl View {
             load_seq: 0,
             scroll: ScrollHandle::new(),
             markdown: RefCell::default(),
+            proposal_diff: RefCell::default(),
+            finding_diff: RefCell::default(),
             state_watch: None,
         }
     }
@@ -343,6 +379,8 @@ fn sync(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>
         let section_local = v.section_local.clone();
         v.load_seq += 1;
         v.markdown.borrow_mut().clear();
+        v.proposal_diff.borrow_mut().clear();
+        v.finding_diff.borrow_mut().clear();
         v.interview_view = match &state {
             Some(Ok(state)) => default_view(state),
             _ => InterviewView::Messages,
@@ -659,4 +697,25 @@ fn layout(
                 })),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CachedLineDiff;
+    use std::rc::Rc;
+
+    #[test]
+    fn cached_line_diff_reuses_rc_on_identical_inputs_and_invalidates_on_change() {
+        let mut cache = CachedLineDiff::default();
+        let first = cache.get_or_compute("a\nb", "a\nc");
+        let second = cache.get_or_compute("a\nb", "a\nc");
+        assert!(Rc::ptr_eq(&first, &second));
+
+        let third = cache.get_or_compute("a\nb", "a\nd");
+        assert!(!Rc::ptr_eq(&first, &third));
+
+        cache.clear();
+        let fourth = cache.get_or_compute("a\nb", "a\nd");
+        assert!(!Rc::ptr_eq(&third, &fourth));
+    }
 }

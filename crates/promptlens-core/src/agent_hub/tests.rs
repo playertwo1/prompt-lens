@@ -282,6 +282,68 @@ fn a_skill_asks_records_and_resumes_after_reopening() {
 }
 
 #[test]
+fn a_skill_accepts_a_very_long_request_and_sends_it_within_the_safe_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = Arc::new(model(&["{}"]));
+    let hub = open(dir.path(), &asked, config(false));
+    let id = hub.edit(|chat| chat.create(new_chat(&hub)));
+    let goal: String = (0..300)
+        .map(|i| format!("## Parte {i}\n{}\n\n", "detalhe ".repeat(150)))
+        .collect();
+    assert!(goal.chars().count() > crate::agent_chat::MAX_USER_CHARS);
+    shared()
+        .block_on(hub.step_skill(&id, |state, catalog| {
+            state.start(catalog, GRILL_ME, &goal, "")
+        }))
+        .unwrap();
+    settle(&hub, &id);
+    let sent = lock(&asked.seen)[0].1.user.clone();
+    assert!(sent.chars().count() <= crate::skills::protocol::SAFE_CONTEXT_CHARS);
+    assert!(sent.contains("## Parte 0\n") && sent.contains("## Parte 299\n"));
+}
+
+#[test]
+fn swarm_enhance_tries_the_next_enabled_account_before_the_template() {
+    let mut accounts = config(false);
+    let mut off = Profile::from_preset("desligada", "openai");
+    off.enabled = false;
+    accounts.profiles.insert(0, off);
+    accounts
+        .profiles
+        .push(Profile::from_preset("reserva", "openai"));
+    let draft = SwarmPromptDraft {
+        goal: "Organizar a migração de logs".into(),
+        ..Default::default()
+    };
+    let offline = || Err(LlmError::new(ErrorCode::Unavailable, "error.network"));
+    let run = |replies: Vec<Result<String, LlmError>>, cancelled: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let asked = Arc::new(Model {
+            replies: Mutex::new(replies),
+            ..Model::default()
+        });
+        let hub = open(dir.path(), &asked, accounts.clone());
+        let cancel = CancellationToken::new();
+        if cancelled {
+            cancel.cancel();
+        }
+        let result = shared().block_on(hub.enhance_swarm_draft(&draft, "pt-BR", &cancel));
+        let calls = lock(&asked.seen).len();
+        (result, calls)
+    };
+
+    let (result, calls) = run(vec![offline(), Ok("# Plano de logs".into())], false);
+    assert_eq!(result.source, SwarmEnhanceSource::Ai);
+    assert_eq!((result.prompt.as_str(), calls), ("# Plano de logs", 2));
+
+    let (result, calls) = run(vec![offline(), offline()], false);
+    assert_eq!(result.source, SwarmEnhanceSource::FallbackError);
+    assert_eq!(calls, 2);
+
+    assert_eq!(run(Vec::new(), true).1, 0);
+}
+
+#[test]
 fn attachments_go_masked_and_cannot_close_their_block() {
     let dir = tempfile::tempdir().unwrap();
     let seen = Arc::new(model(&["ok"]));

@@ -96,4 +96,21 @@ class QuickRevisionTest {
             diff,
         )
     }
+
+    @Test
+    fun diffLinesHandlesCommonPrefixAndSuffixFastPath() {
+        val base = (1..250).joinToString("\n") { "line $it" }
+        val appended = "$base\n\nScope: Essential"
+        val diff = diffLines(before = base, after = appended)
+        assertEquals(252, diff.size)
+        assertEquals(250, diff.count { it.kind == DiffLineKind.UNCHANGED })
+        assertEquals(2, diff.count { it.kind == DiffLineKind.ADDED })
+        assertEquals(0, diff.count { it.kind == DiffLineKind.REMOVED })
+        assertEquals(DiffLine(DiffLineKind.ADDED, ""), diff[250])
+        assertEquals(DiffLine(DiffLineKind.ADDED, "Scope: Essential"), diff[251])
+
+        val identical = diffLines(before = base, after = base)
+        assertEquals(250, identical.size)
+        assertTrue(identical.all { it.kind == DiffLineKind.UNCHANGED })
+    }
 }

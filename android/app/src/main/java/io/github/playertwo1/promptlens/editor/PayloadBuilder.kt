@@ -134,8 +134,8 @@ class PayloadBuilder(
         refinement: String?,
     ): RedactedInputs? {
         // Variáveis resolvíveis (data e hora) entram antes da redação: o envio leva o texto final.
-        val expanded = expand(draft.text, variables())
         return try {
+            val expanded = expand(draft.text, variables())
             RedactedInputs(
                 draftReport = redactor.text(expanded),
                 priorReport = priorResult?.let { redactor.text(it) },

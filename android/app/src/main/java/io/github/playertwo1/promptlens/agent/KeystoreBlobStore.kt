@@ -201,17 +201,22 @@ internal fun writeFileAtomically(target: File, bytes: ByteArray) {
 private const val MOVE_MAX_ATTEMPTS = 8
 private const val MOVE_INITIAL_BACKOFF_MS = 2L
 
+/** Um rename por vez no processo: threads do app não disputam o destino entre si. */
+private val MoveLock = Any()
+
 private fun moveAtomically(temp: File, target: File) {
     var backoffMs = MOVE_INITIAL_BACKOFF_MS
     var attempt = 1
     while (true) {
         try {
-            Files.move(
-                temp.toPath(),
-                target.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
+            synchronized(MoveLock) {
+                Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
             return
         } catch (err: AccessDeniedException) {
             if (target.isDirectory || attempt >= MOVE_MAX_ATTEMPTS) throw err

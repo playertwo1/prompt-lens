@@ -191,6 +191,9 @@ pub struct Prefs {
     /// O usuário removeu todos os Quick Prompts: o app não os semeia de novo sozinho.
     #[serde(default)]
     pub quick_user_emptied: bool,
+    /// Versão da migração aditiva do pacote inicial de Quick Prompts (0 = anterior às versões).
+    #[serde(default)]
+    pub quick_starter_pack_version: u32,
     /// Modo Mini: canto da área de trabalho onde a janela se encaixa (mantido por compatibilidade).
     #[serde(default)]
     pub mini_corner: MiniCorner,
@@ -209,6 +212,9 @@ pub struct Prefs {
     /// Prazo, em dias, do que está parado nas conversas. 0 guarda até apagar.
     #[serde(default)]
     pub agent_retention_days: u32,
+    /// Client ID público do OAuth App do GitHub (Device Flow). `None` usa o fallback de ambiente/build.
+    #[serde(default)]
+    pub github_oauth_client_id: Option<String>,
 }
 
 impl Default for Prefs {
@@ -234,12 +240,14 @@ impl Default for Prefs {
             chain_user_emptied: false,
             quick_auto_seeded: false,
             quick_user_emptied: false,
+            quick_starter_pack_version: 0,
             mini_corner: MiniCorner::BottomRight,
             mini_anchor: None,
             mini_anchor_pos: default_mini_anchor_pos(),
             mini_auto_hide: true,
             agent_history: false,
             agent_retention_days: 0,
+            github_oauth_client_id: None,
         }
     }
 }
@@ -424,6 +432,7 @@ mod tests {
         let prefs: Prefs = serde_json::from_str(r#"{"theme":"light","autoEnhance":true}"#).unwrap();
         assert_eq!(prefs.theme, "light");
         assert!(prefs.preserve_clipboard);
+        assert_eq!(prefs.quick_starter_pack_version, 0);
         let text = serde_json::to_string(&prefs).unwrap();
         assert!(!text.contains("autoEnhance"));
     }

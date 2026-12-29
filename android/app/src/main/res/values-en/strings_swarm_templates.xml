@@ -124,4 +124,10 @@
     <string name="swarm_contract_depends">Depends on</string>
     <string name="swarm_contract_done">Done when</string>
     <string name="swarm_contract_returns">Returns</string>
+    <string name="swarm_tpl_ai_enhance">Enhance with AI</string>
+    <string name="swarm_tpl_ai_enhancing">Enhancing with AI…</string>
+    <string name="swarm_tpl_ai_revert">Revert to base template</string>
+    <string name="swarm_tpl_ai_enhanced_note">Prompt dynamically enhanced by AI for your goal and context.</string>
+    <string name="swarm_tpl_ai_fallback_no_provider">No AI account connected. Using the base template as a safe fallback.</string>
+    <string name="swarm_tpl_ai_fallback_failed">Could not enhance with AI right now. Using the base template as a safe fallback.</string>
 </resources>

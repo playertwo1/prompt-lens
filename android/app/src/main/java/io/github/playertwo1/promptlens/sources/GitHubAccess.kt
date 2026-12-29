@@ -14,6 +14,7 @@ import io.github.playertwo1.promptlens.github.GitHubRepository
 import io.github.playertwo1.promptlens.github.gitHubVaultKey
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
@@ -83,6 +84,14 @@ class GitHubAccess(
     private val clientFor: (token: suspend () -> String?) -> GitHubSourceClient = { GitHubSourceClient(it) },
 ) {
     val isDeviceFlowConfigured: Boolean get() = github().isDeviceFlowConfigured
+
+    val customOAuthClientId: StateFlow<String> get() = github().customOAuthClientId
+
+    val hasBuildDefaultClientId: Boolean get() = github().oauthClientId.isNotBlank()
+
+    fun saveCustomOAuthClientId(rawClientId: String): Boolean = github().saveCustomOAuthClientId(rawClientId)
+
+    fun clearCustomOAuthClientId() = github().clearCustomOAuthClientId()
 
     suspend fun all(): List<GitHubSourceAccount> = accounts.all()
 

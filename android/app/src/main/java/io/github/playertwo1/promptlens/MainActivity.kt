@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        graph.swarm.flushPromptDraft()
         if (!isChangingConfigurations) OverlayGate.setAppVisible(false)
         super.onStop()
     }

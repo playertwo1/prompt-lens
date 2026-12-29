@@ -29,7 +29,8 @@ use crate::skills::sections::{
 };
 use crate::skills::session::SkillState;
 use crate::swarm::{
-    CompleterAgent, SwarmAccess, SwarmFileStore, SwarmHub, SwarmServices, SwarmStart,
+    CompleterAgent, SwarmAccess, SwarmEnhanceResult, SwarmEnhanceSource, SwarmFileStore, SwarmHub,
+    SwarmPromptDraft, SwarmServices, SwarmStart, enhance_swarm_draft,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -579,6 +580,44 @@ impl AgentHub {
             self.swarm.edit_draft(|draft| draft.is_private = true);
         }
         self.swarm.start().await
+    }
+
+    /// Aprimora um rascunho de Enxame, tentando os provedores habilitados na ordem até um responder.
+    /// Sem conta configurada ou se todas falharem, retorna o molde local com segurança.
+    pub async fn enhance_swarm_draft(
+        &self,
+        draft: &SwarmPromptDraft,
+        lang: &str,
+        cancel: &CancellationToken,
+    ) -> SwarmEnhanceResult {
+        let HubConfig {
+            profiles, timeout, ..
+        } = self.accounts.config();
+        let completer = Some(self.completer.as_ref());
+        let mut failed = None;
+        for profile in profiles.into_iter().filter(|p| p.enabled) {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let accounts = Arc::clone(&self.accounts);
+            let entry = tokio::task::spawn_blocking(move || accounts.entry(&account_of(&profile)))
+                .await
+                .ok()
+                .flatten();
+            if entry.is_none() {
+                continue;
+            }
+            let result =
+                enhance_swarm_draft(draft, lang, completer, entry.as_ref(), timeout, cancel).await;
+            if result.source == SwarmEnhanceSource::Ai {
+                return result;
+            }
+            failed = Some(result);
+        }
+        match failed {
+            Some(result) => result,
+            None => enhance_swarm_draft(draft, lang, completer, None, timeout, cancel).await,
+        }
     }
 
     fn watch_swarm(self: &Arc<Self>) {

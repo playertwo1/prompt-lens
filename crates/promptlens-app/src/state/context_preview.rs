@@ -398,20 +398,6 @@ impl AppState {
             .unwrap_or_else(|| self.level.budget())
     }
 
-    pub fn set_custom_token_budget(
-        &mut self,
-        budget: Option<usize>,
-        prompt: String,
-        cx: &mut Context<Self>,
-    ) {
-        if self.custom_token_budget == budget {
-            return;
-        }
-        self.custom_token_budget = budget;
-        self.refresh_context(prompt, cx);
-        cx.notify();
-    }
-
     /// Recoleta o contexto em segundo plano (cancela a coleta anterior).
     pub fn refresh_context(&mut self, prompt: String, cx: &mut Context<Self>) {
         let Some(backend) = self.backend.clone() else {
@@ -560,10 +546,6 @@ impl AppState {
 
     pub fn omitted_context_chars(&self) -> usize {
         self.omitted_context.iter().map(|o| o.chars).sum()
-    }
-
-    pub fn omitted_context_tokens(&self) -> usize {
-        self.omitted_context.iter().map(|o| o.tokens).sum()
     }
 
     // ------------------------------------------------------------------------------------

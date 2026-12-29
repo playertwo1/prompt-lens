@@ -4,6 +4,7 @@ import io.github.playertwo1.promptlens.agent.AccountRef
 import io.github.playertwo1.promptlens.agent.AgentEvent
 import io.github.playertwo1.promptlens.agent.AgentRequest
 import io.github.playertwo1.promptlens.core.SwarmPromptDraft
+import io.github.playertwo1.promptlens.core.containsSecret
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
@@ -11,6 +12,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -73,6 +75,7 @@ class SwarmHub(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val isRetired: (AccountRef, String) -> Boolean = { _, _ -> false },
     private val promptDraftStore: SwarmPromptDraftStore? = null,
+    private val promptDraftDebounceMs: Long = DEFAULT_PROMPT_DRAFT_DEBOUNCE_MS,
 ) {
     private class Entry(val engine: SwarmEngine, val watcher: Job)
 
@@ -129,6 +132,13 @@ class SwarmHub(
 
     @Volatile
     private var persistedPromptDraft: SwarmPromptDraft? = null
+
+    private val promptDraftLock = Mutex()
+    private val promptDraftSlotLock = Any()
+    private var pendingPromptDraft: SwarmPromptDraft? = null
+    private var hasPendingPromptDraft = false
+    private var promptDraftRevision = 0L
+    private var promptDraftDebounceJob: Job? = null
 
     private val _unreadable = MutableStateFlow(0)
 
@@ -278,9 +288,60 @@ class SwarmHub(
         val draftPrivate = _draft.value?.takeIf { it.plan.id == planId }?.isPrivate == true || isPrivate(planId)
         val toPersist = updated?.withoutContextNotes()
         if (!draftPrivate && toPersist != null && promptDraftStore != null) {
-            persistedPromptDraft = if (toPersist.isEffectivelyEmpty()) null else toPersist
+            val hasSecret = !toPersist.isEffectivelyEmpty() &&
+                containsSecret(SwarmPromptDraftCodec.encode(toPersist))
+            synchronized(promptDraftSlotLock) {
+                promptDraftRevision++
+                if (hasSecret) {
+                    pendingPromptDraft = null
+                    hasPendingPromptDraft = false
+                    promptDraftDebounceJob?.cancel()
+                    promptDraftDebounceJob = null
+                } else {
+                    persistedPromptDraft = if (toPersist.isEffectivelyEmpty()) null else toPersist
+                    pendingPromptDraft = toPersist
+                    hasPendingPromptDraft = true
+                    promptDraftDebounceJob?.cancel()
+                    promptDraftDebounceJob = scope.launch(io) {
+                        if (promptDraftDebounceMs > 0L) {
+                            delay(promptDraftDebounceMs)
+                        }
+                        drainPendingPromptDraftLocked()
+                    }
+                }
+            }
+        }
+    }
+
+    /** Grava imediatamente qualquer rascunho de prompt pendente no disco sem bloquear a thread chamadora. */
+    fun flushPromptDraft() {
+        if (promptDraftStore == null) return
+        val shouldLaunch = synchronized(promptDraftSlotLock) {
+            promptDraftDebounceJob?.cancel()
+            promptDraftDebounceJob = null
+            hasPendingPromptDraft
+        }
+        if (shouldLaunch) {
             scope.launch(io) {
-                promptDraftStore.save(toPersist)
+                drainPendingPromptDraftLocked()
+            }
+        }
+    }
+
+    private suspend fun drainPendingPromptDraftLocked() {
+        val draftStore = promptDraftStore ?: return
+        promptDraftLock.withLock {
+            while (true) {
+                val next = synchronized(promptDraftSlotLock) {
+                    if (!hasPendingPromptDraft) return@withLock
+                    val candidate = pendingPromptDraft
+                    pendingPromptDraft = null
+                    hasPendingPromptDraft = false
+                    candidate
+                } ?: return@withLock
+                withContext(io) {
+                    draftStore.save(next)
+                }
             }
         }
     }
@@ -288,8 +349,15 @@ class SwarmHub(
     /** Traz as execuções guardadas. As vencidas pelo prazo de [retentionDays] são apagadas. */
     suspend fun restore(retentionDays: Int) {
         val (stored, unreadable) = withContext(io) { store.load() }
-        val loadedPromptDraft = promptDraftStore?.let { withContext(io) { it.load() } }
-        persistedPromptDraft = loadedPromptDraft
+        val revisionBeforeLoad = synchronized(promptDraftSlotLock) { promptDraftRevision }
+        promptDraftLock.withLock {
+            val loadedPromptDraft = promptDraftStore?.let { withContext(io) { it.load() } }
+            synchronized(promptDraftSlotLock) {
+                if (promptDraftRevision == revisionBeforeLoad) {
+                    persistedPromptDraft = loadedPromptDraft
+                }
+            }
+        }
         variantLock.withLock {
             val variantsLoad = withContext(io) { store.loadVariantsResult() }
             withContext(scope.coroutineContext.minusKey(Job)) {
@@ -531,6 +599,7 @@ class SwarmHub(
     }
 
     companion object {
+        const val DEFAULT_PROMPT_DRAFT_DEBOUNCE_MS = 750L
         const val BLOCK_ACCOUNT = "account_unavailable"
         const val BLOCK_MODEL = "model_unavailable"
         const val BLOCK_SOURCE = "source_blocked"

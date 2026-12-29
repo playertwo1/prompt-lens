@@ -61,8 +61,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
-/** Bytes lidos de um arquivo importado: acima disso a skill já é longa demais para ser usada. */
-private const val MAX_IMPORT_BYTES = 256 * 1024
+/** Limite de segurança para leitura de arquivo de skill (1 MiB); textos longos são condensados no envio. */
+private const val MAX_IMPORT_BYTES = 1024 * 1024
 private val IMPORT_TYPES = arrayOf("text/*", "application/octet-stream")
 
 /** Catálogo (A03): skills do aplicativo e as da pessoa. */

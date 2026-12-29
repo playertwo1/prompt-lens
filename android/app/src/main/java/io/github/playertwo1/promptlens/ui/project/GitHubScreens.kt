@@ -61,6 +61,7 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.components.LineField
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
+import io.github.playertwo1.promptlens.ui.github.GitHubAuthGuideSection
 import io.github.playertwo1.promptlens.ui.skills.DiffLines
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.Dispatchers
@@ -151,9 +152,11 @@ private fun SignIn(gitHub: GitHubLinker, state: GitHubLinkState) {
     }
     // Só na memória da tela: o token não entra em estado salvo.
     var token by remember { mutableStateOf("") }
+    val customOAuthClientId by gitHub.customOAuthClientId.collectAsStateWithLifecycle()
+    val canUseBrowser = customOAuthClientId.isNotEmpty() || gitHub.canUseBrowser
     Text(stringResource(R.string.gh_sign_in_body), style = LensTheme.type.body, color = LensTheme.colors.text)
     Status(state)
-    if (gitHub.canUseBrowser) {
+    if (canUseBrowser) {
         LensPrimaryButton(
             text = stringResource(R.string.gh_browser),
             onClick = gitHub::signIn,
@@ -191,6 +194,15 @@ private fun SignIn(gitHub: GitHubLinker, state: GitHubLinkState) {
             enabled = canSubmit,
         )
     }
+    Spacer(Modifier.height(16.dp))
+    GitHubAuthGuideSection(
+        customOAuthClientId = customOAuthClientId,
+        hasBuildDefaultClientId = gitHub.hasBuildDefaultClientId,
+        enabled = !state.loading,
+        onOpenBrowser = null,
+        onSaveOAuthClientId = gitHub::saveCustomOAuthClientId,
+        onClearOAuthClientId = gitHub::clearCustomOAuthClientId,
+    )
 }
 
 @Composable

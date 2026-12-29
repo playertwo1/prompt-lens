@@ -125,4 +125,28 @@ class ScopeTest {
         assertEquals(original, stripScope(doubled))
         assertEquals(applyScope(original, ScopeMode.EXPANDIDO, "pt"), applyScope(doubled, ScopeMode.EXPANDIDO, "pt"))
     }
+
+    @Test
+    fun detectScopeModeIdentifiesAppliedModeInPtAndEn() {
+        val original = "Ajuste a validação de entrada."
+        assertEquals(null, detectScopeMode(original))
+        for (mode in ScopeMode.entries) {
+            val pt = applyScope(original, mode, "pt")
+            val en = applyScope("Fix input validation.", mode, "en")
+            assertEquals(mode, detectScopeMode(pt))
+            assertEquals(mode, detectScopeMode(en))
+        }
+    }
+
+    @Test
+    fun applyScopeWithPartsMatchesApplyScope() {
+        val original = "Corrija o botão; não mude a cor."
+        val parts = splitScope(original)
+        for (mode in ScopeMode.entries) {
+            assertEquals(
+                applyScope(original, mode, "pt"),
+                applyScopeWithParts(original, parts, mode, "pt"),
+            )
+        }
+    }
 }

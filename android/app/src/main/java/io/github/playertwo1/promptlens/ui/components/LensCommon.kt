@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -50,6 +51,7 @@ fun LensSectionTitle(text: String, modifier: Modifier = Modifier, action: (@Comp
             fontWeight = FontWeight.SemiBold,
             letterSpacing = (-0.3).sp,
             color = LensTheme.colors.text,
+            modifier = Modifier.semantics { heading() },
         )
         action?.invoke()
     }

@@ -75,6 +75,14 @@ class GitHubLinker(
 
     val canUseBrowser: Boolean get() = access.isDeviceFlowConfigured
 
+    val customOAuthClientId: StateFlow<String> get() = access.customOAuthClientId
+
+    val hasBuildDefaultClientId: Boolean get() = access.hasBuildDefaultClientId
+
+    fun saveCustomOAuthClientId(rawClientId: String): Boolean = access.saveCustomOAuthClientId(rawClientId)
+
+    fun clearCustomOAuthClientId() = access.clearCustomOAuthClientId()
+
     /** Abre a escolha para um projeto, na última conta usada ou no login. */
     fun open(projectId: String) {
         val account = _accounts.value.lastOrNull()

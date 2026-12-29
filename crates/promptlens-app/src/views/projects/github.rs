@@ -47,6 +47,33 @@ enum Entry {
     Token,
 }
 
+pub(super) const GITHUB_PAT_NEW_URL: &str =
+    "https://github.com/settings/personal-access-tokens/new";
+pub(super) const GITHUB_OAUTH_NEW_URL: &str = "https://github.com/settings/applications/new";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClientIdSource {
+    Saved,
+    Env,
+    None,
+}
+
+fn client_id_source(saved: Option<&str>, env_fallback: Option<&str>) -> ClientIdSource {
+    if saved.is_some_and(|v| !v.trim().is_empty()) {
+        ClientIdSource::Saved
+    } else if env_fallback.is_some_and(|v| !v.trim().is_empty()) {
+        ClientIdSource::Env
+    } else {
+        ClientIdSource::None
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClientIdFeedback {
+    Saved,
+    Invalid,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     step: Step,
@@ -54,10 +81,15 @@ pub(super) struct State {
     signing: Option<(u64, Entry)>,
     prompt: Option<DevicePrompt>,
     accounts_open: bool,
+    guide_open: bool,
+    client_id_open: bool,
+    client_id_feedback: Option<ClientIdFeedback>,
+    guide_failure: Option<(&'static str, String)>,
     /// Consulta em andamento.
     request: Option<u64>,
     linking: bool,
     failure: Option<&'static str>,
+    failure_url: Option<String>,
     repos: Vec<GitHubRepo>,
     /// Páginas já carregadas.
     repo_page: u32,
@@ -299,14 +331,57 @@ fn cancel_login(this: &mut PromptLens, window: &mut Window, cx: &mut Context<Pro
     cx.notify();
 }
 
-fn open_code_page(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
-    let Some(url) = state(this)
-        .prompt
-        .as_ref()
-        .map(|prompt| prompt.verification_uri.clone())
-    else {
+pub(super) fn save_client_id(
+    this: &mut PromptLens,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let raw = this.areas.projects.client_id.read(cx).value();
+    let trimmed = raw.trim();
+    let value = crate::agents::normalize_github_client_id(Some(trimmed));
+    if !trimmed.is_empty() && value.is_none() {
+        let github = state(this);
+        github.client_id_open = true;
+        github.client_id_feedback = Some(ClientIdFeedback::Invalid);
+        cx.notify();
         return;
-    };
+    }
+    let shown = value.clone().unwrap_or_default();
+    let saved_non_empty = value.is_some();
+    this.st
+        .update(cx, |s, cx| s.set_github_oauth_client_id(value, cx));
+    let input = this.areas.projects.client_id.clone();
+    input.update(cx, |i, cx| i.set_value(shown, window, cx));
+    let github = state(this);
+    github.client_id_open = true;
+    github.client_id_feedback = saved_non_empty.then_some(ClientIdFeedback::Saved);
+    if github.failure == Some("ui.projects_gh_off") {
+        github.failure = None;
+        github.failure_url = None;
+    }
+    cx.notify();
+}
+
+fn clear_client_id(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
+    this.st
+        .update(cx, |s, cx| s.set_github_oauth_client_id(None, cx));
+    let input = this.areas.projects.client_id.clone();
+    input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+    state(this).client_id_feedback = None;
+    cx.notify();
+}
+
+fn open_url(
+    this: &mut PromptLens,
+    url: String,
+    failure_key: &'static str,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    let fallback_url = url.clone();
+    if failure_key == "ui.projects_gh_guide_open_failed" {
+        state(this).guide_failure = None;
+    }
     this.run_agent(
         window,
         cx,
@@ -316,12 +391,29 @@ fn open_code_page(this: &mut PromptLens, window: &mut Window, cx: &mut Context<P
                 .await
                 .unwrap_or(false)
         },
-        |this, opened, _, _| {
+        move |this, opened, _, cx| {
             if !opened {
-                state(this).failure = Some("ui.projects_gh_open_failed");
+                if failure_key == "ui.projects_gh_guide_open_failed" {
+                    state(this).guide_failure = Some((failure_key, fallback_url));
+                } else {
+                    state(this).failure = Some(failure_key);
+                    state(this).failure_url = Some(fallback_url);
+                }
+                cx.notify();
             }
         },
     );
+}
+
+fn open_code_page(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
+    let Some(url) = state(this)
+        .prompt
+        .as_ref()
+        .map(|prompt| prompt.verification_uri.clone())
+    else {
+        return;
+    };
+    open_url(this, url, "ui.projects_gh_open_failed", window, cx);
 }
 
 fn disconnect(
@@ -825,9 +917,10 @@ fn failure_note(this: &PromptLens, ui: &Ui) -> Option<Div> {
     let github = &this.areas.projects.github;
     let key = github.failure?;
     let url = github
-        .prompt
-        .as_ref()
-        .map_or("", |p| p.verification_uri.as_str());
+        .failure_url
+        .as_deref()
+        .or_else(|| github.prompt.as_ref().map(|p| p.verification_uri.as_str()))
+        .unwrap_or("");
     Some(error_note(ui, ui.l.f(key, &[("url", url)])))
 }
 
@@ -853,10 +946,11 @@ fn sign_in(this: &PromptLens, ui: &Ui, sources: &ProjectSources, cx: &Context<Pr
         };
         return stack().child(ui.body_sm(ui.l.t(key))).child(cancel(this));
     }
+    let configured = sources.is_github_login_configured();
     let body = stack()
         .child(ui.body_sm(ui.l.t("ui.projects_gh_sign_in_body")))
         .children(failure_note(this, ui));
-    let body = if sources.is_github_login_configured() {
+    let body = if configured {
         body.child(
             area::cta(
                 ui,
@@ -871,7 +965,8 @@ fn sign_in(this: &PromptLens, ui: &Ui, sources: &ProjectSources, cx: &Context<Pr
         body.child(area::notice(ui, ui.l.t("ui.projects_gh_off")))
     };
     let filled = !this.areas.projects.token.read(cx).value().trim().is_empty();
-    body.child(group(ui, ui.l.t("ui.projects_gh_token_group")))
+    let body = body
+        .child(group(ui, ui.l.t("ui.projects_gh_token_group")))
         .child(
             area::panel(ui)
                 .gap(px(10.))
@@ -892,6 +987,171 @@ fn sign_in(this: &PromptLens, ui: &Ui, sources: &ProjectSources, cx: &Context<Pr
                     )
                     .when(filled, |b| b.on_activate(cx, use_token)),
                 )),
+        );
+    let guide_toggle = inline(
+        ui.btn_secondary(
+            "projects-gh-guide-toggle",
+            format!(
+                "{} {}",
+                if github.guide_open { "▾" } else { "▸" },
+                ui.l.t("ui.projects_gh_guide_toggle")
+            ),
+            this.focus.get("projects-gh-guide-toggle", cx),
+        )
+        .on_activate(cx, |this, _, cx| {
+            state(this).guide_open = !state(this).guide_open;
+            cx.notify();
+        }),
+    );
+    let show_client_id = !configured || github.client_id_open;
+    let client_id_toggle = configured.then(|| {
+        inline(
+            ui.btn_secondary(
+                "projects-gh-client-id-toggle",
+                format!(
+                    "{} {}",
+                    if github.client_id_open { "▾" } else { "▸" },
+                    ui.l.t("ui.projects_gh_client_id_toggle")
+                ),
+                this.focus.get("projects-gh-client-id-toggle", cx),
+            )
+            .on_activate(cx, |this, _, cx| {
+                state(this).client_id_open = !state(this).client_id_open;
+                cx.notify();
+            }),
+        )
+    });
+    body.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .child(guide_toggle)
+            .children(client_id_toggle),
+    )
+    .when(github.guide_open, |d| d.child(access_guide(this, ui, cx)))
+    .when(show_client_id, |d| d.child(client_id_panel(this, ui, cx)))
+}
+
+fn access_guide(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Div {
+    let guide_error = this
+        .areas
+        .projects
+        .github
+        .guide_failure
+        .as_ref()
+        .map(|(key, url)| ui.l.f(key, &[("url", url.as_str())]));
+    area::panel(ui)
+        .gap(px(12.))
+        .when_some(guide_error, |d, msg| {
+            d.child(ui.body_sm(msg).text_color(ui.p.danger()))
+        })
+        .child(
+            stack()
+                .gap(px(6.))
+                .child(ui.title_md(ui.l.t("ui.projects_gh_guide_pat_title")))
+                .child(ui.body_sm(ui.l.t("ui.projects_gh_guide_pat_body")))
+                .child(inline(
+                    ui.btn_secondary(
+                        "projects-gh-guide-pat-open",
+                        ui.l.t("ui.projects_gh_guide_pat_open"),
+                        this.focus.get("projects-gh-guide-pat-open", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        open_url(
+                            this,
+                            GITHUB_PAT_NEW_URL.to_string(),
+                            "ui.projects_gh_guide_open_failed",
+                            window,
+                            cx,
+                        );
+                    }),
+                )),
+        )
+        .child(
+            stack()
+                .gap(px(6.))
+                .child(ui.title_md(ui.l.t("ui.projects_gh_guide_oauth_title")))
+                .child(ui.body_sm(ui.l.t("ui.projects_gh_guide_oauth_body")))
+                .child(inline(
+                    ui.btn_secondary(
+                        "projects-gh-guide-oauth-open",
+                        ui.l.t("ui.projects_gh_guide_oauth_open"),
+                        this.focus.get("projects-gh-guide-oauth-open", cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        open_url(
+                            this,
+                            GITHUB_OAUTH_NEW_URL.to_string(),
+                            "ui.projects_gh_guide_open_failed",
+                            window,
+                            cx,
+                        );
+                    }),
+                )),
+        )
+}
+
+fn client_id_panel(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Div {
+    let saved = this.st.read(cx).prefs.github_oauth_client_id.clone();
+    let has_saved = saved.as_deref().is_some_and(|v| !v.trim().is_empty());
+    let env_fallback = crate::agents::github_env_client_id();
+    let source_key = match client_id_source(saved.as_deref(), env_fallback.as_deref()) {
+        ClientIdSource::Saved => "ui.projects_gh_client_id_source_saved",
+        ClientIdSource::Env => "ui.projects_gh_client_id_source_env",
+        ClientIdSource::None => "ui.projects_gh_client_id_source_none",
+    };
+    let input_filled = !this
+        .areas
+        .projects
+        .client_id
+        .read(cx)
+        .value()
+        .trim()
+        .is_empty();
+    let feedback = this.areas.projects.github.client_id_feedback;
+    area::panel(ui)
+        .gap(px(10.))
+        .child(ui.title_md(ui.l.t("ui.projects_gh_client_id_toggle")))
+        .child(muted(ui, ui.l.t(source_key)))
+        .when_some(feedback, |d, fb| {
+            let (key, color) = match fb {
+                ClientIdFeedback::Saved => ("ui.projects_gh_client_id_saved", ui.p.success()),
+                ClientIdFeedback::Invalid => ("ui.projects_gh_client_id_invalid", ui.p.danger()),
+            };
+            d.child(ui.body_sm(ui.l.t(key)).text_color(color))
+        })
+        .child(
+            ui.field_frame().child(
+                Input::new(&this.areas.projects.client_id)
+                    .appearance(false)
+                    .bordered(false),
+            ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(
+                    ui.btn_secondary_state(
+                        "projects-gh-client-id-save",
+                        ui.l.t("ui.projects_gh_client_id_save"),
+                        input_filled,
+                        this.focus.get("projects-gh-client-id-save", cx),
+                    )
+                    .when(input_filled, |b| b.on_activate(cx, save_client_id)),
+                )
+                .when(has_saved, |d| {
+                    d.child(
+                        ui.btn_secondary(
+                            "projects-gh-client-id-clear",
+                            ui.l.t("ui.projects_gh_client_id_clear"),
+                            this.focus.get("projects-gh-client-id-clear", cx),
+                        )
+                        .on_activate(cx, clear_client_id),
+                    )
+                }),
         )
 }
 
@@ -1556,5 +1816,67 @@ mod tests {
         };
         assert_eq!(parent_name(&[level("")]), None);
         assert_eq!(parent_name(&[level(""), level("app")]), Some(String::new()));
+    }
+
+    #[test]
+    fn guide_urls_are_valid_https_github_settings_links() {
+        assert_eq!(
+            GITHUB_PAT_NEW_URL,
+            "https://github.com/settings/personal-access-tokens/new"
+        );
+        assert_eq!(
+            GITHUB_OAUTH_NEW_URL,
+            "https://github.com/settings/applications/new"
+        );
+        for url in [GITHUB_PAT_NEW_URL, GITHUB_OAUTH_NEW_URL] {
+            assert!(url.starts_with("https://"), "{url}");
+            assert!(
+                url.bytes().all(|b| b.is_ascii_graphic() && b != b'"'),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn guide_and_client_id_i18n_keys_exist_in_pt_and_en() {
+        let keys = [
+            "ui.projects_gh_guide_toggle",
+            "ui.projects_gh_guide_pat_title",
+            "ui.projects_gh_guide_pat_body",
+            "ui.projects_gh_guide_pat_open",
+            "ui.projects_gh_guide_oauth_title",
+            "ui.projects_gh_guide_oauth_body",
+            "ui.projects_gh_guide_oauth_open",
+            "ui.projects_gh_guide_open_failed",
+            "ui.projects_gh_client_id_toggle",
+            "ui.projects_gh_client_id_label",
+            "ui.projects_gh_client_id_save",
+            "ui.projects_gh_client_id_clear",
+            "ui.projects_gh_client_id_source_saved",
+            "ui.projects_gh_client_id_source_env",
+            "ui.projects_gh_client_id_source_none",
+        ];
+        for key in keys {
+            let pt = L(Lang::PtBr).t(key);
+            let en = L(Lang::En).t(key);
+            assert_ne!(pt, key, "missing pt-BR translation for {key}");
+            assert_ne!(en, key, "missing en translation for {key}");
+            assert!(!pt.trim().is_empty(), "empty pt-BR translation for {key}");
+            assert!(!en.trim().is_empty(), "empty en translation for {key}");
+        }
+    }
+
+    #[test]
+    fn client_id_source_reports_saved_env_or_none() {
+        assert_eq!(
+            client_id_source(Some("Iv1.saved"), Some("Iv1.env")),
+            ClientIdSource::Saved
+        );
+        assert_eq!(
+            client_id_source(Some("   "), Some("Iv1.env")),
+            ClientIdSource::Env
+        );
+        assert_eq!(client_id_source(None, Some("   ")), ClientIdSource::None);
+        assert_eq!(client_id_source(None, None), ClientIdSource::None);
     }
 }
