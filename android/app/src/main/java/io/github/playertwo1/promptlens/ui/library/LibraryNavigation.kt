@@ -59,9 +59,16 @@ fun NavGraphBuilder.libraryRoutes(
             onBack = { navController.popBackStack() },
             onOpenSettings = onOpenSettings,
         ) {
+            val editor by graph.editor.state.collectAsStateWithLifecycle()
             SkillCatalogContent(
                 catalog = graph.skillCatalog,
                 onOpenSkill = { navController.navigate(LensRoutes.skillRoute(it)) },
+                enhancer = graph.skillPromptEnhancer,
+                initialDraft = editor.draft.text,
+                onUseInEditor = { generated ->
+                    graph.editor.replaceText(generated)
+                    onOpenEditor()
+                },
             )
         }
     }

@@ -93,4 +93,30 @@
     <string name="bug_field_missing">Not provided</string>
     <string name="bug_report_edit">Edit report</string>
     <string name="bug_report_save">Save report</string>
+
+    <string name="skills_filter_generate">Generate</string>
+    <string name="skills_dynamic_title">Generate prompt with Skills</string>
+    <string name="skills_mode_off">Off</string>
+    <string name="skills_mode_manual">Manual</string>
+    <string name="skills_mode_combined">Combined</string>
+    <string name="skills_mode_auto">Auto</string>
+    <string name="skills_dynamic_label">Skills</string>
+    <string name="skills_dynamic_auto_hint">The AI evaluates goal, complexity, and gaps to choose 0, 1, or more skills.</string>
+    <string name="skills_dynamic_tools_note">Note: skills referencing tools or scripts are text reference only for the target AI and are never executed by the app.</string>
+    <string name="skills_dynamic_request_label">Your request</string>
+    <string name="skills_dynamic_adjustment_label">Optional adjustment to redo</string>
+    <string name="skills_dynamic_generate_ai">Generate with AI</string>
+    <string name="skills_dynamic_generating">Generating…</string>
+    <string name="skills_dynamic_retry">Try again</string>
+    <string name="skills_dynamic_redo">Redo</string>
+    <string name="skills_dynamic_copy">Copy</string>
+    <string name="skills_dynamic_copied">Copied to clipboard.</string>
+    <string name="skills_dynamic_use_editor">Send to Editor</string>
+    <string name="skills_dynamic_result_label">Generated prompt (editable Markdown)</string>
+    <string name="skills_dynamic_rationale_label">Rationale</string>
+    <string name="skills_dynamic_error_no_provider">No connected account. Connect an account to generate with AI.</string>
+    <string name="skills_dynamic_error_redaction">Failed to redact secrets. Nothing was sent.</string>
+    <string name="skills_dynamic_error_generic">Could not generate the prompt with AI right now.</string>
+    <string name="skills_dynamic_pick_one">Select at least one skill.</string>
+    <string name="skills_dynamic_tools_badge">reference only</string>
 </resources>

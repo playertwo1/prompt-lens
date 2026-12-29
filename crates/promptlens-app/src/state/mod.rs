@@ -394,6 +394,8 @@ pub struct AppState {
 
     pub level: Level,
     pub quick: QuickSel,
+    /// Modo de aplicação dinâmica de Skills no Melhorar (`Off` por padrão).
+    pub improve_skill_mode: promptlens_core::skills::enhance::SkillSelectionMode,
     pub attachments: Vec<SavedAttachment>,
     /// Menções `@` efêmeras anexadas apenas ao prompt atual (nunca persistidas em `always_include`).
     pub ephemeral_mentions: Vec<EphemeralMention>,
@@ -800,6 +802,7 @@ impl AppState {
             history_count: 0,
             level: Level::Standard,
             quick: QuickSel::Auto,
+            improve_skill_mode: promptlens_core::skills::enhance::SkillSelectionMode::Off,
             attachments: Vec::new(),
             ephemeral_mentions: Vec::new(),
             context: Vec::new(),

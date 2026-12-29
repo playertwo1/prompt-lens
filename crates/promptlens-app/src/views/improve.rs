@@ -4,6 +4,7 @@
 use crate::app::{Pop, PromptLens};
 use crate::state::{AbCompareMode, AppState, Phase};
 use crate::theme::{RADIUS_FULL, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
+use crate::views::area;
 use crate::views::shared::{
     composer_card, copy_context_button_label, delivery_bar, dropped_attachments_banner,
     failure_view, fallback_log, format_ctx_budget_chars, level_summary, omitted_context_strip,
@@ -14,7 +15,8 @@ use crate::views::shared::{
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement, Role, Styled, Toggled, div, prelude::*, px,
+    AnyElement, Context, Div, IntoElement, ParentElement, Role, SharedString, Styled, Toggled, div,
+    prelude::*, px,
 };
 use gpui_component::input::{Input, Textarea};
 use promptlens_core::rules::find_structure;
@@ -1473,8 +1475,164 @@ fn left_column(
         })
         .children(clarify::panel(this, ui, s, cx))
         .children(deepen::strip(this, ui, s, cx))
+        .child(skills_mode_strip(this, ui, s, cx))
         .child(options_row(this, ui, s, viewport_w, cx))
         .child(context_checklist(this, ui, s, stacked, cx))
+}
+
+/// Seleção rápida do motor dinâmico de Skills no Melhorar (`Off`, `Manual`, `Combinado`, `Automático`).
+fn skills_mode_strip(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> Div {
+    use promptlens_core::skills::catalog::{PLAN, REVIEW, Skill, built_in};
+    use promptlens_core::skills::enhance::SkillSelectionMode;
+
+    let mode = &s.improve_skill_mode;
+    let is_off = matches!(mode, SkillSelectionMode::Off);
+    let is_manual = matches!(mode, SkillSelectionMode::Manual(_));
+    let is_combined = matches!(mode, SkillSelectionMode::Combined(_));
+    let is_auto = matches!(mode, SkillSelectionMode::Auto);
+
+    let default_manual_id = this.areas.skills.selected_id().unwrap_or(PLAN).to_string();
+    let catalog: Vec<(String, String)> = s
+        .agents()
+        .map(|hub| {
+            hub.catalog(|c| {
+                built_in()
+                    .iter()
+                    .chain(c.imported().iter())
+                    .filter(|sk: &&Skill| sk.usable_for_prompt())
+                    .map(|sk| (sk.id.clone(), sk.title(ui.l.lang()).to_string()))
+                    .collect()
+            })
+        })
+        .unwrap_or_else(|| {
+            built_in()
+                .iter()
+                .map(|sk| (sk.id.clone(), sk.title(ui.l.lang()).to_string()))
+                .collect()
+        });
+
+    let mut row = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            ui.micro(ui.l.t("ui.skills_improve_label"))
+                .text_color(ui.p.muted()),
+        )
+        .child(
+            area::chip(
+                ui,
+                "improve-skill-off",
+                "○",
+                "Off",
+                is_off,
+                this.focus.get("improve-skill-off", cx),
+            )
+            .on_activate(cx, |this, _, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.improve_skill_mode = SkillSelectionMode::Off;
+                    cx.notify();
+                });
+            }),
+        )
+        .child(
+            area::chip(
+                ui,
+                "improve-skill-manual",
+                "⚡",
+                ui.l.t("ui.skills_gen_mode_manual"),
+                is_manual,
+                this.focus.get("improve-skill-manual", cx),
+            )
+            .on_activate(cx, move |this, _, cx| {
+                let next = SkillSelectionMode::Manual(default_manual_id.clone());
+                this.st.update(cx, |s, cx| {
+                    s.improve_skill_mode = next;
+                    cx.notify();
+                });
+            }),
+        )
+        .child(
+            area::chip(
+                ui,
+                "improve-skill-combined",
+                "⇄",
+                ui.l.t("ui.skills_gen_mode_combined"),
+                is_combined,
+                this.focus.get("improve-skill-combined", cx),
+            )
+            .on_activate(cx, |this, _, cx| {
+                this.st.update(cx, |s, cx| {
+                    if !matches!(s.improve_skill_mode, SkillSelectionMode::Combined(_)) {
+                        s.improve_skill_mode =
+                            SkillSelectionMode::Combined(vec![PLAN.into(), REVIEW.into()]);
+                        cx.notify();
+                    }
+                });
+            }),
+        )
+        .child(
+            area::chip(
+                ui,
+                "improve-skill-auto",
+                "✦",
+                ui.l.t("ui.skills_gen_mode_auto"),
+                is_auto,
+                this.focus.get("improve-skill-auto", cx),
+            )
+            .on_activate(cx, |this, _, cx| {
+                this.st.update(cx, |s, cx| {
+                    s.improve_skill_mode = SkillSelectionMode::Auto;
+                    cx.notify();
+                });
+            }),
+        );
+
+    if is_manual || is_combined {
+        let mut picker = div().flex().flex_wrap().items_center().gap(px(4.));
+        for (id, title) in catalog {
+            let active = match mode {
+                SkillSelectionMode::Manual(cur) => cur == &id,
+                SkillSelectionMode::Combined(list) => list.iter().any(|x| x == &id),
+                _ => false,
+            };
+            let key = SharedString::from(format!("improve-skill-pick:{id}"));
+            let focus = this.focus.get(format!("improve-skill-pick:{id}"), cx);
+            picker = picker.child(
+                area::chip(
+                    ui,
+                    key,
+                    if active { "✓" } else { "+" },
+                    title,
+                    active,
+                    focus,
+                )
+                .on_activate(cx, move |this, _, cx| {
+                    let id = id.clone();
+                    this.st.update(cx, |s, cx| {
+                        match &mut s.improve_skill_mode {
+                            SkillSelectionMode::Manual(cur) => cur.clone_from(&id),
+                            SkillSelectionMode::Combined(list) => {
+                                if let Some(pos) = list.iter().position(|x| x == &id) {
+                                    if list.len() > 1 {
+                                        list.remove(pos);
+                                    }
+                                } else {
+                                    list.push(id);
+                                }
+                            }
+                            _ => {}
+                        }
+                        cx.notify();
+                    });
+                }),
+            );
+        }
+        row = div().flex().flex_col().gap(px(6.)).child(row).child(picker);
+    }
+
+    row
 }
 
 pub(crate) mod clarify;

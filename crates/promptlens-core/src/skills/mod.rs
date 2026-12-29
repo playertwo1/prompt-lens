@@ -5,10 +5,12 @@
 //! - [`protocol`]: prompt de sistema e leitura da resposta do modelo.
 //! - [`session`]: ações da pessoa em uma conversa; diz quando chamar o modelo.
 //! - [`export`]: Markdown e diferença por linha.
+//! - [`enhance`]: motor dinâmico de geração/refinamento de prompts com Skills.
 //! - [`origins`]: registro único de origem das instruções (S15).
 //! - [`sections`]: personalização de seção por projeto (S16).
 
 pub mod catalog;
+pub mod enhance;
 pub mod export;
 pub mod interview;
 pub mod origins;

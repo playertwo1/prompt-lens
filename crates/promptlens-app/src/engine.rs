@@ -53,6 +53,7 @@ pub struct RunJob {
     pub fallback_on: FallbackOn,
     pub timeout_s: u64,
     pub allow_env: bool,
+    pub skill_directive: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1309,6 +1310,7 @@ pub async fn run_job(
     params.prior_result = prepared.prior_result.as_deref();
     params.refinement = prepared.refinement.as_deref();
     params.continuation = job.continuation;
+    params.skill_directive = job.skill_directive.as_deref();
     let input = build_enhance_input(&params);
 
     let (result, updated_telemetry) = execute_enhance_chain(
@@ -2555,6 +2557,7 @@ mod tests {
             fallback_on: FallbackOn::default(),
             timeout_s: 5,
             allow_env: false,
+            skill_directive: None,
         };
 
         let runtime = promptlens_core::runtime::shared();

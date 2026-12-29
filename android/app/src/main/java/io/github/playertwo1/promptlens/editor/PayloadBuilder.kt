@@ -23,12 +23,16 @@ import io.github.playertwo1.promptlens.core.fitBudgetWithReport
 import io.github.playertwo1.promptlens.core.itemOf
 import io.github.playertwo1.promptlens.core.redactAttachmentDetailed
 import io.github.playertwo1.promptlens.core.redactSecretsDetailed
+import io.github.playertwo1.promptlens.skills.BuiltInSkills
 import io.github.playertwo1.promptlens.skills.InstructionOrigin
 import io.github.playertwo1.promptlens.skills.InstructionResolver
 import io.github.playertwo1.promptlens.skills.OriginKind
 import io.github.playertwo1.promptlens.skills.OriginProject
 import io.github.playertwo1.promptlens.skills.OriginReason
 import io.github.playertwo1.promptlens.skills.OriginSource
+import io.github.playertwo1.promptlens.skills.Skill
+import io.github.playertwo1.promptlens.skills.SkillDynamicPromptBuilder
+import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import io.github.playertwo1.promptlens.skills.sanitizeProjectLabel
 import io.github.playertwo1.promptlens.skills.skillDigest
 import java.time.LocalDateTime
@@ -113,6 +117,8 @@ class PayloadBuilder(
     private val tokenEncoding: () -> TokenEncoding = { TokenEncoding.DEFAULT },
     /** Substituição opcional de orçamento de tokens sobre o nível selecionado. */
     private val customTokenBudget: () -> Int? = { null },
+    /** Catálogo disponível para diretivas dinâmicas de Skills (embutidas + importadas). */
+    private val availableSkills: () -> List<Skill> = { BuiltInSkills.all },
 ) {
     private data class RedactedInputs(
         val draftReport: RedactionReport,
@@ -229,7 +235,7 @@ class PayloadBuilder(
             unavailableFiles = unavailableFiles,
             mask = maskFn,
         )
-        val envelope = envelopeFor(
+        val baseEnvelope = envelopeFor(
             text = redacted.draftReport.text,
             style = style,
             structure = structure,
@@ -237,6 +243,21 @@ class PayloadBuilder(
             activeRules = resolvedRules.activeTexts,
             priorResult = redacted.priorReport?.text,
             refinement = redacted.refinementReport?.text,
+            forceNoBypass = draft.skillSelection != SkillSelectionMode.Off,
+        )
+        val skillDirective = when (val resolvedSkill = resolveSkillDirective(draft.skillSelection)) {
+            SkillDirectiveResolution.Off -> null
+            is SkillDirectiveResolution.Ready -> resolvedSkill.directive
+            SkillDirectiveResolution.MissingSkill -> return PayloadResult.Blocked(FailureReason.SkillUnavailable)
+            SkillDirectiveResolution.RedactionFailed -> return PayloadResult.Blocked(FailureReason.RedactionFailed)
+        }
+        // Ponto de encaixe limpo para diretivas adicionais (ex.: Enxame na próxima etapa).
+        val mergedSystem = mergeSystemDirectives(baseEnvelope.system, skillDirective)
+        val envelope = Envelope(
+            system = mergedSystem,
+            user = baseEnvelope.user,
+            activeCommand = baseEnvelope.activeCommand,
+            bypass = baseEnvelope.bypass,
         )
         val safeProject = sanitizeProjectLabel(effectiveProjectName ?: effectiveProjectId, maskFn)
         val origins = buildOrigins(draft, structure, envelope, resolvedRules.origins, safeProject)
@@ -261,7 +282,9 @@ class PayloadBuilder(
                 tokenTree = buildTokenTree(packed.fitted, encoding, 0),
                 bytes = bytes,
                 origins = origins,
-                systemContext = resolvedRules.activeTexts + structure?.sections.orEmpty(),
+                systemContext = resolvedRules.activeTexts +
+                    structure?.sections.orEmpty() +
+                    listOfNotNull(skillDirective),
             ),
         )
     }
@@ -317,6 +340,7 @@ class PayloadBuilder(
         activeRules: List<String>,
         priorResult: String? = null,
         refinement: String? = null,
+        forceNoBypass: Boolean = false,
     ): Envelope {
         val input = buildEnhanceInput(
             EnhanceParams(
@@ -329,7 +353,7 @@ class PayloadBuilder(
                 refinement = refinement,
             ),
         )
-        if (input.bypass == null || fitted.isEmpty()) {
+        if (input.bypass == null || (fitted.isEmpty() && !forceNoBypass)) {
             return Envelope(input.system, input.user, input.activeCommand, input.bypass)
         }
         val system = buildSystemPrompt(
@@ -337,6 +361,40 @@ class PayloadBuilder(
         )
         val user = buildUserMessageWithRefinement(fitted, text, emptyList(), emptyList(), priorResult, refinement, false)
         return Envelope(system, user, null, null)
+    }
+
+    private sealed interface SkillDirectiveResolution {
+        data object Off : SkillDirectiveResolution
+        data class Ready(val directive: String) : SkillDirectiveResolution
+        data object MissingSkill : SkillDirectiveResolution
+        data object RedactionFailed : SkillDirectiveResolution
+    }
+
+    private fun resolveSkillDirective(selection: SkillSelectionMode): SkillDirectiveResolution {
+        if (selection == SkillSelectionMode.Off) return SkillDirectiveResolution.Off
+        return try {
+            when (
+                val result = SkillDynamicPromptBuilder.resolveSystemDirective(
+                    mode = selection,
+                    availableSkills = availableSkills(),
+                    redactor = redactor::text,
+                )
+            ) {
+                SkillDynamicPromptBuilder.SkillDirectiveResult.Off -> SkillDirectiveResolution.Off
+                is SkillDynamicPromptBuilder.SkillDirectiveResult.Ready ->
+                    SkillDirectiveResolution.Ready(result.directive)
+                is SkillDynamicPromptBuilder.SkillDirectiveResult.MissingSkills ->
+                    SkillDirectiveResolution.MissingSkill
+            }
+        } catch (_: RuntimeException) {
+            SkillDirectiveResolution.RedactionFailed
+        }
+    }
+
+    private fun mergeSystemDirectives(baseSystem: String, vararg directives: String?): String {
+        val extras = directives.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+        if (extras.isEmpty()) return baseSystem
+        return (listOf(baseSystem.trimEnd()) + extras).joinToString("\n\n")
     }
 
     private companion object {

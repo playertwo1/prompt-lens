@@ -472,6 +472,8 @@ pub struct SystemPromptInput<'a> {
     pub request_for_lang: &'a str,
     pub custom: &'a str,
     pub rules: &'a [String],
+    /// Diretiva opcional de Skills dinâmicas (ponto de encaixe para compor com Enxame).
+    pub skill_directive: Option<&'a str>,
 }
 
 impl Default for SystemPromptInput<'_> {
@@ -486,6 +488,7 @@ impl Default for SystemPromptInput<'_> {
             request_for_lang: "",
             custom: "",
             rules: &[],
+            skill_directive: None,
         }
     }
 }
@@ -563,6 +566,14 @@ pub fn build_system_prompt(input: &SystemPromptInput<'_>) -> String {
     if let Some(hint) = sdd_phase_hint(input.active_command, input.structure.map(|s| s.id.as_str()))
     {
         parts.push(hint.to_string());
+    }
+    // Ponto de encaixe limpo para combinar diretivas de Skills e (na próxima etapa) Enxame.
+    if let Some(directive) = input
+        .skill_directive
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(directive.to_string());
     }
     parts.push(language_rule(input.language, input.request_for_lang));
     if !input.custom.trim().is_empty() {

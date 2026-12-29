@@ -31,6 +31,8 @@ pub struct EnhanceParams<'a> {
     pub refinement: Option<&'a str>,
     /// `true` ao continuar um rascunho truncado: pede ao modelo apenas o sufixo restante.
     pub continuation: bool,
+    /// Diretiva opcional de Skills dinâmicas injetada no prompt de sistema.
+    pub skill_directive: Option<&'a str>,
 }
 
 impl<'a> EnhanceParams<'a> {
@@ -50,6 +52,7 @@ impl<'a> EnhanceParams<'a> {
             prior_result: None,
             refinement: None,
             continuation: false,
+            skill_directive: None,
         }
     }
 }
@@ -108,6 +111,7 @@ pub fn build_enhance_input(p: &EnhanceParams<'_>) -> EnhanceInput {
         request_for_lang: &request,
         custom: p.custom_instructions,
         rules: &p.rules,
+        skill_directive: p.skill_directive,
     });
     let user = build_user_message_with_refinement(
         &p.context.items,
@@ -398,5 +402,26 @@ mod tests {
             finish_continuation_output("/tdd ## Goal", "  <think>none</think> ", Some("/tdd")),
             None
         );
+    }
+
+    #[test]
+    fn skill_directive_is_injected_when_present() {
+        let ctx = block();
+        let plain = build_enhance_input(&EnhanceParams::new("fix login", &ctx));
+        assert!(!plain.system.contains("Skill ativa (Manual)"));
+
+        let directive = crate::skills::enhance::build_skill_system_directive(
+            &crate::skills::enhance::SkillSelectionMode::Manual(
+                crate::skills::catalog::PLAN.into(),
+            ),
+            crate::skills::catalog::built_in(),
+            crate::i18n::Lang::PtBr,
+        )
+        .expect("directive");
+        let mut params = EnhanceParams::new("fix login", &ctx);
+        params.skill_directive = Some(&directive);
+        let with_skill = build_enhance_input(&params);
+        assert!(with_skill.system.contains("Skill ativa (Manual)"));
+        assert!(with_skill.system.contains(crate::skills::catalog::PLAN));
     }
 }

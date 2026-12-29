@@ -10,6 +10,7 @@ import io.github.playertwo1.promptlens.core.finishOutput
 import io.github.playertwo1.promptlens.core.stripScope
 import io.github.playertwo1.promptlens.skills.InstructionOrigin
 import io.github.playertwo1.promptlens.skills.OriginKind
+import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
@@ -112,6 +113,11 @@ class EditorSession(
 
     /** Estrutura embutida do core, ou null para nenhuma. */
     fun setStructure(structureId: String?) = changeDraft { d -> if (d.structureId == structureId) null else d.copy(structureId = structureId) }
+
+    /** Define o modo dinâmico de Skills para o envio do Melhorar. */
+    fun setSkillSelection(selection: SkillSelectionMode) = changeDraft { d ->
+        if (d.skillSelection == selection) null else d.copy(skillSelection = selection)
+    }
 
     /** Soma o anexo ao rascunho se couber no teto total. Não cria revisão para duplicatas. */
     fun addAttachment(attachment: Attachment): AttachOutcome {

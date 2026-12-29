@@ -1,5 +1,8 @@
 package io.github.playertwo1.promptlens.editor
 
+import io.github.playertwo1.promptlens.skills.BuiltInSkills
+import io.github.playertwo1.promptlens.skills.SkillDynamicPromptBuilder
+import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -195,5 +198,67 @@ class PayloadBuilderTest {
             refinement = "ajuste",
         )
         assertEquals(PayloadResult.Blocked(FailureReason.RedactionFailed), result)
+    }
+
+    @Test
+    fun skillSelectionInjectsDynamicDirectiveIntoSystemPrompt() {
+        val off = ready(PayloadBuilder().build(draft("melhorar texto")))
+        assertFalse(off.system.contains("motor dinâmico de Skills"))
+
+        val manual = ready(
+            PayloadBuilder().build(
+                draft("criar plano de migração").copy(skillSelection = SkillSelectionMode.Manual(BuiltInSkills.PLAN)),
+            ),
+        )
+        assertTrue(manual.system.contains("motor dinâmico de Skills"))
+        assertTrue(manual.system.contains("Modo: MANUAL"))
+        assertTrue(manual.system.contains(SkillDynamicPromptBuilder.DATA_START))
+
+        val combined = ready(
+            PayloadBuilder().build(
+                draft("criar plano e revisar").copy(
+                    skillSelection = SkillSelectionMode.Combined(listOf(BuiltInSkills.GRILL_ME, BuiltInSkills.PLAN)),
+                ),
+            ),
+        )
+        assertTrue(combined.system.contains("Modo: COMBINADO"))
+        assertFalse(
+            "Diretiva Combined do Melhorar não deve pedir seção AVISOS",
+            combined.system.contains("AVISOS"),
+        )
+
+        val auto = ready(
+            PayloadBuilder().build(
+                draft("ajudar com tarefa").copy(skillSelection = SkillSelectionMode.Auto),
+            ),
+        )
+        assertTrue(auto.system.contains("Modo: AUTOMÁTICO"))
+        assertTrue(auto.system.contains(BuiltInSkills.REVIEW))
+        assertFalse(
+            "Diretiva do Melhorar não deve exigir cabeçalhos SKILLS:/PROMPT:",
+            manual.system.contains("Formato de resposta obrigatório:") ||
+                combined.system.contains("Formato de resposta obrigatório:") ||
+                auto.system.contains("SKILLS: <ids"),
+        )
+    }
+
+    @Test
+    fun missingOrEmptySkillSelectionBlocksPayloadWithoutSilentFallback() {
+        val missingManual = PayloadBuilder().build(
+            draft("criar plano").copy(skillSelection = SkillSelectionMode.Manual("skill-removida")),
+        )
+        assertEquals(PayloadResult.Blocked(FailureReason.SkillUnavailable), missingManual)
+
+        val missingCombined = PayloadBuilder().build(
+            draft("criar plano").copy(
+                skillSelection = SkillSelectionMode.Combined(listOf(BuiltInSkills.PLAN, "skill-removida")),
+            ),
+        )
+        assertEquals(PayloadResult.Blocked(FailureReason.SkillUnavailable), missingCombined)
+
+        val emptyCombined = PayloadBuilder().build(
+            draft("criar plano").copy(skillSelection = SkillSelectionMode.Combined(emptyList())),
+        )
+        assertEquals(PayloadResult.Blocked(FailureReason.SkillUnavailable), emptyCombined)
     }
 }

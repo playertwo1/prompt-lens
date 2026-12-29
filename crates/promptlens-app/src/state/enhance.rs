@@ -775,6 +775,37 @@ impl AppState {
             _ => None,
         };
         let (style, custom_instructions) = self.resolve_active_style_and_custom();
+        let skill_directive = if self.improve_skill_mode.is_off() {
+            None
+        } else {
+            let catalog: Vec<promptlens_core::skills::catalog::Skill> = self
+                .agents
+                .as_ref()
+                .map(|hub| {
+                    hub.catalog(|c| {
+                        promptlens_core::skills::catalog::built_in()
+                            .iter()
+                            .chain(c.imported().iter())
+                            .cloned()
+                            .collect()
+                    })
+                })
+                .unwrap_or_else(|| promptlens_core::skills::catalog::built_in().to_vec());
+            match promptlens_core::skills::enhance::try_build_skill_system_directive(
+                &self.improve_skill_mode,
+                &catalog,
+                self.lang,
+            ) {
+                Ok(directive) => directive,
+                Err(err) => {
+                    if self.apply_join_error_for_gen(generation, err.to_string()) {
+                        cx.emit(StateEvent::EnhanceFinished);
+                        cx.notify();
+                    }
+                    return;
+                }
+            }
+        };
         let resolved = self.resolve_editor_instructions(&prompt);
         let rules = resolved.raw_active_rules;
         let (var_root, var_workspace) = (request.root.clone(), request.workspace_name.clone());
@@ -861,6 +892,7 @@ impl AppState {
                 fallback_on: settings.fallback_on,
                 timeout_s: settings.timeout_seconds,
                 allow_env: settings.allow_env_keys,
+                skill_directive,
             };
             let (stream_tx, stream_rx) = stream_channel();
             let handle = promptlens_core::runtime::shared().spawn(run_job(

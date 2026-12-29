@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.editor
 
 import io.github.playertwo1.promptlens.core.FidelityReport
+import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 
@@ -39,6 +40,8 @@ data class Draft(
     val attachments: List<Attachment>,
     /** Id de uma estrutura embutida do core (`brief`, `steps`, `spec`, `plan`), ou null. */
     val structureId: String? = null,
+    /** Estratégia dinâmica de Skills aplicada ao envio (começa desligada). */
+    val skillSelection: SkillSelectionMode = SkillSelectionMode.Off,
 )
 
 /** Origem do texto melhorado. [Synthetic] é a saída simulada de debug e deve ser rotulada na UI. */
@@ -91,6 +94,9 @@ enum class FailureReason {
 
     /** Projeto, regra ou instrução mudou depois da prévia. Nada foi enviado até revisar. */
     OriginsChanged,
+
+    /** Uma skill selecionada no Melhorar não foi encontrada ou ficou indisponível. */
+    SkillUnavailable,
 }
 
 sealed interface ImproveState {
