@@ -22,9 +22,10 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -32,7 +33,8 @@ import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.core.MAX_QUICK_TEXT_CHARS
 import io.github.playertwo1.promptlens.core.SwarmPromptDraft
 import io.github.playertwo1.promptlens.core.SwarmTemplateId
-import io.github.playertwo1.promptlens.core.renderSwarmPrompt
+import io.github.playertwo1.promptlens.editor.FailureReason
+import io.github.playertwo1.promptlens.swarm.SwarmEnhanceResult
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
 import org.junit.Assert.assertEquals
@@ -41,7 +43,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.util.Locale
 
 @RunWith(AndroidJUnit4::class)
 class SwarmPromptScreensTest {
@@ -69,10 +70,11 @@ class SwarmPromptScreensTest {
                             leftOut = emptyList(),
                             saveStatus = SwarmPromptSaveStatus.Idle,
                             onEdit = {},
-                            onCopyPrompt = {},
+                            onGenerate = {},
                             onOpenInEditor = {},
                             onSaveQuickPrompt = { _, _ -> },
                             onBack = {},
+                            state = SwarmDynamicState(generated = GENERATED, markdown = "/swarm Build UI"),
                         )
                     }
                 }
@@ -93,39 +95,56 @@ class SwarmPromptScreensTest {
     }
 
     @Test
-    fun previewDisplaysLiveCharacterCounterAndUpdatesWithGoal() {
-        var draft by mutableStateOf(
-            SwarmPromptDraft(template = SwarmTemplateId.SwarmParallelImpl, goal = "Initial"),
-        )
-        val config = Configuration(rule.activity.resources.configuration).apply { setLocale(Locale.ENGLISH) }
+    fun resultIsEditableAndUpdatesTheCounter() {
+        val state = SwarmDynamicState(generated = GENERATED, markdown = "/swarm Initial")
         rule.setContent {
-            CompositionLocalProvider(LocalConfiguration provides config) {
-                PromptLensTheme(mode = ThemeMode.System) {
-                    SwarmPromptBuilderContent(
-                        draft = draft,
-                        leftOut = emptyList(),
-                        saveStatus = SwarmPromptSaveStatus.Idle,
-                        onEdit = { change -> draft = change(draft) },
-                        onCopyPrompt = {},
-                        onOpenInEditor = {},
-                        onSaveQuickPrompt = { _, _ -> },
-                        onBack = {},
-                    )
-                }
+            PromptLensTheme(mode = ThemeMode.System) {
+                SwarmPromptBuilderContent(
+                    draft = SwarmPromptDraft(goal = "Initial"),
+                    leftOut = emptyList(),
+                    saveStatus = SwarmPromptSaveStatus.Idle,
+                    onEdit = {},
+                    onGenerate = {},
+                    onOpenInEditor = {},
+                    onSaveQuickPrompt = { _, _ -> },
+                    onBack = {},
+                    state = state,
+                )
             }
         }
 
-        val expected = renderSwarmPrompt(draft, "en")
+        rule.onNodeWithTag("swarm_ai_summary").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("swarm_prompt_preview").performScrollTo().performTextReplacement("/swarm Edited goal")
+        rule.runOnIdle { assertEquals("/swarm Edited goal", state.markdown) }
         rule.onNodeWithTag("swarm_prompt_counter")
             .performScrollTo()
-            .assertIsDisplayed()
-            .assertTextContains(str(R.string.prompt_counter, expected.length, MAX_QUICK_TEXT_CHARS))
+            .assertTextContains(str(R.string.prompt_counter, state.markdown.length, MAX_QUICK_TEXT_CHARS))
+    }
 
-        rule.runOnIdle { draft = draft.copy(goal = "Initial goal extended") }
-        val updated = renderSwarmPrompt(draft, "en")
-        rule.onNodeWithTag("swarm_prompt_counter")
-            .performScrollTo()
-            .assertTextContains(str(R.string.prompt_counter, updated.length, MAX_QUICK_TEXT_CHARS))
+    @Test
+    fun failureShowsRetryAndNoStaticPrompt() {
+        val state = SwarmDynamicState().apply { apply(SwarmEnhanceResult.Failed(FailureReason.NoProvider)) }
+        var retries = 0
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                SwarmPromptBuilderContent(
+                    draft = SwarmPromptDraft(goal = "Sync"),
+                    leftOut = emptyList(),
+                    saveStatus = SwarmPromptSaveStatus.Idle,
+                    onEdit = {},
+                    onGenerate = { retries++ },
+                    onOpenInEditor = {},
+                    onSaveQuickPrompt = { _, _ -> },
+                    onBack = {},
+                    state = state,
+                )
+            }
+        }
+
+        rule.onNodeWithTag("swarm_ai_error").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("swarm_prompt_preview").assertDoesNotExist()
+        rule.onNodeWithTag("swarm_retry_ai").performScrollTo().performClick()
+        rule.runOnIdle { assertEquals(1, retries) }
     }
 
     @Test
@@ -160,7 +179,7 @@ class SwarmPromptScreensTest {
                     leftOut = emptyList(),
                     saveStatus = SwarmPromptSaveStatus.Idle,
                     onEdit = {},
-                    onCopyPrompt = {},
+                    onGenerate = {},
                     onOpenInEditor = {},
                     onSaveQuickPrompt = { _, _ -> },
                     onBack = {},
@@ -186,7 +205,7 @@ class SwarmPromptScreensTest {
                     leftOut = emptyList(),
                     saveStatus = SwarmPromptSaveStatus.Idle,
                     onEdit = { change -> draft = change(draft) },
-                    onCopyPrompt = {},
+                    onGenerate = {},
                     onOpenInEditor = {},
                     onSaveQuickPrompt = { _, _ -> },
                     onBack = {},
@@ -203,30 +222,7 @@ class SwarmPromptScreensTest {
         }
     }
 
-    @Test
-    fun localeChangeRecomposesPromptPreviewImmediately() {
-        var activeLocale by mutableStateOf(Locale.forLanguageTag("pt-BR"))
-        val baseConfig = rule.activity.resources.configuration
-        rule.setContent {
-            val config = Configuration(baseConfig).apply { setLocale(activeLocale) }
-            CompositionLocalProvider(LocalConfiguration provides config) {
-                PromptLensTheme(mode = ThemeMode.System) {
-                    SwarmPromptBuilderContent(
-                        draft = SwarmPromptDraft(template = SwarmTemplateId.SwarmParallelImpl, goal = "Sync"),
-                        leftOut = emptyList(),
-                        saveStatus = SwarmPromptSaveStatus.Idle,
-                        onEdit = {},
-                        onCopyPrompt = {},
-                        onOpenInEditor = {},
-                        onSaveQuickPrompt = { _, _ -> },
-                        onBack = {},
-                    )
-                }
-            }
-        }
-
-        rule.onNodeWithText("Workers e donos", substring = true).performScrollTo().assertExists()
-        rule.runOnIdle { activeLocale = Locale.ENGLISH }
-        rule.onNodeWithText("Workers and ownership", substring = true).performScrollTo().assertExists()
+    private companion object {
+        val GENERATED = SwarmGenerated(listOf(SwarmTemplateId.SwarmParallelImpl), "Partes independentes", emptyList())
     }
 }

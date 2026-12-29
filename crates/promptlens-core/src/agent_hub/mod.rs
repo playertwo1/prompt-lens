@@ -21,7 +21,12 @@ use crate::remote::{
     SourceCipher, TokenVault,
 };
 use crate::rules::Rule;
-use crate::skills::catalog::{DiskSkillFile, FILE_NAME as SKILLS_FILE, SkillCatalog};
+use crate::skills::catalog::{
+    DiskSkillFile, FILE_NAME as SKILLS_FILE, Skill, SkillCatalog, built_in,
+};
+use crate::skills::enhance::{
+    SkillEnhanceError, SkillEnhanceRequest, SkillEnhanceResult, enhance_with_skills,
+};
 use crate::skills::sections::{
     self, DiskSectionFile, FILE_NAME as SECTIONS_FILE, SectionApplyResult, SectionPreviewResult,
     SectionRejection, SectionSaveOutcome, SkillSectionOverride, SkillSectionStore,
@@ -29,8 +34,9 @@ use crate::skills::sections::{
 };
 use crate::skills::session::SkillState;
 use crate::swarm::{
-    CompleterAgent, SwarmAccess, SwarmEnhanceResult, SwarmEnhanceSource, SwarmFileStore, SwarmHub,
-    SwarmPromptDraft, SwarmServices, SwarmStart, enhance_swarm_draft,
+    CompleterAgent, SwarmAccess, SwarmEnhanceError, SwarmEnhanceRequest, SwarmEnhanceResult,
+    SwarmFileStore, SwarmHub, SwarmServices, SwarmStart, build_swarm_enhance_prompt,
+    enhance_with_swarm,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -582,22 +588,22 @@ impl AgentHub {
         self.swarm.start().await
     }
 
-    /// Aprimora um rascunho de Enxame, tentando os provedores habilitados na ordem até um responder.
-    /// Sem conta configurada ou se todas falharem, retorna o molde local com segurança.
-    pub async fn enhance_swarm_draft(
+    /// Gera um prompt de Enxame com IA, tentando as contas habilitadas na ordem até uma responder.
+    /// Sem conta ativa ou se todas falharem, devolve erro: nunca um molde fixo.
+    pub async fn enhance_with_swarm(
         &self,
-        draft: &SwarmPromptDraft,
-        lang: &str,
+        req: &SwarmEnhanceRequest,
         cancel: &CancellationToken,
-    ) -> SwarmEnhanceResult {
+    ) -> Result<SwarmEnhanceResult, SwarmEnhanceError> {
+        // Pedido inválido falha antes de abrir o cofre de chaves.
+        build_swarm_enhance_prompt(req)?;
         let HubConfig {
             profiles, timeout, ..
         } = self.accounts.config();
-        let completer = Some(self.completer.as_ref());
-        let mut failed = None;
+        let mut last_error = SwarmEnhanceError::NoProvider;
         for profile in profiles.into_iter().filter(|p| p.enabled) {
             if cancel.is_cancelled() {
-                break;
+                return Err(SwarmEnhanceError::Cancelled);
             }
             let accounts = Arc::clone(&self.accounts);
             let entry = tokio::task::spawn_blocking(move || accounts.entry(&account_of(&profile)))
@@ -607,17 +613,69 @@ impl AgentHub {
             if entry.is_none() {
                 continue;
             }
-            let result =
-                enhance_swarm_draft(draft, lang, completer, entry.as_ref(), timeout, cancel).await;
-            if result.source == SwarmEnhanceSource::Ai {
-                return result;
+            match enhance_with_swarm(
+                req,
+                self.completer.as_ref(),
+                entry.as_ref(),
+                timeout,
+                cancel,
+            )
+            .await
+            {
+                Err(error) if error != SwarmEnhanceError::Cancelled => last_error = error,
+                done => return done,
             }
-            failed = Some(result);
         }
-        match failed {
-            Some(result) => result,
-            None => enhance_swarm_draft(draft, lang, completer, None, timeout, cancel).await,
+        Err(last_error)
+    }
+
+    /// Gera ou aprimora um prompt dinamicamente usando Skills (embutidas e importadas).
+    /// Tenta as contas habilitadas na ordem até uma responder.
+    /// **Sem fallback silencioso para texto fixo:** sem conta ativa ou em erro, retorna `Err`.
+    pub async fn enhance_with_skills(
+        &self,
+        req: &SkillEnhanceRequest,
+        cancel: &CancellationToken,
+    ) -> Result<SkillEnhanceResult, SkillEnhanceError> {
+        let catalog: Vec<Skill> = {
+            let guard = lock(&self.catalog);
+            built_in()
+                .iter()
+                .chain(guard.imported().iter())
+                .cloned()
+                .collect()
+        };
+        let HubConfig {
+            profiles, timeout, ..
+        } = self.accounts.config();
+        let completer = Some(self.completer.as_ref());
+        let mut last_error: Option<SkillEnhanceError> = None;
+        for profile in profiles.into_iter().filter(|p| p.enabled) {
+            if cancel.is_cancelled() {
+                return Err(SkillEnhanceError::Cancelled);
+            }
+            let accounts = Arc::clone(&self.accounts);
+            let entry = tokio::task::spawn_blocking(move || accounts.entry(&account_of(&profile)))
+                .await
+                .ok()
+                .flatten();
+            if entry.is_none() {
+                continue;
+            }
+            match enhance_with_skills(req, &catalog, completer, entry.as_ref(), timeout, cancel)
+                .await
+            {
+                Ok(result) => return Ok(result),
+                Err(SkillEnhanceError::Cancelled) => return Err(SkillEnhanceError::Cancelled),
+                Err(
+                    err @ (SkillEnhanceError::EmptyRequest | SkillEnhanceError::MissingSkill(_)),
+                ) => {
+                    return Err(err);
+                }
+                Err(err) => last_error = Some(err),
+            }
         }
+        Err(last_error.unwrap_or(SkillEnhanceError::NoProvider))
     }
 
     fn watch_swarm(self: &Arc<Self>) {

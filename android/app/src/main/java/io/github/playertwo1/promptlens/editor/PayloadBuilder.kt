@@ -23,14 +23,20 @@ import io.github.playertwo1.promptlens.core.fitBudgetWithReport
 import io.github.playertwo1.promptlens.core.itemOf
 import io.github.playertwo1.promptlens.core.redactAttachmentDetailed
 import io.github.playertwo1.promptlens.core.redactSecretsDetailed
+import io.github.playertwo1.promptlens.skills.BuiltInSkills
 import io.github.playertwo1.promptlens.skills.InstructionOrigin
 import io.github.playertwo1.promptlens.skills.InstructionResolver
 import io.github.playertwo1.promptlens.skills.OriginKind
 import io.github.playertwo1.promptlens.skills.OriginProject
 import io.github.playertwo1.promptlens.skills.OriginReason
 import io.github.playertwo1.promptlens.skills.OriginSource
+import io.github.playertwo1.promptlens.skills.Skill
+import io.github.playertwo1.promptlens.skills.SkillDynamicPromptBuilder
+import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import io.github.playertwo1.promptlens.skills.sanitizeProjectLabel
 import io.github.playertwo1.promptlens.skills.skillDigest
+import io.github.playertwo1.promptlens.swarm.SwarmDynamicPromptBuilder
+import io.github.playertwo1.promptlens.swarm.SwarmSelectionMode
 import java.time.LocalDateTime
 
 /** Fonte do envio: o rascunho (attachmentId = null) ou um anexo incluído. */
@@ -113,6 +119,8 @@ class PayloadBuilder(
     private val tokenEncoding: () -> TokenEncoding = { TokenEncoding.DEFAULT },
     /** Substituição opcional de orçamento de tokens sobre o nível selecionado. */
     private val customTokenBudget: () -> Int? = { null },
+    /** Catálogo disponível para diretivas dinâmicas de Skills (embutidas + importadas). */
+    private val availableSkills: () -> List<Skill> = { BuiltInSkills.all },
 ) {
     private data class RedactedInputs(
         val draftReport: RedactionReport,
@@ -229,7 +237,7 @@ class PayloadBuilder(
             unavailableFiles = unavailableFiles,
             mask = maskFn,
         )
-        val envelope = envelopeFor(
+        val baseEnvelope = envelopeFor(
             text = redacted.draftReport.text,
             style = style,
             structure = structure,
@@ -237,6 +245,19 @@ class PayloadBuilder(
             activeRules = resolvedRules.activeTexts,
             priorResult = redacted.priorReport?.text,
             refinement = redacted.refinementReport?.text,
+            forceNoBypass = draft.skillSelection != SkillSelectionMode.Off || draft.swarmSelection != SwarmSelectionMode.Off,
+        )
+        val directives = when (val resolved = resolveDirectives(draft, baseEnvelope.activeCommand)) {
+            is DirectivesResolution.Ready -> resolved.directives
+            is DirectivesResolution.Failed -> return PayloadResult.Blocked(resolved.reason)
+        }
+        val harmony = if (directives.size > 1) HARMONY_DIRECTIVE else null
+        val mergedSystem = mergeSystemDirectives(baseEnvelope.system, directives + listOfNotNull(harmony))
+        val envelope = Envelope(
+            system = mergedSystem,
+            user = baseEnvelope.user,
+            activeCommand = baseEnvelope.activeCommand,
+            bypass = baseEnvelope.bypass,
         )
         val safeProject = sanitizeProjectLabel(effectiveProjectName ?: effectiveProjectId, maskFn)
         val origins = buildOrigins(draft, structure, envelope, resolvedRules.origins, safeProject)
@@ -261,7 +282,9 @@ class PayloadBuilder(
                 tokenTree = buildTokenTree(packed.fitted, encoding, 0),
                 bytes = bytes,
                 origins = origins,
-                systemContext = resolvedRules.activeTexts + structure?.sections.orEmpty(),
+                systemContext = resolvedRules.activeTexts +
+                    structure?.sections.orEmpty() +
+                    directives,
             ),
         )
     }
@@ -317,6 +340,7 @@ class PayloadBuilder(
         activeRules: List<String>,
         priorResult: String? = null,
         refinement: String? = null,
+        forceNoBypass: Boolean = false,
     ): Envelope {
         val input = buildEnhanceInput(
             EnhanceParams(
@@ -329,7 +353,7 @@ class PayloadBuilder(
                 refinement = refinement,
             ),
         )
-        if (input.bypass == null || fitted.isEmpty()) {
+        if (input.bypass == null || (fitted.isEmpty() && !forceNoBypass)) {
             return Envelope(input.system, input.user, input.activeCommand, input.bypass)
         }
         val system = buildSystemPrompt(
@@ -339,10 +363,70 @@ class PayloadBuilder(
         return Envelope(system, user, null, null)
     }
 
+    private sealed interface DirectivesResolution {
+        data class Ready(val directives: List<String>) : DirectivesResolution
+        data class Failed(val reason: FailureReason) : DirectivesResolution
+    }
+
+    /** Diretivas ativas de Skills e de Enxame, nessa ordem. Qualquer uma indisponível bloqueia o envio. */
+    private fun resolveDirectives(draft: Draft, activeCommand: String?): DirectivesResolution {
+        val skill = when (val resolved = resolveSkillDirective(draft.skillSelection)) {
+            SkillDirectiveResolution.Off -> null
+            is SkillDirectiveResolution.Ready -> resolved.directive
+            SkillDirectiveResolution.MissingSkill -> return DirectivesResolution.Failed(FailureReason.SkillUnavailable)
+            SkillDirectiveResolution.RedactionFailed -> return DirectivesResolution.Failed(FailureReason.RedactionFailed)
+        }
+        val swarm = when (val resolved = SwarmDynamicPromptBuilder.resolveSystemDirective(draft.swarmSelection, activeCommand)) {
+            SwarmDynamicPromptBuilder.SwarmDirectiveResult.Off -> null
+            is SwarmDynamicPromptBuilder.SwarmDirectiveResult.Ready -> resolved.directive
+            SwarmDynamicPromptBuilder.SwarmDirectiveResult.EmptySelection ->
+                return DirectivesResolution.Failed(FailureReason.SwarmUnavailable)
+        }
+        return DirectivesResolution.Ready(listOfNotNull(skill, swarm))
+    }
+
+    private sealed interface SkillDirectiveResolution {
+        data object Off : SkillDirectiveResolution
+        data class Ready(val directive: String) : SkillDirectiveResolution
+        data object MissingSkill : SkillDirectiveResolution
+        data object RedactionFailed : SkillDirectiveResolution
+    }
+
+    private fun resolveSkillDirective(selection: SkillSelectionMode): SkillDirectiveResolution {
+        if (selection == SkillSelectionMode.Off) return SkillDirectiveResolution.Off
+        return try {
+            when (
+                val result = SkillDynamicPromptBuilder.resolveSystemDirective(
+                    mode = selection,
+                    availableSkills = availableSkills(),
+                    redactor = redactor::text,
+                )
+            ) {
+                SkillDynamicPromptBuilder.SkillDirectiveResult.Off -> SkillDirectiveResolution.Off
+                is SkillDynamicPromptBuilder.SkillDirectiveResult.Ready ->
+                    SkillDirectiveResolution.Ready(result.directive)
+                is SkillDynamicPromptBuilder.SkillDirectiveResult.MissingSkills ->
+                    SkillDirectiveResolution.MissingSkill
+            }
+        } catch (_: RuntimeException) {
+            SkillDirectiveResolution.RedactionFailed
+        }
+    }
+
+    private fun mergeSystemDirectives(baseSystem: String, directives: List<String>): String {
+        val extras = directives.map(String::trim).filter(String::isNotEmpty)
+        if (extras.isEmpty()) return baseSystem
+        return (listOf(baseSystem.trimEnd()) + extras).joinToString("\n\n")
+    }
+
     private companion object {
         const val FILE_KIND = "file"
         const val SNIPPET_KIND = "snippet"
         const val TRIMMED_NOTE = "trimmed"
+
+        /** Só com Skills e Enxame ativos juntos: um único prompt, sem duas respostas nem seções repetidas. */
+        const val HARMONY_DIRECTIVE =
+            "Skills e Enxame estão ativos juntos. Entregue um único prompt final: as Skills definem a estratégia do conteúdo e o Enxame define a equipe e a coordenação. Distribua as etapas das Skills entre os subagentes, sem repetir seções, e registre conflitos insolúveis em uma só seção `## Pontos em aberto`."
     }
 }
 

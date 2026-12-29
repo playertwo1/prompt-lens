@@ -5290,6 +5290,8 @@ fn retry_ab_slot_preserves_slot_quick_for_adopt_ab_slot_state() {
                 output_language: "en".into(),
                 custom_instructions: String::new(),
                 rules: Vec::new(),
+                skill_directive: None,
+                swarm_directive: None,
                 attachments: Vec::new(),
                 mask_secrets: false,
                 profiles: vec![profile.clone()],
@@ -7082,4 +7084,21 @@ fn fresh_reader_cancellation_fires_across_state_mutations_and_drop() {
     // 7. AppState::drop cancels active token.
     drop(state);
     assert!(newer_tok.is_cancelled());
+}
+
+#[test]
+fn invalid_swarm_selection_fails_the_enhance_instead_of_running_without_swarm() {
+    use promptlens_core::swarm::{SwarmSelectionMode, SwarmTemplateId};
+    let mut state = AppState::new();
+    state.enhance_gen = 1;
+    assert!(state.improve_swarm_mode.is_off() && state.improve_skill_mode.is_off());
+    assert_eq!(state.swarm_directive_for_gen(1), Ok(None));
+
+    state.improve_swarm_mode = SwarmSelectionMode::Manual(SwarmTemplateId::Boost);
+    assert!(matches!(state.swarm_directive_for_gen(1), Ok(Some(_))));
+
+    state.improve_swarm_mode = SwarmSelectionMode::Combined(Vec::new());
+    assert_eq!(state.swarm_directive_for_gen(1), Err(true));
+    assert!(matches!(state.phase, Phase::Failed { .. }));
+    assert_eq!(state.swarm_directive_for_gen(2), Err(false));
 }

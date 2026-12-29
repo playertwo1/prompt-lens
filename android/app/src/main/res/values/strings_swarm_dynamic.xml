@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="swarm_dynamic_label">Enxame</string>
+    <string name="swarm_dynamic_auto_hint">A IA avalia o pedido e escolhe 0, 1 ou mais modelos de enxame.</string>
+    <string name="swarm_dynamic_models_label">Modelos escolhidos</string>
+    <string name="swarm_dynamic_no_models">Nenhum: um agente basta para este pedido.</string>
+    <string name="swarm_unavailable">Escolha pelo menos um modelo de enxame.</string>
+</resources>

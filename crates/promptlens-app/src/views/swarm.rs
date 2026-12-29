@@ -1,7 +1,8 @@
 //! Área **Enxame**: Criador de Prompts reutilizáveis para `/swarm`, `/boost`, `/teamwork` e `@subagent`,
 //! com acesso somente leitura ao histórico de enxames já salvos em disco.
 //!
-//! 100% local e sem execução: não inicia agentes, não chama LLM e não exige contas/orçamento.
+//! A IA configurada monta o prompt a partir do pedido; nada aqui inicia agentes. Falha vira erro com
+//! **Tentar de novo**, nunca um molde fixo.
 
 mod assist;
 mod logic;
@@ -20,16 +21,17 @@ use gpui::{
     SharedString, Styled, Subscription, Window, div, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
-use logic::Screen;
+use logic::{GenMode, Screen};
+pub use logic::{template_glyph, template_title_key, toggle};
 use promptlens_core::agent_chat::Conversation;
 use promptlens_core::agent_hub::AgentHub;
-use promptlens_core::i18n::Lang;
+use promptlens_core::context::CancellationToken;
 use promptlens_core::quick::MAX_QUICK_TEXT_CHARS;
 use promptlens_core::storage::{Storage, load_swarm_draft, save_swarm_draft};
 use promptlens_core::swarm::advisor::SliceWarning;
 use promptlens_core::swarm::{
-    SwarmEnhanceSource, SwarmPromptDraft, SwarmRenderMode, SwarmTemplateId, TeamworkPath,
-    render_swarm_prompt_with_mode,
+    SwarmEnhanceError, SwarmEnhanceRequest, SwarmEnhanceResult, SwarmPromptDraft, SwarmTemplateId,
+    TeamworkPath, swarm_context_blocks,
 };
 use std::cell::RefCell;
 use std::time::Duration;
@@ -62,9 +64,17 @@ pub struct View {
     pub(super) copied_feedback: bool,
     copied_feedback_gen: u64,
     pub(super) notice: Option<&'static str>,
-    pub(super) enhancing: bool,
-    /// Resultado aprimorado por IA atrelado à `draft_revision` em que foi gerado.
-    pub(super) enhanced: Option<(u64, SharedString, SwarmEnhanceSource)>,
+    pub(super) gen_mode: GenMode,
+    /// Modelos marcados no modo Combinado, na ordem da escolha.
+    pub(super) combined: Vec<SwarmTemplateId>,
+    pub(super) details_open: bool,
+    pub(super) refinement: Entity<InputState>,
+    pub(super) result_editor: Entity<TextareaState>,
+    /// Geração em andamento. Cancelada e descartada quando os campos são limpos.
+    pub(super) generating: Option<CancellationToken>,
+    pub(super) error: Option<SwarmEnhanceError>,
+    /// Último resultado e a `draft_revision` que o gerou.
+    pub(super) result: Option<(u64, SwarmEnhanceResult)>,
     /// Só um texto do histórico aparece por vez.
     pub(super) markdown: RefCell<IncrementalMarkdown>,
 }
@@ -120,8 +130,14 @@ impl View {
             copied_feedback: false,
             copied_feedback_gen: 0,
             notice: None,
-            enhancing: false,
-            enhanced: None,
+            gen_mode: GenMode::Manual,
+            combined: Vec::new(),
+            details_open: false,
+            refinement: app::input(window, cx, &l.t("ui.swarm_refinement_hint")),
+            result_editor: app::textarea(window, cx, "", (8, 20)),
+            generating: None,
+            error: None,
+            result: None,
             markdown: RefCell::default(),
         };
         if !goal_val.is_empty() {
@@ -181,22 +197,13 @@ impl View {
         self.notice = None;
     }
 
-    pub(super) fn preview_prompt(&self, lang: Lang) -> SharedString {
-        if let Some((rev, text, SwarmEnhanceSource::Ai)) = &self.enhanced
-            && *rev == self.draft_revision
-        {
-            return text.clone();
+    /// O modelo aparece marcado no modo atual?
+    pub(super) fn is_picked(&self, id: SwarmTemplateId) -> bool {
+        match self.gen_mode {
+            GenMode::Manual => self.draft.template == id,
+            GenMode::Combined => self.combined.contains(&id),
+            GenMode::Auto => false,
         }
-        self.cache
-            .borrow_mut()
-            .preview_prompt(self.draft_revision, &self.draft, lang)
-    }
-
-    pub(super) fn is_ai_enhanced(&self) -> bool {
-        matches!(
-            &self.enhanced,
-            Some((rev, _, SwarmEnhanceSource::Ai)) if *rev == self.draft_revision
-        )
     }
 
     pub(super) fn slice_warnings(&self) -> Vec<SliceWarning> {
@@ -297,6 +304,9 @@ impl View {
                 persist_draft(this, cx);
             }),
         ];
+        subscriptions.push(on_change(&self.result_editor, window, cx, |this, _, _| {
+            this.areas.swarm.clear_copied_feedback();
+        }));
         for (field, input) in self.contract.iter().enumerate() {
             subscriptions.push(on_change(input, window, cx, move |this, _, cx| {
                 let view = &mut this.areas.swarm;
@@ -349,6 +359,9 @@ impl View {
         self.subagent_target.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.swarm_subagent_target_hint"), window, cx)
         });
+        self.refinement.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.swarm_refinement_hint"), window, cx)
+        });
         for (input, key) in self.contract.iter().zip(assist::CONTRACT_HINTS) {
             input.update(cx, |i, cx| i.set_placeholder(l.t(key), window, cx));
         }
@@ -386,7 +399,7 @@ fn on_change<T: EventEmitter<InputEvent> + 'static>(
 /// Ação principal da tela (`Ctrl+Enter`).
 pub fn confirm(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
     match this.areas.swarm.screen.clone() {
-        Screen::Builder => copy_prompt(this, window, cx),
+        Screen::Builder => generate(this, window, cx),
         Screen::Runs => {}
         Screen::Run(id) => run::confirm_run(this, &id, window, cx),
         Screen::Output { run, target } => run::confirm_output(this, &run, &target, window, cx),
@@ -534,44 +547,103 @@ pub(super) fn select_teamwork_path(
     cx.notify();
 }
 
-pub(super) fn enhance_with_ai(
+pub(super) fn set_mode(this: &mut PromptLens, mode: GenMode, cx: &mut Context<PromptLens>) {
+    let view = &mut this.areas.swarm;
+    if view.gen_mode == mode {
+        return;
+    }
+    if mode == GenMode::Combined && view.combined.is_empty() {
+        view.combined.push(view.draft.template);
+    }
+    view.gen_mode = mode;
+    // Muda a revisão: um ajuste não reaproveita o resultado de outro modo.
+    view.draft_mut();
+    view.error = None;
+    view.notice = None;
+    cx.notify();
+}
+
+/// Escolhe o modelo no modo Manual, ou marca e desmarca no Combinado.
+pub(super) fn pick_template(
     this: &mut PromptLens,
+    id: SwarmTemplateId,
     window: &mut Window,
     cx: &mut Context<PromptLens>,
 ) {
-    if this.areas.swarm.enhancing {
-        return;
-    }
-    let draft = this.areas.swarm.draft().clone();
-    if !promptlens_core::swarm::has_meaningful_input(&draft) {
-        this.areas.swarm.notice = Some("ui.swarm_enhance_empty");
+    let view = &mut this.areas.swarm;
+    view.error = None;
+    if view.gen_mode == GenMode::Combined {
+        logic::toggle(&mut view.combined, id);
+        view.draft_mut();
+        view.notice = None;
         cx.notify();
+    } else {
+        view.gen_mode = GenMode::Manual;
+        select_template(this, id, window, cx);
+    }
+}
+
+/// Gera, refaz ou tenta de novo com o que está na tela.
+pub(super) fn generate(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
+    if this.areas.swarm.generating.is_some() {
         return;
     }
-    let rev = this.areas.swarm.draft_revision;
-    let lang = logic::lang_code(this.st.read(cx).l().0);
-    this.areas.swarm.enhancing = true;
-    this.areas.swarm.notice = None;
+    let lang = this.st.read(cx).l().0;
+    let has_agents = this.agents(cx).is_some();
+    let view = &mut this.areas.swarm;
+    let revision = view.draft_revision;
+    let mode = logic::selection(view.gen_mode, view.draft.template, &view.combined);
+    let refinement = view.refinement.read(cx).value().trim().to_string();
+    let previous_result = view
+        .result
+        .as_ref()
+        .filter(|(made_at, _)| *made_at == revision)
+        .map(|_| view.result_editor.read(cx).value().to_string());
+    let request = SwarmEnhanceRequest {
+        request: view.draft.goal.clone(),
+        context: swarm_context_blocks(&view.draft, &mode),
+        mode,
+        refinement: (!refinement.is_empty()).then_some(refinement),
+        previous_result,
+        language: logic::lang_code(lang).to_string(),
+    };
+    view.reset_feedback();
+    view.error = None;
+    cx.notify();
+    if !has_agents {
+        view.error = Some(SwarmEnhanceError::NoProvider);
+        return;
+    }
+    let cancel = CancellationToken::new();
+    view.generating = Some(cancel.clone());
+    let job = cancel.clone();
     this.run_agent(
         window,
         cx,
-        move |hub| async move {
-            let cancel = promptlens_core::context::CancellationToken::new();
-            hub.enhance_swarm_draft(&draft, lang, &cancel).await
-        },
-        move |this, result, _, _| {
+        move |hub| async move { hub.enhance_with_swarm(&request, &job).await },
+        move |this, outcome, window, cx| {
+            // Campos limpos durante a geração: o resultado não vale mais.
+            if cancel.is_cancelled() {
+                return;
+            }
             let view = &mut this.areas.swarm;
-            view.enhancing = false;
-            let notice = match result.source {
-                SwarmEnhanceSource::Ai => "ui.swarm_enhance_done",
-                SwarmEnhanceSource::FallbackNoProvider => "ui.swarm_enhance_fallback_no_provider",
-                SwarmEnhanceSource::FallbackError => "ui.swarm_enhance_fallback_error",
-            };
-            view.enhanced = Some((rev, SharedString::from(result.prompt), result.source));
-            view.clear_copied_feedback();
-            view.notice = Some(notice);
+            view.generating = None;
+            match outcome {
+                Ok(result) => {
+                    let text = result.prompt_markdown.clone();
+                    view.result = Some((revision, result));
+                    view.result_editor
+                        .clone()
+                        .update(cx, |i, cx| i.set_value(text, window, cx));
+                }
+                Err(error) => view.error = Some(error),
+            }
         },
     );
+}
+
+fn result_text(this: &PromptLens, cx: &Context<PromptLens>) -> String {
+    this.areas.swarm.result_editor.read(cx).value().to_string()
 }
 
 pub(super) fn copy_prompt(
@@ -579,8 +651,7 @@ pub(super) fn copy_prompt(
     _window: &mut Window,
     cx: &mut Context<PromptLens>,
 ) {
-    let lang = this.st.read(cx).l().0;
-    let prompt = this.areas.swarm.preview_prompt(lang).to_string();
+    let prompt = result_text(this, cx);
     copy_text(this, prompt, "ui.swarm_copied_notice", cx);
 }
 
@@ -615,8 +686,7 @@ pub(super) fn open_in_improve(
     window: &mut Window,
     cx: &mut Context<PromptLens>,
 ) {
-    let lang = this.st.read(cx).l().0;
-    let prompt = this.areas.swarm.preview_prompt(lang);
+    let prompt = result_text(this, cx);
     let current = this.composer_text(cx);
     if logic::needs_improve_overwrite_confirm(&current, &prompt)
         && !this.confirm_click(IMPROVE_CONFIRM_KEY, cx)
@@ -636,17 +706,18 @@ pub(super) fn save_to_quick(
     cx: &mut Context<PromptLens>,
 ) {
     let l = this.st.read(cx).l();
-    let prompt = render_swarm_prompt_with_mode(
-        this.areas.swarm.draft(),
-        logic::lang_code(l.0),
-        SwarmRenderMode::QuickTemplate,
-    );
+    let prompt = result_text(this, cx);
     if prompt.chars().count() > MAX_QUICK_TEXT_CHARS {
         this.areas.swarm.notice = Some("ui.swarm_too_long");
         cx.notify();
         return;
     }
-    let title = logic::quick_prompt_title(l, this.areas.swarm.draft());
+    let view = &this.areas.swarm;
+    let applied = view
+        .result
+        .as_ref()
+        .and_then(|(_, r)| r.applied_templates.first().copied());
+    let title = logic::quick_prompt_title(l, applied, &view.draft().goal);
     if this.edit_quick(None, None, Some(prompt), window, cx) {
         this.inp
             .quick_title
@@ -660,7 +731,8 @@ pub(super) fn clear_fields(
     window: &mut Window,
     cx: &mut Context<PromptLens>,
 ) {
-    if logic::has_clearable_content(this.areas.swarm.draft())
+    let view = &this.areas.swarm;
+    if (view.result.is_some() || logic::has_clearable_content(view.draft()))
         && !this.confirm_click(CLEAR_CONFIRM_KEY, cx)
     {
         return;
@@ -682,10 +754,20 @@ fn reset_builder_inputs(
     let template = this.areas.swarm.draft().template;
     let teamwork_path = this.areas.swarm.draft().teamwork_path;
     this.areas.swarm.reset_feedback();
-    this.areas.swarm.enhanced = None;
+    if let Some(running) = this.areas.swarm.generating.take() {
+        running.cancel();
+    }
+    this.areas.swarm.error = None;
+    this.areas.swarm.result = None;
     this.areas.swarm.quiz = assist::Quiz::default();
     this.areas.swarm.contract_open = None;
     let view = &this.areas.swarm;
+    view.refinement
+        .clone()
+        .update(cx, |i, cx| i.set_value("", window, cx));
+    view.result_editor
+        .clone()
+        .update(cx, |i, cx| i.set_value("", window, cx));
     view.goal
         .clone()
         .update(cx, |i, cx| i.set_value(goal.to_string(), window, cx));

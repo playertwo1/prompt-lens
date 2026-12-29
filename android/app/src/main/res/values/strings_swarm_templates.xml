@@ -42,7 +42,7 @@
 
     <string name="swarm_tpl_continue">Montar prompt</string>
     <string name="swarm_tpl_builder_title">Criador de prompt</string>
-    <string name="swarm_tpl_builder_note">Gera apenas um prompt pronto para copiar, melhorar no editor ou salvar. Não exige conta nem executa agentes.</string>
+    <string name="swarm_tpl_builder_note">Descreva o pedido e gere com IA um prompt adaptado, para copiar, editar ou enviar ao Editor. Exige uma conta conectada e não executa agentes.</string>
     <string name="swarm_tpl_badge_readonly">Somente leitura</string>
     <string name="swarm_tpl_target_label">Destino</string>
     <string name="swarm_tpl_target_antigravity">Antigravity</string>
@@ -83,7 +83,6 @@
     <string name="swarm_tpl_subagent_target_label">Subagente alvo</string>
     <string name="swarm_tpl_subagent_target_hint">research, browser, self ou nome customizado</string>
 
-    <string name="swarm_tpl_preview_title">Prévia do prompt pronto</string>
     <string name="swarm_tpl_action_copy">Copiar prompt</string>
     <string name="swarm_tpl_action_copied">Prompt copiado</string>
     <string name="swarm_tpl_action_editor">Abrir no Editor / Melhorar</string>
@@ -124,10 +123,4 @@
     <string name="swarm_contract_depends">Depende de</string>
     <string name="swarm_contract_done">Pronto quando</string>
     <string name="swarm_contract_returns">Entrega</string>
-    <string name="swarm_tpl_ai_enhance">Aprimorar com IA</string>
-    <string name="swarm_tpl_ai_enhancing">Aprimorando com IA…</string>
-    <string name="swarm_tpl_ai_revert">Voltar ao modelo base</string>
-    <string name="swarm_tpl_ai_enhanced_note">Prompt aprimorado dinamicamente com IA conforme o seu objetivo e contexto.</string>
-    <string name="swarm_tpl_ai_fallback_no_provider">Nenhuma conta de IA conectada. Usando o modelo base como fallback seguro.</string>
-    <string name="swarm_tpl_ai_fallback_failed">Não foi possível aprimorar com IA agora. Usando o modelo base como fallback seguro.</string>
 </resources>

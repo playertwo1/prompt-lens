@@ -42,7 +42,7 @@
 
     <string name="swarm_tpl_continue">Build prompt</string>
     <string name="swarm_tpl_builder_title">Prompt builder</string>
-    <string name="swarm_tpl_builder_note">Builds a ready-to-use prompt to copy, improve in the editor, or save. Requires no account and runs no agents.</string>
+    <string name="swarm_tpl_builder_note">Describe the request and generate a tailored prompt with AI to copy, edit, or send to the Editor. Requires a connected account and runs no agents.</string>
     <string name="swarm_tpl_badge_readonly">Read-only</string>
     <string name="swarm_tpl_target_label">Target</string>
     <string name="swarm_tpl_target_antigravity">Antigravity</string>
@@ -83,7 +83,6 @@
     <string name="swarm_tpl_subagent_target_label">Target subagent</string>
     <string name="swarm_tpl_subagent_target_hint">research, browser, self, or custom name</string>
 
-    <string name="swarm_tpl_preview_title">Ready-to-use prompt preview</string>
     <string name="swarm_tpl_action_copy">Copy prompt</string>
     <string name="swarm_tpl_action_copied">Prompt copied</string>
     <string name="swarm_tpl_action_editor">Open in Editor / Improve</string>
@@ -124,10 +123,4 @@
     <string name="swarm_contract_depends">Depends on</string>
     <string name="swarm_contract_done">Done when</string>
     <string name="swarm_contract_returns">Returns</string>
-    <string name="swarm_tpl_ai_enhance">Enhance with AI</string>
-    <string name="swarm_tpl_ai_enhancing">Enhancing with AI…</string>
-    <string name="swarm_tpl_ai_revert">Revert to base template</string>
-    <string name="swarm_tpl_ai_enhanced_note">Prompt dynamically enhanced by AI for your goal and context.</string>
-    <string name="swarm_tpl_ai_fallback_no_provider">No AI account connected. Using the base template as a safe fallback.</string>
-    <string name="swarm_tpl_ai_fallback_failed">Could not enhance with AI right now. Using the base template as a safe fallback.</string>
 </resources>

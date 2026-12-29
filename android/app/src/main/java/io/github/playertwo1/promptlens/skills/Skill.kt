@@ -43,6 +43,17 @@ data class Skill(
     val digest: String get() = skillDigest(instructions)
     val ref: SkillRef get() = SkillRef(id, version, digest)
     val compatible: Boolean get() = blocks.isEmpty()
+
+    /**
+     * Verdadeiro quando a skill pode ser usada como referência textual para gerar ou melhorar prompts,
+     * inclusive skills importadas que citam ferramentas ou scripts (nunca executados pelo app).
+     */
+    val usableForPrompt: Boolean get() = blocks.none { it == SkillBlock.TooLarge }
+
+    /** Verdadeiro quando a skill cita ferramentas ou scripts que são apenas referência textual. */
+    val referencesExternalToolsOrScripts: Boolean
+        get() = blocks.any { it == SkillBlock.NeedsTools || it == SkillBlock.HasScripts }
+
     val asksQuestions: Boolean get() = capability == SkillCapability.AsksQuestions
     val writesDocument: Boolean get() = capability == SkillCapability.WritesDocument
 }

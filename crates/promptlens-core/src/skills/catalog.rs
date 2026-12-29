@@ -137,6 +137,20 @@ impl Skill {
         self.blocks.is_empty()
     }
 
+    /// Verdadeiro quando a skill pode orientar a geração de prompts com IA.
+    /// Inclui skills importadas com `NeedsTools`/`HasScripts`, pois ferramentas e scripts
+    /// são tratados apenas como referência textual para a IA destino e nunca são executados.
+    pub fn usable_for_prompt(&self) -> bool {
+        !self.blocks.contains(&SkillBlock::TooLarge)
+    }
+
+    /// Verdadeiro quando a skill referencia ferramentas ou scripts não executados pelo app.
+    pub fn has_unexecuted_references(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|b| matches!(b, SkillBlock::NeedsTools | SkillBlock::HasScripts))
+    }
+
     /// Conduz entrevista.
     pub fn asks_questions(&self) -> bool {
         self.capability == SkillCapability::AsksQuestions

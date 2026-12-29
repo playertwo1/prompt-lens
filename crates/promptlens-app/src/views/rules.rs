@@ -84,6 +84,8 @@ pub(crate) fn build_rules_prompt_preview(s: &AppState) -> PromptPreview {
         request_for_lang: "",
         custom: &custom_instructions,
         rules: &rules,
+        skill_directive: None,
+        swarm_directive: None,
     });
     PromptPreview {
         prompt,

@@ -136,7 +136,7 @@ fun ContextContent(
 
     LensSectionTitle(text = stringResource(R.string.context_sources))
     val payload = (result as? PayloadResult.Ready)?.payload
-    if (result is PayloadResult.Blocked) LensNote(stringResource(R.string.failure_redaction))
+    (result as? PayloadResult.Blocked)?.let { blocked -> LensNote(stringResource(improveFailureMessage(blocked.reason))) }
     if (payload != null) {
         SourceRows(payload = payload, draftName = stringResource(R.string.context_source_draft), onRemove = session::removeAttachment)
         if (payload.maskedSecrets > 0) {

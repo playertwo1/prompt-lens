@@ -1,5 +1,7 @@
 package io.github.playertwo1.promptlens.ui.skills
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -7,6 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,16 +36,22 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.agent.SendOutcome
+import io.github.playertwo1.promptlens.editor.FailureReason
 import io.github.playertwo1.promptlens.skills.BuiltInSkills
 import io.github.playertwo1.promptlens.skills.Skill
 import io.github.playertwo1.promptlens.skills.SkillBlock
 import io.github.playertwo1.promptlens.skills.SkillCapability
 import io.github.playertwo1.promptlens.skills.SkillCatalog
 import io.github.playertwo1.promptlens.skills.SkillCatalogStatus
+import io.github.playertwo1.promptlens.skills.SkillDynamicPromptBuilder
+import io.github.playertwo1.promptlens.skills.SkillEnhanceOutput
+import io.github.playertwo1.promptlens.skills.SkillEnhanceResult
 import io.github.playertwo1.promptlens.skills.SkillGroup
 import io.github.playertwo1.promptlens.skills.SkillImportResult
 import io.github.playertwo1.promptlens.skills.SkillOrigin
 import io.github.playertwo1.promptlens.skills.SkillPreview
+import io.github.playertwo1.promptlens.skills.SkillPromptEnhancer
+import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import io.github.playertwo1.promptlens.skills.SkillSessions
 import io.github.playertwo1.promptlens.ui.agent.sendFailureNotice
 import io.github.playertwo1.promptlens.ui.components.LensCaption
@@ -65,11 +75,19 @@ import java.io.IOException
 private const val MAX_IMPORT_BYTES = 1024 * 1024
 private val IMPORT_TYPES = arrayOf("text/*", "application/octet-stream")
 
-/** Catálogo (A03): skills do aplicativo e as da pessoa. */
+private enum class CatalogTab { App, Mine, Generate }
+
+/** Catálogo (A03): skills do aplicativo, as da pessoa e o gerador dinâmico com IA. */
 @Composable
-fun SkillCatalogContent(catalog: SkillCatalog, onOpenSkill: (String) -> Unit) {
+fun SkillCatalogContent(
+    catalog: SkillCatalog,
+    onOpenSkill: (String) -> Unit,
+    enhancer: SkillPromptEnhancer? = null,
+    initialDraft: String = "",
+    onUseInEditor: (String) -> Unit = {},
+) {
     val state by catalog.state.collectAsStateWithLifecycle()
-    var mine by rememberSaveable { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableStateOf(CatalogTab.App) }
     var preview by remember { mutableStateOf<SkillPreview?>(null) }
     var notice by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
@@ -94,7 +112,7 @@ fun SkillCatalogContent(catalog: SkillCatalog, onOpenSkill: (String) -> Unit) {
                 scope.launch {
                     if (catalog.install(current)) {
                         preview = null
-                        mine = true
+                        tab = CatalogTab.Mine
                     } else {
                         preview = null
                         notice = R.string.skill_save_failed
@@ -108,8 +126,15 @@ fun SkillCatalogContent(catalog: SkillCatalog, onOpenSkill: (String) -> Unit) {
 
     LensScreenTitle(text = stringResource(R.string.library_skills_title))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        LensFilterChip(label = stringResource(R.string.skills_filter_app), selected = !mine, onClick = { mine = false })
-        LensFilterChip(label = stringResource(R.string.skills_filter_mine), selected = mine, onClick = { mine = true })
+        LensFilterChip(label = stringResource(R.string.skills_filter_app), selected = tab == CatalogTab.App, onClick = { tab = CatalogTab.App })
+        LensFilterChip(label = stringResource(R.string.skills_filter_mine), selected = tab == CatalogTab.Mine, onClick = { tab = CatalogTab.Mine })
+        if (enhancer != null) {
+            LensFilterChip(
+                label = stringResource(R.string.skills_filter_generate),
+                selected = tab == CatalogTab.Generate,
+                onClick = { tab = CatalogTab.Generate },
+            )
+        }
     }
     val statusText = when (state.status) {
         SkillCatalogStatus.Recovered -> R.string.skills_recovered
@@ -124,32 +149,249 @@ fun SkillCatalogContent(catalog: SkillCatalog, onOpenSkill: (String) -> Unit) {
     if (notice != 0 && notice != statusText) {
         LensNote(text = stringResource(notice), modifier = Modifier.padding(top = 12.dp), borderColor = LensTheme.colors.error)
     }
-    if (!mine) {
-        SkillGroupRows(stringResource(R.string.skills_group_discovery), BuiltInSkills.all.filter { it.group == SkillGroup.Discovery }, onOpenSkill)
-        SkillGroupRows(stringResource(R.string.skills_group_production), BuiltInSkills.all.filter { it.group == SkillGroup.Production }, onOpenSkill)
-    } else if (state.imported.isEmpty()) {
-        LensEmptyState(
-            icon = R.drawable.ic_file,
-            title = stringResource(R.string.skills_mine_empty_title),
-            body = stringResource(R.string.skills_mine_empty_body),
-        )
-    } else {
-        Spacer(Modifier.height(8.dp))
-        state.imported.forEach { skill -> SkillRow(skill, onClick = { onOpenSkill(skill.id) }) }
-    }
-    Spacer(Modifier.height(20.dp))
-    LensSecondaryButton(
-        text = stringResource(R.string.skills_import),
-        icon = R.drawable.ic_plus,
-        enabled = state.writable,
-        onClick = {
-            try {
-                picker.launch(IMPORT_TYPES)
-            } catch (missing: android.content.ActivityNotFoundException) {
-                notice = R.string.conversa_attach_picker_unavailable
+    when (tab) {
+        CatalogTab.App -> {
+            SkillGroupRows(stringResource(R.string.skills_group_discovery), BuiltInSkills.all.filter { it.group == SkillGroup.Discovery }, onOpenSkill)
+            SkillGroupRows(stringResource(R.string.skills_group_production), BuiltInSkills.all.filter { it.group == SkillGroup.Production }, onOpenSkill)
+        }
+        CatalogTab.Mine -> {
+            if (state.imported.isEmpty()) {
+                LensEmptyState(
+                    icon = R.drawable.ic_file,
+                    title = stringResource(R.string.skills_mine_empty_title),
+                    body = stringResource(R.string.skills_mine_empty_body),
+                )
+            } else {
+                Spacer(Modifier.height(8.dp))
+                state.imported.forEach { skill -> SkillRow(skill, onClick = { onOpenSkill(skill.id) }) }
             }
-        },
-    )
+        }
+        CatalogTab.Generate -> {
+            if (enhancer != null) {
+                SkillDynamicGeneratorSection(
+                    skills = SkillDynamicPromptBuilder.allPromptSkills(state.imported),
+                    enhancer = enhancer,
+                    initialDraft = initialDraft,
+                    onUseInEditor = onUseInEditor,
+                )
+            }
+        }
+    }
+    if (tab != CatalogTab.Generate) {
+        Spacer(Modifier.height(20.dp))
+        LensSecondaryButton(
+            text = stringResource(R.string.skills_import),
+            icon = R.drawable.ic_plus,
+            enabled = state.writable,
+            onClick = {
+                try {
+                    picker.launch(IMPORT_TYPES)
+                } catch (missing: android.content.ActivityNotFoundException) {
+                    notice = R.string.conversa_attach_picker_unavailable
+                }
+            },
+        )
+    }
+}
+
+private enum class DynamicModeKind { Manual, Combined, Auto }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SkillDynamicGeneratorSection(
+    skills: List<Skill>,
+    enhancer: SkillPromptEnhancer,
+    initialDraft: String,
+    onUseInEditor: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var modeKind by rememberSaveable { mutableStateOf(DynamicModeKind.Auto) }
+    var manualId by rememberSaveable { mutableStateOf(BuiltInSkills.REVIEW) }
+    var combinedIds by rememberSaveable { mutableStateOf(listOf(BuiltInSkills.REVIEW)) }
+    var request by rememberSaveable { mutableStateOf(initialDraft) }
+    var adjustment by rememberSaveable { mutableStateOf("") }
+    var generating by remember { mutableStateOf(false) }
+    var output by remember { mutableStateOf<SkillEnhanceOutput?>(null) }
+    var editableMarkdown by rememberSaveable { mutableStateOf("") }
+    var errorRes by remember { mutableIntStateOf(0) }
+    var copiedNotice by remember { mutableStateOf(false) }
+
+    val selectedMode = when (modeKind) {
+        DynamicModeKind.Manual -> SkillSelectionMode.Manual(manualId)
+        DynamicModeKind.Combined -> SkillSelectionMode.Combined(combinedIds)
+        DynamicModeKind.Auto -> SkillSelectionMode.Auto
+    }
+
+    val needsSelection = (modeKind == DynamicModeKind.Combined && combinedIds.isEmpty()) ||
+        (modeKind == DynamicModeKind.Manual && skills.none { it.id == manualId })
+
+    fun runGenerate() {
+        if (generating || request.isBlank() || needsSelection) return
+        generating = true
+        errorRes = 0
+        copiedNotice = false
+        scope.launch {
+            try {
+                when (val result = enhancer.enhance(request, selectedMode, adjustment.takeIf { it.isNotBlank() })) {
+                    is SkillEnhanceResult.Success -> {
+                        output = result.output
+                        editableMarkdown = result.output.markdown
+                        errorRes = 0
+                    }
+                    is SkillEnhanceResult.Failed -> {
+                        errorRes = when (result.reason) {
+                            FailureReason.NoProvider, FailureReason.ChosenUnavailable -> R.string.skills_dynamic_error_no_provider
+                            FailureReason.RedactionFailed -> R.string.skills_dynamic_error_redaction
+                            else -> R.string.skills_dynamic_error_generic
+                        }
+                    }
+                }
+            } finally {
+                generating = false
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        LensSectionTitle(text = stringResource(R.string.skills_dynamic_title))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LensFilterChip(
+                label = stringResource(R.string.skills_mode_manual),
+                selected = modeKind == DynamicModeKind.Manual,
+                onClick = { modeKind = DynamicModeKind.Manual },
+            )
+            LensFilterChip(
+                label = stringResource(R.string.skills_mode_combined),
+                selected = modeKind == DynamicModeKind.Combined,
+                onClick = { modeKind = DynamicModeKind.Combined },
+            )
+            LensFilterChip(
+                label = stringResource(R.string.skills_mode_auto),
+                selected = modeKind == DynamicModeKind.Auto,
+                onClick = { modeKind = DynamicModeKind.Auto },
+            )
+        }
+
+        if (modeKind == DynamicModeKind.Auto) {
+            LensCaption(stringResource(R.string.skills_dynamic_auto_hint))
+        } else {
+            val badge = stringResource(R.string.skills_dynamic_tools_badge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                skills.forEach { skill ->
+                    val label = if (skill.referencesExternalToolsOrScripts) "${skillName(skill)} ($badge)" else skillName(skill)
+                    val selected = if (modeKind == DynamicModeKind.Manual) {
+                        manualId == skill.id
+                    } else {
+                        skill.id in combinedIds
+                    }
+                    LensFilterChip(
+                        label = label,
+                        selected = selected,
+                        onClick = {
+                            if (modeKind == DynamicModeKind.Manual) {
+                                manualId = skill.id
+                            } else {
+                                combinedIds = if (skill.id in combinedIds) {
+                                    combinedIds - skill.id
+                                } else {
+                                    combinedIds + skill.id
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+            val selectedHasTools = skills.any {
+                it.referencesExternalToolsOrScripts &&
+                    (
+                        (modeKind == DynamicModeKind.Manual && it.id == manualId) ||
+                            (modeKind == DynamicModeKind.Combined && it.id in combinedIds)
+                        )
+            }
+            if (selectedHasTools) {
+                LensNote(text = stringResource(R.string.skills_dynamic_tools_note), borderColor = LensTheme.colors.approval)
+            }
+            if (needsSelection) {
+                LensCaption(stringResource(R.string.skills_dynamic_pick_one))
+            }
+        }
+
+        SkillTextField(
+            value = request,
+            onValueChange = { request = it },
+            label = stringResource(R.string.skills_dynamic_request_label),
+            minLines = 3,
+            maxLines = 8,
+        )
+        SkillTextField(
+            value = adjustment,
+            onValueChange = { adjustment = it },
+            label = stringResource(R.string.skills_dynamic_adjustment_label),
+            minLines = 1,
+            maxLines = 4,
+        )
+        LensPrimaryButton(
+            text = stringResource(if (generating) R.string.skills_dynamic_generating else R.string.skills_dynamic_generate_ai),
+            onClick = ::runGenerate,
+            enabled = request.isNotBlank() && !needsSelection && !generating,
+            icon = R.drawable.ic_spark,
+        )
+        if (errorRes != 0) {
+            LensNote(text = stringResource(errorRes), borderColor = LensTheme.colors.error)
+            LensSecondaryButton(
+                text = stringResource(R.string.skills_dynamic_retry),
+                onClick = ::runGenerate,
+                enabled = request.isNotBlank() && !needsSelection && !generating,
+            )
+        }
+        output?.let { current ->
+            if (current.rationale.isNotBlank()) {
+                LensCard {
+                    LensCaption(stringResource(R.string.skills_dynamic_rationale_label))
+                    Text(text = current.rationale, style = LensTheme.type.body, color = LensTheme.colors.text)
+                }
+            }
+            current.warnings.forEach { warning ->
+                LensNote(text = warning, borderColor = LensTheme.colors.approval)
+            }
+            SkillTextField(
+                value = editableMarkdown,
+                onValueChange = { editableMarkdown = it },
+                label = stringResource(R.string.skills_dynamic_result_label),
+                minLines = 6,
+                maxLines = 16,
+            )
+            if (copiedNotice) {
+                LensCaption(stringResource(R.string.skills_dynamic_copied))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LensSecondaryButton(
+                    text = stringResource(R.string.skills_dynamic_copy),
+                    onClick = {
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("prompt", editableMarkdown))
+                        copiedNotice = true
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                LensSecondaryButton(
+                    text = stringResource(R.string.skills_dynamic_redo),
+                    onClick = ::runGenerate,
+                    enabled = request.isNotBlank() && !needsSelection && !generating,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            LensPrimaryButton(
+                text = stringResource(R.string.skills_dynamic_use_editor),
+                onClick = { onUseInEditor(editableMarkdown) },
+                enabled = editableMarkdown.isNotBlank(),
+            )
+        }
+    }
 }
 
 @Composable

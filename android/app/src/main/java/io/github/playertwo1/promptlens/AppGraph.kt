@@ -38,6 +38,8 @@ import io.github.playertwo1.promptlens.project.ProjectRepository
 import io.github.playertwo1.promptlens.settings.SettingsStore
 import io.github.playertwo1.promptlens.skills.OriginProject
 import io.github.playertwo1.promptlens.skills.SkillCatalog
+import io.github.playertwo1.promptlens.skills.SkillDynamicPromptBuilder
+import io.github.playertwo1.promptlens.skills.SkillPromptEnhancer
 import io.github.playertwo1.promptlens.skills.SkillRuntime
 import io.github.playertwo1.promptlens.skills.SkillSectionStore
 import io.github.playertwo1.promptlens.skills.SkillSessions
@@ -210,10 +212,15 @@ class AppGraph(
             rules = { library.state.value.rules },
             activeProject = { projects.state.value.activeProject?.let { OriginProject(it.id, it.name, it.accessible) } },
             tokenEncoding = { settings.tokenEncoding.value },
+            availableSkills = { SkillDynamicPromptBuilder.allPromptSkills(skillCatalog.state.value.imported) },
         ),
         sourceGate = sourceGate,
         tokenEncodingFlow = settings.tokenEncoding,
         onTokenEncodingChange = settings::setTokenEncoding,
+    )
+    val skillPromptEnhancer: SkillPromptEnhancer = SkillPromptEnhancer(
+        catalog = skillCatalog,
+        improver = improver,
     )
 
     init {

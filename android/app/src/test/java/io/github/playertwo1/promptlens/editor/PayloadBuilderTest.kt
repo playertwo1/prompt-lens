@@ -1,5 +1,10 @@
 package io.github.playertwo1.promptlens.editor
 
+import io.github.playertwo1.promptlens.core.SwarmTemplateId
+import io.github.playertwo1.promptlens.skills.BuiltInSkills
+import io.github.playertwo1.promptlens.skills.SkillDynamicPromptBuilder
+import io.github.playertwo1.promptlens.skills.SkillSelectionMode
+import io.github.playertwo1.promptlens.swarm.SwarmSelectionMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -195,5 +200,142 @@ class PayloadBuilderTest {
             refinement = "ajuste",
         )
         assertEquals(PayloadResult.Blocked(FailureReason.RedactionFailed), result)
+    }
+
+    @Test
+    fun skillSelectionInjectsDynamicDirectiveIntoSystemPrompt() {
+        val off = ready(PayloadBuilder().build(draft("melhorar texto")))
+        assertFalse(off.system.contains("motor dinâmico de Skills"))
+
+        val manual = ready(
+            PayloadBuilder().build(
+                draft("criar plano de migração").copy(skillSelection = SkillSelectionMode.Manual(BuiltInSkills.PLAN)),
+            ),
+        )
+        assertTrue(manual.system.contains("motor dinâmico de Skills"))
+        assertTrue(manual.system.contains("Modo: MANUAL"))
+        assertTrue(manual.system.contains(SkillDynamicPromptBuilder.DATA_START))
+
+        val combined = ready(
+            PayloadBuilder().build(
+                draft("criar plano e revisar").copy(
+                    skillSelection = SkillSelectionMode.Combined(listOf(BuiltInSkills.GRILL_ME, BuiltInSkills.PLAN)),
+                ),
+            ),
+        )
+        assertTrue(combined.system.contains("Modo: COMBINADO"))
+        assertFalse(
+            "Diretiva Combined do Melhorar não deve pedir seção AVISOS",
+            combined.system.contains("AVISOS"),
+        )
+
+        val auto = ready(
+            PayloadBuilder().build(
+                draft("ajudar com tarefa").copy(skillSelection = SkillSelectionMode.Auto),
+            ),
+        )
+        assertTrue(auto.system.contains("Modo: AUTOMÁTICO"))
+        assertTrue(auto.system.contains(BuiltInSkills.REVIEW))
+        assertFalse(
+            "Diretiva do Melhorar não deve exigir cabeçalhos SKILLS:/PROMPT:",
+            manual.system.contains("Formato de resposta obrigatório:") ||
+                combined.system.contains("Formato de resposta obrigatório:") ||
+                auto.system.contains("SKILLS: <ids"),
+        )
+    }
+
+    @Test
+    fun missingOrEmptySkillSelectionBlocksPayloadWithoutSilentFallback() {
+        val missingManual = PayloadBuilder().build(
+            draft("criar plano").copy(skillSelection = SkillSelectionMode.Manual("skill-removida")),
+        )
+        assertEquals(PayloadResult.Blocked(FailureReason.SkillUnavailable), missingManual)
+
+        val missingCombined = PayloadBuilder().build(
+            draft("criar plano").copy(
+                skillSelection = SkillSelectionMode.Combined(listOf(BuiltInSkills.PLAN, "skill-removida")),
+            ),
+        )
+        assertEquals(PayloadResult.Blocked(FailureReason.SkillUnavailable), missingCombined)
+
+        val emptyCombined = PayloadBuilder().build(
+            draft("criar plano").copy(skillSelection = SkillSelectionMode.Combined(emptyList())),
+        )
+        assertEquals(PayloadResult.Blocked(FailureReason.SkillUnavailable), emptyCombined)
+    }
+
+    @Test
+    fun swarmSelectionInjectsDirectiveWithoutMetadataHeaders() {
+        val off = ready(PayloadBuilder().build(draft("melhorar texto")))
+        assertFalse(off.system.contains(SWARM_MARK))
+
+        val modes = mapOf(
+            SwarmSelectionMode.Manual(SwarmTemplateId.Boost) to "Modo: MANUAL",
+            SwarmSelectionMode.Combined(listOf(SwarmTemplateId.SwarmInvestigation, SwarmTemplateId.Boost)) to "Modo: COMBINADO",
+            SwarmSelectionMode.Auto to "Modo: AUTOMÁTICO",
+        )
+        modes.forEach { (mode, label) ->
+            val payload = ready(PayloadBuilder().build(draft("corrigir fila de envio").copy(swarmSelection = mode)))
+            assertTrue(payload.system.contains(SWARM_MARK))
+            assertTrue(payload.system.contains(label))
+            listOf("MODELOS:", "MOTIVO", "AVISOS", "PROMPT:", "Formato de resposta").forEach {
+                assertFalse("$label não deve pedir $it", payload.system.contains(it))
+            }
+            assertFalse("Sem Skills não há harmonização", payload.system.contains(HARMONY_MARK))
+            assertTrue(payload.systemContext.any { it.contains(SWARM_MARK) })
+        }
+    }
+
+    @Test
+    fun emptyCombinedSwarmBlocksPayload() {
+        val result = PayloadBuilder().build(
+            draft("criar plano").copy(swarmSelection = SwarmSelectionMode.Combined(emptyList())),
+        )
+        assertEquals(PayloadResult.Blocked(FailureReason.SwarmUnavailable), result)
+    }
+
+    @Test
+    fun skillsAndSwarmWorkTogetherInOnePrompt() {
+        val both = ready(
+            PayloadBuilder().build(
+                draft("migrar o banco").copy(
+                    skillSelection = SkillSelectionMode.Manual(BuiltInSkills.PLAN),
+                    swarmSelection = SwarmSelectionMode.Manual(SwarmTemplateId.Teamwork),
+                ),
+            ),
+        )
+        val order = listOf("motor dinâmico de Skills", SWARM_MARK, HARMONY_MARK).map { both.system.indexOf(it) }
+        assertTrue("faltou diretiva: $order", order.all { it >= 0 })
+        assertEquals(order.sorted(), order)
+        assertTrue(both.user.contains("migrar o banco"))
+
+        val onlySkills = ready(
+            PayloadBuilder().build(draft("migrar o banco").copy(skillSelection = SkillSelectionMode.Auto)),
+        )
+        assertFalse(onlySkills.system.contains(HARMONY_MARK))
+    }
+
+    @Test
+    fun swarmAvoidsBypassAndKeepsASingleLeadCommand() {
+        assertEquals("/swarm", ready(PayloadBuilder().build(draft("/swarm"))).bypass)
+        val bare = ready(PayloadBuilder().build(draft("/swarm").copy(swarmSelection = SwarmSelectionMode.Auto)))
+        assertEquals(null, bare.bypass)
+        assertTrue(bare.system.contains(SWARM_MARK))
+
+        val typed = ready(
+            PayloadBuilder().build(
+                draft("/boost corrigir a fila").copy(
+                    swarmSelection = SwarmSelectionMode.Manual(SwarmTemplateId.SwarmParallelImpl),
+                ),
+            ),
+        )
+        assertEquals("/boost", typed.activeCommand)
+        assertTrue(typed.system.contains("Não acrescente nenhum outro comando"))
+        assertFalse(typed.system.contains("Comece o prompt com `/swarm`"))
+    }
+
+    private companion object {
+        const val SWARM_MARK = "motor dinâmico de Enxame"
+        const val HARMONY_MARK = "Skills e Enxame estão ativos juntos"
     }
 }

@@ -53,6 +53,8 @@ pub struct RunJob {
     pub fallback_on: FallbackOn,
     pub timeout_s: u64,
     pub allow_env: bool,
+    pub skill_directive: Option<String>,
+    pub swarm_directive: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1309,6 +1311,8 @@ pub async fn run_job(
     params.prior_result = prepared.prior_result.as_deref();
     params.refinement = prepared.refinement.as_deref();
     params.continuation = job.continuation;
+    params.skill_directive = job.skill_directive.as_deref();
+    params.swarm_directive = job.swarm_directive.as_deref();
     let input = build_enhance_input(&params);
 
     let (result, updated_telemetry) = execute_enhance_chain(
@@ -1448,6 +1452,8 @@ pub struct AbRunJob {
     pub output_language: String,
     pub custom_instructions: String,
     pub rules: Vec<String>,
+    pub skill_directive: Option<String>,
+    pub swarm_directive: Option<String>,
     pub attachments: Vec<SavedAttachment>,
     pub mask_secrets: bool,
     pub profiles: Vec<Profile>,
@@ -1465,6 +1471,8 @@ struct PreparedAbInputTemplate {
     output_language: String,
     custom_instructions: String,
     rules: Vec<String>,
+    skill_directive: Option<String>,
+    swarm_directive: Option<String>,
     other_files: Vec<String>,
     slot_a_style: Style,
     slot_a_structure: Option<Structure>,
@@ -1491,6 +1499,8 @@ impl PreparedAbInputTemplate {
         params.output_language = &self.output_language;
         params.custom_instructions = &self.custom_instructions;
         params.rules = self.rules.clone();
+        params.skill_directive = self.skill_directive.as_deref();
+        params.swarm_directive = self.swarm_directive.as_deref();
         params.images = images;
         params.other_files = &self.other_files;
         build_enhance_input(&params)
@@ -1612,6 +1622,8 @@ pub async fn prepare_ab_job(
         output_language: job.output_language,
         custom_instructions: prepared.custom_instructions,
         rules: prepared.rules,
+        skill_directive: job.skill_directive,
+        swarm_directive: job.swarm_directive,
         other_files: prepared.other_files,
         slot_a_style: job.slot_a.style,
         slot_a_structure: structure_a,
@@ -2555,6 +2567,8 @@ mod tests {
             fallback_on: FallbackOn::default(),
             timeout_s: 5,
             allow_env: false,
+            skill_directive: None,
+            swarm_directive: None,
         };
 
         let runtime = promptlens_core::runtime::shared();
@@ -3274,6 +3288,8 @@ mod tests {
             output_language: "auto".into(),
             custom_instructions: String::new(),
             rules: Vec::new(),
+            skill_directive: None,
+            swarm_directive: None,
             attachments: Vec::new(),
             mask_secrets: false,
             profiles: vec![enabled_first, disabled_target],
@@ -3345,6 +3361,8 @@ mod tests {
             output_language: "en".into(),
             custom_instructions: String::new(),
             rules: Vec::new(),
+            skill_directive: Some("Active Skill (Manual): Plan".into()),
+            swarm_directive: Some("Active Swarm (Manual): Boost".into()),
             attachments: Vec::new(),
             mask_secrets: true,
             profiles: vec![profile],
@@ -3364,8 +3382,33 @@ mod tests {
         assert_eq!(prepared.chain_a[0].profile.id, "single-model");
         assert_eq!(prepared.chain_b[0].profile.id, "single-model");
 
-        // Distinct per-slot inputs reflecting each slot's style and redacted structure.
+        // Distinct per-slot inputs reflecting each slot's style and redacted structure,
+        // while both slots receive the active Skills + Swarm directives.
         assert_ne!(prepared.input_a.system, prepared.input_b.system);
+        assert!(
+            prepared
+                .input_a
+                .system
+                .contains("Active Skill (Manual): Plan")
+        );
+        assert!(
+            prepared
+                .input_a
+                .system
+                .contains("Active Swarm (Manual): Boost")
+        );
+        assert!(
+            prepared
+                .input_b
+                .system
+                .contains("Active Skill (Manual): Plan")
+        );
+        assert!(
+            prepared
+                .input_b
+                .system
+                .contains("Active Swarm (Manual): Boost")
+        );
         assert!(prepared.input_a.system.contains("Diagnosis"));
         assert!(
             !prepared
@@ -3602,6 +3645,8 @@ mod tests {
             output_language: "en".into(),
             custom_instructions: String::new(),
             rules: Vec::new(),
+            skill_directive: None,
+            swarm_directive: None,
             attachments: vec![SavedAttachment {
                 path: png_path.to_path_buf(),
                 name: "screen.png".into(),

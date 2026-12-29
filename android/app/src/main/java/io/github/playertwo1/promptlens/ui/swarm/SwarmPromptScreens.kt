@@ -24,7 +24,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -44,7 +43,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -54,18 +52,14 @@ import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.core.MAX_QUICK_TEXT_CHARS
 import io.github.playertwo1.promptlens.core.SwarmPromptDraft
 import io.github.playertwo1.promptlens.core.SwarmPromptSpec
-import io.github.playertwo1.promptlens.core.SwarmRenderMode
 import io.github.playertwo1.promptlens.core.SwarmTarget
 import io.github.playertwo1.promptlens.core.SwarmTemplateGroup
 import io.github.playertwo1.promptlens.core.SwarmTemplateId
 import io.github.playertwo1.promptlens.core.TeamworkPath
 import io.github.playertwo1.promptlens.core.WorkspaceIsolation
 import io.github.playertwo1.promptlens.core.allSwarmTemplateSpecs
-import io.github.playertwo1.promptlens.core.renderSwarmPrompt
 import io.github.playertwo1.promptlens.core.swarmTemplateSpec
 import io.github.playertwo1.promptlens.swarm.SwarmDraft
-import io.github.playertwo1.promptlens.swarm.SwarmEnhanceResult
-import io.github.playertwo1.promptlens.swarm.SwarmFallbackReason
 import io.github.playertwo1.promptlens.swarm.SwarmMode
 import io.github.playertwo1.promptlens.ui.components.LARGE_FONT_SCALE
 import io.github.playertwo1.promptlens.ui.components.LensCard
@@ -260,7 +254,7 @@ private fun TemplateRow(
     )
 }
 
-/** Passo 2 (`ENXAME_PLANO`): criador de prompt pronto para uso com prévia ao vivo. */
+/** Passo 2 (`ENXAME_PLANO`): pedido, modo e detalhes opcionais que a IA transforma em um prompt editável. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SwarmPromptBuilderContent(
@@ -268,44 +262,22 @@ fun SwarmPromptBuilderContent(
     leftOut: List<String>,
     saveStatus: SwarmPromptSaveStatus,
     onEdit: ((SwarmPromptDraft) -> SwarmPromptDraft) -> Unit,
-    onCopyPrompt: (String) -> Unit,
+    onGenerate: () -> Unit,
     onOpenInEditor: (String) -> Unit,
     onSaveQuickPrompt: (String, String) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    enhancedResult: SwarmEnhanceResult? = null,
-    enhancing: Boolean = false,
-    onEnhanceWithAi: (() -> Unit)? = null,
-    onClearEnhanced: (() -> Unit)? = null,
+    state: SwarmDynamicState = remember { SwarmDynamicState() },
 ) {
-    val context = LocalContext.current
-    val configuration = LocalConfiguration.current
     val focusManager = LocalFocusManager.current
     val moveNext = remember(focusManager) {
         KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) })
     }
-    val spec = swarmTemplateSpec(draft.template)
-    val lang = remember(configuration) { promptLangTag(configuration) }
-    val rendered = remember(draft, lang) { renderSwarmPrompt(draft, lang) }
-    val quickRendered = remember(draft, lang) {
-        renderSwarmPrompt(draft, lang, SwarmRenderMode.QuickTemplate)
-    }
-    val displayPrompt = enhancedResult?.textValue ?: rendered
-    var copied by remember(displayPrompt) { mutableStateOf(false) }
+    val templates = state.templates(draft.template)
+    val specs = templates.map(::swarmTemplateSpec)
 
     SwarmTemplatePage(onBack, modifier) {
         LensScreenTitle(stringResource(R.string.swarm_tpl_builder_title))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(bottom = 8.dp),
-        ) {
-            LensChip(stringResource(spec.id.titleRes), icon = spec.id.iconRes)
-            LensChip(spec.command, icon = R.drawable.ic_code)
-            if (spec.readOnly) {
-                LensChip(stringResource(R.string.swarm_tpl_badge_readonly), icon = R.drawable.ic_eye)
-            }
-        }
         LensNote(
             stringResource(R.string.swarm_tpl_builder_note),
             modifier = Modifier.padding(bottom = 12.dp),
@@ -318,6 +290,8 @@ fun SwarmPromptBuilderContent(
                 borderColor = LensTheme.colors.approval,
             )
         }
+
+        SwarmModeSelector(state = state, template = draft.template, onTemplate = { id -> onEdit { it.copy(template = id) } })
 
         LensSectionTitle(stringResource(R.string.swarm_tpl_target_label))
         FlowRow(
@@ -354,12 +328,12 @@ fun SwarmPromptBuilderContent(
             value = draft.slices.joinToString("\n") { it.owns },
             onChange = { text -> onEdit { d -> d.copy(slices = mergeSlices(d.slices, sliceLines(d.slices, text))) } },
             label = stringResource(R.string.swarm_tpl_field_slices),
-            hint = stringResource(draft.template.slicesHintRes),
+            hint = stringResource((templates.singleOrNull() ?: SwarmTemplateId.SwarmParallelImpl).slicesHintRes),
             minLines = 2,
             modifier = Modifier.testTag("swarm_slices"),
         )
         SliceWarningNotes(draft.slices)
-        if (draft.template.hasWorkerContract) {
+        if (templates.isEmpty() || templates.any { it.hasWorkerContract }) {
             WorkerContractRows(draft.slices) { index, slice ->
                 onEdit { d -> d.copy(slices = d.slices.mapIndexed { i, old -> if (i == index) slice else old }) }
             }
@@ -367,7 +341,7 @@ fun SwarmPromptBuilderContent(
 
         val isAntigravity = draft.target == SwarmTarget.Antigravity
 
-        if (isAntigravity && spec.supportsWorkspaceIsolation) {
+        if (isAntigravity && specs.any { it.supportsWorkspaceIsolation }) {
             LensSectionTitle(stringResource(R.string.swarm_tpl_workspace_label))
             Column(modifier = Modifier.fillMaxWidth().selectableGroup()) {
                 WorkspaceIsolation.entries.forEach { isolation ->
@@ -387,7 +361,7 @@ fun SwarmPromptBuilderContent(
             }
         }
 
-        if (isAntigravity && spec.supportsVerifierModel) {
+        if (isAntigravity && specs.any { it.supportsVerifierModel }) {
             PromptField(
                 value = draft.verifierModel,
                 onChange = { model -> onEdit { it.copy(verifierModel = model) } },
@@ -400,7 +374,7 @@ fun SwarmPromptBuilderContent(
             )
         }
 
-        if (isAntigravity && (draft.template == SwarmTemplateId.Boost || draft.template == SwarmTemplateId.Teamwork)) {
+        if (isAntigravity && templates.any { it == SwarmTemplateId.Boost || it == SwarmTemplateId.Teamwork }) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -427,7 +401,7 @@ fun SwarmPromptBuilderContent(
             }
         }
 
-        if (isAntigravity && spec.supportsTeamworkPath) {
+        if (isAntigravity && specs.any { it.supportsTeamworkPath }) {
             LensSectionTitle(stringResource(R.string.swarm_tpl_teamwork_path_label))
             Column(modifier = Modifier.fillMaxWidth().selectableGroup()) {
                 TeamworkPath.entries.forEach { path ->
@@ -475,7 +449,7 @@ fun SwarmPromptBuilderContent(
             )
         }
 
-        if (isAntigravity && spec.supportsSubagentTarget) {
+        if (isAntigravity && templates == listOf(SwarmTemplateId.Subagents)) {
             PromptField(
                 value = draft.subagentTarget,
                 onChange = { target -> onEdit { it.copy(subagentTarget = target) } },
@@ -507,47 +481,71 @@ fun SwarmPromptBuilderContent(
             modifier = Modifier.testTag("swarm_verification"),
         )
 
-        LensSectionTitle(stringResource(R.string.swarm_tpl_preview_title))
-        when (enhancedResult) {
-            is SwarmEnhanceResult.Enhanced -> LensNote(
-                stringResource(R.string.swarm_tpl_ai_enhanced_note),
-                modifier = Modifier.padding(bottom = 8.dp).testTag("swarm_ai_enhanced_note"),
-                borderColor = LensTheme.colors.accent,
+        PromptField(
+            value = state.adjustment,
+            onChange = { state.adjustment = it },
+            label = stringResource(R.string.skills_dynamic_adjustment_label),
+            modifier = Modifier.testTag("swarm_adjustment"),
+        )
+        LensPrimaryButton(
+            text = stringResource(
+                when {
+                    state.generating -> R.string.skills_dynamic_generating
+                    state.generated != null -> R.string.skills_dynamic_redo
+                    else -> R.string.skills_dynamic_generate_ai
+                },
+            ),
+            icon = R.drawable.ic_spark,
+            enabled = state.canGenerate(draft.goal),
+            onClick = onGenerate,
+            modifier = Modifier.testTag("swarm_enhance_ai"),
+        )
+        state.failure?.let { SwarmFailureNote(it, enabled = state.canGenerate(draft.goal), onRetry = onGenerate) }
+        state.generated?.let { generated ->
+            GeneratedPromptSection(
+                generated = generated,
+                state = state,
+                goal = draft.goal,
+                saveStatus = saveStatus,
+                onOpenInEditor = onOpenInEditor,
+                onSaveQuickPrompt = onSaveQuickPrompt,
             )
-            is SwarmEnhanceResult.Fallback -> when (enhancedResult.reason) {
-                SwarmFallbackReason.NoProvider -> LensNote(
-                    stringResource(R.string.swarm_tpl_ai_fallback_no_provider),
-                    modifier = Modifier.padding(bottom = 8.dp).testTag("swarm_ai_fallback_note"),
-                    borderColor = LensTheme.colors.approval,
-                )
-                SwarmFallbackReason.Failed -> LensNote(
-                    stringResource(R.string.swarm_tpl_ai_fallback_failed),
-                    modifier = Modifier.padding(bottom = 8.dp).testTag("swarm_ai_fallback_note"),
-                    borderColor = LensTheme.colors.approval,
-                )
-                SwarmFallbackReason.EmptyGoal -> Unit
-            }
-            null -> Unit
         }
-        LensCard(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).testTag("swarm_prompt_preview")) {
-            SelectionContainer {
-                Text(
-                    text = displayPrompt,
-                    style = LensTheme.type.body.copy(fontFamily = FontFamily.Monospace),
-                    color = LensTheme.colors.text,
-                )
-            }
-        }
-        val previewTooLong = displayPrompt.length > MAX_QUICK_TEXT_CHARS
+    }
+}
+
+/** Resultado da IA: modelos, motivo, avisos e o Markdown editável com as ações. */
+@Composable
+private fun GeneratedPromptSection(
+    generated: SwarmGenerated,
+    state: SwarmDynamicState,
+    goal: String,
+    saveStatus: SwarmPromptSaveStatus,
+    onOpenInEditor: (String) -> Unit,
+    onSaveQuickPrompt: (String, String) -> Unit,
+) {
+    val context = LocalContext.current
+    val fontScale = LocalConfiguration.current.fontScale
+    val prompt = state.markdown
+    var copied by remember(prompt) { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+        SwarmGeneratedSummary(generated)
+        PromptField(
+            value = prompt,
+            onChange = { state.markdown = it },
+            label = stringResource(R.string.skills_dynamic_result_label),
+            minLines = 6,
+            modifier = Modifier.testTag("swarm_prompt_preview"),
+        )
         Text(
-            text = stringResource(R.string.prompt_counter, displayPrompt.length, MAX_QUICK_TEXT_CHARS),
+            text = stringResource(R.string.prompt_counter, prompt.length, MAX_QUICK_TEXT_CHARS),
             style = LensTheme.type.caption,
             fontWeight = FontWeight.SemiBold,
-            color = if (previewTooLong) LensTheme.colors.error else LensTheme.colors.textSecondary,
+            color = if (prompt.length > MAX_QUICK_TEXT_CHARS) LensTheme.colors.error else LensTheme.colors.textSecondary,
             textAlign = TextAlign.End,
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).testTag("swarm_prompt_counter"),
         )
-
         if (copied) {
             LensNote(
                 stringResource(R.string.swarm_tpl_action_copied),
@@ -555,86 +553,63 @@ fun SwarmPromptBuilderContent(
                 borderColor = LensTheme.colors.accent,
             )
         }
-        when (saveStatus) {
-            SwarmPromptSaveStatus.Idle -> Unit
-            SwarmPromptSaveStatus.Saved -> LensNote(
-                stringResource(R.string.swarm_tpl_action_saved),
-                modifier = Modifier.padding(bottom = 8.dp).testTag("swarm_saved_note"),
-                borderColor = LensTheme.colors.accent,
-            )
-            SwarmPromptSaveStatus.TooLong -> LensNote(
-                stringResource(R.string.swarm_tpl_action_save_too_long),
-                modifier = Modifier.padding(bottom = 8.dp).testTag("swarm_save_error"),
-                borderColor = LensTheme.colors.error,
-            )
-            SwarmPromptSaveStatus.Failed -> LensNote(
-                stringResource(R.string.swarm_tpl_action_save_failed),
-                modifier = Modifier.padding(bottom = 8.dp).testTag("swarm_save_error"),
-                borderColor = LensTheme.colors.error,
-            )
-        }
-
-        val defaultTitle = draft.goal.trim().ifEmpty { stringResource(spec.id.titleRes) }
-        val savePayload = if (enhancedResult is SwarmEnhanceResult.Enhanced) enhancedResult.text else quickRendered
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            if (onEnhanceWithAi != null) {
+        SaveStatusNote(saveStatus)
+        LensPrimaryButton(
+            text = stringResource(R.string.swarm_tpl_action_copy),
+            icon = R.drawable.ic_copy,
+            enabled = prompt.isNotBlank(),
+            onClick = {
+                copyToClipboard(context, prompt)
+                copied = true
+            },
+            modifier = Modifier.testTag("swarm_copy_prompt"),
+        )
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            val editor: @Composable (Modifier) -> Unit = { own ->
                 LensSecondaryButton(
-                    text = stringResource(if (enhancing) R.string.swarm_tpl_ai_enhancing else R.string.swarm_tpl_ai_enhance),
-                    icon = R.drawable.ic_spark,
-                    enabled = !enhancing && (draft.goal.isNotBlank() || draft.slices.any { it.owns.isNotBlank() }),
-                    onClick = onEnhanceWithAi,
-                    modifier = Modifier.testTag("swarm_enhance_ai"),
+                    text = stringResource(R.string.swarm_tpl_action_editor),
+                    enabled = prompt.isNotBlank(),
+                    onClick = { onOpenInEditor(prompt) },
+                    modifier = own.testTag("swarm_open_editor"),
                 )
-                if (enhancedResult is SwarmEnhanceResult.Enhanced && onClearEnhanced != null) {
-                    LensSecondaryButton(
-                        text = stringResource(R.string.swarm_tpl_ai_revert),
-                        onClick = onClearEnhanced,
-                        modifier = Modifier.testTag("swarm_revert_ai"),
-                    )
-                }
             }
-            LensPrimaryButton(
-                text = stringResource(R.string.swarm_tpl_action_copy),
-                icon = R.drawable.ic_copy,
-                onClick = {
-                    copyToClipboard(context, displayPrompt)
-                    copied = true
-                    onCopyPrompt(displayPrompt)
-                },
-                modifier = Modifier.testTag("swarm_copy_prompt"),
-            )
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val stacked = shouldStackSecondaryActions(maxWidth.value, configuration.fontScale)
-                if (stacked) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        LensSecondaryButton(
-                            text = stringResource(R.string.swarm_tpl_action_editor),
-                            onClick = { onOpenInEditor(displayPrompt) },
-                            modifier = Modifier.testTag("swarm_open_editor"),
-                        )
-                        LensSecondaryButton(
-                            text = stringResource(R.string.swarm_tpl_action_save),
-                            onClick = { onSaveQuickPrompt(defaultTitle, savePayload) },
-                            modifier = Modifier.testTag("swarm_save_prompt"),
-                        )
-                    }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        LensSecondaryButton(
-                            text = stringResource(R.string.swarm_tpl_action_editor),
-                            onClick = { onOpenInEditor(displayPrompt) },
-                            modifier = Modifier.weight(1f).testTag("swarm_open_editor"),
-                        )
-                        LensSecondaryButton(
-                            text = stringResource(R.string.swarm_tpl_action_save),
-                            onClick = { onSaveQuickPrompt(defaultTitle, savePayload) },
-                            modifier = Modifier.weight(1f).testTag("swarm_save_prompt"),
-                        )
-                    }
+            val save: @Composable (Modifier) -> Unit = { own ->
+                LensSecondaryButton(
+                    text = stringResource(R.string.swarm_tpl_action_save),
+                    enabled = prompt.isNotBlank(),
+                    onClick = { onSaveQuickPrompt(goal.trim(), prompt) },
+                    modifier = own.testTag("swarm_save_prompt"),
+                )
+            }
+            if (shouldStackSecondaryActions(maxWidth.value, fontScale)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    editor(Modifier)
+                    save(Modifier)
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    editor(Modifier.weight(1f))
+                    save(Modifier.weight(1f))
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SaveStatusNote(status: SwarmPromptSaveStatus) {
+    val message = when (status) {
+        SwarmPromptSaveStatus.Idle -> return
+        SwarmPromptSaveStatus.Saved -> R.string.swarm_tpl_action_saved
+        SwarmPromptSaveStatus.TooLong -> R.string.swarm_tpl_action_save_too_long
+        SwarmPromptSaveStatus.Failed -> R.string.swarm_tpl_action_save_failed
+    }
+    val saved = status == SwarmPromptSaveStatus.Saved
+    LensNote(
+        stringResource(message),
+        modifier = Modifier.padding(bottom = 8.dp).testTag(if (saved) "swarm_saved_note" else "swarm_save_error"),
+        borderColor = if (saved) LensTheme.colors.accent else LensTheme.colors.error,
+    )
 }
 
 private fun copyToClipboard(context: Context, text: String) {
@@ -704,7 +679,7 @@ internal fun PromptField(
 }
 
 @get:StringRes
-private val SwarmTemplateId.titleRes: Int
+internal val SwarmTemplateId.titleRes: Int
     get() = when (this) {
         SwarmTemplateId.SwarmParallelImpl -> R.string.swarm_tpl_parallel_title
         SwarmTemplateId.SwarmCrossModel -> R.string.swarm_tpl_cross_model_title

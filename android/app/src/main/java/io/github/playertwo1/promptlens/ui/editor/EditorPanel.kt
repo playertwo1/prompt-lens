@@ -69,15 +69,21 @@ import io.github.playertwo1.promptlens.editor.ReadOutcome
 import io.github.playertwo1.promptlens.editor.RejectReason
 import io.github.playertwo1.promptlens.editor.applyScope
 import io.github.playertwo1.promptlens.editor.unresolvedVariables
+import io.github.playertwo1.promptlens.skills.BuiltInSkills
+import io.github.playertwo1.promptlens.skills.Skill
+import io.github.playertwo1.promptlens.skills.SkillDynamicPromptBuilder
+import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
 import io.github.playertwo1.promptlens.ui.components.LensEditorField
+import io.github.playertwo1.promptlens.ui.components.LensFilterChip
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
+import io.github.playertwo1.promptlens.ui.skills.skillName
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
@@ -354,6 +360,16 @@ fun EditorPanel(
                 onCancel = { scopePanelOpen = false },
             )
         }
+        val catalogState = skillHost?.skills?.catalog?.state?.collectAsStateWithLifecycle()?.value
+        val availableSkills = remember(catalogState) {
+            SkillDynamicPromptBuilder.allPromptSkills(catalogState?.imported.orEmpty())
+        }
+        EditorSkillSelector(
+            selection = draft.skillSelection,
+            availableSkills = availableSkills,
+            onSelect = session::setSkillSelection,
+        )
+        EditorSwarmSelector(selection = draft.swarmSelection, onSelect = session::setSwarmSelection)
         attachmentError?.let { LensNote(stringResource(it)) }
         if (state.undo != null && state.undo?.acceptedText == draft.text) {
             Row(
@@ -527,6 +543,88 @@ private fun ClarifyPanel(
                         style = LensTheme.type.caption,
                         color = LensTheme.colors.accent,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditorSkillSelector(
+    selection: SkillSelectionMode,
+    availableSkills: List<Skill>,
+    onSelect: (SkillSelectionMode) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        LensCaption(stringResource(R.string.skills_dynamic_label))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            LensFilterChip(
+                label = stringResource(R.string.skills_mode_off),
+                selected = selection is SkillSelectionMode.Off,
+                onClick = { onSelect(SkillSelectionMode.Off) },
+            )
+            LensFilterChip(
+                label = stringResource(R.string.skills_mode_manual),
+                selected = selection is SkillSelectionMode.Manual,
+                onClick = {
+                    val defaultId = availableSkills.firstOrNull { it.id == BuiltInSkills.REVIEW }?.id
+                        ?: availableSkills.firstOrNull()?.id
+                        ?: BuiltInSkills.REVIEW
+                    onSelect(SkillSelectionMode.Manual(defaultId))
+                },
+            )
+            LensFilterChip(
+                label = stringResource(R.string.skills_mode_combined),
+                selected = selection is SkillSelectionMode.Combined,
+                onClick = {
+                    val defaults = listOfNotNull(
+                        availableSkills.firstOrNull { it.id == BuiltInSkills.REVIEW }?.id,
+                    )
+                    onSelect(SkillSelectionMode.Combined(defaults))
+                },
+            )
+            LensFilterChip(
+                label = stringResource(R.string.skills_mode_auto),
+                selected = selection is SkillSelectionMode.Auto,
+                onClick = { onSelect(SkillSelectionMode.Auto) },
+            )
+        }
+        when (selection) {
+            SkillSelectionMode.Off -> Unit
+            SkillSelectionMode.Auto -> LensCaption(stringResource(R.string.skills_dynamic_auto_hint))
+            is SkillSelectionMode.Manual -> {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    availableSkills.forEach { skill ->
+                        LensFilterChip(
+                            label = skillName(skill),
+                            selected = selection.skillId == skill.id,
+                            onClick = { onSelect(SkillSelectionMode.Manual(skill.id)) },
+                        )
+                    }
+                }
+            }
+            is SkillSelectionMode.Combined -> {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    availableSkills.forEach { skill ->
+                        val active = skill.id in selection.skillIds
+                        LensFilterChip(
+                            label = skillName(skill),
+                            selected = active,
+                            onClick = {
+                                val next = if (active) selection.skillIds - skill.id else selection.skillIds + skill.id
+                                onSelect(SkillSelectionMode.Combined(next))
+                            },
+                        )
+                    }
                 }
             }
         }

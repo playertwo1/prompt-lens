@@ -5,7 +5,8 @@
 //! - [`run`]: estado da execução e leitura de pareceres;
 //! - [`codec`] e [`store`]: JSON versionado e arquivos no aparelho;
 //! - [`agent`]: a única porta para o modelo;
-//! - [`engine`]: uma execução; [`hub`]: todas elas e o plano em montagem.
+//! - [`engine`]: uma execução; [`hub`]: todas elas e o plano em montagem;
+//! - [`enhance`]: motor dinâmico que gera o prompt de enxame com IA, sem executar agentes.
 
 pub mod advisor;
 pub mod agent;
@@ -30,8 +31,9 @@ pub use agent::{CompleterAgent, SwarmAgent, SwarmCall, SwarmCallError, call_prof
 pub use codec::Decoded;
 pub use engine::{SwarmAccess, SwarmEngine, SwarmServices, SwarmSnapshot};
 pub use enhance::{
-    SwarmEnhanceResult, SwarmEnhanceSource, build_swarm_enhance_prompt, enhance_swarm_draft,
-    has_meaningful_input,
+    SwarmContextBlock, SwarmEnhanceError, SwarmEnhanceRequest, SwarmEnhanceResult,
+    SwarmSelectionMode, build_swarm_enhance_prompt, enhance_with_swarm,
+    parse_swarm_enhance_response, swarm_context_blocks, try_build_swarm_system_directive,
 };
 pub use hub::{SwarmDraft, SwarmHub, SwarmStart};
 pub use models::*;

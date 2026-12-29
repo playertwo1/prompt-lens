@@ -1,6 +1,8 @@
 package io.github.playertwo1.promptlens.editor
 
 import io.github.playertwo1.promptlens.core.FidelityReport
+import io.github.playertwo1.promptlens.skills.SkillSelectionMode
+import io.github.playertwo1.promptlens.swarm.SwarmSelectionMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 
@@ -39,6 +41,10 @@ data class Draft(
     val attachments: List<Attachment>,
     /** Id de uma estrutura embutida do core (`brief`, `steps`, `spec`, `plan`), ou null. */
     val structureId: String? = null,
+    /** Estratégia dinâmica de Skills aplicada ao envio (começa desligada). */
+    val skillSelection: SkillSelectionMode = SkillSelectionMode.Off,
+    /** Estratégia dinâmica de Enxame aplicada ao envio, sozinha ou junto com Skills (começa desligada). */
+    val swarmSelection: SwarmSelectionMode = SwarmSelectionMode.Off,
 )
 
 /** Origem do texto melhorado. [Synthetic] é a saída simulada de debug e deve ser rotulada na UI. */
@@ -91,6 +97,12 @@ enum class FailureReason {
 
     /** Projeto, regra ou instrução mudou depois da prévia. Nada foi enviado até revisar. */
     OriginsChanged,
+
+    /** Uma skill selecionada no Melhorar não foi encontrada ou ficou indisponível. */
+    SkillUnavailable,
+
+    /** O modo Combinado do Enxame está sem nenhum modelo escolhido. */
+    SwarmUnavailable,
 }
 
 sealed interface ImproveState {

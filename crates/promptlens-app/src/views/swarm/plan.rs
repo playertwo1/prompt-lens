@@ -1,9 +1,10 @@
-//! Construção do formulário, prévia ao vivo e captura opcional de conversa aberta (mascarada).
+//! Gerador dinâmico: modo, pedido, detalhes opcionais e resultado; e captura opcional de conversa aberta (mascarada).
 
+use super::logic::GenMode;
 use super::{assist, logic};
 use crate::app::PromptLens;
 use crate::i18n::L;
-use crate::theme::{RADIUS_FULL, RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_SMALL};
+use crate::theme::{RADIUS_FULL, RADIUS_MD, RADIUS_SM};
 use crate::views::area;
 use crate::views::history::short;
 use crate::widgets::{KeyboardControl as _, Ui};
@@ -17,8 +18,8 @@ use promptlens_core::context::secrets::redact_attachment_detailed;
 use promptlens_core::providers::ChatRole;
 use promptlens_core::remote::SourceAttachmentId;
 use promptlens_core::swarm::{
-    SwarmContextNote, SwarmTarget, SwarmTemplateGroup, SwarmTemplateId, TeamworkPath,
-    WorkspaceIsolation, all_swarm_template_specs, sanitize_subagent_target, swarm_template_spec,
+    SwarmContextNote, SwarmTemplateGroup, SwarmTemplateId, TeamworkPath, WorkspaceIsolation,
+    all_swarm_template_specs, swarm_template_spec,
 };
 
 pub fn render_side(
@@ -28,7 +29,6 @@ pub fn render_side(
     cx: &Context<PromptLens>,
 ) -> Div {
     let l = ui.l;
-    let selected = this.areas.swarm.draft().template;
     let specs = all_swarm_template_specs();
 
     let mut side = div().child(area::side_header(
@@ -47,7 +47,7 @@ pub fn render_side(
         for spec in specs.iter().filter(|item| item.group == group) {
             let id = spec.id;
             let key = format!("swarm-tpl:{}", id.as_str());
-            let active = selected == id;
+            let active = this.areas.swarm.is_picked(id);
             side = side.child(
                 area::side_item(
                     ui,
@@ -58,7 +58,7 @@ pub fn render_side(
                     this.focus.get(key, cx),
                 )
                 .on_activate(cx, move |this, window, cx| {
-                    super::select_template(this, id, window, cx);
+                    super::pick_template(this, id, window, cx);
                 }),
             );
         }
@@ -131,102 +131,262 @@ pub fn render_main(
     cx: &Context<PromptLens>,
 ) -> Div {
     let l = ui.l;
+    let view = &this.areas.swarm;
+    let mut main = div()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(ui.headline_md(l.t("ui.swarm_gen_title")))
+                .child(ui.body_sm(l.t("ui.swarm_gen_subtitle")))
+                .child(ui.divider()),
+        )
+        .child(mode_panel(this, ui, cx))
+        .child(assist::advisor_panel(
+            this,
+            ui,
+            logic::lang_code(s.l().0),
+            cx,
+        ))
+        .child(textarea_field(ui, l.t("ui.swarm_goal"), &view.goal))
+        .child(details(this, ui, cx))
+        .child(input_field(
+            ui,
+            l.t("ui.swarm_refinement"),
+            &view.refinement,
+        ));
+
+    let busy = view.generating.is_some();
+    let label = l.t(if busy {
+        "ui.swarm_generating"
+    } else {
+        "ui.swarm_generate"
+    });
+    main = main.child(
+        super::actions()
+            .child(
+                ui.btn_primary_state(
+                    "swarm-generate",
+                    label,
+                    Some("Ctrl+Enter"),
+                    !busy,
+                    this.focus.get("swarm-generate", cx),
+                )
+                .when(!busy, |b| b.on_activate(cx, super::generate)),
+            )
+            .child(
+                ui.btn_confirm(
+                    super::CLEAR_CONFIRM_KEY,
+                    l.t("ui.swarm_clear_fields"),
+                    this.is_armed(super::CLEAR_CONFIRM_KEY),
+                    this.focus.get(super::CLEAR_CONFIRM_KEY, cx),
+                )
+                .on_activate(cx, super::clear_fields),
+            ),
+    );
+
+    if let Some(error) = &view.error {
+        main = main.child(area::notice(ui, error.message(l.lang()))).child(
+            div().flex().child(
+                ui.btn_secondary(
+                    "swarm-retry",
+                    l.t("ui.swarm_retry"),
+                    this.focus.get("swarm-retry", cx),
+                )
+                .on_activate(cx, super::generate),
+            ),
+        );
+    }
+    main.children(result_panel(this, ui, cx))
+        .children(view.notice.map(|key| area::notice(ui, l.t(key))))
+}
+
+/// Manual, Combinado ou Automático, com os modelos e o resumo do escolhido.
+fn mode_panel(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Div {
+    let l = ui.l;
+    let view = &this.areas.swarm;
+    let mut modes = div().flex().flex_wrap().gap(px(8.));
+    for (mode, key, label) in [
+        (GenMode::Manual, "swarm-mode-manual", "ui.swarm_mode_manual"),
+        (
+            GenMode::Combined,
+            "swarm-mode-combined",
+            "ui.swarm_mode_combined",
+        ),
+        (GenMode::Auto, "swarm-mode-auto", "ui.swarm_mode_auto"),
+    ] {
+        let active = view.gen_mode == mode;
+        modes = modes.child(
+            area::chip(
+                ui,
+                key,
+                if active { "◉" } else { "○" },
+                l.t(label),
+                active,
+                this.focus.get(key, cx),
+            )
+            .on_activate(cx, move |this, _, cx| super::set_mode(this, mode, cx)),
+        );
+    }
+    let hint = l.t(match view.gen_mode {
+        GenMode::Manual => "ui.swarm_mode_manual_hint",
+        GenMode::Combined => "ui.swarm_mode_combined_hint",
+        GenMode::Auto => "ui.swarm_mode_auto_hint",
+    });
+    let mut panel = area::panel(ui).child(modes).child(ui.body_sm(hint));
+    if view.gen_mode == GenMode::Auto {
+        return panel;
+    }
+    let mut picks = div().flex().flex_wrap().gap(px(6.));
+    for id in SwarmTemplateId::ALL {
+        let key = format!("swarm-pick:{}", id.as_str());
+        picks = picks.child(
+            area::chip(
+                ui,
+                super::element_id(key.clone()),
+                logic::template_glyph(id),
+                l.t(logic::template_title_key(id)),
+                view.is_picked(id),
+                this.focus.get(key, cx),
+            )
+            .on_activate(cx, move |this, window, cx| {
+                super::pick_template(this, id, window, cx);
+            }),
+        );
+    }
+    panel = panel.child(picks);
+    if view.gen_mode == GenMode::Manual {
+        let template = view.draft().template;
+        panel = panel.child(ui.body_sm(l.t(logic::template_short_desc_key(template))));
+        for (label, body) in [
+            ("ui.swarm_meta_when", logic::template_when_key(template)),
+            ("ui.swarm_meta_coord", logic::template_coord_key(template)),
+            ("ui.swarm_meta_verify", logic::template_verify_key(template)),
+        ] {
+            panel = panel.child(summary_line(ui, l.t(label), l.t(body)));
+        }
+    }
+    panel
+}
+
+/// Modelos aplicados, motivo, avisos e o Markdown editável.
+fn result_panel(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Option<Div> {
+    let l = ui.l;
+    let view = &this.areas.swarm;
+    let (_, result) = view.result.as_ref()?;
+    let names = if result.applied_templates.is_empty() {
+        l.t("ui.swarm_applied_none").to_string()
+    } else {
+        result
+            .applied_templates
+            .iter()
+            .map(|id| l.t(logic::template_title_key(*id)).to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut panel = area::panel(ui).child(summary_line(ui, l.t("ui.swarm_applied"), names));
+    if let Some(reason) = &result.selection_reason {
+        panel = panel.child(summary_line(ui, l.t("ui.swarm_reason"), reason.clone()));
+    }
+    for warning in &result.warnings {
+        panel = panel.child(
+            ui.body_sm(format!("⚠ {warning}"))
+                .text_color(ui.p.warning()),
+        );
+    }
+    let armed = this.is_armed(super::IMPROVE_CONFIRM_KEY);
+    let focus = this.focus.get(super::IMPROVE_CONFIRM_KEY, cx);
+    let improve = if armed {
+        ui.btn_warning(
+            super::IMPROVE_CONFIRM_KEY,
+            l.t("ui.swarm_open_improve_replace"),
+            focus,
+        )
+    } else {
+        ui.btn_secondary(
+            super::IMPROVE_CONFIRM_KEY,
+            l.t("ui.swarm_open_improve"),
+            focus,
+        )
+    };
+    let copy_label = l.t(if view.copied_feedback {
+        "ui.copied"
+    } else {
+        "ui.swarm_copy_prompt"
+    });
+    Some(
+        panel
+            .child(textarea_field(
+                ui,
+                l.t("ui.swarm_result"),
+                &view.result_editor,
+            ))
+            .child(
+                super::actions()
+                    .child(
+                        ui.btn_secondary(
+                            "swarm-copy",
+                            copy_label,
+                            this.focus.get("swarm-copy", cx),
+                        )
+                        .on_activate(cx, super::copy_prompt),
+                    )
+                    .child(improve.on_activate(cx, super::open_in_improve))
+                    .child(
+                        ui.btn_secondary(
+                            "swarm-save-quick",
+                            l.t("ui.swarm_save_quick"),
+                            this.focus.get("swarm-save-quick", cx),
+                        )
+                        .on_activate(cx, super::save_to_quick),
+                    ),
+            ),
+    )
+}
+
+/// Campos opcionais que seguem como contexto para a IA. As opções próprias do modelo só aparecem
+/// no modo Manual.
+fn details(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Div {
+    let l = ui.l;
     let p = ui.p;
     let view = &this.areas.swarm;
     let draft = view.draft();
     let spec = swarm_template_spec(draft.template);
-
-    let command_badge = match draft.template {
-        SwarmTemplateId::Subagents => {
-            format!("@{}", sanitize_subagent_target(&draft.subagent_target))
-        }
-        _ => spec.command.to_string(),
-    };
-
-    let mut main = div().child(
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(ui.headline_md(l.t(logic::template_title_key(draft.template))))
-                    .child(badge(ui, command_badge)),
-            )
-            .child(ui.body_sm(l.t(logic::template_short_desc_key(draft.template))))
-            .child(ui.divider()),
-    );
-
-    main = main.child(assist::advisor_panel(
-        this,
-        ui,
-        logic::lang_code(s.l().0),
-        cx,
-    ));
-
-    // Resumo de uso / coordenação / verificação.
-    main = main.child(
-        area::panel(ui)
-            .child(summary_line(
-                ui,
-                l.t("ui.swarm_meta_when"),
-                l.t(logic::template_when_key(draft.template)),
-            ))
-            .child(summary_line(
-                ui,
-                l.t("ui.swarm_meta_coord"),
-                l.t(logic::template_coord_key(draft.template)),
-            ))
-            .child(summary_line(
-                ui,
-                l.t("ui.swarm_meta_verify"),
-                l.t(logic::template_verify_key(draft.template)),
-            )),
-    );
-
-    // Formulário específico do tipo.
-    let mut target_row = div().flex().flex_wrap().gap(px(8.));
-    for target in SwarmTarget::ALL {
-        let key = format!("swarm-target:{}", target.wire_name());
-        let active = draft.target == target;
-        target_row = target_row.child(
-            area::chip(
-                ui,
-                super::element_id(key.clone()),
-                "◎",
-                l.t(logic::target_label_key(target)),
-                active,
-                this.focus.get(key, cx),
-            )
-            .on_activate(cx, move |this, _, cx| {
-                this.areas.swarm.draft_mut().target = target;
-                this.areas.swarm.reset_feedback();
-                super::persist_draft(this, cx);
-                cx.notify();
-            }),
-        );
-    }
-
+    let manual = view.gen_mode == GenMode::Manual;
+    let open = view.details_open;
+    let title = l.t("ui.swarm_details");
+    let toggle = ui
+        .btn_ghost(
+            "swarm-details-toggle",
+            format!("{} {title}", if open { "▾" } else { "▸" }),
+            this.focus.get("swarm-details-toggle", cx),
+        )
+        .on_activate(cx, |this, _, cx| {
+            this.areas.swarm.details_open = !this.areas.swarm.details_open;
+            cx.notify();
+        });
     let mut form = div()
         .flex()
         .flex_col()
         .gap(px(12.))
-        .child(field_block(ui, l.t("ui.swarm_target_label"), target_row))
-        .child(textarea_field(ui, l.t("ui.swarm_goal"), &view.goal))
+        .child(div().flex().child(toggle));
+    if !open {
+        return form.children(context_notes(this, ui, cx));
+    }
+    form = form
         .child(textarea_field(
             ui,
-            l.t(logic::slices_label_key(draft.template, draft.teamwork_path)),
+            l.t(if manual {
+                logic::slices_label_key(draft.template, draft.teamwork_path)
+            } else {
+                "ui.swarm_slices_any"
+            }),
             &view.slices,
         ))
         .children(assist::slices_extra(this, ui, cx));
 
-    let is_antigravity = draft.target == SwarmTarget::Antigravity;
-
-    if is_antigravity && spec.supports_workspace_isolation {
+    if manual && spec.supports_workspace_isolation {
         let mut row = div().flex().flex_wrap().gap(px(8.));
         for ws in [
             WorkspaceIsolation::Shared,
@@ -264,7 +424,7 @@ pub fn render_main(
         form = form.child(field_block(ui, l.t("ui.swarm_ws_label"), row));
     }
 
-    if is_antigravity && spec.supports_verifier_model {
+    if manual && spec.supports_verifier_model {
         form = form.child(input_field(
             ui,
             l.t("ui.swarm_verifier_model"),
@@ -272,7 +432,7 @@ pub fn render_main(
         ));
     }
 
-    if is_antigravity
+    if manual
         && matches!(
             draft.template,
             SwarmTemplateId::Boost | SwarmTemplateId::Teamwork
@@ -323,7 +483,7 @@ pub fn render_main(
         form = form.child(row);
     }
 
-    if is_antigravity && spec.supports_teamwork_path {
+    if manual && spec.supports_teamwork_path {
         let mut row = div().flex().flex_wrap().gap(px(8.));
         for path in TeamworkPath::ALL {
             let key = format!("swarm-tw:{}", path.as_str());
@@ -361,7 +521,7 @@ pub fn render_main(
             ));
     }
 
-    if is_antigravity && spec.supports_subagent_target {
+    if manual && spec.supports_subagent_target {
         form = form.child(input_field(
             ui,
             l.t("ui.swarm_subagent_target"),
@@ -381,185 +541,60 @@ pub fn render_main(
             &view.verification,
         ));
 
-    if !draft.context_notes.is_empty() {
-        let mut notes = div().flex().flex_wrap().gap(px(6.));
-        for (idx, note) in draft.context_notes.iter().enumerate() {
-            let key = format!("swarm-note-rm:{idx}");
-            notes = notes.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(10.))
-                    .py(px(4.))
-                    .max_w_full()
-                    .min_w_0()
-                    .rounded(px(RADIUS_MD))
-                    .border_1()
-                    .border_color(p.border())
-                    .bg(p.card())
-                    .child(
-                        ui.micro(note.label.clone())
-                            .min_w_0()
-                            .truncate()
-                            .text_color(p.text()),
-                    )
-                    .child(
-                        ui.btn_ghost(super::element_id(key.clone()), "×", this.focus.get(key, cx))
-                            .flex_none()
-                            .on_activate(cx, move |this, _, cx| {
-                                if idx < this.areas.swarm.draft().context_notes.len() {
-                                    this.areas.swarm.draft_mut().context_notes.remove(idx);
-                                    this.areas.swarm.reset_feedback();
-                                    cx.notify();
-                                }
-                            }),
-                    ),
-            );
-        }
-        form = form.child(field_block(
-            ui,
-            l.f(
-                "ui.swarm_context_count",
-                &[("n", &draft.context_notes.len().to_string())],
-            ),
-            notes,
-        ));
-    }
-
-    main = main.child(form);
-
-    // Prévia ao vivo (local por padrão; aprimoramento dinâmico quando processado pela IA).
-    let rendered = view.preview_prompt(s.l().0);
-    let preview_note = if view.is_ai_enhanced() {
-        l.t("ui.swarm_preview_note_ai")
-    } else {
-        l.t("ui.swarm_preview_note")
-    };
-    main = main.child(
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .min_w_0()
-                    .child(
-                        ui.label(l.t("ui.swarm_preview_title"))
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(ui.micro(preview_note).text_color(p.muted())),
-            )
-            .child(
-                div()
-                    .id("swarm-preview-body")
-                    .w_full()
-                    .max_h(px(320.))
-                    .overflow_y_scroll()
-                    .p(px(12.))
-                    .rounded(px(RADIUS_LG))
-                    .border_1()
-                    .border_color(p.border())
-                    .bg(p.card())
-                    .text_size(px(TEXT_SMALL))
-                    .line_height(px(18.))
-                    .text_color(p.text())
-                    .child(rendered),
-            ),
-    );
-
-    // Barra de ações.
-    let copy_label = if view.copied_feedback {
-        l.t("ui.copied")
-    } else {
-        l.t("ui.swarm_copy_prompt")
-    };
-    let enhance_label = if view.enhancing {
-        l.t("ui.swarm_enhancing")
-    } else {
-        l.t("ui.swarm_enhance_ai")
-    };
-    let can_enhance = s.agents().is_some() && !view.enhancing;
-    let bar = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(8.))
-        .pt(px(4.))
-        .child(
-            ui.btn_primary_state(
-                "swarm-copy",
-                copy_label,
-                Some("Ctrl+Enter"),
-                true,
-                this.focus.get("swarm-copy", cx),
-            )
-            .on_activate(cx, super::copy_prompt),
-        )
-        .child(
-            ui.btn_secondary_state(
-                "swarm-enhance-ai",
-                enhance_label,
-                can_enhance,
-                this.focus.get("swarm-enhance-ai", cx),
-            )
-            .when(can_enhance, |b| b.on_activate(cx, super::enhance_with_ai)),
-        )
-        .child({
-            let armed = this.is_armed(super::IMPROVE_CONFIRM_KEY);
-            let focus = this.focus.get(super::IMPROVE_CONFIRM_KEY, cx);
-            let btn = if armed {
-                ui.btn_warning(
-                    super::IMPROVE_CONFIRM_KEY,
-                    l.t("ui.swarm_open_improve_replace"),
-                    focus,
-                )
-            } else {
-                ui.btn_secondary(
-                    super::IMPROVE_CONFIRM_KEY,
-                    l.t("ui.swarm_open_improve"),
-                    focus,
-                )
-            };
-            btn.on_activate(cx, super::open_in_improve)
-        })
-        .child(
-            ui.btn_secondary(
-                "swarm-save-quick",
-                l.t("ui.swarm_save_quick"),
-                this.focus.get("swarm-save-quick", cx),
-            )
-            .on_activate(cx, super::save_to_quick),
-        )
-        .child(
-            ui.btn_confirm(
-                super::CLEAR_CONFIRM_KEY,
-                l.t("ui.swarm_clear_fields"),
-                this.is_armed(super::CLEAR_CONFIRM_KEY),
-                this.focus.get(super::CLEAR_CONFIRM_KEY, cx),
-            )
-            .on_activate(cx, super::clear_fields),
-        );
-
-    main.children(view.notice.map(|key| area::notice(ui, l.t(key))))
-        .child(bar)
+    form.children(context_notes(this, ui, cx))
 }
 
-fn badge(ui: &Ui, text: impl Into<gpui::SharedString>) -> Div {
+/// Trechos anexados (conversa aberta, fontes), sempre visíveis porque seguem com o pedido.
+fn context_notes(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Option<Div> {
+    let l = ui.l;
     let p = ui.p;
-    div()
-        .px(px(8.))
-        .py(px(2.))
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(p.primary())
-        .bg(p.primary_tint())
-        .child(ui.micro(text).text_color(p.primary()))
+    let draft = this.areas.swarm.draft();
+    if draft.context_notes.is_empty() {
+        return None;
+    }
+    let mut notes = div().flex().flex_wrap().gap(px(6.));
+    for (idx, note) in draft.context_notes.iter().enumerate() {
+        let key = format!("swarm-note-rm:{idx}");
+        notes = notes.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(4.))
+                .max_w_full()
+                .min_w_0()
+                .rounded(px(RADIUS_MD))
+                .border_1()
+                .border_color(p.border())
+                .bg(p.card())
+                .child(
+                    ui.micro(note.label.clone())
+                        .min_w_0()
+                        .truncate()
+                        .text_color(p.text()),
+                )
+                .child(
+                    ui.btn_ghost(super::element_id(key.clone()), "×", this.focus.get(key, cx))
+                        .flex_none()
+                        .on_activate(cx, move |this, _, cx| {
+                            if idx < this.areas.swarm.draft().context_notes.len() {
+                                this.areas.swarm.draft_mut().context_notes.remove(idx);
+                                this.areas.swarm.reset_feedback();
+                                cx.notify();
+                            }
+                        }),
+                ),
+        );
+    }
+    Some(field_block(
+        ui,
+        l.f(
+            "ui.swarm_context_count",
+            &[("n", &draft.context_notes.len().to_string())],
+        ),
+        notes,
+    ))
 }
 
 fn summary_line(

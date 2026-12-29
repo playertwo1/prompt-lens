@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="swarm_dynamic_label">Swarm</string>
+    <string name="swarm_dynamic_auto_hint">The AI evaluates the request and picks 0, 1, or more swarm patterns.</string>
+    <string name="swarm_dynamic_models_label">Chosen patterns</string>
+    <string name="swarm_dynamic_no_models">None: a single agent is enough for this request.</string>
+    <string name="swarm_unavailable">Choose at least one swarm pattern.</string>
+</resources>

@@ -123,6 +123,8 @@ class EditorPresentationTest {
             FailureReason.SourceBlocked,
             FailureReason.SourceUnconfirmed,
             FailureReason.OriginsChanged,
+            FailureReason.SkillUnavailable,
+            FailureReason.SwarmUnavailable,
         )
         noActionReasons.forEach { reason ->
             assertEquals("Expected no action for $reason", null, improveRecoveryAction(reason))
