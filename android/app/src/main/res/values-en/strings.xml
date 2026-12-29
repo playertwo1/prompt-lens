@@ -29,18 +29,23 @@
     <string name="area_projetos">Projects</string>
     <string name="badge_simulated">Simulated</string>
     <string name="clip_result_label">PromptLens improvement</string>
-<string name="context_attachment_detail">%1$d characters · %2$d estimated tokens</string>
-<string name="context_budget_detail">%1$d of %2$d characters</string>
+<string name="context_attachment_detail">%1$d characters · %2$d tokens</string>
+<string name="context_budget_detail">%1$d of %2$d tokens</string>
     <string name="context_budget_percent">%1$d%%</string>
     <string name="context_budget_under_one">&lt;1%</string>
     <string name="context_budget_title">Context budget</string>
+    <string name="context_encoding_title">BPE encoding</string>
+    <string name="context_token_tree_title">Token tree</string>
+    <string name="context_token_tree_empty">No files above the selected token threshold.</string>
+    <string name="context_token_tree_all">All</string>
+    <string name="context_token_tree_tokens">%1$d tok</string>
     <string name="context_depth">Depth</string>
 <string name="context_depth_value">%1$s · %2$d of %3$d</string>
     <string name="context_level_number">%1$02d</string>
     <string name="context_level_summary">Context %1$d/5</string>
     <string name="context_no_project">No project</string>
     <string name="context_source_draft">Current draft</string>
-<string name="context_source_draft_detail">%1$d characters · %2$d estimated tokens</string>
+<string name="context_source_draft_detail">%1$d characters · %2$d tokens</string>
     <string name="context_source_included">Included</string>
     <string name="context_sources">Selected sources</string>
     <string name="context_title">Context</string>
@@ -141,7 +146,7 @@
     <string name="context_level_standard">Standard</string>
     <string name="context_level_deep">Deep</string>
     <string name="context_level_max">Max</string>
-    <string name="context_level_budget">Limit of %1$d context characters</string>
+    <string name="context_level_budget">Limit of %1$d context tokens</string>
     <string name="context_budget_off">No context at this level</string>
     <string name="context_off_note">With Off, only the draft is sent. Attachments and pasted snippets stay out.</string>
     <string name="preview_title">Send preview</string>
@@ -842,4 +847,6 @@
     <string name="fresh_reader_error_empty">The model returned an empty response.</string>
     <string name="fresh_reader_error_unexpected">Could not run fresh reader.</string>
     <string name="fresh_reader_hint">Only the final prompt was sent (no original request or history). Uses 1 call and never modifies the prompt.</string>
+    <string name="state_expanded">Expanded</string>
+    <string name="state_collapsed">Collapsed</string>
 </resources>

@@ -434,7 +434,9 @@ fn context_checklist(
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
-    let used = s.context_chars();
+    let used = s.context_tokens();
+    let used_chars = s.context_chars();
+    let budget = s.effective_context_budget();
     let secrets = s.active_context_secrets();
     let has_project = s.project.is_some();
     let has_payload = !s.context.is_empty() && !s.context_busy;
@@ -645,18 +647,22 @@ fn context_checklist(
                                 .px(px(8.))
                                 .py(px(2.))
                                 .rounded(px(9999.))
-                                .bg(if used > 0 && used >= s.level.budget() {
+                                .bg(if used > 0 && used >= budget {
                                     p.warning_tint()
                                 } else {
                                     p.hover()
                                 })
                                 .child(
-                                    ui.micro(format_ctx_budget_chars(ui.l, used, s.level.budget()))
-                                        .text_color(if used > 0 && used >= s.level.budget() {
+                                    ui.micro(format_ctx_budget_chars(
+                                        ui.l, used, budget, used_chars,
+                                    ))
+                                    .text_color(
+                                        if used > 0 && used >= budget {
                                             p.warning()
                                         } else {
                                             p.text2()
-                                        }),
+                                        },
+                                    ),
                                 ),
                         ),
                 ),
@@ -753,7 +759,7 @@ fn context_checklist(
                         "ui.ctx_item_tokens",
                         &[
                             ("chars", &c.chars.to_string()),
-                            ("tokens", &c.chars.div_ceil(4).to_string()),
+                            ("tokens", &c.tokens.to_string()),
                         ],
                     );
                     let note = if suffix.is_empty() {
@@ -1359,9 +1365,10 @@ fn left_column(
         .into_any_element()
     };
     div()
+        .id("improve-left-col")
         .flex()
         .flex_col()
-        .when(!stacked, |d| d.flex_1().h_full())
+        .when(!stacked, |d| d.flex_1().h_full().overflow_y_scroll())
         .when(stacked, |d| d.flex_none().min_h(px(STACKED_LEFT_HEIGHT)))
         .min_w_0()
         .gap(px(12.))
@@ -1414,11 +1421,13 @@ fn left_column(
                             },
                         )
                         .when(!busy, |d| {
-                            let scope_open = s.scope_preview.is_some();
+                            let scope_open = this.pop == Some(Pop::Scope);
+                            let has_draft = !this.composer_text(cx).trim().is_empty();
                             d.child(
-                                ui.btn_secondary(
+                                ui.btn_secondary_state(
                                     "scope-panel-toggle",
                                     ui.l.t("ui.scope_btn"),
+                                    has_draft,
                                     this.focus.get("scope-panel-toggle", cx),
                                 )
                                 .when(scope_open, |b| {
@@ -1426,14 +1435,11 @@ fn left_column(
                                         .bg(p.primary_tint())
                                         .text_color(p.primary())
                                 })
-                                .on_activate(
-                                    cx,
-                                    |this, _window, cx| {
-                                        let draft = this.composer_text(cx);
-                                        this.st
-                                            .update(cx, |s, cx| s.toggle_scope_preview(&draft, cx));
-                                    },
-                                ),
+                                .when(has_draft, |b| {
+                                    b.on_activate(cx, |this, window, cx| {
+                                        this.open_pop(Pop::Scope, window, cx);
+                                    })
+                                }),
                             )
                         })
                         .when(ab_toggle_visible, |d| {
@@ -1465,7 +1471,6 @@ fn left_column(
         .when(ab_bar_visible, |d| {
             d.child(ab_model_pair_bar(this, ui, s, cx))
         })
-        .children(scope::panel(this, ui, s, cx))
         .children(clarify::panel(this, ui, s, cx))
         .children(deepen::strip(this, ui, s, cx))
         .child(options_row(this, ui, s, viewport_w, cx))
@@ -1476,7 +1481,7 @@ pub(crate) mod clarify;
 pub(crate) mod comparison;
 mod deepen;
 pub(crate) mod fidelity;
-mod scope;
+pub(crate) mod scope;
 
 pub(crate) fn right_pane_width(viewport_w: f32, stacked: bool) -> f32 {
     let content_w = (viewport_w - SIDEBAR_WIDTH).max(0.0);

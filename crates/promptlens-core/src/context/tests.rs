@@ -163,10 +163,10 @@ fn git(dir: &Path, args: &[&str]) {
 fn levels_match_the_spec_table() {
     let table = [
         (Level::Off, 0, 0, 0),
-        (Level::Basic, 1, 1_000, 0),
-        (Level::Standard, 2, 12_000, 0),
-        (Level::Deep, 3, 28_000, 6),
-        (Level::Max, 4, 45_000, 10),
+        (Level::Basic, 1, 250, 0),
+        (Level::Standard, 2, 3_000, 0),
+        (Level::Deep, 3, 7_000, 6),
+        (Level::Max, 4, 11_250, 10),
     ];
     for (level, rank, budget, files) in table {
         assert_eq!(level.rank(), rank);
@@ -177,39 +177,37 @@ fn levels_match_the_spec_table() {
     assert!(!Level::Basic.at_least(Level::Standard));
 }
 
+fn words_of_tokens(prefix: &str, count: usize) -> String {
+    (0..count)
+        .map(|i| format!("{prefix}{i}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[test]
 fn fit_budget_fixture_priority_order_and_tree_trim() {
-    let fx = fixture("ctx-budget-and-xml-injection");
-    let case = &fx["fitBudgetCases"][0];
-    let items: Vec<Item> = case["items"]
-        .as_array()
-        .unwrap()
+    let items = vec![
+        Item::new("tree", "tree", "tree", words_of_tokens("tree", 180)),
+        Item::new("rules", "rules", "rules", words_of_tokens("rule", 40)),
+        Item::new("stack", "stack", "stack", words_of_tokens("stack", 40)),
+        Item::new("file:a", "file", "file:a", words_of_tokens("file", 40)),
+        Item::new("git:diff", "git", "git:diff", words_of_tokens("diff", 40)),
+    ];
+    let sum_before_tree: usize = items
         .iter()
-        .map(|i| {
-            let id = i["id"].as_str().unwrap();
-            Item::new(
-                id,
-                i["kind"].as_str().unwrap(),
-                id,
-                "x".repeat(i["chars"].as_u64().unwrap() as usize),
-            )
-        })
-        .collect();
-    let fitted = fit_budget(items, case["budget"].as_u64().unwrap() as usize);
+        .filter(|i| i.id != "tree")
+        .map(|i| i.tokens)
+        .sum();
+    let budget = sum_before_tree + 140;
+    let fitted = fit_budget(items, budget);
     let order: Vec<&str> = fitted.iter().map(|i| i.id.as_str()).collect();
-    assert_eq!(
-        order,
-        strs(&case["expectedOrder"])
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(order, vec!["rules", "stack", "file:a", "git:diff", "tree"]);
     let trimmed: Vec<&str> = fitted
         .iter()
         .filter(|i| i.note.as_deref() == Some("trimmed"))
         .map(|i| i.id.as_str())
         .collect();
-    assert_eq!(trimmed, vec![case["expectedTrimmedId"].as_str().unwrap()]);
+    assert_eq!(trimmed, vec!["tree"]);
     assert!(
         fitted
             .last()
@@ -217,36 +215,43 @@ fn fit_budget_fixture_priority_order_and_tree_trim() {
             .content
             .ends_with("\n…(trimmed to fit)")
     );
+    assert!(fitted.iter().map(|i| i.tokens).sum::<usize>() <= budget);
 }
 
 #[test]
 fn fit_budget_drops_items_when_little_room_is_left() {
-    let items = vec![
-        Item::new("rules", "rules", "rules", "r".repeat(900)),
-        Item::new("tree", "tree", "tree", "t".repeat(500)),
-    ];
-    // Sobram 100 (<= 400): o item é descartado, não aparado.
-    let fitted = fit_budget(items, 1000);
+    let rules = Item::new("rules", "rules", "rules", words_of_tokens("rule", 90));
+    let tree = Item::new("tree", "tree", "tree", words_of_tokens("tree", 120));
+    let budget = rules.tokens + 50;
+    // Sobram 50 tokens (<= MIN_TRIM_ROOM_TOKENS = 100): o item é descartado, não aparado.
+    let fitted = fit_budget(vec![rules, tree], budget);
     assert_eq!(fitted.len(), 1);
     assert_eq!(fitted[0].id, "rules");
 }
 
 #[test]
 fn fit_budget_with_report_captures_both_omission_reasons() {
-    let items = vec![
-        Item::new("rules", "rules", "AGENTS.md", "r".repeat(900)),
-        Item::new("file:big", "file", "src/big.rs", "b".repeat(500)),
-        Item::new("file:tiny", "file", "src/tiny.rs", "t".repeat(100)),
-        Item::new("git:diff", "git", "git diff", "g".repeat(200)),
-        Item::new("tree", "tree", "Project tree", "p".repeat(300)),
-    ];
-    // Budget 1000:
-    // - rules (900) fits -> used = 900 (remaining = 100 <= 400)
-    // - file:big (500) cannot fit and remaining <= 400 -> InsufficientRemainingRoom
-    // - file:tiny (100) fits -> used = 1000
-    // - git:diff (200) -> BudgetExhausted
-    // - tree (300) -> BudgetExhausted
-    let (fitted, omitted) = fit_budget_with_report(items, 1000);
+    let rules = Item::new("rules", "rules", "AGENTS.md", words_of_tokens("r", 80));
+    let file_big = Item::new(
+        "file:big",
+        "file",
+        "src/big.rs",
+        words_of_tokens("big", 120),
+    );
+    let file_tiny = Item::new("file:tiny", "file", "src/tiny.rs", "fn tiny() {}".into());
+    let git_diff = Item::new("git:diff", "git", "git diff", words_of_tokens("g", 40));
+    let tree = Item::new("tree", "tree", "Project tree", words_of_tokens("p", 40));
+
+    let budget = rules.tokens + file_tiny.tokens;
+    let big_chars = file_big.chars;
+    let big_tokens = file_big.tokens;
+    let diff_chars = git_diff.chars;
+    let diff_tokens = git_diff.tokens;
+    let tree_chars = tree.chars;
+    let tree_tokens = tree.tokens;
+
+    let (fitted, omitted) =
+        fit_budget_with_report(vec![rules, file_big, file_tiny, git_diff, tree], budget);
     assert_eq!(
         fitted.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
         vec!["rules", "file:tiny"]
@@ -258,21 +263,24 @@ fn fit_budget_with_report_captures_both_omission_reasons() {
                 id: "file:big".into(),
                 kind: "file".into(),
                 label: "src/big.rs".into(),
-                chars: 500,
+                chars: big_chars,
+                tokens: big_tokens,
                 reason: OmissionReason::InsufficientRemainingRoom,
             },
             OmittedItem {
                 id: "git:diff".into(),
                 kind: "git".into(),
                 label: "git diff".into(),
-                chars: 200,
+                chars: diff_chars,
+                tokens: diff_tokens,
                 reason: OmissionReason::BudgetExhausted,
             },
             OmittedItem {
                 id: "tree".into(),
                 kind: "tree".into(),
                 label: "Project tree".into(),
-                chars: 300,
+                chars: tree_chars,
+                tokens: tree_tokens,
                 reason: OmissionReason::BudgetExhausted,
             },
         ]
@@ -281,26 +289,25 @@ fn fit_budget_with_report_captures_both_omission_reasons() {
 
 #[test]
 fn fit_budget_with_report_after_trim_marks_remaining_as_budget_exhausted() {
-    let items = vec![
-        Item::new("rules", "rules", "AGENTS.md", "r".repeat(500)),
-        Item::new("file:a", "file", "src/a.rs", "a".repeat(800)),
-        Item::new("tree", "tree", "Project tree", "t".repeat(300)),
-    ];
-    // Budget 1000:
-    // - rules (500) fits -> used = 500 (remaining = 500 > 400)
-    // - file:a (800) trimmed to fit -> used = 1000
-    // - tree (300) -> BudgetExhausted
-    let (fitted, omitted) = fit_budget_with_report(items, 1000);
+    let rules = Item::new("rules", "rules", "AGENTS.md", words_of_tokens("r", 60));
+    let file_a = Item::new("file:a", "file", "src/a.rs", words_of_tokens("a", 200));
+    let tree = Item::new("tree", "tree", "Project tree", words_of_tokens("t", 40));
+    let tree_chars = tree.chars;
+    let tree_tokens = tree.tokens;
+    let budget = rules.tokens + 150;
+    let (fitted, omitted) = fit_budget_with_report(vec![rules, file_a, tree], budget);
     assert_eq!(fitted.len(), 2);
     assert_eq!(fitted[1].id, "file:a");
     assert_eq!(fitted[1].note.as_deref(), Some("trimmed"));
+    assert!(fitted.iter().map(|i| i.tokens).sum::<usize>() <= budget);
     assert_eq!(
         omitted,
         vec![OmittedItem {
             id: "tree".into(),
             kind: "tree".into(),
             label: "Project tree".into(),
-            chars: 300,
+            chars: tree_chars,
+            tokens: tree_tokens,
             reason: OmissionReason::BudgetExhausted,
         }]
     );
@@ -322,6 +329,8 @@ fn fit_budget_with_report_zero_budget_omits_all_as_budget_exhausted() {
     );
     assert_eq!(omitted[0].chars, 3);
     assert_eq!(omitted[1].chars, 4);
+    assert!(omitted[0].tokens > 0);
+    assert!(omitted[1].tokens > 0);
 }
 
 #[test]
@@ -1206,7 +1215,7 @@ fn basic_only_has_workspace_and_agent() {
         .unwrap();
     let kinds: Vec<&str> = b.items.iter().map(|i| i.kind.as_str()).collect();
     assert_eq!(kinds, vec!["workspace", "agent"]);
-    assert!(b.items.iter().map(|i| i.chars).sum::<usize>() <= Level::Basic.budget());
+    assert!(b.items.iter().map(|i| i.tokens).sum::<usize>() <= Level::Basic.budget());
 }
 
 #[test]
@@ -1259,7 +1268,7 @@ fn standard_adds_rules_stack_tree_and_catalog_without_files() {
             .iter()
             .any(|c| c.trigger == "/tdd" && c.description.contains("Test-driven"))
     );
-    assert!(b.items.iter().map(|i| i.chars).sum::<usize>() <= Level::Standard.budget());
+    assert!(b.items.iter().map(|i| i.tokens).sum::<usize>() <= Level::Standard.budget());
 }
 
 #[test]
@@ -1304,7 +1313,7 @@ fn deep_selects_relevant_files_and_never_leaks_secrets() {
             .iter()
             .any(|i| i.id == "file:debug.log" || i.id == "file:dist/bundle.js")
     );
-    assert!(b.items.iter().map(|i| i.chars).sum::<usize>() <= Level::Deep.budget());
+    assert!(b.items.iter().map(|i| i.tokens).sum::<usize>() <= Level::Deep.budget());
     let n_files = b.items.iter().filter(|i| i.id.starts_with("file:")).count();
     assert!(n_files <= Level::Deep.relevant_files());
 }
@@ -1412,7 +1421,7 @@ fn max_level_gathers_desktop_context_with_expanded_limits() {
         files.iter().any(|f| f.chars > Level::Deep.snippet_chars()),
         "Level::Max snippets should exceed Level::Deep's 1400-char limit"
     );
-    assert!(b.items.iter().map(|i| i.chars).sum::<usize>() <= Level::Max.budget());
+    assert!(b.items.iter().map(|i| i.tokens).sum::<usize>() <= Level::Max.budget());
 }
 
 #[test]
@@ -1924,11 +1933,17 @@ fn exclude_rules_cover_globs_anchors_and_folders() {
 fn trimmed_markers_fit_inside_budget() {
     for kind in ["tree", "file"] {
         let items = fit_budget(
-            vec![Item::new("example", kind, "label", "ç".repeat(1300))],
-            1000,
+            vec![Item::new(
+                "example",
+                kind,
+                "label",
+                words_of_tokens("ação", 260),
+            )],
+            200,
         );
-        assert_eq!(items[0].chars, 1000);
+        assert!(items[0].tokens <= 200);
         assert_eq!(items[0].note.as_deref(), Some("trimmed"));
+        assert!(items[0].content.ends_with("\n…(trimmed to fit)"));
     }
 }
 

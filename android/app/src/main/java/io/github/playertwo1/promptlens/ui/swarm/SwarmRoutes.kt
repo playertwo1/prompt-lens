@@ -2,6 +2,7 @@ package io.github.playertwo1.promptlens.ui.swarm
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -66,6 +67,9 @@ private fun NavGraphBuilder.swarmTemplateRoute(
         }
         // Depois da morte do processo não há plano em montagem para mostrar.
         LaunchedEffect(Unit) { if (hub.draft.value == null) navController.popBackStack() }
+        DisposableEffect(hub) {
+            onDispose { hub.flushPromptDraft() }
+        }
         val current = draft
         DetailFrame(title = stringResource(R.string.area_agentes), onBack = back, onOpenSettings = onOpenSettings) {
             current?.let {
@@ -120,6 +124,9 @@ private fun NavGraphBuilder.swarmPlanRoute(
         val enhancer = remember(graph.improver) { SwarmPromptEnhancer(graph.improver) }
         val lang = remember { promptLangTag() }
         LaunchedEffect(Unit) { if (hub.draft.value == null) navController.popBackStack() }
+        DisposableEffect(hub) {
+            onDispose { hub.flushPromptDraft() }
+        }
         DetailFrame(title = stringResource(R.string.area_agentes), onBack = back, onOpenSettings = onOpenSettings) {
             val current = draft ?: return@DetailFrame
             val initialDraft = { swarmPromptDraftFrom(current, defaultTemplateFor(current.plan.mode)) }

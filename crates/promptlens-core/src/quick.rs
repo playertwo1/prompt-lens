@@ -7,7 +7,10 @@
 //! Slots fixos: `pin_slot` é gravado no próprio snippet e o vetor de slots é posicional
 //! (`[Option<_>; 8]`). Desafixar o slot 4 apenas esvazia a posição 4; o slot 5 continua no 5.
 
-use crate::variables::{Variables, expand, extract_cursor};
+use crate::variables::{
+    TokenModifier, Variables, expand, extract_cursor, inline_snippets_seeded,
+    parse_quoted_key_value_attrs, split_head_and_modifiers,
+};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -480,6 +483,32 @@ pub fn run_quick(prompt: &QuickPrompt, vars: &Variables) -> QuickRun {
     }
 }
 
+/// Busca um snippet na lista por `title`, `trigger` ou `id` (case-insensitive).
+pub fn lookup_snippet_in_prompts<'a>(prompts: &'a [QuickPrompt], target: &str) -> Option<&'a str> {
+    let wanted = target.trim();
+    prompts
+        .iter()
+        .find(|p| {
+            p.title.eq_ignore_ascii_case(wanted)
+                || p.trigger
+                    .as_deref()
+                    .is_some_and(|t| t.eq_ignore_ascii_case(wanted))
+                || p.id.eq_ignore_ascii_case(wanted)
+        })
+        .map(|p| p.text.as_str())
+}
+
+/// Expande apenas referências de snippets aninhados (`{{snippet:...}}`) de `prompt` usando
+/// `prompts`, preservando variáveis vivas e campos de formulário para inspeção ou preview.
+pub fn inline_prompt_snippets(prompt: &QuickPrompt, prompts: &[QuickPrompt]) -> String {
+    let lookup = |target: &str| lookup_snippet_in_prompts(prompts, target);
+    let mut seeds = vec![prompt.id.as_str(), prompt.title.as_str()];
+    if let Some(t) = prompt.trigger.as_deref() {
+        seeds.push(t);
+    }
+    inline_snippets_seeded(&prompt.text, &seeds, &lookup)
+}
+
 /// Expande variáveis vivas e referências de snippets aninhados (`{{snippet:...}}`) usando a
 /// biblioteca atual, com limite de profundidade 4 e proteção contra ciclos.
 pub fn run_quick_with_library(
@@ -487,20 +516,7 @@ pub fn run_quick_with_library(
     library: &QuickLibrary,
     vars: &Variables,
 ) -> QuickRun {
-    let lookup = |target: &str| -> Option<&str> {
-        let wanted = target.trim();
-        library
-            .prompts
-            .iter()
-            .find(|p| {
-                p.title.eq_ignore_ascii_case(wanted)
-                    || p.trigger
-                        .as_deref()
-                        .is_some_and(|t| t.eq_ignore_ascii_case(wanted))
-                    || p.id.eq_ignore_ascii_case(wanted)
-            })
-            .map(|p| p.text.as_str())
-    };
+    let lookup = |target: &str| lookup_snippet_in_prompts(&library.prompts, target);
     let mut seeds = vec![prompt.id.as_str(), prompt.title.as_str()];
     if let Some(t) = prompt.trigger.as_deref() {
         seeds.push(t);
@@ -1152,6 +1168,29 @@ pub fn starter_pack(lang: crate::i18n::Lang, now: i64) -> QuickLibrary {
     })
 }
 
+/// Versão monotônica do pacote inicial embutido (incrementar ao adicionar novos starters).
+pub const STARTER_PACK_VERSION: u32 = 1;
+
+/// Subconjunto do pacote inicial com apenas a pasta `context-quality` e seus 25 starters,
+/// usado na migração aditiva de usuários existentes sem re-adicionar starters originais apagados.
+pub fn context_quality_starter_pack(lang: crate::i18n::Lang, now: i64) -> QuickLibrary {
+    let context_folder = crate::quick_context::context_quality_folder(lang, now);
+    let prompts = crate::quick_context::context_quality_prompts(lang, now);
+    sanitize_library(QuickLibrary {
+        folders: vec![context_folder],
+        prompts,
+    })
+}
+
+/// Retorna `true` se algum ID do `starter_pack` embutido estiver ausente em `library`.
+pub fn has_missing_starters(library: &QuickLibrary) -> bool {
+    let existing_ids: HashSet<&str> = library.prompts.iter().map(|p| p.id.as_str()).collect();
+    starter_pack(crate::i18n::Lang::En, 0)
+        .prompts
+        .iter()
+        .any(|p| !existing_ids.contains(p.id.as_str()))
+}
+
 /// Restores missing starter prompts/folder into `existing` without duplicating IDs or
 /// overwriting existing user prompts or pinned slots.
 pub fn merge_starter_pack(
@@ -1391,6 +1430,16 @@ pub fn has_form_fields(template: &str) -> bool {
         rest = &rest[end + 2..];
     }
     false
+}
+
+/// Como [`has_form_fields`], mas também inspeciona snippets aninhados (`{{snippet:...}}`) até
+/// profundidade 4 com proteção contra ciclos.
+pub fn has_form_fields_with_prompts(prompt: &QuickPrompt, prompts: &[QuickPrompt]) -> bool {
+    if has_form_fields(&prompt.text) {
+        return true;
+    }
+    let inlined = inline_prompt_snippets(prompt, prompts);
+    has_form_fields(&inlined)
 }
 
 fn parse_promptlens_input_token(token: &str) -> Option<(&str, Option<&str>, bool)> {
@@ -1926,61 +1975,11 @@ fn find_raycast_placeholder_end(rest_after_open: &str) -> Option<usize> {
 }
 
 fn parse_raycast_argument_token(attrs: &str) -> Option<String> {
-    let bytes = attrs.as_bytes();
-    let mut i = 0usize;
     let mut name: Option<String> = None;
     let mut default: Option<String> = None;
     let mut options: Option<String> = None;
 
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-
-        let key_start = i;
-        while i < bytes.len()
-            && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
-        {
-            i += 1;
-        }
-        if i == key_start || i >= bytes.len() || bytes[i] != b'=' {
-            return None;
-        }
-        let key = &attrs[key_start..i];
-        i += 1; // consume '='
-
-        if i >= bytes.len() || !matches!(bytes[i], b'"' | b'\'') {
-            return None;
-        }
-        let quote = bytes[i] as char;
-        i += 1;
-
-        let mut value = String::new();
-        let mut closed = false;
-        let mut chars = attrs[i..].char_indices();
-        while let Some((rel, ch)) = chars.next() {
-            if ch == '\\' {
-                let (_, next_ch) = chars.next()?;
-                value.push(next_ch);
-            } else if ch == quote {
-                i += rel + ch.len_utf8();
-                closed = true;
-                break;
-            } else {
-                value.push(ch);
-            }
-        }
-        if !closed {
-            return None;
-        }
-
-        if i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-            return None;
-        }
-
+    for (key, value) in parse_quoted_key_value_attrs(attrs)? {
         match key {
             "name" => name = Some(value),
             "default" => default = Some(value),
@@ -2022,139 +2021,48 @@ fn parse_raycast_argument_token(attrs: &str) -> Option<String> {
     })
 }
 
-fn split_raycast_head_and_modifiers(tail: &str) -> (&str, Vec<&str>) {
-    let bytes = tail.as_bytes();
-    let mut quote: Option<u8> = None;
-    let mut escaped = false;
-    let mut splits = Vec::new();
-    for (idx, &b) in bytes.iter().enumerate() {
-        if let Some(q) = quote {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == q {
-                quote = None;
-            }
-        } else if b == b'"' || b == b'\'' {
-            quote = Some(b);
-        } else if b == b'|' {
-            splits.push(idx);
-        }
-    }
-    if splits.is_empty() {
-        return (tail.trim(), Vec::new());
-    }
-    let head = tail[..splits[0]].trim();
-    let mut mods = Vec::with_capacity(splits.len());
-    for i in 0..splits.len() {
-        let start = splits[i] + 1;
-        let end = splits.get(i + 1).copied().unwrap_or(tail.len());
-        mods.push(tail[start..end].trim());
-    }
-    (head, mods)
-}
-
 fn validate_raycast_modifiers(mods: &[&str]) -> Option<String> {
     if mods.is_empty() {
         return Some(String::new());
     }
     let mut normalized = Vec::with_capacity(mods.len());
     for m in mods {
-        let lower = m.trim().to_ascii_lowercase();
-        match lower.as_str() {
-            "uppercase" | "lowercase" | "trim" | "percent-encode" => normalized.push(lower),
-            _ => return None,
-        }
+        let modifier = TokenModifier::parse(m)?;
+        normalized.push(modifier.as_str());
     }
     Some(format!(" | {}", normalized.join(" | ")))
 }
 
-fn parse_raycast_key_value_attrs(attrs: &str) -> Option<Vec<(String, String)>> {
-    let bytes = attrs.as_bytes();
-    let mut i = 0usize;
-    let mut out = Vec::new();
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let key_start = i;
-        while i < bytes.len()
-            && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
-        {
-            i += 1;
-        }
-        if i == key_start || i >= bytes.len() || bytes[i] != b'=' {
-            return None;
-        }
-        let key = attrs[key_start..i].to_ascii_lowercase();
-        i += 1;
-        if i >= bytes.len() || !matches!(bytes[i], b'"' | b'\'') {
-            return None;
-        }
-        let quote = bytes[i] as char;
-        i += 1;
-        let mut value = String::new();
-        let mut closed = false;
-        let mut chars = attrs[i..].char_indices();
-        while let Some((rel, ch)) = chars.next() {
-            if ch == '\\' {
-                let (_, next_ch) = chars.next()?;
-                value.push(next_ch);
-            } else if ch == quote {
-                i += rel + ch.len_utf8();
-                closed = true;
-                break;
-            } else {
-                value.push(ch);
-            }
-        }
-        if !closed {
-            return None;
-        }
-        if i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-            return None;
-        }
-        out.push((key, value));
-    }
-    Some(out)
-}
-
 fn translate_raycast_date_like(name: &str, tail: &str) -> Option<String> {
-    let (attr_part, mods) = split_raycast_head_and_modifiers(tail);
+    let (attr_part, mods) = split_head_and_modifiers(tail);
     let mod_suffix = validate_raycast_modifiers(&mods)?;
-    let attrs = parse_raycast_key_value_attrs(attr_part)?;
+    let attrs = parse_quoted_key_value_attrs(attr_part)?;
     let mut parts = vec![name.to_string()];
     for (k, v) in attrs {
-        match k.as_str() {
-            "offset" => {
-                if v.trim().is_empty() {
-                    return None;
-                }
-                parts.push(format!("offset=\"{}\"", v.replace('"', "\\\"")));
+        if k.eq_ignore_ascii_case("offset") {
+            if v.trim().is_empty() {
+                return None;
             }
-            "format" if name != "day" => {
-                if v.trim().is_empty() {
-                    return None;
-                }
-                parts.push(format!("format=\"{}\"", v.replace('"', "\\\"")));
+            parts.push(format!("offset=\"{}\"", v.replace('"', "\\\"")));
+        } else if k.eq_ignore_ascii_case("format") && name != "day" {
+            if v.trim().is_empty() {
+                return None;
             }
-            _ => return None,
+            parts.push(format!("format=\"{}\"", v.replace('"', "\\\"")));
+        } else {
+            return None;
         }
     }
     Some(format!("{{{{{}{}}}}}", parts.join(" "), mod_suffix))
 }
 
 fn translate_raycast_snippet(tail: &str) -> Option<String> {
-    let (attr_part, mods) = split_raycast_head_and_modifiers(tail);
+    let (attr_part, mods) = split_head_and_modifiers(tail);
     let mod_suffix = validate_raycast_modifiers(&mods)?;
-    let attrs = parse_raycast_key_value_attrs(attr_part)?;
+    let attrs = parse_quoted_key_value_attrs(attr_part)?;
     let mut name: Option<String> = None;
     for (k, v) in attrs {
-        if k == "name" {
+        if k.eq_ignore_ascii_case("name") {
             name = Some(v);
         } else {
             return None;
@@ -2229,7 +2137,7 @@ fn translate_raycast_placeholders(text: &str) -> (String, Vec<String>) {
                 }
             }
             "clipboard" | "selection" | "uuid" => {
-                let (attr_part, mods) = split_raycast_head_and_modifiers(tail);
+                let (attr_part, mods) = split_head_and_modifiers(tail);
                 if attr_part.is_empty()
                     && let Some(mod_suffix) = validate_raycast_modifiers(&mods)
                 {

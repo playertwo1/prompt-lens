@@ -145,4 +145,94 @@ class SwarmPromptDraftStoreTest {
         advanceUntilIdle()
         assertFalse("private draft must never write to disk", draftFile.exists())
     }
+
+    @Test
+    fun storeRefusesToPersistDraftContainingSecrets() {
+        val file = File(tempDir.root, "swarm-prompt-draft-secret.json")
+        val store = SwarmPromptDraftStore(file)
+        val secretDraft = SwarmPromptDraft(
+            goal = "Use token ghp_1234567890abcdef1234567890abcdef1234 to clone",
+        )
+        assertFalse(store.save(secretDraft))
+        assertFalse("draft with secret must not be written to disk", file.exists())
+    }
+
+    @Test
+    fun hubDebouncesRapidEditsAndFlushesImmediatelyOnDemand() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val runDir = tempDir.newFolder("runs-debounce")
+        val draftFile = File(tempDir.root, "swarm-prompt-draft-debounce.json")
+        var saveCount = 0
+        val countingStore = object : SwarmPromptDraftStore(draftFile) {
+            override fun save(draft: SwarmPromptDraft): Boolean {
+                saveCount++
+                return super.save(draft)
+            }
+        }
+        val hub = SwarmHub(
+            scope = this,
+            store = SwarmRunStore(runDir),
+            send = { emptyFlow() },
+            isUsable = { true },
+            redact = { it },
+            io = dispatcher,
+            promptDraftStore = countingStore,
+            promptDraftDebounceMs = 750L,
+        )
+
+        hub.ensurePromptDraft(planId = "tab", initial = { SwarmPromptDraft() })
+        for (i in 1..5) {
+            hub.editPromptDraft(planId = "tab", initial = { SwarmPromptDraft() }) {
+                it.copy(goal = "Iteration $i")
+            }
+        }
+        // Advance less than debounce window: no write yet.
+        testScheduler.advanceTimeBy(400L)
+        testScheduler.runCurrent()
+        assertEquals(0, saveCount)
+
+        // Advance past debounce window: coalesced into a single save with latest value.
+        advanceUntilIdle()
+        assertEquals(1, saveCount)
+        assertEquals("Iteration 5", countingStore.load()?.goal)
+
+        // Edit again and flush immediately without waiting for debounce window.
+        hub.editPromptDraft(planId = "tab", initial = { SwarmPromptDraft() }) {
+            it.copy(goal = "Flushed on stop")
+        }
+        hub.flushPromptDraft()
+        testScheduler.runCurrent()
+        assertEquals(2, saveCount)
+        assertEquals("Flushed on stop", countingStore.load()?.goal)
+    }
+
+    @Test
+    fun hubRestoreDoesNotOverwriteNewerLocalDraftEdit() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val runDir = tempDir.newFolder("runs-race")
+        val draftFile = File(tempDir.root, "swarm-prompt-draft-race.json")
+        val draftStore = SwarmPromptDraftStore(draftFile)
+        draftStore.save(SwarmPromptDraft(goal = "Older disk draft"))
+
+        val hub = SwarmHub(
+            scope = this,
+            store = SwarmRunStore(runDir),
+            send = { emptyFlow() },
+            isUsable = { true },
+            redact = { it },
+            io = dispatcher,
+            promptDraftStore = draftStore,
+            promptDraftDebounceMs = 0L,
+        )
+
+        // Local edit happens before restore finishes.
+        hub.ensurePromptDraft(planId = "tab", initial = { SwarmPromptDraft() })
+        hub.editPromptDraft(planId = "tab", initial = { SwarmPromptDraft() }) {
+            it.copy(goal = "Newer local edit")
+        }
+        hub.restore(retentionDays = 30)
+        advanceUntilIdle()
+
+        assertEquals("Newer local edit", draftStore.load()?.goal)
+    }
 }

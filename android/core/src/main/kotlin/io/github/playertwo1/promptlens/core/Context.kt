@@ -11,7 +11,7 @@ import java.util.regex.Pattern
  */
 enum class ContextLevel(
     val uiLevel: Int,
-    /** Orçamento de caracteres do bloco inteiro. */
+    /** Orçamento de tokens BPE do bloco inteiro. */
     val budget: Int,
     /** Arquivos relevantes por palavra-chave. */
     val relevantFiles: Int,
@@ -19,10 +19,10 @@ enum class ContextLevel(
     val diffChars: Int,
 ) {
     Off(1, 0, 0, 1400, 5000),
-    Basic(2, 1_000, 0, 1400, 5000),
-    Standard(3, 12_000, 0, 1400, 5000),
-    Deep(4, 28_000, 6, 1400, 5000),
-    Max(5, 45_000, 10, 1800, 9000),
+    Basic(2, 250, 0, 1400, 5000),
+    Standard(3, 3_000, 0, 1400, 5000),
+    Deep(4, 7_000, 6, 1400, 5000),
+    Max(5, 11_250, 10, 1800, 9000),
     ;
 
     /** Posição de riqueza (`Level::rank` no Rust: 0 = Off). */
@@ -53,7 +53,7 @@ data class Capability(
     val personal: Boolean,
 )
 
-/** Item de contexto. `chars` = caracteres do conteúdo (code points). */
+/** Item de contexto. `chars` = caracteres do conteúdo; `tokens` = tokens BPE. */
 data class Item(
     val id: String,
     val kind: String,
@@ -61,6 +61,7 @@ data class Item(
     val note: String?,
     val content: String,
     val chars: Int,
+    val tokens: Int = countTokensDefault(content),
     /** Quantos segredos foram mascarados dentro deste item. */
     val secretsMasked: Int = 0,
     /** Metadados nomeados dos segredos mascarados (sem valores brutos). */
@@ -69,8 +70,22 @@ data class Item(
     fun withNote(note: String): Item = copy(note = note)
 }
 
-/** Constrói um item medindo o conteúdo em caracteres (`Item::new` do Rust). */
-fun itemOf(id: String, kind: String, label: String, content: String): Item = Item(id, kind, label, null, content, content.charCount())
+/** Constrói um item medindo caracteres e tokens BPE (`Item::new` do Rust). */
+fun itemOf(
+    id: String,
+    kind: String,
+    label: String,
+    content: String,
+    encoding: TokenEncoding = TokenEncoding.DEFAULT,
+): Item = Item(
+    id = id,
+    kind = kind,
+    label = label,
+    note = null,
+    content = content,
+    chars = content.charCount(),
+    tokens = countTokens(content, encoding),
+)
 
 /** Bloco de contexto montado para um pedido: itens e capacidades (sem coleta de arquivos). */
 data class ContextBlock(
@@ -93,28 +108,95 @@ fun priority(kind: String): Int = when (kind) {
 }
 
 private const val TRIMMED = "…(trimmed to fit)"
+private const val TRIM_MARKER_WITH_NEWLINE = "\n$TRIMMED"
 
-/** Ordena (estável) por prioridade e aplica o orçamento de caracteres. */
-fun fitBudget(items: List<Item>, budget: Int): List<Item> {
+/** Espaço mínimo restante (em tokens) para valer a pena cortar um item em vez de omiti-lo. */
+const val MIN_TRIM_ROOM_TOKENS = 100
+
+/** Motivo pelo qual um item foi omitido do orçamento de contexto. */
+enum class OmissionReason {
+    BudgetExhausted,
+    InsufficientRemainingRoom,
+}
+
+/** Item omitido ao aplicar o orçamento de tokens. */
+data class OmittedItem(
+    val id: String,
+    val kind: String,
+    val label: String,
+    val chars: Int,
+    val tokens: Int,
+    val reason: OmissionReason,
+)
+
+/** Resultado de [fitBudgetWithReport]. */
+data class FitBudgetResult(
+    val kept: List<Item>,
+    val omitted: List<OmittedItem>,
+)
+
+/** Ordena (estável) por prioridade e aplica o orçamento de tokens BPE, retornando mantidos e omitidos. */
+fun fitBudgetWithReport(
+    items: List<Item>,
+    budgetTokens: Int,
+    encoding: TokenEncoding = TokenEncoding.DEFAULT,
+): FitBudgetResult {
     val sorted = items.sortedBy { priority(it.kind) }
     val out = mutableListOf<Item>()
+    val omitted = mutableListOf<OmittedItem>()
     var used = 0
+    val markerTokens = countTokens(TRIM_MARKER_WITH_NEWLINE, encoding)
+
     for (item in sorted) {
-        if (used >= budget) break
         val chars = item.content.charCount()
-        if (used + chars <= budget) {
-            used += chars
-            out += item.copy(chars = chars)
-        } else if (budget - used > 400) {
-            val room = budget - used - TRIMMED.charCount() - 1
-            val head = item.content.takeChars(room)
-            val content = "$head\n$TRIMMED"
-            out += item.copy(chars = content.charCount(), content = content, note = "trimmed")
-            used = budget
+        val tokens = countTokens(item.content, encoding)
+        if (used >= budgetTokens) {
+            omitted += OmittedItem(item.id, item.kind, item.label, chars, tokens, OmissionReason.BudgetExhausted)
+            continue
+        }
+        val remaining = budgetTokens - used
+        if (tokens <= remaining) {
+            used += tokens
+            out += item.copy(chars = chars, tokens = tokens)
+        } else if (remaining > MIN_TRIM_ROOM_TOKENS) {
+            val headRoom = (remaining - markerTokens).coerceAtLeast(0)
+            var head = truncateToTokens(item.content, headRoom, encoding)
+            var content = "$head$TRIM_MARKER_WITH_NEWLINE"
+            var finalTokens = countTokens(content, encoding)
+            var target = headRoom
+            while (finalTokens > remaining && target > 0) {
+                target--
+                head = truncateToTokens(item.content, target, encoding)
+                content = "$head$TRIM_MARKER_WITH_NEWLINE"
+                finalTokens = countTokens(content, encoding)
+            }
+            out += item.copy(
+                chars = content.charCount(),
+                tokens = finalTokens,
+                content = content,
+                note = "trimmed",
+            )
+            used = budgetTokens
+        } else {
+            omitted += OmittedItem(
+                item.id,
+                item.kind,
+                item.label,
+                chars,
+                tokens,
+                OmissionReason.InsufficientRemainingRoom,
+            )
         }
     }
-    return out
+    return FitBudgetResult(out, omitted)
 }
+
+/** Ordena (estável) por prioridade e aplica o orçamento de tokens BPE. */
+fun fitBudget(
+    items: List<Item>,
+    budgetTokens: Int,
+    encoding: TokenEncoding = TokenEncoding.DEFAULT,
+): List<Item> = fitBudgetWithReport(items, budgetTokens, encoding).kept
 
 /** Escapa um valor de atributo XML. */
 fun escapeAttr(s: String): String = s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")

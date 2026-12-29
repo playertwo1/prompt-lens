@@ -88,9 +88,11 @@ use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
     QuickFolder, QuickImportReport, QuickImportWarning, QuickImportWarningKind, QuickLibrary,
     QuickMergeReport, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT,
-    apply_quick_prompt_update, assign_slot, export_espanso_yaml, export_quick_library_json,
-    merge_imported_library_with_report, merge_starter_pack, parse_imported_snippets_with_report,
-    resolve_slots, restore_quick_revision, sanitize_library, starter_pack,
+    STARTER_PACK_VERSION, apply_quick_prompt_update, assign_slot, context_quality_starter_pack,
+    export_espanso_yaml, export_quick_library_json, lookup_snippet_in_prompts,
+    merge_imported_library, merge_imported_library_with_report, merge_starter_pack,
+    parse_imported_snippets_with_report, resolve_slots, restore_quick_revision, sanitize_library,
+    starter_pack,
 };
 use promptlens_core::rules::{
     Rule, Structure, applicable_rules, built_in_structures, find_structure, project_scope,
@@ -107,7 +109,9 @@ use promptlens_core::storage::{
 };
 use promptlens_core::stream::stream_channel;
 use promptlens_core::tools_mcp::{McpConfigStore, McpImportWarning, McpServerScope, McpTransport};
-use promptlens_core::variables::{Variables, expand, expand_all, expand_structure};
+use promptlens_core::variables::{
+    Variables, expand, expand_all, expand_structure, mentions_clipboard_with_snippets,
+};
 use promptlens_platform::autostart::{AutostartError, is_autostart_enabled, set_autostart};
 use promptlens_platform::opener::OpenRequest;
 use promptlens_platform::traits::{FileOpener as _, PasteError, SecretError, SecretStore};
@@ -399,6 +403,7 @@ pub struct AppState {
     pub context_export_format: ContextFormat,
     pub context_export_line_numbers: bool,
     pub context_compress_code: bool,
+    pub custom_token_budget: Option<usize>,
     pub capabilities: Vec<Capability>,
     pub ignore_files: IgnoreFilesInfo,
     pub project_files: Vec<String>,
@@ -803,6 +808,7 @@ impl AppState {
             context_export_format: ContextFormat::Xml,
             context_export_line_numbers: false,
             context_compress_code: false,
+            custom_token_budget: None,
             capabilities: Vec::new(),
             ignore_files: IgnoreFilesInfo::default(),
             project_files: Vec::new(),

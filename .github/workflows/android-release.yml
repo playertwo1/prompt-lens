@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build signed Android release
+    name: Build unsigned Android release
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -66,61 +66,29 @@ jobs:
         working-directory: android
         run: ./gradlew spotlessCheck detekt :core:test :codex:test :app:testDebugUnitTest :app:lintDebug :app:lintRelease --console=plain
 
-      - name: Decode signing keystore and assemble signed release APK
+      - name: Assemble unsigned release APK
         working-directory: android
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.ANDROID_STORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --console=plain
+
+      - name: Stage unsigned APK
         run: |
           set -euo pipefail
-          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            if [[ -z "${!var:-}" ]]; then
-              echo "::error::Required signing secret '$var' is not configured."
-              exit 1
-            fi
-          done
-          keystore_path="${RUNNER_TEMP}/android-release-keystore.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
-          chmod 600 "$keystore_path"
-          export ANDROID_KEYSTORE_PATH="$keystore_path"
-          ./gradlew :app:assembleRelease --console=plain
-
-      - name: Clean up temporary keystore
-        if: always()
-        run: rm -f "${RUNNER_TEMP}/android-release-keystore.jks"
-
-      - name: Verify signed APK and generate SHA256SUMS
-        env:
-          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
-        run: |
-          set -euo pipefail
-          signed_apk="android/app/build/outputs/apk/release/app-release.apk"
-          if [[ ! -f "$signed_apk" ]]; then
-            echo "::error::Expected signed APK at '$signed_apk' was not produced."
+          unsigned_apk="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [[ ! -f "$unsigned_apk" ]]; then
+            unsigned_apk="android/app/build/outputs/apk/release/app-release.apk"
+          fi
+          if [[ ! -f "$unsigned_apk" ]]; then
+            echo "::error::Expected unsigned release APK was not produced."
             exit 1
           fi
-          apksigner_bin="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [[ -n "$apksigner_bin" ]]; then
-            "$apksigner_bin" verify --print-certs "$signed_apk"
-          else
-            jarsigner -verify -strict "$signed_apk"
-          fi
-          mkdir -p dist/android-release
-          apk_name="PromptLens-${RELEASE_VERSION}-android.apk"
-          cp "$signed_apk" "dist/android-release/${apk_name}"
-          (
-            cd dist/android-release
-            sha256sum "$apk_name" > SHA256SUMS.txt
-            sha256sum -c SHA256SUMS.txt
-          )
+          mkdir -p dist/android-unsigned
+          cp "$unsigned_apk" dist/android-unsigned/app-release-unsigned.apk
 
-      - name: Upload Android release artifact
+      - name: Upload unsigned Android release artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: promptlens-android-${{ steps.version.outputs.release_version }}
-          path: dist/android-release/*
+          name: promptlens-android-unsigned-${{ steps.version.outputs.release_version }}
+          path: dist/android-unsigned/app-release-unsigned.apk
           if-no-files-found: error
           retention-days: 7
 
@@ -131,26 +99,69 @@ jobs:
       contents: read
 
   publish:
-    name: Attest and publish Android GitHub Release
+    name: Sign, attest, and publish Android GitHub Release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [build, hygiene]
+    environment: release-android
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
-      - name: Download Android release artifact
+      - name: Download unsigned Android release artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: promptlens-android-${{ needs.build.outputs.release_version }}
-          path: release
+          name: promptlens-android-unsigned-${{ needs.build.outputs.release_version }}
+          path: unsigned
 
-      - name: Verify SHA256 checksums
+      - name: Decode signing keystore, sign APK, verify signature, and generate SHA256SUMS
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.release_version }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          cd release
-          sha256sum -c SHA256SUMS.txt
+          : "${RELEASE_VERSION:?Missing normalized release_version output from build job}"
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!var:-}" ]]; then
+              echo "::error::Required signing secret '$var' is not configured in environment 'release-android'."
+              exit 1
+            fi
+          done
+          apksigner_bin="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -z "$apksigner_bin" ]]; then
+            echo "::error::Could not locate apksigner in Android SDK build-tools."
+            exit 1
+          fi
+          keystore_path="${RUNNER_TEMP}/android-release-keystore.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore_path"
+          chmod 600 "$keystore_path"
+
+          mkdir -p release
+          apk_name="PromptLens-${RELEASE_VERSION}-android.apk"
+          signed_apk="release/${apk_name}"
+          "$apksigner_bin" sign \
+            --ks "$keystore_path" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+            --key-pass "env:ANDROID_KEY_PASSWORD" \
+            --out "$signed_apk" \
+            unsigned/app-release-unsigned.apk
+
+          "$apksigner_bin" verify --print-certs "$signed_apk"
+
+          (
+            cd release
+            sha256sum "$apk_name" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/android-release-keystore.jks"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0

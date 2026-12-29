@@ -941,6 +941,30 @@ fn footer(
             d.on_activate(cx, |this, window, cx| this.copy_delivery(window, cx))
         }),
     )
+    .when(!has_result, |d| {
+        let has_draft = !this.composer_text(cx).trim().is_empty();
+        let scope_open = this.pop == Some(Pop::Scope);
+        d.child(
+            ui.btn_ghost_state(
+                "mini-scope",
+                ui.l.t("ui.scope_btn"),
+                has_draft,
+                this.focus.get("mini-scope", cx),
+            )
+            .px(px(8.))
+            .flex_none()
+            .when(scope_open, |b| {
+                b.border_color(p.primary())
+                    .bg(p.primary_tint())
+                    .text_color(p.primary())
+            })
+            .when(has_draft, |b| {
+                b.on_activate(cx, |this, window, cx| {
+                    this.open_pop(Pop::Scope, window, cx);
+                })
+            }),
+        )
+    })
 }
 
 #[cfg(test)]

@@ -104,6 +104,26 @@ pub const TABLE: &[super::Entry] = &[
         "Exploração livre",
         "Free exploration",
     ),
+    (
+        "ui.scope_mode_essencial_desc",
+        "Só o que foi pedido, sem extras nem refatorações paralelas.",
+        "Only what was asked, with no extras or side refactors.",
+    ),
+    (
+        "ui.scope_mode_equilibrado_desc",
+        "Entrega o pedido e pequenos ajustes diretamente ligados.",
+        "Delivers the request plus small directly related adjustments.",
+    ),
+    (
+        "ui.scope_mode_expandido_desc",
+        "Inclui melhorias úteis e sugestões respeitando os limites.",
+        "Includes useful improvements and suggestions while keeping limits.",
+    ),
+    (
+        "ui.scope_mode_livre_desc",
+        "Explora alternativas e propostas além do escopo inicial.",
+        "Explores alternatives and proposals beyond the initial scope.",
+    ),
     ("ui.scope_requirements", "Requisitos", "Requirements"),
     ("ui.scope_exclusions", "Limites", "Limits"),
     ("ui.scope_suggestions", "Sugestões", "Suggestions"),
@@ -117,6 +137,16 @@ pub const TABLE: &[super::Entry] = &[
         "ui.scope_no_changes",
         "Sem alterações (continuação curta ou pedido vazio).",
         "No changes (short continuation or empty request).",
+    ),
+    (
+        "ui.scope_short_continuation",
+        "Continuação curta — o texto permanece intacto em todos os modos.",
+        "Short continuation — text stays unchanged in all modes.",
+    ),
+    (
+        "ui.scope_already_applied",
+        "Este modo de escopo já está aplicado ao rascunho.",
+        "This scope mode is already applied to the draft.",
     ),
     ("ui.scope_apply", "Aplicar", "Apply"),
     ("ui.scope_original", "Original", "Original"),

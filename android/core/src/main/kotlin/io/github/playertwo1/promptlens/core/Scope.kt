@@ -98,6 +98,14 @@ private fun foldForMatch(text: String): FoldedText {
     var count = 0
     var i = 0
     while (i < text.length) {
+        val ch = text[i]
+        if (ch.code < 0x80) {
+            if (count >= offsets.size) offsets = offsets.copyOf(offsets.size * 2)
+            sb.append(if (ch in 'A'..'Z') (ch.code + 32).toChar() else ch)
+            offsets[count++] = i
+            i++
+            continue
+        }
         val cp = text.codePointAt(i)
         val step = Character.charCount(cp)
         if (!isCombiningMark(cp)) {
@@ -186,19 +194,19 @@ private class ScopeCollector {
         val folded = foldForMatch(clause)
         val inline = INLINE_EXCLUSION.matcher(folded.folded)
         if (WHOLE_CLAUSE_EXCLUSION.hits(folded.folded)) {
-            addExclusion(clause)
+            addExclusion(clause, folded)
         } else if (inline.find()) {
             val split = folded.origStart[inline.start()]
-            addWanted(cleanEdge(clause.substring(0, split)))
-            addExclusion(clause.substring(split).rustTrim().trimTrailingChars(SENTENCE_PUNCT).rustTrim())
+            addWanted(cleanEdge(clause.substring(0, split)), null)
+            addExclusion(clause.substring(split).rustTrim().trimTrailingChars(SENTENCE_PUNCT).rustTrim(), null)
         } else {
-            addWanted(clause)
+            addWanted(clause, folded)
         }
     }
 
     /** Limite até o fim, ou até uma ordem ou sugestão nova, que é classificada à parte. */
-    private fun addExclusion(clause: String) {
-        val folded = foldForMatch(clause)
+    private fun addExclusion(clause: String, prefolded: FoldedText?) {
+        val folded = prefolded ?: foldForMatch(clause)
         val end = exclusionEnd(folded.folded)?.let { folded.origStart[it] } ?: clause.length
         val limit = cleanEdge(clause.substring(0, end))
         if (limit.isNotEmpty()) exclusions += limit
@@ -206,8 +214,8 @@ private class ScopeCollector {
     }
 
     /** Trecho sem limite: requisito, sugestão ou os dois separados pelo marcador depois da vírgula. */
-    private fun addWanted(clause: String) {
-        val folded = foldForMatch(clause)
+    private fun addWanted(clause: String, prefolded: FoldedText?) {
+        val folded = prefolded ?: foldForMatch(clause)
         val text = folded.folded
         val marker = SUGGESTION_AFTER_COMMA.matcher(text)
         if (marker.find() && hasWords(text.substring(marker.end(1)))) {
@@ -215,11 +223,11 @@ private class ScopeCollector {
             if (next.find()) {
                 // "troque X, se der, e revise Y": o marcador vale para X.
                 suggestions += cleanEdge(clause.substring(0, folded.origStart[marker.end(1)]))
-                addWanted(clause.substring(folded.origStart[marker.end(1) + next.start(1)]).rustTrim())
+                addWanted(clause.substring(folded.origStart[marker.end(1) + next.start(1)]).rustTrim(), null)
             } else {
                 // "troque X, se der, revise Y": o marcador vale para Y.
                 val start = folded.origStart[marker.start(1)]
-                addWanted(cleanEdge(clause.substring(0, start)))
+                addWanted(cleanEdge(clause.substring(0, start)), null)
                 suggestions += clause.substring(start).rustTrim()
             }
         } else if (hasWords(text)) {
@@ -327,12 +335,12 @@ private const val PT_ORDER_LINE = "- Mantenha a ordem pedida."
 private const val EN_ORDER_LINE = "- Keep the requested order."
 private val SCOPE_SEPARATORS = listOf("\n\n", "\r\n\r\n")
 
-private fun isKnownScopeBlock(block: String, pt: Boolean): Boolean {
+private fun parseKnownScopeBlock(block: String, pt: Boolean): ScopeMode? {
     val lines = block.split('\n')
-    if (lines.size !in 2..4) return false
+    if (lines.size !in 2..4) return null
     val headerPrefix = if (pt) "Escopo: " else "Scope: "
-    val mode = ScopeMode.entries.firstOrNull { "$headerPrefix${modeTitle(it, pt)}" == lines[0] } ?: return false
-    if (lines[1] != "- ${modePhrase(mode, pt)}") return false
+    val mode = ScopeMode.entries.firstOrNull { "$headerPrefix${modeTitle(it, pt)}" == lines[0] } ?: return null
+    if (lines[1] != "- ${modePhrase(mode, pt)}") return null
     val limitsPrefix = if (pt) PT_LIMITS_PREFIX else EN_LIMITS_PREFIX
     val orderLine = if (pt) PT_ORDER_LINE else EN_ORDER_LINE
     var idx = 2
@@ -342,7 +350,20 @@ private fun isKnownScopeBlock(block: String, pt: Boolean): Boolean {
     if (idx < lines.size && lines[idx] == orderLine) {
         idx++
     }
-    return idx == lines.size
+    return mode.takeIf { idx == lines.size }
+}
+
+/** Detecta o [ScopeMode] do último bloco de escopo conhecido no fim de [text], se houver. */
+fun detectScopeMode(text: String): ScopeMode? {
+    for (sep in SCOPE_SEPARATORS) {
+        val pos = text.lastIndexOf(sep)
+        if (pos >= 0) {
+            val candidate = text.substring(pos + sep.length)
+            parseKnownScopeBlock(candidate, pt = true)?.let { return it }
+            parseKnownScopeBlock(candidate, pt = false)?.let { return it }
+        }
+    }
+    return null
 }
 
 /**
@@ -357,7 +378,9 @@ fun stripScope(text: String): String {
             val pos = cur.lastIndexOf(sep)
             if (pos >= 0) {
                 val candidate = cur.substring(pos + sep.length)
-                if (isKnownScopeBlock(candidate, pt = true) || isKnownScopeBlock(candidate, pt = false)) {
+                if (parseKnownScopeBlock(candidate, pt = true) != null ||
+                    parseKnownScopeBlock(candidate, pt = false) != null
+                ) {
                     stripped = cur.substring(0, pos)
                     break
                 }
@@ -368,15 +391,19 @@ fun stripScope(text: String): String {
 }
 
 /**
- * Aplica [mode] ao pedido preservando o original byte a byte (ou substituindo bloco anterior
- * já aplicado). Texto vazio ou continuação curta retorna idêntico nos quatro modos.
+ * Aplica [mode] usando [base] (já sem bloco de escopo) e [parts] pré-calculados, evitando
+ * re-executar [stripScope] e [splitScope] em cada troca de modo na prévia.
  */
-fun applyScope(text: String, mode: ScopeMode, defaultLang: String = "pt"): String {
-    val base = stripScope(text)
-    if (base.rustTrim().isEmpty() || isShortContinuation(base)) return base
+fun applyScopeWithParts(
+    base: String,
+    parts: ScopeParts,
+    mode: ScopeMode,
+    defaultLang: String = "pt",
+    isContinuation: Boolean = isShortContinuation(base),
+): String {
+    if (base.rustTrim().isEmpty() || isContinuation) return base
     val resolvedLang = (detectLanguage(base) ?: defaultLang).trim().lowercase(Locale.ROOT)
     val pt = resolvedLang.startsWith("pt")
-    val parts = splitScope(base)
     val block = buildString {
         append(if (pt) "Escopo: " else "Scope: ")
         append(modeTitle(mode, pt))
@@ -394,4 +421,20 @@ fun applyScope(text: String, mode: ScopeMode, defaultLang: String = "pt"): Strin
         }
     }
     return "$base\n\n$block"
+}
+
+/**
+ * Aplica [mode] ao pedido preservando o original byte a byte (ou substituindo bloco anterior
+ * já aplicado). Texto vazio ou continuação curta retorna idêntico nos quatro modos.
+ */
+fun applyScope(text: String, mode: ScopeMode, defaultLang: String = "pt"): String {
+    val base = stripScope(text)
+    if (base.rustTrim().isEmpty() || isShortContinuation(base)) return base
+    return applyScopeWithParts(
+        base = base,
+        parts = splitScope(base),
+        mode = mode,
+        defaultLang = defaultLang,
+        isContinuation = false,
+    )
 }

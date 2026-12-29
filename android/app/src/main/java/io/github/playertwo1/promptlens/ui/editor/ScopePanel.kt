@@ -6,14 +6,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -29,7 +32,9 @@ import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.core.DiffLine
 import io.github.playertwo1.promptlens.core.DiffLineKind
 import io.github.playertwo1.promptlens.core.ScopeMode
-import io.github.playertwo1.promptlens.core.applyScope
+import io.github.playertwo1.promptlens.core.ScopeParts
+import io.github.playertwo1.promptlens.core.applyScopeWithParts
+import io.github.playertwo1.promptlens.core.detectScopeMode
 import io.github.playertwo1.promptlens.core.diffLines
 import io.github.playertwo1.promptlens.core.isShortContinuation
 import io.github.playertwo1.promptlens.core.splitScope
@@ -41,10 +46,20 @@ import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private data class ComputedScopePreview(
+    val baseText: String,
+    val parts: ScopeParts,
+    val isContinuation: Boolean,
+    val previewText: String,
+    val diff: List<DiffLine>,
+)
 
 /**
  * Painel de prévia do controle de amplitude (S26). Mostra os quatro modos, requisitos/limites/sugestões
- * separados e a diferença contra o original sem alterar o rascunho até a confirmação.
+ * separados e a diferença contra o rascunho atual sem alterar o texto até a confirmação.
  */
 @Composable
 internal fun ScopePreviewPanel(
@@ -56,7 +71,9 @@ internal fun ScopePreviewPanel(
     modifier: Modifier = Modifier,
 ) {
     val colors = LensTheme.colors
-    var selectedMode by rememberSaveable { mutableStateOf(ScopeMode.ESSENCIAL) }
+    var selectedMode by rememberSaveable(draftText) {
+        mutableStateOf(detectScopeMode(draftText) ?: ScopeMode.ESSENCIAL)
+    }
     val modes = ScopeMode.entries
     val modeLabels = listOf(
         stringResource(R.string.scope_mode_essential),
@@ -64,13 +81,41 @@ internal fun ScopePreviewPanel(
         stringResource(R.string.scope_mode_expanded),
         stringResource(R.string.scope_mode_free),
     )
-    val baseText = remember(draftText) { stripScope(draftText) }
-    val parts = remember(baseText) { splitScope(baseText) }
-    val isContinuation = remember(baseText) { isShortContinuation(baseText) }
-    val previewText = remember(baseText, selectedMode, localeTag) {
-        applyScope(baseText, selectedMode, localeTag)
+    val computed by produceState(
+        initialValue = ComputedScopePreview(
+            baseText = draftText,
+            parts = ScopeParts(emptyList(), emptyList(), emptyList()),
+            isContinuation = false,
+            previewText = draftText,
+            diff = emptyList(),
+        ),
+        key1 = draftText,
+        key2 = selectedMode,
+        key3 = localeTag,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val baseText = stripScope(draftText)
+            val parts = splitScope(baseText)
+            val isContinuation = isShortContinuation(baseText)
+            val previewText = applyScopeWithParts(
+                base = baseText,
+                parts = parts,
+                mode = selectedMode,
+                defaultLang = localeTag,
+                isContinuation = isContinuation,
+            )
+            val diff = diffLines(before = draftText, after = previewText)
+            ComputedScopePreview(
+                baseText = baseText,
+                parts = parts,
+                isContinuation = isContinuation,
+                previewText = previewText,
+                diff = diff,
+            )
+        }
     }
-    val diff = remember(baseText, previewText) { diffLines(before = baseText, after = previewText) }
+    val canApply = computed.previewText != draftText
+    val canRestoreOriginal = computed.baseText != draftText
 
     LensCard(modifier = modifier.fillMaxWidth().testTag("scope_panel")) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -87,28 +132,29 @@ internal fun ScopePreviewPanel(
                 wrap = true,
             )
             LensCaption(text = stringResource(selectedMode.descriptionRes()))
-            if (isContinuation) {
+            if (computed.isContinuation) {
                 LensNote(text = stringResource(R.string.scope_short_continuation_note))
             }
             ScopePartList(
                 title = stringResource(R.string.scope_requirements_title),
-                items = parts.requirements,
+                items = computed.parts.requirements,
                 tag = "scope_requirements",
             )
             ScopePartList(
                 title = stringResource(R.string.scope_exclusions_title),
-                items = parts.exclusions,
+                items = computed.parts.exclusions,
                 tag = "scope_exclusions",
             )
             ScopePartList(
                 title = stringResource(R.string.scope_suggestions_title),
-                items = parts.suggestions,
+                items = computed.parts.suggestions,
                 tag = "scope_suggestions",
             )
-            ScopeDiffBlock(lines = diff)
+            ScopeDiffBlock(lines = computed.diff)
             LensPrimaryButton(
                 text = stringResource(R.string.scope_apply),
                 onClick = { onApply(selectedMode) },
+                enabled = canApply,
                 modifier = Modifier.testTag("scope_apply"),
             )
             Row(
@@ -119,6 +165,7 @@ internal fun ScopePreviewPanel(
                 LensSecondaryButton(
                     text = stringResource(R.string.scope_original),
                     onClick = onOriginal,
+                    enabled = canRestoreOriginal,
                     fillMaxWidth = false,
                     modifier = Modifier.weight(1f).testTag("scope_original"),
                 )
@@ -185,8 +232,15 @@ private fun ScopeDiffBlock(lines: List<DiffLine>) {
             text = stringResource(R.string.scope_diff_title),
             modifier = Modifier.padding(bottom = 4.dp),
         )
-        lines.forEach { line ->
-            ScopeDiffRow(line = line)
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 240.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            itemsIndexed(lines, key = { index, line -> "$index:${line.kind}" }) { _, line ->
+                ScopeDiffRow(line = line)
+            }
         }
     }
 }

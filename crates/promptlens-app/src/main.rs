@@ -533,12 +533,16 @@ async fn desktop(
                 {
                     continue;
                 }
+                erase_trigger_before_open(
+                    backspace_count,
+                    || target.is_foreground(),
+                    |count| {
+                        let _ = target.erase_typed_chars(count);
+                    },
+                );
                 let task = cx.update(|cx| open_window(cx, Mode::Floating, target, None, None));
                 match task.await {
                     Ok(open) => {
-                        if backspace_count > 0 && target.is_foreground() {
-                            let _ = target.erase_typed_chars(backspace_count);
-                        }
                         let _ = open.update(cx, |root, window, cx| {
                             if let Ok(view) = root.view().clone().downcast::<PromptLens>() {
                                 view.update(cx, |view, cx| {
@@ -674,11 +678,11 @@ async fn desktop(
         cx.background_executor()
             .spawn(async move {
                 let handle = promptlens_core::runtime::shared().spawn(async move {
-                    for client in active_mcp_clients {
-                        client
-                            .disconnect_all_with_timeout(Duration::from_secs(2))
-                            .await;
-                    }
+                    promptlens_core::tools_mcp::McpClient::disconnect_all_clients_with_timeout(
+                        active_mcp_clients,
+                        Duration::from_secs(2),
+                    )
+                    .await;
                 });
                 let _ = handle.await;
             })
@@ -851,6 +855,16 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+fn erase_trigger_before_open(
+    backspace_count: usize,
+    is_foreground: impl FnOnce() -> bool,
+    erase: impl FnOnce(usize),
+) {
+    if backspace_count > 0 && is_foreground() {
+        erase(backspace_count);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -923,5 +937,20 @@ mod tests {
             !pending.expire(gen2),
             "timeout firing after accepted capture must be ignored"
         );
+    }
+
+    #[test]
+    fn erase_trigger_before_open_erases_only_when_foreground_and_nonzero() {
+        let mut erased = Vec::new();
+        erase_trigger_before_open(4, || true, |n| erased.push(n));
+        assert_eq!(erased, vec![4]);
+
+        erased.clear();
+        erase_trigger_before_open(4, || false, |n| erased.push(n));
+        assert!(erased.is_empty());
+
+        erased.clear();
+        erase_trigger_before_open(0, || true, |n| erased.push(n));
+        assert!(erased.is_empty());
     }
 }

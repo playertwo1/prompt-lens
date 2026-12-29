@@ -99,8 +99,8 @@ use windows::{
                 SWP_NOSENDCHANGING, SetForegroundWindow, SetWindowPos, SetWindowsHookExW,
                 ShowWindow, ShowWindowAsync, SystemParametersInfoW, TranslateMessage,
                 UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOW_EX_STYLE, WINDOW_STYLE,
-                WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_NCDESTROY, WM_QUIT, WM_SIZE,
-                WM_SYSKEYDOWN,
+                WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_NCDESTROY, WM_QUIT,
+                WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP,
             },
         },
     },
@@ -1767,9 +1767,36 @@ pub struct TranslatedKeyEvent {
 
 static HOOK_EVENT_TX: Mutex<Option<std::sync::mpsc::SyncSender<RawKeyboardEvent>>> =
     Mutex::new(None);
-static HOOK_CAPS_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// Bit 0: Caps Lock active toggle state. Bit 1: VK_CAPITAL currently held down.
+const CAPS_BIT_ACTIVE: u8 = 0b01;
+const CAPS_BIT_PRESSED: u8 = 0b10;
+static HOOK_CAPS_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static DEAD_KEY_COMPOSER: Mutex<crate::key_translation::DeadKeyComposer> =
     Mutex::new(crate::key_translation::DeadKeyComposer::default_const());
+
+fn hook_caps_on_keydown() -> bool {
+    let mut cur = HOOK_CAPS_STATE.load(std::sync::atomic::Ordering::Relaxed);
+    loop {
+        let next = if (cur & CAPS_BIT_PRESSED) == 0 {
+            (cur ^ CAPS_BIT_ACTIVE) | CAPS_BIT_PRESSED
+        } else {
+            cur
+        };
+        match HOOK_CAPS_STATE.compare_exchange_weak(
+            cur,
+            next,
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+        ) {
+            Ok(_) => return (next & CAPS_BIT_ACTIVE) != 0,
+            Err(observed) => cur = observed,
+        }
+    }
+}
+
+fn hook_caps_on_keyup() {
+    HOOK_CAPS_STATE.fetch_and(!CAPS_BIT_PRESSED, std::sync::atomic::Ordering::Relaxed);
+}
 
 fn is_key_down_async(vk: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(i32::from(vk.0)) < 0 }
@@ -1782,17 +1809,25 @@ unsafe extern "system" fn low_level_keyboard_proc(
 ) -> LRESULT {
     if code == HC_ACTION as i32 {
         let msg = wparam.0 as u32;
-        if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+        let is_keydown = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        let is_keyup = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+        if is_keydown || is_keyup {
             // SAFETY: When `code == HC_ACTION`, Windows guarantees `lparam` points to a valid
             // `KBDLLHOOKSTRUCT` for the duration of this callback.
             let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-            let injected_mask = LLKHF_INJECTED.0 | LLKHF_LOWER_IL_INJECTED_BIT;
-            if (kb.flags.0 & injected_mask) == 0 {
-                let caps_lock = if kb.vkCode == u32::from(VK_CAPITAL.0) {
-                    !HOOK_CAPS_LOCK.fetch_xor(true, std::sync::atomic::Ordering::Relaxed)
+            let caps_lock = if kb.vkCode == u32::from(VK_CAPITAL.0) {
+                if is_keydown {
+                    hook_caps_on_keydown()
                 } else {
-                    HOOK_CAPS_LOCK.load(std::sync::atomic::Ordering::Relaxed)
-                };
+                    hook_caps_on_keyup();
+                    (HOOK_CAPS_STATE.load(std::sync::atomic::Ordering::Relaxed) & CAPS_BIT_ACTIVE)
+                        != 0
+                }
+            } else {
+                (HOOK_CAPS_STATE.load(std::sync::atomic::Ordering::Relaxed) & CAPS_BIT_ACTIVE) != 0
+            };
+            let injected_mask = LLKHF_INJECTED.0 | LLKHF_LOWER_IL_INJECTED_BIT;
+            if is_keydown && (kb.flags.0 & injected_mask) == 0 {
                 let foreground_hwnd = unsafe { GetForegroundWindow() }.0 as isize;
                 let event = RawKeyboardEvent {
                     foreground_hwnd,
@@ -1828,7 +1863,10 @@ impl WindowsKeyboardHook {
     {
         let (event_tx, event_rx) = std::sync::mpsc::sync_channel(KEY_HOOK_CHANNEL_CAPACITY);
         let initial_caps = unsafe { (GetKeyState(i32::from(VK_CAPITAL.0)) & 0x0001) != 0 };
-        HOOK_CAPS_LOCK.store(initial_caps, std::sync::atomic::Ordering::Relaxed);
+        let initial_pressed = is_key_down_async(VK_CAPITAL);
+        let initial_bits = (if initial_caps { CAPS_BIT_ACTIVE } else { 0 })
+            | (if initial_pressed { CAPS_BIT_PRESSED } else { 0 });
+        HOOK_CAPS_STATE.store(initial_bits, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut composer) = DEAD_KEY_COMPOSER.lock() {
             composer.clear();
         }

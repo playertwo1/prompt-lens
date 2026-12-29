@@ -309,9 +309,9 @@ pub fn fits_attachments<'a>(current: impl Iterator<Item = &'a str>, new: &str) -
     current.map(|t| t.chars().count()).sum::<usize>() + new.chars().count() <= MAX_ATTACHED_CHARS
 }
 
-/// Estimativa grosseira usada só para avisar o tamanho.
+/// Contagem BPE usada para informar o tamanho dos anexos.
 pub fn tokens_of(text: &str) -> usize {
-    text.chars().count().div_ceil(4)
+    promptlens_core::tokens::count_tokens_default(text)
 }
 
 /// Rótulo localizado para uma recusa de validação da seção personalizada (S16).

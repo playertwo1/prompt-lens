@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.settings
 
 import android.content.Context
+import io.github.playertwo1.promptlens.core.TokenEncoding
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +16,14 @@ class SettingsStore(context: Context) {
     fun setThemeMode(mode: ThemeMode) {
         prefs.edit().putString(KEY_THEME, mode.name).apply()
         _themeMode.value = mode
+    }
+
+    private val _tokenEncoding = MutableStateFlow(readTokenEncoding())
+    val tokenEncoding: StateFlow<TokenEncoding> = _tokenEncoding.asStateFlow()
+
+    fun setTokenEncoding(encoding: TokenEncoding) {
+        prefs.edit().putString(KEY_TOKEN_ENCODING, encoding.wireName).apply()
+        _tokenEncoding.value = encoding
     }
 
     private val _historyRetentionDays = MutableStateFlow(prefs.getInt(KEY_RETENTION, 0))
@@ -32,9 +41,12 @@ class SettingsStore(context: Context) {
         return ThemeMode.entries.firstOrNull { it.name == stored } ?: ThemeMode.System
     }
 
+    private fun readTokenEncoding(): TokenEncoding = TokenEncoding.fromWireName(prefs.getString(KEY_TOKEN_ENCODING, null))
+
     private companion object {
         const val FILE = "promptlens_settings"
         const val KEY_THEME = "theme_mode"
+        const val KEY_TOKEN_ENCODING = "bpe_encoding"
         const val KEY_RETENTION = "history_retention_days"
     }
 }

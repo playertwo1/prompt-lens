@@ -4,7 +4,7 @@
 //! grava nem imprime caracteres digitados, e limpa o buffer em trocas de janela, teclas de
 //! navegação, atalhos com modificadores ou inatividade.
 
-use crate::quick::{QuickLibrary, QuickPrompt, has_form_fields};
+use crate::quick::{QuickLibrary, QuickPrompt, has_form_fields_with_prompts};
 use crate::variables::{Variables, cursor_rewind_steps, extract_cursor};
 use std::collections::HashMap;
 use std::fmt;
@@ -224,7 +224,8 @@ impl TriggerSnapshot {
             let has_longer_prefix_sibling = all_keys
                 .iter()
                 .any(|other| other.len() > key.len() && other.starts_with(&key));
-            let requires_overlay = prompt.confirm_2_clicks || has_form_fields(&prompt.text);
+            let requires_overlay =
+                prompt.confirm_2_clicks || has_form_fields_with_prompts(prompt, prompts);
             entries.insert(
                 key.clone(),
                 TriggerEntry {
@@ -582,5 +583,14 @@ mod tests {
         let cyc_match = snap.match_str(":ca ").unwrap();
         let cyc_plan = plan_direct_expansion_with_library(&cyc_match, &lib, &vars);
         assert_eq!(cyc_plan.text, "A:B:{{snippet:ca}} ");
+    }
+
+    #[test]
+    fn nested_snippet_form_fields_require_overlay_in_trigger_snapshot() {
+        let child = prompt("child", ":child", "Branch: {{input:branch}}");
+        let parent = prompt("parent", ":deploy", "Deploy {{snippet:child}}");
+        let snap = TriggerSnapshot::from_library(&[child, parent], None);
+        let matched = snap.match_str(":deploy ").unwrap();
+        assert!(matched.requires_overlay);
     }
 }

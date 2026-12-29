@@ -124,6 +124,7 @@ struct PackedContextFingerprint {
     total_bytes: usize,
     format: ContextFormat,
     line_numbers: bool,
+    token_encoding: promptlens_core::tokens::TokenEncoding,
 }
 
 fn packed_context_fingerprint(s: &AppState) -> PackedContextFingerprint {
@@ -146,12 +147,15 @@ fn packed_context_fingerprint(s: &AppState) -> PackedContextFingerprint {
     active_count.hash(&mut hasher);
     s.context_export_format.hash(&mut hasher);
     s.context_export_line_numbers.hash(&mut hasher);
+    let token_encoding = s.token_encoding();
+    token_encoding.hash(&mut hasher);
     PackedContextFingerprint {
         hash: hasher.finish(),
         active_count,
         total_bytes,
         format: s.context_export_format,
         line_numbers: s.context_export_line_numbers,
+        token_encoding,
     }
 }
 
@@ -191,7 +195,16 @@ fn cached_packed_context_preview_in(
     cached_packed_context_preview_with(cache, s, |state| {
         let xml = state.packed_context_preview();
         let preview = parse_code_preview(&xml);
-        CachedPackedContextPreview { xml, preview }
+        let encoding = state.token_encoding();
+        let tokens = promptlens_core::tokens::count_tokens(&xml, encoding);
+        let token_tree =
+            promptlens_core::context::build_token_tree(&state.active_context_items(), encoding, 0);
+        CachedPackedContextPreview {
+            xml,
+            preview,
+            tokens,
+            token_tree,
+        }
     })
 }
 
@@ -288,6 +301,9 @@ pub struct PromptLens {
     pub preview_context_id: Option<String>,
     pub preview_context_payload: bool,
     pub show_omitted_context: bool,
+    pub show_token_tree: bool,
+    pub collapsed_token_dirs: std::collections::HashSet<String>,
+    pub token_tree_min_tokens: usize,
     pub inspect_pre_send_secrets: bool,
     pub pop_sel: usize,
     pub overlay_focus: FocusHandle,

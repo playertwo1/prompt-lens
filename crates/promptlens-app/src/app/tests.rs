@@ -3317,6 +3317,7 @@ fn make_ctx_entry(
         note: note.map(str::to_string),
         content: content.to_string(),
         chars: content.len(),
+        tokens: promptlens_core::tokens::count_tokens_default(content),
         pinned: false,
         masked: false,
         secrets_masked: 0,
@@ -3350,7 +3351,16 @@ fn packed_context_preview_cache_reuses_snapshot_and_invalidates_on_context_mutat
         *counter += 1;
         let xml = state.packed_context_preview();
         let preview = parse_code_preview(&xml);
-        CachedPackedContextPreview { xml, preview }
+        let encoding = state.token_encoding();
+        let tokens = promptlens_core::tokens::count_tokens(&xml, encoding);
+        let token_tree =
+            promptlens_core::context::build_token_tree(&state.active_context_items(), encoding, 0);
+        CachedPackedContextPreview {
+            xml,
+            preview,
+            tokens,
+            token_tree,
+        }
     };
 
     let first = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
@@ -3458,7 +3468,16 @@ fn packed_context_preview_cache_busts_on_format_and_line_number_toggles() {
         *counter += 1;
         let xml = state.packed_context_preview();
         let preview = parse_code_preview(&xml);
-        CachedPackedContextPreview { xml, preview }
+        let encoding = state.token_encoding();
+        let tokens = promptlens_core::tokens::count_tokens(&xml, encoding);
+        let token_tree =
+            promptlens_core::context::build_token_tree(&state.active_context_items(), encoding, 0);
+        CachedPackedContextPreview {
+            xml,
+            preview,
+            tokens,
+            token_tree,
+        }
     };
 
     // Default: unnumbered XML.
@@ -3539,14 +3558,15 @@ fn item_code_preview_cache_reuses_rows_and_invalidates_on_id_or_content_change()
 #[test]
 fn packed_context_preview_cache_reduces_repeated_frame_work_at_level_max_budget() {
     let budget = Level::Max.budget();
-    assert_eq!(budget, 45_000);
+    assert_eq!(budget, 11_250);
 
+    let target_chars = budget * 4;
     let line = "pub fn handler(token: &str) { /* [REDACTED_API_KEY] <item> payload */ }\n";
-    let mut content = String::with_capacity(budget + line.len());
-    while content.len() < budget {
+    let mut content = String::with_capacity(target_chars + line.len());
+    while content.len() < target_chars {
         content.push_str(line);
     }
-    content.truncate(budget);
+    content.truncate(target_chars);
 
     let mut s = AppState::new();
     s.context = vec![make_ctx_entry(
@@ -3576,7 +3596,19 @@ fn packed_context_preview_cache_reduces_repeated_frame_work_at_level_max_budget(
             builds += 1;
             let xml = state.packed_context_preview();
             let preview = parse_code_preview(&xml);
-            CachedPackedContextPreview { xml, preview }
+            let encoding = state.token_encoding();
+            let tokens = promptlens_core::tokens::count_tokens(&xml, encoding);
+            let token_tree = promptlens_core::context::build_token_tree(
+                &state.active_context_items(),
+                encoding,
+                0,
+            );
+            CachedPackedContextPreview {
+                xml,
+                preview,
+                tokens,
+                token_tree,
+            }
         });
         cached_lines = snap.preview.total_lines;
     }
