@@ -4,13 +4,11 @@ use super::logic::GenMode;
 use super::{assist, logic};
 use crate::app::PromptLens;
 use crate::i18n::L;
-use crate::theme::{RADIUS_FULL, RADIUS_MD, RADIUS_SM};
-use crate::views::area;
+use crate::theme::{RADIUS_FULL, RADIUS_MD};
+use crate::views::area::{self, field_block, summary_line};
 use crate::views::history::short;
 use crate::widgets::{KeyboardControl as _, Ui};
-use gpui::{
-    Context, Div, FontWeight, ParentElement, Role, Styled, Toggled, Window, div, prelude::*, px,
-};
+use gpui::{Context, Div, ParentElement, Role, Styled, Toggled, Window, div, prelude::*, px};
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use promptlens_core::agent_chat::Conversation;
 use promptlens_core::agent_hub::AgentHub;
@@ -206,7 +204,7 @@ pub fn render_main(
 fn mode_panel(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Div {
     let l = ui.l;
     let view = &this.areas.swarm;
-    let mut modes = div().flex().flex_wrap().gap(px(8.));
+    let mut modes = div().flex().flex_wrap().gap(px(6.));
     for (mode, key, label) in [
         (GenMode::Manual, "swarm-mode-manual", "ui.swarm_mode_manual"),
         (
@@ -597,49 +595,15 @@ fn context_notes(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Option
     ))
 }
 
-fn summary_line(
-    ui: &Ui,
-    label: impl Into<gpui::SharedString>,
-    body: impl Into<gpui::SharedString>,
-) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(1.))
-        .child(
-            ui.micro(label)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ui.p.text2()),
-        )
-        .child(ui.body_sm(body).text_color(ui.p.text()))
-}
-
-fn field_block(ui: &Ui, label: impl Into<gpui::SharedString>, control: Div) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(ui.label(label).text_color(ui.p.text()))
-        .child(control)
-}
-
 fn input_field(
     ui: &Ui,
     label: impl Into<gpui::SharedString>,
     state: &gpui::Entity<InputState>,
 ) -> Div {
-    let p = ui.p;
     field_block(
         ui,
         label,
-        div()
-            .rounded(px(RADIUS_SM))
-            .border_1()
-            .border_color(p.border())
-            .bg(p.surface())
-            .px(px(8.))
-            .py(px(4.))
-            .child(Input::new(state).cleanable(false)),
+        area::field_frame(ui, 4., Input::new(state).cleanable(false)),
     )
 }
 
@@ -648,19 +612,7 @@ fn textarea_field(
     label: impl Into<gpui::SharedString>,
     state: &gpui::Entity<TextareaState>,
 ) -> Div {
-    let p = ui.p;
-    field_block(
-        ui,
-        label,
-        div()
-            .rounded(px(RADIUS_SM))
-            .border_1()
-            .border_color(p.border())
-            .bg(p.surface())
-            .px(px(8.))
-            .py(px(4.))
-            .child(Textarea::new(state)),
-    )
+    field_block(ui, label, area::field_frame(ui, 4., Textarea::new(state)))
 }
 
 pub fn conversation_notes(conversation: &Conversation, l: L) -> Vec<SwarmContextNote> {

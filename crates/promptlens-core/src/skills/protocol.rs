@@ -5,8 +5,12 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde_json::{Map, Value};
+
+use crate::context::secrets::redact_secrets;
 
 use super::catalog::{ASSESS, INVESTIGATE_BUG, QUALITY_REVIEW, Skill};
 use super::dashed;
@@ -23,6 +27,32 @@ const MAX_GAPS: usize = 12;
 /// Acima deste limite o texto é dividido em blocos e condensado preservando seções-chave.
 pub const SAFE_CONTEXT_CHARS: usize = 48_000;
 const MIN_BLOCK_CHARS: usize = 1_024;
+
+/// Delimitadores usados para isolar dados não confiáveis em prompts de Skills e Enxame.
+pub const DATA_START: &str = "<<<DADO_INICIO>>>";
+pub const DATA_END: &str = "<<<DADO_FIM>>>";
+
+/// Qualquer variação dos delimitadores, inclusive com atributos (`<<<DADO_INICIO campo="x">>>`).
+static DATA_DELIMITER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)<{2,}\s*DADO_(INICIO|FIM)\b[^<>\n]*>*").expect("valid delimiter regex")
+});
+
+/// Mascara segredos, condensa ao orçamento e neutraliza delimitadores `<<<DADO_INICIO|FIM ...>>>`.
+pub fn sanitize_data_block(text: &str, budget: usize) -> String {
+    let redacted = redact_secrets(text);
+    let condensed = condense_for_context(&redacted, budget);
+    DATA_DELIMITER
+        .replace_all(&condensed, |c: &regex::Captures<'_>| {
+            format!("[DADO_{}]", c[1].to_ascii_uppercase())
+        })
+        .into_owned()
+}
+
+/// Envolve `text` sanitizado em um bloco delimitado nomeado por `field`.
+pub fn wrap_data_block(field: &str, text: &str, budget: usize) -> String {
+    let safe = sanitize_data_block(text, budget);
+    format!("<<<DADO_INICIO campo=\"{field}\">>>\n{safe}\n{DATA_END}")
+}
 
 const QUESTION_FORMAT: &str = r#"Responda somente com um objeto JSON, sem texto antes ou depois:
 {"dimensions":[{"id":"objetivo","state":"clara","quote":"trecho literal"}],

@@ -541,5 +541,4 @@ private fun FreshReaderCard(
 
 private const val TAB_RESULT = 0
 private const val TAB_ORIGINAL = 1
-private const val TAB_EDIT = 2
 private const val COPY_CONFIRMATION_MS = 2_000L

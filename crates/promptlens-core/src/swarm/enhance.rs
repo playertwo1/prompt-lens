@@ -10,25 +10,16 @@ use super::templates::{
     swarm_template_spec,
 };
 use crate::context::CancellationToken;
-use crate::context::secrets::redact_secrets;
 use crate::fallback::{ChainProfile, Completer, CompletionRequest};
 use crate::i18n::Lang;
 use crate::prompts::{clean_output, strip_think};
-use crate::skills::protocol::{SAFE_CONTEXT_CHARS, condense_for_context};
-use regex::Regex;
+use crate::skills::protocol::{
+    DATA_END, DATA_START, SAFE_CONTEXT_CHARS, sanitize_data_block, wrap_data_block,
+};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fmt::Write as _;
-use std::sync::LazyLock;
 use std::time::Duration;
-
-const DATA_START: &str = "<<<DADO_INICIO>>>";
-const DATA_END: &str = "<<<DADO_FIM>>>";
-
-/// Qualquer variação dos delimitadores, inclusive com atributos (`<<<DADO_INICIO campo="x">>>`).
-static DELIMITER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)<{2,}\s*DADO_(INICIO|FIM)\b[^<>\n]*>*").expect("valid delimiter regex")
-});
 
 const REQUEST_CHARS: usize = SAFE_CONTEXT_CHARS / 2;
 const REFINEMENT_CHARS: usize = 4_000;
@@ -178,22 +169,8 @@ fn lang_from_str(lang: &str) -> Lang {
     }
 }
 
-/// Mascara segredos, respeita o orçamento e impede que o texto abra ou feche um bloco de dados.
-fn sanitize_data(text: &str, budget: usize) -> String {
-    let condensed = condense_for_context(&redact_secrets(text), budget);
-    DELIMITER
-        .replace_all(&condensed, |c: &regex::Captures<'_>| {
-            format!("[DADO_{}]", c[1].to_ascii_uppercase())
-        })
-        .into_owned()
-}
-
 fn push_data(out: &mut String, field: &str, text: &str, budget: usize) {
-    let _ = writeln!(
-        out,
-        "<<<DADO_INICIO campo=\"{field}\">>>\n{}\n{DATA_END}\n",
-        sanitize_data(text, budget)
-    );
+    let _ = writeln!(out, "{}\n", wrap_data_block(field, text, budget));
 }
 
 /// Contexto do rascunho da tela Enxame. As opções próprias de um modelo só valem em `Manual`.
@@ -523,7 +500,7 @@ pub fn try_build_swarm_system_directive(
     };
     let mode_rule = mode_rule(mode, pt);
     let rules = team_rules(&command_rule(mode, &selected, pt), pt);
-    let strategies = sanitize_data(&catalog(ids, pt), SAFE_CONTEXT_CHARS);
+    let strategies = sanitize_data_block(&catalog(ids, pt), SAFE_CONTEXT_CHARS);
     Ok(Some(if pt {
         format!(
             "Enxame ativo, escolhido pelo usuário para este prompt. Quando houver uma equipe, esta escolha prevalece sobre a regra geral de não mandar delegar a subagentes e pode acrescentar seções de equipe e coordenação ao formato pedido.\n\

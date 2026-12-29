@@ -269,9 +269,7 @@
     <ID>UnusedPrivateMember:LensListRow.kt$@LensPreviews @Composable private fun LensListRowPreview()</ID>
     <ID>UnusedPrivateMember:LensSegmented.kt$@LensPreviews @Composable private fun LensSegmentedPreview()</ID>
     <ID>UnusedPrivateMember:PromptSlotPicker.kt$@LensPreviews @Composable private fun PromptSlotPickerPreview()</ID>
-    <ID>UnusedPrivateMember:SwarmModels.kt$SwarmCodec$private fun normalizeRestoredStatus(status: SwarmTaskStatus): SwarmTaskStatus</ID>
     <ID>UnusedPrivateProperty:ProviderOAuthFactories.kt$ProviderOAuthFactories$private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()</ID>
-    <ID>UnusedPrivateProperty:ResultContent.kt$private const val TAB_EDIT = 2</ID>
     <ID>UseCheckOrError:EditorSessionTest.kt$EditorSessionTest.&lt;no name provided&gt;$throw IllegalStateException("falha sintética")</ID>
     <ID>UseCheckOrError:GitHubApiClient.kt$OkHttpGitHubApiClient$throw IllegalStateException("Missing JSON field: $key")</ID>
     <ID>UseCheckOrError:PayloadBuilderTest.kt$PayloadBuilderTest.&lt;no name provided&gt;$throw IllegalStateException("falha sintética")</ID>

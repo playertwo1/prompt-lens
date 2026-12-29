@@ -3,6 +3,7 @@ package io.github.playertwo1.promptlens.ui.editor
 import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +24,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,9 +81,11 @@ import io.github.playertwo1.promptlens.ui.components.LensChip
 import io.github.playertwo1.promptlens.ui.components.LensEditorField
 import io.github.playertwo1.promptlens.ui.components.LensFilterChip
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
+import io.github.playertwo1.promptlens.ui.components.LensMotion
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
+import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import io.github.playertwo1.promptlens.ui.skills.skillName
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
@@ -93,6 +97,7 @@ import java.util.UUID
 const val DRAFT_COUNTER_LIMIT = 8_000
 
 private val ATTACHABLE_TYPES = arrayOf("text/*", "application/json", "application/xml")
+private val MODE_ICONS = listOf(R.drawable.ic_spark, null, null, null)
 
 /**
  * Editor completo: modos, campo, anexos, ações indisponíveis e a melhoria. Reutilizável no balão:
@@ -164,12 +169,13 @@ fun EditorPanel(
         if (uri != null) addFromReader { reader.read(uri.toString()) }
     }
 
-    val modeLabels = listOf(
-        stringResource(R.string.mode_auto_short),
-        stringResource(R.string.mode_bug_fix_short),
-        stringResource(R.string.mode_spec_short),
-        stringResource(R.string.mode_refactor_short),
-    )
+    val modeAuto = stringResource(R.string.mode_auto_short)
+    val modeBugFix = stringResource(R.string.mode_bug_fix_short)
+    val modeSpec = stringResource(R.string.mode_spec_short)
+    val modeRefactor = stringResource(R.string.mode_refactor_short)
+    val modeLabels = remember(modeAuto, modeBugFix, modeSpec, modeRefactor) {
+        listOf(modeAuto, modeBugFix, modeSpec, modeRefactor)
+    }
     val modes = EditorMode.entries
     val presentation = mapEditorAccountPresentation(
         source = source,
@@ -187,7 +193,9 @@ fun EditorPanel(
         LensTheme.colors.textSecondary
     }
     val snippetName = stringResource(R.string.paste_snippet_name)
-    val missing = unresolvedVariables(draft.text, LocalDateTime.now())
+    val missing = remember(draft.text) { unresolvedVariables(draft.text, LocalDateTime.now()) }
+    val reduceMotion = rememberSystemReduceMotion()
+    val contentSpec = remember(reduceMotion) { LensMotion.contentSizeSpec(reduceMotion) }
     val canImprove = canImproveDraft(
         text = draft.text,
         hasMissingVariables = missing.isNotEmpty(),
@@ -197,7 +205,7 @@ fun EditorPanel(
     val counter = stringResource(R.string.editor_counter, draft.text.length, "${DRAFT_COUNTER_LIMIT / 1000}k")
 
     Column(
-        modifier = modifier,
+        modifier = modifier.animateContentSize(animationSpec = contentSpec),
         verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
     ) {
         // No balão (compact) a linha de modos fica de fora; os modos seguem no botão de ajustes do campo.
@@ -206,7 +214,7 @@ fun EditorPanel(
                 options = modeLabels,
                 selectedIndex = modes.indexOf(draft.mode),
                 onSelect = { session.setMode(modes[it]) },
-                icons = listOf(R.drawable.ic_spark, null, null, null),
+                icons = MODE_ICONS,
             )
         }
         LensEditorField(
@@ -555,7 +563,12 @@ private fun EditorSkillSelector(
     availableSkills: List<Skill>,
     onSelect: (SkillSelectionMode) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val reduceMotion = rememberSystemReduceMotion()
+    val contentSpec = remember(reduceMotion) { LensMotion.contentSizeSpec(reduceMotion) }
+    Column(
+        modifier = Modifier.animateContentSize(animationSpec = contentSpec),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         LensCaption(stringResource(R.string.skills_dynamic_label))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -601,11 +614,13 @@ private fun EditorSkillSelector(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     availableSkills.forEach { skill ->
-                        LensFilterChip(
-                            label = skillName(skill),
-                            selected = selection.skillId == skill.id,
-                            onClick = { onSelect(SkillSelectionMode.Manual(skill.id)) },
-                        )
+                        key(skill.id) {
+                            LensFilterChip(
+                                label = skillName(skill),
+                                selected = selection.skillId == skill.id,
+                                onClick = { onSelect(SkillSelectionMode.Manual(skill.id)) },
+                            )
+                        }
                     }
                 }
             }
@@ -615,15 +630,17 @@ private fun EditorSkillSelector(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     availableSkills.forEach { skill ->
-                        val active = skill.id in selection.skillIds
-                        LensFilterChip(
-                            label = skillName(skill),
-                            selected = active,
-                            onClick = {
-                                val next = if (active) selection.skillIds - skill.id else selection.skillIds + skill.id
-                                onSelect(SkillSelectionMode.Combined(next))
-                            },
-                        )
+                        key(skill.id) {
+                            val active = skill.id in selection.skillIds
+                            LensFilterChip(
+                                label = skillName(skill),
+                                selected = active,
+                                onClick = {
+                                    val next = if (active) selection.skillIds - skill.id else selection.skillIds + skill.id
+                                    onSelect(SkillSelectionMode.Combined(next))
+                                },
+                            )
+                        }
                     }
                 }
             }

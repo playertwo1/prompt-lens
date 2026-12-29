@@ -370,47 +370,31 @@ class PayloadBuilder(
 
     /** Diretivas ativas de Skills e de Enxame, nessa ordem. Qualquer uma indisponível bloqueia o envio. */
     private fun resolveDirectives(draft: Draft, activeCommand: String?): DirectivesResolution {
-        val skill = when (val resolved = resolveSkillDirective(draft.skillSelection)) {
-            SkillDirectiveResolution.Off -> null
-            is SkillDirectiveResolution.Ready -> resolved.directive
-            SkillDirectiveResolution.MissingSkill -> return DirectivesResolution.Failed(FailureReason.SkillUnavailable)
-            SkillDirectiveResolution.RedactionFailed -> return DirectivesResolution.Failed(FailureReason.RedactionFailed)
-        }
-        val swarm = when (val resolved = SwarmDynamicPromptBuilder.resolveSystemDirective(draft.swarmSelection, activeCommand)) {
-            SwarmDynamicPromptBuilder.SwarmDirectiveResult.Off -> null
-            is SwarmDynamicPromptBuilder.SwarmDirectiveResult.Ready -> resolved.directive
-            SwarmDynamicPromptBuilder.SwarmDirectiveResult.EmptySelection ->
-                return DirectivesResolution.Failed(FailureReason.SwarmUnavailable)
-        }
-        return DirectivesResolution.Ready(listOfNotNull(skill, swarm))
-    }
-
-    private sealed interface SkillDirectiveResolution {
-        data object Off : SkillDirectiveResolution
-        data class Ready(val directive: String) : SkillDirectiveResolution
-        data object MissingSkill : SkillDirectiveResolution
-        data object RedactionFailed : SkillDirectiveResolution
-    }
-
-    private fun resolveSkillDirective(selection: SkillSelectionMode): SkillDirectiveResolution {
-        if (selection == SkillSelectionMode.Off) return SkillDirectiveResolution.Off
-        return try {
-            when (
-                val result = SkillDynamicPromptBuilder.resolveSystemDirective(
-                    mode = selection,
+        val directives = mutableListOf<String>()
+        if (draft.skillSelection != SkillSelectionMode.Off) {
+            val skillResult = try {
+                SkillDynamicPromptBuilder.resolveSystemDirective(
+                    mode = draft.skillSelection,
                     availableSkills = availableSkills(),
                     redactor = redactor::text,
                 )
-            ) {
-                SkillDynamicPromptBuilder.SkillDirectiveResult.Off -> SkillDirectiveResolution.Off
-                is SkillDynamicPromptBuilder.SkillDirectiveResult.Ready ->
-                    SkillDirectiveResolution.Ready(result.directive)
-                is SkillDynamicPromptBuilder.SkillDirectiveResult.MissingSkills ->
-                    SkillDirectiveResolution.MissingSkill
+            } catch (_: RuntimeException) {
+                return DirectivesResolution.Failed(FailureReason.RedactionFailed)
             }
-        } catch (_: RuntimeException) {
-            SkillDirectiveResolution.RedactionFailed
+            when (skillResult) {
+                SkillDynamicPromptBuilder.SkillDirectiveResult.Off -> Unit
+                is SkillDynamicPromptBuilder.SkillDirectiveResult.Ready -> directives += skillResult.directive
+                is SkillDynamicPromptBuilder.SkillDirectiveResult.MissingSkills ->
+                    return DirectivesResolution.Failed(FailureReason.SkillUnavailable)
+            }
         }
+        when (val swarmResult = SwarmDynamicPromptBuilder.resolveSystemDirective(draft.swarmSelection, activeCommand)) {
+            SwarmDynamicPromptBuilder.SwarmDirectiveResult.Off -> Unit
+            is SwarmDynamicPromptBuilder.SwarmDirectiveResult.Ready -> directives += swarmResult.directive
+            SwarmDynamicPromptBuilder.SwarmDirectiveResult.EmptySelection ->
+                return DirectivesResolution.Failed(FailureReason.SwarmUnavailable)
+        }
+        return DirectivesResolution.Ready(directives)
     }
 
     private fun mergeSystemDirectives(baseSystem: String, directives: List<String>): String {

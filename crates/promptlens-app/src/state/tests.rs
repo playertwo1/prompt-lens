@@ -7092,13 +7092,17 @@ fn invalid_swarm_selection_fails_the_enhance_instead_of_running_without_swarm() 
     let mut state = AppState::new();
     state.enhance_gen = 1;
     assert!(state.improve_swarm_mode.is_off() && state.improve_skill_mode.is_off());
-    assert_eq!(state.swarm_directive_for_gen(1), Ok(None));
+    assert_eq!(state.resolve_improve_directives(), Ok((None, None)));
 
     state.improve_swarm_mode = SwarmSelectionMode::Manual(SwarmTemplateId::Boost);
-    assert!(matches!(state.swarm_directive_for_gen(1), Ok(Some(_))));
+    assert!(matches!(
+        state.resolve_improve_directives(),
+        Ok((None, Some(_)))
+    ));
 
     state.improve_swarm_mode = SwarmSelectionMode::Combined(Vec::new());
-    assert_eq!(state.swarm_directive_for_gen(1), Err(true));
+    let err = state.resolve_improve_directives().unwrap_err();
+    assert!(state.apply_join_error_for_gen(1, err.clone()));
     assert!(matches!(state.phase, Phase::Failed { .. }));
-    assert_eq!(state.swarm_directive_for_gen(2), Err(false));
+    assert!(!state.apply_join_error_for_gen(2, err));
 }

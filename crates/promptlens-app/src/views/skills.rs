@@ -4,7 +4,7 @@ use super::{area, chat};
 use crate::app::{self, PromptLens};
 use crate::i18n::L;
 use crate::state::{AppState, Tab};
-use crate::theme::{RADIUS_SM, TEXT_SMALL};
+use crate::theme::TEXT_SMALL;
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, ElementId, Entity, ParentElement, PathPromptOptions,
@@ -712,14 +712,6 @@ fn generator_panel(
 ) -> Div {
     let v = &this.areas.skills;
     let lang = ui.l.lang();
-    let catalog: Vec<(String, String)> = hub.catalog(|c| {
-        built_in()
-            .iter()
-            .chain(c.imported().iter())
-            .filter(|s| s.usable_for_prompt())
-            .map(|s| (s.id.clone(), s.title(lang).to_string()))
-            .collect()
-    });
 
     let mut mode_row = div().flex().flex_wrap().gap(px(6.));
     for (mode, key, label) in [
@@ -753,12 +745,26 @@ fn generator_panel(
     }
 
     let mut panel = area::panel(ui)
-        .gap(px(10.))
-        .child(ui.title_md(ui.l.t("ui.skills_gen_title")))
-        .child(ui.body_sm(ui.l.t("ui.skills_gen_subtitle")))
+        .gap(px(12.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(ui.title_md(ui.l.t("ui.skills_gen_title")))
+                .child(ui.body_sm(ui.l.t("ui.skills_gen_subtitle"))),
+        )
         .child(mode_row);
 
     if v.gen_mode == GenMode::Combined {
+        let catalog: Vec<(String, String)> = hub.catalog(|c| {
+            built_in()
+                .iter()
+                .chain(c.imported().iter())
+                .filter(|s| s.usable_for_prompt())
+                .map(|s| (s.id.clone(), s.title(lang).to_string()))
+                .collect()
+        });
         let mut picks = div().flex().flex_wrap().gap(px(6.));
         for (id, title) in catalog {
             let active = v.gen_combined.iter().any(|x| x == &id);
@@ -788,28 +794,16 @@ fn generator_panel(
     }
 
     panel = panel
-        .child(ui.label(ui.l.t("ui.skills_gen_request")))
-        .child(
-            div()
-                .rounded(px(RADIUS_SM))
-                .border_1()
-                .border_color(ui.p.border())
-                .bg(ui.p.surface())
-                .px(px(8.))
-                .py(px(6.))
-                .child(Textarea::new(&v.gen_request)),
-        )
-        .child(ui.label(ui.l.t("ui.skills_gen_refinement")))
-        .child(
-            div()
-                .rounded(px(RADIUS_SM))
-                .border_1()
-                .border_color(ui.p.border())
-                .bg(ui.p.surface())
-                .px(px(8.))
-                .py(px(4.))
-                .child(Input::new(&v.gen_refinement).cleanable(false)),
-        )
+        .child(area::field_block(
+            ui,
+            ui.l.t("ui.skills_gen_request"),
+            area::field_frame(ui, 6., Textarea::new(&v.gen_request)),
+        ))
+        .child(area::field_block(
+            ui,
+            ui.l.t("ui.skills_gen_refinement"),
+            area::field_frame(ui, 4., Input::new(&v.gen_refinement).cleanable(false)),
+        ))
         .child(
             div().flex().flex_wrap().gap(px(8.)).child(
                 area::cta(
@@ -842,31 +836,28 @@ fn generator_panel(
 
     if let Some(result) = &v.gen_result {
         if !result.applied_skills.is_empty() {
-            panel = panel.child(ui.body_sm(format!(
-                "{}: {}",
+            panel = panel.child(area::summary_line(
+                ui,
                 ui.l.t("ui.skills_gen_applied"),
-                result.applied_skills.join(", ")
-            )));
+                result.applied_skills.join(", "),
+            ));
         }
         if let Some(reason) = &result.selection_reason {
-            panel =
-                panel.child(ui.body_sm(format!("{}: {reason}", ui.l.t("ui.skills_gen_reason"))));
+            panel = panel.child(area::summary_line(
+                ui,
+                ui.l.t("ui.skills_gen_reason"),
+                reason.clone(),
+            ));
         }
         for warning in &result.warnings {
             panel = panel.child(area::notice(ui, warning.clone()));
         }
         panel = panel
-            .child(ui.label(ui.l.t("ui.skills_gen_result")))
-            .child(
-                div()
-                    .rounded(px(RADIUS_SM))
-                    .border_1()
-                    .border_color(ui.p.border())
-                    .bg(ui.p.surface())
-                    .px(px(8.))
-                    .py(px(6.))
-                    .child(Textarea::new(&v.gen_result_editor)),
-            )
+            .child(area::field_block(
+                ui,
+                ui.l.t("ui.skills_gen_result"),
+                area::field_frame(ui, 6., Textarea::new(&v.gen_result_editor)),
+            ))
             .child(
                 div()
                     .flex()

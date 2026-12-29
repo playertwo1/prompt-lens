@@ -1,7 +1,10 @@
 package io.github.playertwo1.promptlens.ui.components
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,8 +19,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -38,15 +44,22 @@ fun LensPrimaryButton(
     fillMaxWidth: Boolean = true,
 ) {
     val colors = LensTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val scale = rememberPressScale(interactionSource, enabled)
     val buttonModifier = modifier
         .defaultMinSize(minHeight = 52.dp)
         .let { if (fillMaxWidth) it.fillMaxWidth() else it }
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
     Button(
         onClick = onClick,
         modifier = buttonModifier,
         enabled = enabled,
         shape = LensTheme.shapes.control,
         contentPadding = ButtonPadding,
+        interactionSource = interactionSource,
         colors = ButtonDefaults.buttonColors(
             containerColor = colors.accent,
             contentColor = colors.onAccent,
@@ -68,15 +81,22 @@ fun LensSecondaryButton(
     fillMaxWidth: Boolean = true,
 ) {
     val colors = LensTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val scale = rememberPressScale(interactionSource, enabled)
     val buttonModifier = modifier
         .defaultMinSize(minHeight = 52.dp)
         .let { if (fillMaxWidth) it.fillMaxWidth() else it }
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
     OutlinedButton(
         onClick = onClick,
         modifier = buttonModifier,
         enabled = enabled,
         shape = LensTheme.shapes.control,
         contentPadding = ButtonPadding,
+        interactionSource = interactionSource,
         border = BorderStroke(1.dp, if (enabled) colors.divider else colors.divider.copy(alpha = 0.5f)),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = colors.surface,
@@ -87,6 +107,18 @@ fun LensSecondaryButton(
     ) {
         ButtonLabel(text = text, icon = icon, tint = if (enabled) colors.text else colors.control)
     }
+}
+
+@Composable
+private fun rememberPressScale(interactionSource: MutableInteractionSource, enabled: Boolean): Float {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val reduceMotion = rememberSystemReduceMotion()
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && pressed && !reduceMotion) LensMotion.PRESS_SCALE else 1f,
+        animationSpec = LensMotion.pressScaleSpec(reduceMotion),
+        label = "button_press_scale",
+    )
+    return scale
 }
 
 @Composable
