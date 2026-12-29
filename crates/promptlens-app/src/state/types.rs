@@ -209,6 +209,7 @@ pub struct CtxEntry {
     pub note: Option<String>,
     pub content: String,
     pub chars: usize,
+    pub tokens: usize,
     pub pinned: bool,
     pub masked: bool,
     pub secrets_masked: usize,

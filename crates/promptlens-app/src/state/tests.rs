@@ -2900,6 +2900,7 @@ fn apply_block_stores_omitted_context_and_clears_when_no_project_or_level_off() 
             kind: "file".into(),
             label: "docs/arch.md".into(),
             chars: 4_200,
+            tokens: 1_050,
             reason: OmissionReason::BudgetExhausted,
         },
         OmittedItem {
@@ -2907,6 +2908,7 @@ fn apply_block_stores_omitted_context_and_clears_when_no_project_or_level_off() 
             kind: "tree".into(),
             label: "Project tree".into(),
             chars: 1_800,
+            tokens: 450,
             reason: OmissionReason::InsufficientRemainingRoom,
         },
     ];

@@ -3317,6 +3317,7 @@ fn make_ctx_entry(
         note: note.map(str::to_string),
         content: content.to_string(),
         chars: content.len(),
+        tokens: promptlens_core::tokens::count_tokens_default(content),
         pinned: false,
         masked: false,
         secrets_masked: 0,
@@ -3350,7 +3351,16 @@ fn packed_context_preview_cache_reuses_snapshot_and_invalidates_on_context_mutat
         *counter += 1;
         let xml = state.packed_context_preview();
         let preview = parse_code_preview(&xml);
-        CachedPackedContextPreview { xml, preview }
+        let encoding = state.token_encoding();
+        let tokens = promptlens_core::tokens::count_tokens(&xml, encoding);
+        let token_tree =
+            promptlens_core::context::build_token_tree(&state.active_context_items(), encoding, 0);
+        CachedPackedContextPreview {
+            xml,
+            preview,
+            tokens,
+            token_tree,
+        }
     };
 
     let first = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
@@ -3458,7 +3468,16 @@ fn packed_context_preview_cache_busts_on_format_and_line_number_toggles() {
         *counter += 1;
         let xml = state.packed_context_preview();
         let preview = parse_code_preview(&xml);
-        CachedPackedContextPreview { xml, preview }
+        let encoding = state.token_encoding();
+        let tokens = promptlens_core::tokens::count_tokens(&xml, encoding);
+        let token_tree =
+            promptlens_core::context::build_token_tree(&state.active_context_items(), encoding, 0);
+        CachedPackedContextPreview {
+            xml,
+            preview,
+            tokens,
+            token_tree,
+        }
     };
 
     // Default: unnumbered XML.
@@ -3576,7 +3595,19 @@ fn packed_context_preview_cache_reduces_repeated_frame_work_at_level_max_budget(
             builds += 1;
             let xml = state.packed_context_preview();
             let preview = parse_code_preview(&xml);
-            CachedPackedContextPreview { xml, preview }
+            let encoding = state.token_encoding();
+            let tokens = promptlens_core::tokens::count_tokens(&xml, encoding);
+            let token_tree = promptlens_core::context::build_token_tree(
+                &state.active_context_items(),
+                encoding,
+                0,
+            );
+            CachedPackedContextPreview {
+                xml,
+                preview,
+                tokens,
+                token_tree,
+            }
         });
         cached_lines = snap.preview.total_lines;
     }

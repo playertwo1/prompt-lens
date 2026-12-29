@@ -14,7 +14,7 @@ import kotlinx.serialization.json.JsonObject
  */
 object FixtureSuite {
     /** Nomes das fixtures, sem extensão. Ordem fixa para o relatório. */
-    val FIXTURES: List<String> = listOf("niveis", "prompts", "quick", "regras", "segredos", "variaveis")
+    val FIXTURES: List<String> = listOf("niveis", "prompts", "quick", "regras", "segredos", "tokens", "variaveis")
 
     class NotPorted(val fixture: String, val id: String, val reason: String)
 
@@ -94,6 +94,7 @@ object FixtureSuite {
                 "quick" -> QuickFixture.check(root, ctx)
                 "regras" -> RegrasFixture.check(root, ctx)
                 "segredos" -> SegredosFixture.check(root, ctx)
+                "tokens" -> TokensFixture.check(root, ctx)
                 "variaveis" -> VariaveisFixture.check(root, ctx)
             }
             ctx.finish(root)

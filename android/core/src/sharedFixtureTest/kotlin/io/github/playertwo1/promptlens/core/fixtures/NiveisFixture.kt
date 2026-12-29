@@ -13,32 +13,37 @@ internal object NiveisFixture {
 
     private fun nivelPorNome(nome: String): ContextLevel = ContextLevel.entries.first { it.wireName == nome }
 
+    private fun wordsForFixture(prefix: String, count: Int): String = (0 until count).joinToString(" ") { "$prefix$it" }
+
     /** Entradas de `fit_budget`, iguais às do exportador (`orcamento_caso`). */
     private fun entradasFitBudget(caso: String): Pair<Int, List<Item>> = when (caso) {
         "ordem-por-prioridade" -> Pair(
-            1000,
+            500,
             listOf(
-                itemOf("tree", "tree", "Arvore", "t".repeat(100)),
-                itemOf("rules:AGENTS.md", "rules", "AGENTS.md", "r".repeat(200)),
-                itemOf("stack", "stack", "Stack", "s".repeat(50)),
+                itemOf("tree", "tree", "Arvore", wordsForFixture("tree", 20)),
+                itemOf("rules:AGENTS.md", "rules", "AGENTS.md", wordsForFixture("rule", 30)),
+                itemOf("stack", "stack", "Stack", wordsForFixture("stack", 15)),
             ),
         )
         "corta-com-trimmed" -> Pair(
-            1000,
+            250,
             listOf(
-                itemOf("stack", "stack", "Stack", "s".repeat(500)),
-                itemOf("file:a.rs", "file", "a.rs", "f".repeat(700)),
+                itemOf("stack", "stack", "Stack", wordsForFixture("stack", 40)),
+                itemOf("file:a.rs", "file", "a.rs", wordsForFixture("file", 180)),
             ),
         )
         "pula-item-sem-espaco-e-segue" -> Pair(
-            1000,
+            160,
             listOf(
-                itemOf("stack", "stack", "Stack", "s".repeat(800)),
-                itemOf("file:b.rs", "file", "b.rs", "f".repeat(300)),
-                itemOf("tree", "tree", "Arvore", "t".repeat(150)),
+                itemOf("stack", "stack", "Stack", wordsForFixture("stack", 60)),
+                itemOf("file:b.rs", "file", "b.rs", wordsForFixture("big", 80)),
+                itemOf("tree", "tree", "Arvore", "src/ (1)"),
             ),
         )
-        "fronteira-exata" -> Pair(100, listOf(itemOf("stack", "stack", "Stack", "s".repeat(100))))
+        "fronteira-exata" -> Pair(
+            io.github.playertwo1.promptlens.core.countTokensDefault("hello world"),
+            listOf(itemOf("stack", "stack", "Stack", "hello world")),
+        )
         "orcamento-zero" -> Pair(0, listOf(itemOf("stack", "stack", "Stack", "abc")))
         else -> error("caso de fit_budget sem entrada: $caso")
     }

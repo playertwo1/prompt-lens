@@ -67,26 +67,44 @@ class PayloadBuilderTest {
 
     @Test
     fun oversizedAttachmentIsTruncatedAndMarkedInSources() {
-        val big = attachment("big", "big.txt", "linha de texto\n".repeat(2_000)) // ~28 mil caracteres
-        val payload = ready(PayloadBuilder().build(draft("pedido", level = 2, attachments = listOf(big)))) // Basic: 1.000
+        val big = attachment("big", "big.txt", "linha de texto\n".repeat(2_000))
+        val payload = ready(PayloadBuilder().build(draft("pedido", level = 2, attachments = listOf(big)))) // Basic: 250 tokens
 
         val source = payload.sources.single { it.attachmentId == "big" }
         assertTrue(source.truncated)
-        assertTrue(payload.usedChars <= 1_000)
+        assertTrue(payload.usedTokens <= 250)
         assertTrue(payload.user.contains("trimmed to fit"))
         assertTrue(payload.omittedSources.isEmpty())
     }
 
     @Test
     fun attachmentThatDoesNotFitIsOmittedAndNamed() {
-        // Basic (1.000 caracteres): o primeiro cabe; sobram 300, que não passam do mínimo de 400 para cortar.
-        val tiny = attachment("tiny", "tiny.kt", "a".repeat(700))
-        val huge = attachment("huge", "huge.kt", "b".repeat(50_000))
+        // Basic (250 tokens): o primeiro consome ~190 tokens; sobram ~60 (< MIN_TRIM_ROOM_TOKENS=100), então o segundo é omitido.
+        val tiny = attachment("tiny", "tiny.kt", (0 until 75).joinToString(" ") { "campo_$it" })
+        val huge = attachment("huge", "huge.kt", (0 until 500).joinToString(" ") { "bloco_$it" })
         val payload = ready(PayloadBuilder().build(draft("pedido", level = 2, attachments = listOf(tiny, huge))))
 
         assertTrue(payload.sources.any { it.attachmentId == "tiny" })
         assertTrue("huge.kt" in payload.omittedSources)
-        assertFalse(payload.user.contains("bbbb"))
+        assertFalse(payload.user.contains("bloco_0"))
+    }
+
+    @Test
+    fun customTokenBudgetAndEncodingPopulateTokenTree() {
+        val a = attachment("a", "src/auth/login.kt", "fun login(user: String): Boolean = user.isNotBlank()\n")
+        val b = attachment("b", "src/main.kt", "fun main() { println(\"PromptLens\") }\n")
+        val payload = ready(
+            PayloadBuilder(
+                tokenEncoding = { io.github.playertwo1.promptlens.core.TokenEncoding.Cl100kBase },
+                customTokenBudget = { 500 },
+            ).build(draft("pedido", level = 2, attachments = listOf(a, b))),
+        )
+
+        assertEquals(500, payload.budgetTokens)
+        assertEquals(io.github.playertwo1.promptlens.core.TokenEncoding.Cl100kBase, payload.tokenEncoding)
+        assertTrue(payload.usedTokens > 0)
+        assertEquals(payload.usedTokens, payload.tokenTree.tokens)
+        assertEquals("src", payload.tokenTree.children.single().name)
     }
 
     @Test

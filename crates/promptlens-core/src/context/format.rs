@@ -2,6 +2,7 @@
 //! (port de `fitBudget` em `index.ts` e de `prompts.ts` / `images.ts`).
 
 use super::Item;
+use crate::tokens::{TokenEncoding, count_tokens, truncate_to_tokens};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -19,77 +20,107 @@ pub fn priority(kind: &str) -> u8 {
 }
 
 const TRIMMED: &str = "…(trimmed to fit)";
+/// Margem mínima restante em tokens para tentar aparar um item em vez de omiti-lo.
+pub const MIN_TRIM_ROOM_TOKENS: usize = 100;
 
-/// Motivo pelo qual um item foi omitido ao aplicar o orçamento de caracteres.
+/// Motivo pelo qual um item foi omitido ao aplicar o orçamento de tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OmissionReason {
-    /// O orçamento de caracteres já havia sido esgotado por itens anteriores.
+    /// O orçamento de tokens já havia sido esgotado por itens anteriores.
     BudgetExhausted,
-    /// O item excedia o espaço restante e não havia margem mínima (> 400 chars) para apará-lo.
+    /// O item excedia o espaço restante e não havia margem mínima (> 100 tokens) para apará-lo.
     InsufficientRemainingRoom,
 }
 
-/// Registro de item descartado por `fit_budget_with_report`.
+/// Registro de item descartado por `fit_budget_with_report` / `fit_budget_with_options`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OmittedItem {
     pub id: String,
     pub kind: String,
     pub label: String,
     pub chars: usize,
+    pub tokens: usize,
     pub reason: OmissionReason,
 }
 
-/// Ordena (estável) por prioridade, aplica o orçamento de caracteres e retorna
-/// tanto os itens incluídos quanto o relatório dos itens omitidos.
-pub fn fit_budget_with_report(
+/// Ordena (estável) por prioridade, aplica o orçamento de tokens BPE na codificação escolhida e
+/// retorna tanto os itens incluídos quanto o relatório dos itens omitidos.
+pub fn fit_budget_with_options(
     mut items: Vec<Item>,
-    budget: usize,
+    budget_tokens: usize,
+    encoding: TokenEncoding,
 ) -> (Vec<Item>, Vec<OmittedItem>) {
     items.sort_by_key(|i| priority(&i.kind));
     let mut out = Vec::new();
     let mut omitted = Vec::new();
     let mut used = 0usize;
+    let marker = format!("\n{TRIMMED}");
+    let marker_tokens = count_tokens(&marker, encoding);
+
     for mut item in items {
         let chars = item.content.chars().count();
-        if used >= budget {
+        let tokens = count_tokens(&item.content, encoding);
+        if used >= budget_tokens {
             omitted.push(OmittedItem {
                 id: item.id,
                 kind: item.kind,
                 label: item.label,
                 chars,
+                tokens,
                 reason: OmissionReason::BudgetExhausted,
             });
             continue;
         }
-        if used + chars <= budget {
-            used += chars;
+        if used + tokens <= budget_tokens {
+            used += tokens;
             item.chars = chars;
+            item.tokens = tokens;
             out.push(item);
-        } else if budget - used > 400 {
-            let room = budget - used - TRIMMED.chars().count() - 1;
-            let head: String = item.content.chars().take(room).collect();
-            let content = format!("{head}\n{TRIMMED}");
-            item.chars = content.chars().count();
-            item.content = content;
-            item.note = Some("trimmed".to_string());
-            out.push(item);
-            used = budget;
         } else {
-            omitted.push(OmittedItem {
-                id: item.id,
-                kind: item.kind,
-                label: item.label,
-                chars,
-                reason: OmissionReason::InsufficientRemainingRoom,
-            });
+            let remaining = budget_tokens - used;
+            if remaining > MIN_TRIM_ROOM_TOKENS && remaining >= marker_tokens {
+                let mut room = remaining.saturating_sub(marker_tokens);
+                let content = loop {
+                    let head = truncate_to_tokens(&item.content, room, encoding);
+                    let candidate = format!("{head}{marker}");
+                    if count_tokens(&candidate, encoding) <= remaining || room == 0 {
+                        break candidate;
+                    }
+                    room -= 1;
+                };
+                item.chars = content.chars().count();
+                item.tokens = count_tokens(&content, encoding);
+                item.content = content;
+                item.note = Some("trimmed".to_string());
+                out.push(item);
+                used = budget_tokens;
+            } else {
+                omitted.push(OmittedItem {
+                    id: item.id,
+                    kind: item.kind,
+                    label: item.label,
+                    chars,
+                    tokens,
+                    reason: OmissionReason::InsufficientRemainingRoom,
+                });
+            }
         }
     }
     (out, omitted)
 }
 
-/// Ordena (estável) por prioridade e aplica o orçamento de caracteres.
-pub fn fit_budget(items: Vec<Item>, budget: usize) -> Vec<Item> {
-    fit_budget_with_report(items, budget).0
+/// Ordena (estável) por prioridade, aplica o orçamento de tokens BPE (`o200k_base`) e retorna
+/// tanto os itens incluídos quanto o relatório dos itens omitidos.
+pub fn fit_budget_with_report(
+    items: Vec<Item>,
+    budget_tokens: usize,
+) -> (Vec<Item>, Vec<OmittedItem>) {
+    fit_budget_with_options(items, budget_tokens, TokenEncoding::O200kBase)
+}
+
+/// Ordena (estável) por prioridade e aplica o orçamento de tokens BPE (`o200k_base`).
+pub fn fit_budget(items: Vec<Item>, budget_tokens: usize) -> Vec<Item> {
+    fit_budget_with_report(items, budget_tokens).0
 }
 
 /// Escapa um valor de atributo XML.

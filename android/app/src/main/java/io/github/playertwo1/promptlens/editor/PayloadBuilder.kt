@@ -9,13 +9,17 @@ import io.github.playertwo1.promptlens.core.Rule
 import io.github.playertwo1.promptlens.core.Structure
 import io.github.playertwo1.promptlens.core.Style
 import io.github.playertwo1.promptlens.core.SystemPromptInput
+import io.github.playertwo1.promptlens.core.TokenEncoding
+import io.github.playertwo1.promptlens.core.TokenTreeNode
 import io.github.playertwo1.promptlens.core.Variables
 import io.github.playertwo1.promptlens.core.buildEnhanceInput
 import io.github.playertwo1.promptlens.core.buildSystemPrompt
+import io.github.playertwo1.promptlens.core.buildTokenTree
 import io.github.playertwo1.promptlens.core.buildUserMessageWithRefinement
+import io.github.playertwo1.promptlens.core.countTokens
 import io.github.playertwo1.promptlens.core.expand
 import io.github.playertwo1.promptlens.core.findStructure
-import io.github.playertwo1.promptlens.core.fitBudget
+import io.github.playertwo1.promptlens.core.fitBudgetWithReport
 import io.github.playertwo1.promptlens.core.itemOf
 import io.github.playertwo1.promptlens.core.redactAttachmentDetailed
 import io.github.playertwo1.promptlens.core.redactSecretsDetailed
@@ -59,6 +63,10 @@ data class PreparedPayload(
     val omittedSources: List<String>,
     val maskedSecrets: Int,
     val usedChars: Int,
+    val usedTokens: Int = 0,
+    val budgetTokens: Int = level.budget,
+    val tokenEncoding: TokenEncoding = TokenEncoding.DEFAULT,
+    val tokenTree: TokenTreeNode = TokenTreeNode("", "", true, 0),
     val bytes: Int,
     /** Registro único das origens das instruções deste envio (S15), montado na mesma função. */
     val origins: List<InstructionOrigin> = emptyList(),
@@ -101,6 +109,10 @@ class PayloadBuilder(
     private val rules: () -> List<Rule> = { emptyList() },
     /** Projeto ativo opcional para resolver regras de escopo do projeto e registrar a origem. */
     private val activeProject: () -> OriginProject? = { null },
+    /** Codificação BPE ativa para contagem e orçamento de tokens. */
+    private val tokenEncoding: () -> TokenEncoding = { TokenEncoding.DEFAULT },
+    /** Substituição opcional de orçamento de tokens sobre o nível selecionado. */
+    private val customTokenBudget: () -> Int? = { null },
 ) {
     private data class RedactedInputs(
         val draftReport: RedactionReport,
@@ -135,16 +147,21 @@ class PayloadBuilder(
         }
     }
 
-    private fun packSources(redacted: RedactedInputs, level: ContextLevel): PackedSources {
+    private fun packSources(
+        redacted: RedactedInputs,
+        encoding: TokenEncoding,
+        budgetTokens: Int,
+    ): PackedSources {
         val items = redacted.attachments.map { (attachment, report) ->
             itemOf(
                 id = attachment.id,
                 kind = if (attachment.kind == AttachmentKind.File) FILE_KIND else SNIPPET_KIND,
                 label = attachment.name,
                 content = report.text,
+                encoding = encoding,
             ).copy(secretsMasked = report.count, maskedSecrets = report.entries)
         }
-        val fitted = fitBudget(items, level.budget)
+        val fitted = fitBudgetWithReport(items, budgetTokens, encoding).kept
         val fittedById = fitted.associateBy { it.id }
 
         val sources = mutableListOf(
@@ -152,7 +169,7 @@ class PayloadBuilder(
                 attachmentId = null,
                 name = "",
                 chars = codePointLength(redacted.draftReport.text),
-                estimatedTokens = estimateTokens(redacted.draftReport.text),
+                estimatedTokens = countTokens(redacted.draftReport.text, encoding),
                 truncated = false,
                 maskedSecrets = redacted.draftReport.count,
             ),
@@ -171,7 +188,7 @@ class PayloadBuilder(
                     attachmentId = attachment.id,
                     name = attachment.name,
                     chars = item.chars,
-                    estimatedTokens = estimateTokens(item.content),
+                    estimatedTokens = item.tokens,
                     truncated = item.note == TRIMMED_NOTE,
                     maskedSecrets = report.count,
                 )
@@ -189,7 +206,9 @@ class PayloadBuilder(
             ?: return PayloadResult.Blocked(FailureReason.RedactionFailed)
 
         val level = contextLevelOf(draft.level)
-        val packed = packSources(redacted, level)
+        val encoding = tokenEncoding()
+        val budgetTokens = customTokenBudget() ?: level.budget
+        val packed = packSources(redacted, encoding, budgetTokens)
         val style = draft.mode.style()
         val structure = draft.structureId?.let { findStructure(it, emptyList()) }
         val proj = activeProject()
@@ -236,6 +255,10 @@ class PayloadBuilder(
                 omittedSources = packed.omitted,
                 maskedSecrets = packed.maskedTotal,
                 usedChars = packed.fitted.sumOf(Item::chars),
+                usedTokens = packed.fitted.sumOf(Item::tokens),
+                budgetTokens = budgetTokens,
+                tokenEncoding = encoding,
+                tokenTree = buildTokenTree(packed.fitted, encoding, 0),
                 bytes = bytes,
                 origins = origins,
                 systemContext = resolvedRules.activeTexts + structure?.sections.orEmpty(),

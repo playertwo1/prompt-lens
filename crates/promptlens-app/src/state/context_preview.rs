@@ -341,6 +341,8 @@ impl AppState {
         req.agent = self.settings.agent.clone();
         req.options.mask_secrets = self.prefs.mask_secrets;
         req.options.compress_code = self.context_compress_code;
+        req.options.token_encoding = self.token_encoding();
+        req.options.custom_token_budget = self.custom_token_budget;
         let filters = self.active_project_filters();
         req.options.always_include = filters.always_include;
         req.options.exclude_patterns = self.effective_exclude_patterns();
@@ -365,6 +367,47 @@ impl AppState {
             return;
         }
         self.context_compress_code = on;
+        self.refresh_context(prompt, cx);
+        cx.notify();
+    }
+
+    pub fn token_encoding(&self) -> promptlens_core::tokens::TokenEncoding {
+        self.settings.token_encoding
+    }
+
+    pub fn set_token_encoding(
+        &mut self,
+        encoding: promptlens_core::tokens::TokenEncoding,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.token_encoding == encoding {
+            return;
+        }
+        self.settings.token_encoding = encoding;
+        self.save_settings(cx);
+        if let Some(backend) = &self.backend {
+            backend.engine.clear_cache();
+        }
+        self.refresh_context(prompt, cx);
+        cx.notify();
+    }
+
+    pub fn effective_context_budget(&self) -> usize {
+        self.custom_token_budget
+            .unwrap_or_else(|| self.level.budget())
+    }
+
+    pub fn set_custom_token_budget(
+        &mut self,
+        budget: Option<usize>,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.custom_token_budget == budget {
+            return;
+        }
+        self.custom_token_budget = budget;
         self.refresh_context(prompt, cx);
         cx.notify();
     }
@@ -447,6 +490,7 @@ impl AppState {
                 },
                 content: i.content.clone(),
                 chars: i.chars,
+                tokens: i.tokens,
                 pinned: i.id.starts_with("extra:"),
                 masked: i.secrets_masked > 0
                     || promptlens_core::context::secrets::contains_redaction_marker(&i.content),
@@ -499,6 +543,14 @@ impl AppState {
             .sum()
     }
 
+    pub fn context_tokens(&self) -> usize {
+        self.context
+            .iter()
+            .filter(|c| !self.excluded.contains(&c.id))
+            .map(|c| c.tokens)
+            .sum()
+    }
+
     pub fn active_context_count(&self) -> usize {
         self.context
             .iter()
@@ -508,6 +560,10 @@ impl AppState {
 
     pub fn omitted_context_chars(&self) -> usize {
         self.omitted_context.iter().map(|o| o.chars).sum()
+    }
+
+    pub fn omitted_context_tokens(&self) -> usize {
+        self.omitted_context.iter().map(|o| o.tokens).sum()
     }
 
     // ------------------------------------------------------------------------------------
@@ -525,6 +581,7 @@ impl AppState {
                 note: c.note.clone(),
                 content: c.content.clone(),
                 chars: c.chars,
+                tokens: c.tokens,
                 secrets_masked: c.secrets_masked,
                 masked_secrets: c.masked_secrets.clone(),
             })

@@ -709,6 +709,14 @@ const TABLE: &[Entry] = &[
         "Comprimir código",
         "Compress code",
     ),
+    ("ui.token_tree_toggle", "Árvore de tokens", "Token tree"),
+    (
+        "ui.token_tree_empty",
+        "Nenhum arquivo acima do limite de tokens selecionado.",
+        "No files above the selected token threshold.",
+    ),
+    ("ui.token_tree_all", "Todos", "All"),
+    ("ui.token_encoding_label", "Codificação", "Encoding"),
     (
         "ui.payload_bar_meta",
         "XML · {lines} linhas · ~{tokens} tokens (cópia inclui tudo)",
@@ -2995,18 +3003,22 @@ pub fn format_hotkey_failed(lang: Lang, error: &HotkeyRebindError) -> String {
 
 pub fn format_context_budget(
     lang: Lang,
-    used_chars: usize,
-    budget_chars: usize,
-    include_chars: bool,
+    used_tokens: usize,
+    budget_tokens: usize,
+    used_chars: Option<usize>,
 ) -> String {
-    let used_k = format!("{:.2}", used_chars.div_ceil(4) as f64 / 1000.0);
-    let budget_k = format!("{:.2}", (budget_chars / 4) as f64 / 1000.0);
-    if include_chars {
-        let chars = used_chars.to_string();
+    let used_k = format!("{:.2}", used_tokens as f64 / 1000.0);
+    let budget_k = format!("{:.2}", budget_tokens as f64 / 1000.0);
+    if let Some(chars) = used_chars {
+        let chars_str = chars.to_string();
         trx(
             lang,
             "ui.ctx_budget_chars",
-            &[("used", &used_k), ("budget", &budget_k), ("chars", &chars)],
+            &[
+                ("used", &used_k),
+                ("budget", &budget_k),
+                ("chars", &chars_str),
+            ],
         )
     } else {
         trx(
@@ -3584,22 +3596,22 @@ mod tests {
         use promptlens_core::context::Level;
 
         let cases = [
-            (Level::Off, 0usize, "~0.00k / 0.00k tokens"),
-            (Level::Basic, 1, "~0.00k / 0.25k tokens"),
-            (Level::Basic, 4, "~0.00k / 0.25k tokens"),
-            (Level::Basic, 1_000, "~0.25k / 0.25k tokens"),
-            (Level::Standard, 6_000, "~1.50k / 3.00k tokens"),
-            (Level::Deep, 14_001, "~3.50k / 7.00k tokens"),
-            (Level::Max, 45_000, "~11.25k / 11.25k tokens"),
-            (Level::Basic, 2_500, "~0.62k / 0.25k tokens"),
-            (Level::Max, 60_000, "~15.00k / 11.25k tokens"),
+            (Level::Off, 0usize, 0usize, "~0.00k / 0.00k tokens"),
+            (Level::Basic, 1, 4, "~0.00k / 0.25k tokens"),
+            (Level::Basic, 250, 1_000, "~0.25k / 0.25k tokens"),
+            (Level::Standard, 1_500, 6_000, "~1.50k / 3.00k tokens"),
+            (Level::Deep, 3_500, 14_001, "~3.50k / 7.00k tokens"),
+            (Level::Max, 11_250, 45_000, "~11.25k / 11.25k tokens"),
+            (Level::Basic, 625, 2_500, "~0.62k / 0.25k tokens"),
+            (Level::Max, 15_000, 60_000, "~15.00k / 11.25k tokens"),
         ];
 
         for lang in [Lang::PtBr, Lang::En] {
-            for (level, used_chars, expected_base) in cases {
-                let budget_chars = level.budget();
-                let without_chars = format_context_budget(lang, used_chars, budget_chars, false);
-                let with_chars = format_context_budget(lang, used_chars, budget_chars, true);
+            for (level, used_tokens, used_chars, expected_base) in cases {
+                let budget_tokens = level.budget();
+                let without_chars = format_context_budget(lang, used_tokens, budget_tokens, None);
+                let with_chars =
+                    format_context_budget(lang, used_tokens, budget_tokens, Some(used_chars));
 
                 assert_eq!(without_chars, expected_base);
                 assert_eq!(with_chars, format!("{expected_base} ({used_chars} chars)"));
@@ -3636,11 +3648,11 @@ fn rules_have_localized_labels() {
 fn ctx_budget_badges_format_without_unreplaced_placeholders() {
     for lang in [Lang::PtBr, Lang::En] {
         let l = L(lang);
-        let full = crate::views::shared::format_ctx_budget_chars(l, 9_600, 28_000);
+        let full = crate::views::shared::format_ctx_budget_chars(l, 2_400, 7_000, 9_600);
         assert_eq!(full, "~2.40k / 7.00k tokens (9600 chars)");
         assert!(!full.contains('{') && !full.contains('}'));
 
-        let compact = crate::views::shared::format_ctx_budget(l, 9_600, 28_000);
+        let compact = crate::views::shared::format_ctx_budget(l, 2_400, 7_000);
         assert_eq!(compact, "~2.40k / 7.00k tokens");
         assert!(!compact.contains('{') && !compact.contains('}'));
     }

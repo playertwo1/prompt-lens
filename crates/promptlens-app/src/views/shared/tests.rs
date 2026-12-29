@@ -430,6 +430,7 @@ fn pre_send_secrets_banner_data_omits_excluded_items_and_formats_placeholders() 
             note: None,
             content: "pub const KEY: &str = \"[REDACTED_OPENAI_API_KEY]\";".into(),
             chars: 50,
+            tokens: 16,
             pinned: false,
             masked: true,
             secrets_masked: 2,
@@ -453,6 +454,7 @@ fn pre_send_secrets_banner_data_omits_excluded_items_and_formats_placeholders() 
             note: None,
             content: "STRIPE_KEY=[REDACTED_STRIPE_KEY]".into(),
             chars: 32,
+            tokens: 10,
             pinned: false,
             masked: true,
             secrets_masked: 1,
@@ -697,6 +699,7 @@ fn omitted_item_pin_path_only_allows_unpinned_files_not_in_always_include() {
         kind: kind.into(),
         label: label.into(),
         chars: 1_200,
+        tokens: 300,
         reason: OmissionReason::BudgetExhausted,
     };
 
@@ -970,6 +973,7 @@ fn sdd_preview_text_informs_goal_and_missing_inputs_without_side_effects() {
         note: None,
         content: String::new(),
         chars: 0,
+        tokens: 0,
         pinned: false,
         masked: false,
         secrets_masked: 0,

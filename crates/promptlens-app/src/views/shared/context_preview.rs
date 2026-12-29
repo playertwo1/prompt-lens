@@ -21,8 +21,8 @@ pub fn context_strip(
     limit: usize,
 ) -> impl IntoElement {
     let p = ui.p;
-    let used = s.context_chars();
-    let budget = s.level.budget();
+    let used = s.context_tokens();
+    let budget = s.effective_context_budget();
     let at_budget = used > 0 && used >= budget;
     let secrets = s.secrets_total();
     let has_payload = !s.context.is_empty() && !s.context_busy;
@@ -528,11 +528,13 @@ pub struct ParsedCodePreview {
     pub lines: Vec<ParsedPreviewLine>,
 }
 
-/// Snapshot em cache do payload XML `<project_context>` e das linhas pré-analisadas para preview.
+/// Snapshot em cache do payload XML `<project_context>`, linhas pré-analisadas, tokens BPE e árvore de tokens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedPackedContextPreview {
     pub xml: String,
     pub preview: ParsedCodePreview,
+    pub tokens: usize,
+    pub token_tree: promptlens_core::context::TokenTreeNode,
 }
 
 /// Analisa `content` em uma única passagem sem coletar todas as linhas em `Vec<&str>`,
@@ -1098,8 +1100,10 @@ pub fn packed_context_preview_panel(
     let format = s.context_export_format;
     let line_numbers = s.context_export_line_numbers;
     let compress_code = s.context_compress_code;
+    let encoding = s.token_encoding();
+    let show_tree = this.show_token_tree;
     let total_lines = cached.preview.total_lines;
-    let token_est = format_compact_count(cached.xml.chars().count().div_ceil(4));
+    let token_est = format_compact_count(cached.tokens);
     let meta_key = match format {
         ContextFormat::Xml => "ui.payload_bar_meta",
         ContextFormat::Markdown => "ui.payload_bar_meta_markdown",
@@ -1114,11 +1118,16 @@ pub fn packed_context_preview_panel(
     };
     let xml_id = format!("{id}-fmt-xml");
     let md_id = format!("{id}-fmt-md");
+    let o200k_id = format!("{id}-enc-o200k");
+    let cl100k_id = format!("{id}-enc-cl100k");
+    let tree_id = format!("{id}-token-tree");
     let lines_id = format!("{id}-line-numbers");
     let compress_id = format!("{id}-compress-code");
     let copy_id = format!("{id}-copy-xml");
     let is_xml = format == ContextFormat::Xml;
     let is_md = format == ContextFormat::Markdown;
+    let is_o200k = encoding == promptlens_core::tokens::TokenEncoding::O200kBase;
+    let is_cl100k = encoding == promptlens_core::tokens::TokenEncoding::Cl100kBase;
     div()
         .flex()
         .flex_col()
@@ -1219,6 +1228,111 @@ pub fn packed_context_preview_panel(
                         )
                         .child(
                             div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(o200k_id.clone()))
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(RADIUS_SM))
+                                        .border_1()
+                                        .cursor_pointer()
+                                        .when(is_o200k, |d| {
+                                            d.border_color(p.primary()).bg(p.primary_tint())
+                                        })
+                                        .when(!is_o200k, |d| {
+                                            d.border_color(p.border_control())
+                                                .bg(p.surface())
+                                                .hover(move |s| s.bg(p.card()))
+                                        })
+                                        .focusable_ring(this.focus.get(o200k_id, cx), p)
+                                        .child(
+                                            ui.mono("o200k", TEXT_MICRO).text_color(if is_o200k {
+                                                p.primary()
+                                            } else {
+                                                p.text2()
+                                            }),
+                                        )
+                                        .on_activate(cx, |this, _window, cx| {
+                                            let prompt = this.composer_text(cx);
+                                            this.st.update(cx, |s, cx| {
+                                                s.set_token_encoding(
+                                                    promptlens_core::tokens::TokenEncoding::O200kBase,
+                                                    prompt,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(cl100k_id.clone()))
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(RADIUS_SM))
+                                        .border_1()
+                                        .cursor_pointer()
+                                        .when(is_cl100k, |d| {
+                                            d.border_color(p.primary()).bg(p.primary_tint())
+                                        })
+                                        .when(!is_cl100k, |d| {
+                                            d.border_color(p.border_control())
+                                                .bg(p.surface())
+                                                .hover(move |s| s.bg(p.card()))
+                                        })
+                                        .focusable_ring(this.focus.get(cl100k_id, cx), p)
+                                        .child(
+                                            ui.mono("cl100k", TEXT_MICRO).text_color(
+                                                if is_cl100k {
+                                                    p.primary()
+                                                } else {
+                                                    p.text2()
+                                                },
+                                            ),
+                                        )
+                                        .on_activate(cx, |this, _window, cx| {
+                                            let prompt = this.composer_text(cx);
+                                            this.st.update(cx, |s, cx| {
+                                                s.set_token_encoding(
+                                                    promptlens_core::tokens::TokenEncoding::Cl100kBase,
+                                                    prompt,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(tree_id.clone()))
+                                .px(px(7.))
+                                .py(px(2.))
+                                .rounded(px(RADIUS_SM))
+                                .border_1()
+                                .cursor_pointer()
+                                .when(show_tree, |d| {
+                                    d.border_color(p.primary()).bg(p.primary_tint())
+                                })
+                                .when(!show_tree, |d| {
+                                    d.border_color(p.border_control())
+                                        .bg(p.surface())
+                                        .hover(move |s| s.bg(p.card()))
+                                })
+                                .focusable_ring(this.focus.get(tree_id, cx), p)
+                                .child(
+                                    ui.micro(ui.l.t("ui.token_tree_toggle")).text_color(
+                                        if show_tree { p.primary() } else { p.text2() },
+                                    ),
+                                )
+                                .on_activate(cx, |this, _window, cx| {
+                                    this.show_token_tree = !this.show_token_tree;
+                                    cx.notify();
+                                }),
+                        )
+                        .child(
+                            div()
                                 .id(SharedString::from(lines_id.clone()))
                                 .px(px(7.))
                                 .py(px(2.))
@@ -1298,6 +1412,200 @@ pub fn packed_context_preview_panel(
                         ),
                 ),
         )
+        .when(show_tree, |d| {
+            d.child(render_token_tree_panel(
+                this,
+                ui,
+                &cached.token_tree,
+                id,
+                cx,
+            ))
+        })
         .child(render_parsed_code_preview(ui, id, &cached.preview, max_h))
+        .into_any_element()
+}
+
+fn filter_token_tree_node(
+    node: &promptlens_core::context::TokenTreeNode,
+    min_tokens: usize,
+) -> Option<promptlens_core::context::TokenTreeNode> {
+    if node.tokens < min_tokens {
+        return None;
+    }
+    if !node.is_dir {
+        return Some(node.clone());
+    }
+    let children = node
+        .children
+        .iter()
+        .filter_map(|c| filter_token_tree_node(c, min_tokens))
+        .collect();
+    Some(promptlens_core::context::TokenTreeNode {
+        name: node.name.clone(),
+        path: node.path.clone(),
+        is_dir: true,
+        tokens: node.tokens,
+        chars: node.chars,
+        file_count: node.file_count,
+        children,
+    })
+}
+
+fn flatten_token_tree_rows<'a>(
+    node: &'a promptlens_core::context::TokenTreeNode,
+    depth: usize,
+    collapsed: &std::collections::HashSet<String>,
+    out: &mut Vec<(&'a promptlens_core::context::TokenTreeNode, usize)>,
+) {
+    for child in &node.children {
+        out.push((child, depth));
+        if child.is_dir && !collapsed.contains(&child.path) {
+            flatten_token_tree_rows(child, depth + 1, collapsed, out);
+        }
+    }
+}
+
+fn render_token_tree_panel(
+    this: &PromptLens,
+    ui: &Ui,
+    root: &promptlens_core::context::TokenTreeNode,
+    id: &'static str,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let min_tokens = this.token_tree_min_tokens;
+    let filtered = filter_token_tree_node(root, min_tokens);
+    let mut rows = Vec::new();
+    if let Some(ref tree) = filtered {
+        flatten_token_tree_rows(tree, 0, &this.collapsed_token_dirs, &mut rows);
+    }
+
+    let thresholds: [(usize, String); 4] = [
+        (0, ui.l.t("ui.token_tree_all").to_string()),
+        (100, "≥100t".to_string()),
+        (500, "≥500t".to_string()),
+        (1000, "≥1kt".to_string()),
+    ];
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.surface())
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .child(
+                    ui.mono(
+                        format!(
+                            "{} ({} tok)",
+                            ui.l.t("ui.token_tree_toggle"),
+                            format_compact_count(root.tokens)
+                        ),
+                        TEXT_MICRO,
+                    )
+                    .text_color(p.text2()),
+                )
+                .child(div().flex().items_center().gap(px(4.)).children(
+                    thresholds.into_iter().map(|(val, label)| {
+                        let active = min_tokens == val;
+                        let chip_id = format!("{id}-tree-min-{val}");
+                        div()
+                            .id(SharedString::from(chip_id.clone()))
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(RADIUS_SM))
+                            .border_1()
+                            .cursor_pointer()
+                            .when(active, |d| d.border_color(p.primary()).bg(p.primary_tint()))
+                            .when(!active, |d| {
+                                d.border_color(p.border_control())
+                                    .bg(p.card())
+                                    .hover(move |s| s.bg(p.hover()))
+                            })
+                            .focusable_ring(this.focus.get(chip_id, cx), p)
+                            .child(ui.micro(label).text_color(if active {
+                                p.primary()
+                            } else {
+                                p.text2()
+                            }))
+                            .on_activate(cx, move |this, _window, cx| {
+                                this.token_tree_min_tokens = val;
+                                cx.notify();
+                            })
+                    }),
+                )),
+        )
+        .when(rows.is_empty(), |d| {
+            d.child(
+                ui.body_sm(ui.l.t("ui.token_tree_empty"))
+                    .text_color(p.muted()),
+            )
+        })
+        .when(!rows.is_empty(), |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!("{id}-tree-list")))
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .children(rows.into_iter().enumerate().map(|(idx, (node, depth))| {
+                        let indent = (depth as f32) * 14.0;
+                        let is_dir = node.is_dir;
+                        let collapsed = is_dir && this.collapsed_token_dirs.contains(&node.path);
+                        let glyph = if is_dir {
+                            if collapsed { "▸ " } else { "▾ " }
+                        } else {
+                            "  "
+                        };
+                        let name = format!("{glyph}{}", node.name);
+                        let tok = format!("{} tok", format_compact_count(node.tokens));
+                        let path = node.path.clone();
+                        let row_id = format!("{id}-tree-row-{idx}");
+                        let row = div()
+                            .id(SharedString::from(row_id))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .pl(px(indent))
+                            .pr(px(4.))
+                            .py(px(2.))
+                            .rounded(px(RADIUS_SM))
+                            .child(ui.mono(name, TEXT_MICRO).text_color(if is_dir {
+                                p.text()
+                            } else {
+                                p.text2()
+                            }))
+                            .child(ui.mono(tok, TEXT_MICRO).text_color(p.muted()));
+                        if is_dir {
+                            let row_focus = this.focus.get(format!("{id}-tree-dir-{idx}"), cx);
+                            row.cursor_pointer()
+                                .hover(move |s| s.bg(p.hover()))
+                                .focusable_ring(row_focus, p)
+                                .on_activate(cx, move |this, _window, cx| {
+                                    if !this.collapsed_token_dirs.remove(&path) {
+                                        this.collapsed_token_dirs.insert(path.clone());
+                                    }
+                                    cx.notify();
+                                })
+                                .into_any_element()
+                        } else {
+                            row.into_any_element()
+                        }
+                    })),
+            )
+        })
         .into_any_element()
 }

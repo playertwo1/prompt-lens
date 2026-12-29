@@ -434,7 +434,9 @@ fn context_checklist(
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
-    let used = s.context_chars();
+    let used = s.context_tokens();
+    let used_chars = s.context_chars();
+    let budget = s.effective_context_budget();
     let secrets = s.active_context_secrets();
     let has_project = s.project.is_some();
     let has_payload = !s.context.is_empty() && !s.context_busy;
@@ -645,18 +647,22 @@ fn context_checklist(
                                 .px(px(8.))
                                 .py(px(2.))
                                 .rounded(px(9999.))
-                                .bg(if used > 0 && used >= s.level.budget() {
+                                .bg(if used > 0 && used >= budget {
                                     p.warning_tint()
                                 } else {
                                     p.hover()
                                 })
                                 .child(
-                                    ui.micro(format_ctx_budget_chars(ui.l, used, s.level.budget()))
-                                        .text_color(if used > 0 && used >= s.level.budget() {
+                                    ui.micro(format_ctx_budget_chars(
+                                        ui.l, used, budget, used_chars,
+                                    ))
+                                    .text_color(
+                                        if used > 0 && used >= budget {
                                             p.warning()
                                         } else {
                                             p.text2()
-                                        }),
+                                        },
+                                    ),
                                 ),
                         ),
                 ),
@@ -753,7 +759,7 @@ fn context_checklist(
                         "ui.ctx_item_tokens",
                         &[
                             ("chars", &c.chars.to_string()),
-                            ("tokens", &c.chars.div_ceil(4).to_string()),
+                            ("tokens", &c.tokens.to_string()),
                         ],
                     );
                     let note = if suffix.is_empty() {

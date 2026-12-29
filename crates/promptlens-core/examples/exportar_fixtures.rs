@@ -17,7 +17,8 @@ use promptlens_core::context::secrets::{
 };
 use promptlens_core::context::{
     CancellationToken, CapKind, Capability, ContextBlock, ContextEngine, Item, Level, Request,
-    escape_attr, fit_budget,
+    TokenEncoding, build_token_tree, count_tokens, escape_attr, fit_budget,
+    fit_budget_with_options,
 };
 use promptlens_core::i18n::Lang;
 use promptlens_core::prompts::command::{
@@ -60,6 +61,7 @@ fn main() {
     grava(&dir, "variaveis.json", &variaveis_json(&projeto));
     grava(&dir, "quick.json", &quick_json());
     grava(&dir, "regras.json", &regras_json());
+    grava(&dir, "tokens.json", &tokens_json());
     let _ = fs::remove_dir_all(&projeto);
 }
 
@@ -547,10 +549,24 @@ fn orcamento_caso(nome: &str, orcamento: usize, itens: Vec<Item>) -> Value {
     let itens_saida: Vec<Value> = saida
         .iter()
         .map(|i| {
-            json!({"id": i.id, "kind": i.kind, "chars": i.chars, "note": i.note, "content": i.content})
+            json!({
+                "id": i.id,
+                "kind": i.kind,
+                "chars": i.chars,
+                "tokens": i.tokens,
+                "note": i.note,
+                "content": i.content,
+            })
         })
         .collect();
     json!({"caso": nome, "orcamento": orcamento, "saida": itens_saida})
+}
+
+fn words_for_fixture(prefix: &str, count: usize) -> String {
+    (0..count)
+        .map(|i| format!("{prefix}{i}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn niveis_json(projeto: &Path) -> Value {
@@ -596,34 +612,44 @@ fn niveis_json(projeto: &Path) -> Value {
     let orcamento = vec![
         orcamento_caso(
             "ordem-por-prioridade",
-            1000,
+            500,
             vec![
-                Item::new("tree", "tree", "Arvore", "t".repeat(100)),
-                Item::new("rules:AGENTS.md", "rules", "AGENTS.md", "r".repeat(200)),
-                Item::new("stack", "stack", "Stack", "s".repeat(50)),
+                Item::new("tree", "tree", "Arvore", words_for_fixture("tree", 20)),
+                Item::new(
+                    "rules:AGENTS.md",
+                    "rules",
+                    "AGENTS.md",
+                    words_for_fixture("rule", 30),
+                ),
+                Item::new("stack", "stack", "Stack", words_for_fixture("stack", 15)),
             ],
         ),
         orcamento_caso(
             "corta-com-trimmed",
-            1000,
+            250,
             vec![
-                Item::new("stack", "stack", "Stack", "s".repeat(500)),
-                Item::new("file:a.rs", "file", "a.rs", "f".repeat(700)),
+                Item::new("stack", "stack", "Stack", words_for_fixture("stack", 40)),
+                Item::new("file:a.rs", "file", "a.rs", words_for_fixture("file", 180)),
             ],
         ),
         orcamento_caso(
             "pula-item-sem-espaco-e-segue",
-            1000,
+            160,
             vec![
-                Item::new("stack", "stack", "Stack", "s".repeat(800)),
-                Item::new("file:b.rs", "file", "b.rs", "f".repeat(300)),
-                Item::new("tree", "tree", "Arvore", "t".repeat(150)),
+                Item::new("stack", "stack", "Stack", words_for_fixture("stack", 60)),
+                Item::new("file:b.rs", "file", "b.rs", words_for_fixture("big", 80)),
+                Item::new("tree", "tree", "Arvore", "src/ (1)".to_string()),
             ],
         ),
         orcamento_caso(
             "fronteira-exata",
-            100,
-            vec![Item::new("stack", "stack", "Stack", "s".repeat(100))],
+            count_tokens("hello world", TokenEncoding::O200kBase),
+            vec![Item::new(
+                "stack",
+                "stack",
+                "Stack",
+                "hello world".to_string(),
+            )],
         ),
         orcamento_caso(
             "orcamento-zero",
@@ -1549,5 +1575,170 @@ fn regras_json() -> Value {
         "estruturas_sanitizadas": estruturas_sanit,
         "buscar_estrutura": buscas,
         "trecho_regras_no_sistema": trecho,
+    })
+}
+
+fn tokens_json() -> Value {
+    let amostras: [(&str, &str); 7] = [
+        ("vazio", ""),
+        (
+            "rust",
+            "pub fn autenticar(usuario: &str, senha: &str) -> Result<bool, String> {\n    if usuario.trim().is_empty() {\n        return Err(\"usuário vazio\".to_string());\n    }\n    Ok(senha.len() >= 8)\n}\n",
+        ),
+        (
+            "typescript",
+            "export interface BudgetConfig {\n  encoding: 'o200k_base' | 'cl100k_base';\n  maxTokens: number;\n  customOverride?: number;\n}\n\nexport const formatBudget = (used: number, total: number): string => `${used}/${total} tok`;\n",
+        ),
+        (
+            "json",
+            r#"{"bpeEncoding":"o200k_base","level":"standard","budgetTokens":3000,"items":[{"id":"src/main.rs","tokens":142},{"id":"docs/README.md","tokens":58}]}"#,
+        ),
+        (
+            "portugues",
+            "Configuração de contexto com acentuação, cedilha e pontuação: não deve haver aproximação por divisão por quatro em produção!",
+        ),
+        (
+            "utf8_emoji",
+            "Olá 🚀 coração ção — ação rápida com emojis 🔥🎉 e símbolos € £ ¥.",
+        ),
+        (
+            "token_especial_literal",
+            "const marker = \"<|endoftext|>\" + \"<|fim_prefix|>\";",
+        ),
+    ];
+
+    let contagens: Vec<Value> = amostras
+        .iter()
+        .map(|(nome, texto)| {
+            json!({
+                "nome": nome,
+                "texto": texto,
+                "o200k_base": count_tokens(texto, TokenEncoding::O200kBase),
+                "cl100k_base": count_tokens(texto, TokenEncoding::Cl100kBase),
+            })
+        })
+        .collect();
+
+    let texto_longo = (0..180)
+        .map(|i| format!("token_{i}_funcao_exemplo"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let texto_medio = (0..90)
+        .map(|i| format!("campo_{i}_valor"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let texto_curto = "fn main() { println!(\"olá mundo\"); }";
+
+    type FitCase<'a> = (&'a str, usize, Vec<(&'a str, &'a str, &'a str)>);
+    let mut fit_casos = Vec::new();
+    for enc in TokenEncoding::ALL {
+        let casos: [FitCase<'_>; 4] = [
+            (
+                "corte_com_marcador",
+                140,
+                vec![
+                    ("a", "git", texto_curto),
+                    ("b", "file", texto_longo.as_str()),
+                ],
+            ),
+            (
+                "sem_espaco_para_corte",
+                110,
+                vec![
+                    ("a", "file", texto_medio.as_str()),
+                    ("b", "file", texto_longo.as_str()),
+                ],
+            ),
+            ("orcamento_zero", 0, vec![("a", "file", texto_curto)]),
+            (
+                "orcamento_personalizado_amplo",
+                5000,
+                vec![
+                    ("a", "file", texto_curto),
+                    ("b", "file", texto_medio.as_str()),
+                ],
+            ),
+        ];
+
+        for (nome, budget, entrada) in casos {
+            let itens: Vec<Item> = entrada
+                .iter()
+                .map(|(id, kind, text)| Item::new(id, kind, id, (*text).to_string()))
+                .collect();
+            let (mantidos, omitidos) = fit_budget_with_options(itens, budget, enc);
+            fit_casos.push(json!({
+                "nome": format!("{nome}_{}", enc.as_str()),
+                "encoding": enc.as_str(),
+                "budget_tokens": budget,
+                "entrada": entrada.iter().map(|(id, kind, text)| json!({
+                    "id": id,
+                    "kind": kind,
+                    "text": text,
+                })).collect::<Vec<_>>(),
+                "mantidos": mantidos.iter().map(|i| json!({
+                    "id": i.id,
+                    "content": i.content,
+                    "tokens": i.tokens,
+                    "trimmed": i.content.ends_with("\n…(trimmed to fit)"),
+                })).collect::<Vec<_>>(),
+                "omitidos": omitidos.iter().map(|o| json!({
+                    "id": o.id,
+                    "tokens": o.tokens,
+                })).collect::<Vec<_>>(),
+            }));
+        }
+    }
+
+    let arquivos_arvore: [(&str, &str, &str); 5] = [
+        (
+            "src/main.rs",
+            "src/main.rs",
+            "fn main() {\n    println!(\"PromptLens\");\n}\n",
+        ),
+        (
+            "src/auth/login.rs",
+            "src/auth/login.rs",
+            "pub fn login(user: &str, pass: &str) -> bool {\n    !user.is_empty() && pass.len() >= 12\n}\n",
+        ),
+        ("src/auth/mod.rs", "src/auth/mod.rs", "pub mod login;\n"),
+        (
+            "docs/README.md",
+            "docs/README.md",
+            "# PromptLens\n\nDocumentação em português com contagem BPE offline.\n",
+        ),
+        (
+            "Cargo.toml",
+            "Cargo.toml",
+            "[package]\nname = \"promptlens\"\nversion = \"1.0.0\"\n",
+        ),
+    ];
+
+    let mut arvores = Vec::new();
+    for enc in TokenEncoding::ALL {
+        let itens: Vec<Item> = arquivos_arvore
+            .iter()
+            .map(|(id, label, text)| Item::new(id, "file", label, (*text).to_string()))
+            .collect();
+        for min_tokens in [0usize, 10, 25, 1000] {
+            let tree = build_token_tree(&itens, enc, min_tokens);
+            arvores.push(json!({
+                "encoding": enc.as_str(),
+                "min_tokens": min_tokens,
+                "tree": tree,
+            }));
+        }
+    }
+
+    json!({
+        "encodings": TokenEncoding::ALL.iter().map(|e| e.as_str()).collect::<Vec<_>>(),
+        "default_encoding": TokenEncoding::default().as_str(),
+        "token_counts": contagens,
+        "fit_budget_tokens": fit_casos,
+        "token_tree_entrada": arquivos_arvore.iter().map(|(id, label, text)| json!({
+            "id": id,
+            "label": label,
+            "text": text,
+        })).collect::<Vec<_>>(),
+        "token_tree": arvores,
     })
 }
