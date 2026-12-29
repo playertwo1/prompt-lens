@@ -617,8 +617,11 @@ def write_wave_outputs(onda: int, records: list[dict[str, Any]], data_exec: str)
         },
         "chamadas": records,
     }
+    rodadas_text = json.dumps(rodadas_payload, ensure_ascii=False, indent=2) + "\n"
+    if len(rodadas_text.encode("utf-8")) > 204800:
+        rodadas_text = json.dumps(rodadas_payload, ensure_ascii=False, separators=(",", ":")) + "\n"
     (onda_dir / "rodadas.json").write_text(
-        json.dumps(rodadas_payload, ensure_ascii=False, indent=2) + "\n",
+        rodadas_text,
         encoding="utf-8",
     )
 

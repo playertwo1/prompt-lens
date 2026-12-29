@@ -7,6 +7,10 @@ Checks every workflow YAML under `.github/workflows/`:
 2. Every `actions/checkout` step must set `persist-credentials: false` under
    `with:`, unless an explicit `# allow-persist-credentials: <reason>` opt-out
    comment is present on the checkout step or its `with:` block.
+3. Every job that grants `attestations: write`, grants `contents: write` in a
+   release workflow or `publish` job, or references Android release signing
+   secrets (`ANDROID_KEYSTORE_*`, `ANDROID_KEY_*`, `ANDROID_STORE_PASSWORD`),
+   must declare `environment:`.
 """
 
 from __future__ import annotations
@@ -19,6 +23,9 @@ import sys
 OPT_OUT_MARKER = "allow-persist-credentials:"
 JOB_HEADER_RE = re.compile(r"^([A-Za-z0-9_-]+):\s*(?:#.*)?$")
 KEY_VALUE_RE = re.compile(r"^([A-Za-z0-9_-]+):\s*(.*)$")
+SIGNING_SECRET_RE = re.compile(
+    r"\bsecrets\.(ANDROID_KEYSTORE_[A-Z0-9_]+|ANDROID_KEY_[A-Z0-9_]+|ANDROID_STORE_PASSWORD)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -62,6 +69,13 @@ def check_workflow_text(rel_path: str, text: str) -> list[Violation]:
     current_job_line = 0
     job_has_runs_on = False
     job_has_timeout = False
+    job_has_environment = False
+    is_release_workflow = "release" in Path(rel_path).name.lower()
+    job_has_contents_write = False
+    job_has_attestations_write = False
+    job_uses_signing_secret = False
+    in_job_permissions = False
+    job_permissions_indent: int | None = None
 
     in_steps = False
     steps_indent: int | None = None
@@ -96,6 +110,9 @@ def check_workflow_text(rel_path: str, text: str) -> list[Violation]:
 
     def flush_job() -> None:
         nonlocal current_job, job_has_runs_on, job_has_timeout
+        nonlocal job_has_environment, job_has_contents_write, job_has_attestations_write
+        nonlocal job_uses_signing_secret
+        nonlocal in_job_permissions, job_permissions_indent
         nonlocal in_steps, steps_indent, step_indent
         flush_step()
         if current_job is not None and job_has_runs_on and not job_has_timeout:
@@ -109,9 +126,34 @@ def check_workflow_text(rel_path: str, text: str) -> list[Violation]:
                     ),
                 )
             )
+        requires_release_env = job_has_attestations_write or (
+            job_has_contents_write and (is_release_workflow or current_job == "publish")
+        )
+        if current_job is not None and (requires_release_env or job_uses_signing_secret) and not job_has_environment:
+            reasons: list[str] = []
+            if requires_release_env:
+                reasons.append("grants release/publish write permissions")
+            if job_uses_signing_secret:
+                reasons.append("references Android signing secrets")
+            violations.append(
+                Violation(
+                    file=rel_path,
+                    line=current_job_line,
+                    message=(
+                        f"Job '{current_job}' {' and '.join(reasons)} without declaring "
+                        "a protected 'environment:'."
+                    ),
+                )
+            )
         current_job = None
         job_has_runs_on = False
         job_has_timeout = False
+        job_has_environment = False
+        job_has_contents_write = False
+        job_has_attestations_write = False
+        job_uses_signing_secret = False
+        in_job_permissions = False
+        job_permissions_indent = None
         in_steps = False
         steps_indent = None
         step_indent = None
@@ -162,7 +204,14 @@ def check_workflow_text(rel_path: str, text: str) -> list[Violation]:
         if current_job is None:
             continue
 
+        if SIGNING_SECRET_RE.search(raw_line):
+            job_uses_signing_secret = True
+
         # Inside a job body.
+        if in_job_permissions and job_permissions_indent is not None and indent <= job_permissions_indent:
+            in_job_permissions = False
+            job_permissions_indent = None
+
         if in_steps and steps_indent is not None and indent <= steps_indent:
             flush_step()
             in_steps = False
@@ -173,12 +222,26 @@ def check_workflow_text(rel_path: str, text: str) -> list[Violation]:
             kv = KEY_VALUE_RE.match(stripped)
             if kv:
                 key = kv.group(1)
-                if key == "runs-on":
+                val = _strip_comment(kv.group(2)).strip("'\"")
+                if in_job_permissions:
+                    if key == "contents" and val.lower() == "write":
+                        job_has_contents_write = True
+                    elif key == "attestations" and val.lower() == "write":
+                        job_has_attestations_write = True
+                elif key == "runs-on":
                     job_has_runs_on = True
                 elif key == "timeout-minutes":
-                    val = _strip_comment(kv.group(2))
                     if val:
                         job_has_timeout = True
+                elif key == "environment":
+                    job_has_environment = True
+                elif key == "permissions":
+                    if val.lower() == "write-all":
+                        job_has_contents_write = True
+                        job_has_attestations_write = True
+                    else:
+                        in_job_permissions = True
+                        job_permissions_indent = indent
                 elif key == "steps":
                     in_steps = True
                     steps_indent = indent

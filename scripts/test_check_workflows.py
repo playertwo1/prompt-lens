@@ -97,6 +97,63 @@ jobs:
 """
         self.assertEqual(check_workflows.check_workflow_text(".github/workflows/ex.yml", workflow), [])
 
+    def test_publish_permissions_require_environment(self) -> None:
+        workflow = """\
+name: Unprotected Publish
+on: [push]
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      attestations: write
+    steps:
+      - run: echo publish
+"""
+        violations = check_workflows.check_workflow_text(".github/workflows/rel.yml", workflow)
+        self.assertEqual(len(violations), 1)
+        self.assertIn("environment:", violations[0].message)
+
+    def test_android_signing_secrets_require_environment(self) -> None:
+        workflow = """\
+name: Unprotected Signing
+on: [push]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Sign
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: echo sign
+"""
+        violations = check_workflows.check_workflow_text(".github/workflows/android.yml", workflow)
+        self.assertEqual(len(violations), 1)
+        self.assertIn("Android signing secrets", violations[0].message)
+        self.assertIn("environment:", violations[0].message)
+
+    def test_protected_publish_and_signing_job_passes(self) -> None:
+        workflow = """\
+name: Protected Release
+on: [push]
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release-android
+    permissions:
+      contents: write
+      attestations: write
+    steps:
+      - name: Sign
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: echo sign
+"""
+        self.assertEqual(check_workflows.check_workflow_text(".github/workflows/android.yml", workflow), [])
+
     def test_repository_workflows_pass(self) -> None:
         repo_root = SCRIPTS_DIR.parent
         workflows_dir = repo_root / ".github" / "workflows"

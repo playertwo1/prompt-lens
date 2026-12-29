@@ -102,6 +102,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [build, ci, lint, hygiene]
+    environment: release-windows
     permissions:
       contents: write
       id-token: write
