@@ -94,6 +94,22 @@ pub(super) fn popover_focus_items(
         Pop::MiniAnchor => (0..crate::prefs::MiniAnchor::ALL.len())
             .map(|i| PopoverFocusItem::Key(format!("pop-mini-anchor:{i}")))
             .collect(),
+        Pop::Scope => {
+            let mut items: Vec<PopoverFocusItem> = (0..promptlens_core::scope::ScopeMode::ALL
+                .len())
+                .map(|i| PopoverFocusItem::Key(format!("scope-mode:{i}")))
+                .collect();
+            if let Some(preview) = s.scope_preview.as_ref() {
+                if preview.changed {
+                    items.push(PopoverFocusItem::Key("scope-apply".into()));
+                }
+                if preview.has_existing_scope {
+                    items.push(PopoverFocusItem::Key("scope-original".into()));
+                }
+            }
+            items.push(PopoverFocusItem::Key("scope-cancel".into()));
+            items
+        }
         Pop::Style => (0..matching_styles(ui, s, queries.style_query).len())
             .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
             .collect(),
@@ -656,6 +672,10 @@ pub fn overlay(
         }
         Pop::Attachments => (224.0, if mode == Mode::Mini { 220.0 } else { 280.0 }),
         Pop::MiniAnchor => (MINI_ANCHOR_POP_WIDTH, MINI_ANCHOR_POP_MAX_HEIGHT),
+        Pop::Scope => (
+            if mode == Mode::Mini { 360.0 } else { 460.0 },
+            if mode == Mode::Mini { 268.0 } else { 440.0 },
+        ),
         _ => (300.0, if mode == Mode::Mini { 258.0 } else { 340.0 }),
     };
     let (left, top, right, bottom): (Option<f32>, Option<f32>, Option<f32>, Option<f32>) =
@@ -701,6 +721,7 @@ pub fn overlay(
             (Mode::Workbench, Pop::Projects) => (Some(216.), Some(44.), None, None),
             (Mode::Workbench, Pop::QuickPrompts) => (Some(240.), Some(60.), None, None),
             (Mode::Workbench, Pop::Skills) => (Some(300.), Some(250.), None, None),
+            (Mode::Workbench, Pop::Scope) => (Some(240.), Some(120.), None, None),
             (Mode::Workbench, Pop::Cli) => (None, None, Some(24.), Some(70.)),
             // Ancorado no clique; aberto pelo teclado cai na posição fixa.
             (Mode::Workbench, Pop::HistoryProject | Pop::HistoryModel | Pop::HistoryStyle)
@@ -792,6 +813,13 @@ pub fn overlay(
         Pop::MiniAnchor => {
             mini_anchor_popover(this, ui, s, placement.width, placement.max_height, cx)
         }
+        Pop::Scope => div()
+            .id("pop-scope-scroll")
+            .w(px(placement.width))
+            .max_h(px(placement.max_height))
+            .overflow_y_scroll()
+            .children(crate::views::improve::scope::panel(this, ui, s, cx))
+            .into_any_element(),
         other => menu_popover(
             this,
             ui,

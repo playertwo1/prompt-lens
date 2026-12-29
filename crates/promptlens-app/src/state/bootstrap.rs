@@ -257,6 +257,7 @@ impl AppState {
         {
             if settings.ui_language != self.settings.ui_language {
                 self.lang = Lang::from_tag(&settings.ui_language);
+                self.refresh_scope_preview();
                 effects.appearance_changed = true;
             }
             self.settings = settings;
@@ -369,6 +370,7 @@ impl AppState {
 
     pub(super) fn apply_snapshot_fields(&mut self, snap: Snapshot) -> Vec<StorageLoadWarning> {
         self.lang = Lang::from_tag(&snap.settings.ui_language);
+        self.refresh_scope_preview();
         self.refresh_history_no_project_labels();
         self.theme = ThemePref::parse(&snap.prefs.theme);
         if !self.session_hydrated {

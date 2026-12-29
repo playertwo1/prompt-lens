@@ -393,6 +393,16 @@ pub const TABLE: &[super::Entry] = &[
         "Salvar Client ID",
         "Save Client ID",
     ),
+    (
+        "ui.projects_gh_client_id_saved",
+        "Client ID salvo neste computador.",
+        "Client ID saved on this computer.",
+    ),
+    (
+        "ui.projects_gh_client_id_invalid",
+        "Client ID inválido. Cole apenas o identificador do OAuth App (sem espaços).",
+        "Invalid Client ID. Paste only the OAuth App identifier (no spaces).",
+    ),
     ("ui.projects_gh_client_id_clear", "Limpar", "Clear"),
     (
         "ui.projects_gh_client_id_source_saved",

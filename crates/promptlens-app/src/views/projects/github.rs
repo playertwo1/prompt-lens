@@ -68,6 +68,12 @@ fn client_id_source(saved: Option<&str>, env_fallback: Option<&str>) -> ClientId
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClientIdFeedback {
+    Saved,
+    Invalid,
+}
+
 #[derive(Default)]
 pub(super) struct State {
     step: Step,
@@ -77,6 +83,8 @@ pub(super) struct State {
     accounts_open: bool,
     guide_open: bool,
     client_id_open: bool,
+    client_id_feedback: Option<ClientIdFeedback>,
+    guide_failure: Option<(&'static str, String)>,
     /// Consulta em andamento.
     request: Option<u64>,
     linking: bool,
@@ -329,17 +337,28 @@ pub(super) fn save_client_id(
     cx: &mut Context<PromptLens>,
 ) {
     let raw = this.areas.projects.client_id.read(cx).value();
-    let value = crate::agents::normalize_github_client_id(Some(&raw));
+    let trimmed = raw.trim();
+    let value = crate::agents::normalize_github_client_id(Some(trimmed));
+    if !trimmed.is_empty() && value.is_none() {
+        let github = state(this);
+        github.client_id_open = true;
+        github.client_id_feedback = Some(ClientIdFeedback::Invalid);
+        cx.notify();
+        return;
+    }
     let shown = value.clone().unwrap_or_default();
+    let saved_non_empty = value.is_some();
     this.st
         .update(cx, |s, cx| s.set_github_oauth_client_id(value, cx));
     let input = this.areas.projects.client_id.clone();
     input.update(cx, |i, cx| i.set_value(shown, window, cx));
-    if state(this).failure == Some("ui.projects_gh_off") {
-        state(this).failure = None;
-        state(this).failure_url = None;
+    let github = state(this);
+    github.client_id_open = true;
+    github.client_id_feedback = saved_non_empty.then_some(ClientIdFeedback::Saved);
+    if github.failure == Some("ui.projects_gh_off") {
+        github.failure = None;
+        github.failure_url = None;
     }
-    focus_step(this, window, cx);
     cx.notify();
 }
 
@@ -348,7 +367,7 @@ fn clear_client_id(this: &mut PromptLens, window: &mut Window, cx: &mut Context<
         .update(cx, |s, cx| s.set_github_oauth_client_id(None, cx));
     let input = this.areas.projects.client_id.clone();
     input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
-    focus_step(this, window, cx);
+    state(this).client_id_feedback = None;
     cx.notify();
 }
 
@@ -360,6 +379,9 @@ fn open_url(
     cx: &mut Context<PromptLens>,
 ) {
     let fallback_url = url.clone();
+    if failure_key == "ui.projects_gh_guide_open_failed" {
+        state(this).guide_failure = None;
+    }
     this.run_agent(
         window,
         cx,
@@ -369,10 +391,15 @@ fn open_url(
                 .await
                 .unwrap_or(false)
         },
-        move |this, opened, _, _| {
+        move |this, opened, _, cx| {
             if !opened {
-                state(this).failure = Some(failure_key);
-                state(this).failure_url = Some(fallback_url);
+                if failure_key == "ui.projects_gh_guide_open_failed" {
+                    state(this).guide_failure = Some((failure_key, fallback_url));
+                } else {
+                    state(this).failure = Some(failure_key);
+                    state(this).failure_url = Some(fallback_url);
+                }
+                cx.notify();
             }
         },
     );
@@ -1007,8 +1034,18 @@ fn sign_in(this: &PromptLens, ui: &Ui, sources: &ProjectSources, cx: &Context<Pr
 }
 
 fn access_guide(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Div {
+    let guide_error = this
+        .areas
+        .projects
+        .github
+        .guide_failure
+        .as_ref()
+        .map(|(key, url)| ui.l.f(key, &[("url", url.as_str())]));
     area::panel(ui)
         .gap(px(12.))
+        .when_some(guide_error, |d, msg| {
+            d.child(ui.body_sm(msg).text_color(ui.p.danger()))
+        })
         .child(
             stack()
                 .gap(px(6.))
@@ -1072,10 +1109,18 @@ fn client_id_panel(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Div 
         .value()
         .trim()
         .is_empty();
+    let feedback = this.areas.projects.github.client_id_feedback;
     area::panel(ui)
         .gap(px(10.))
         .child(ui.title_md(ui.l.t("ui.projects_gh_client_id_toggle")))
         .child(muted(ui, ui.l.t(source_key)))
+        .when_some(feedback, |d, fb| {
+            let (key, color) = match fb {
+                ClientIdFeedback::Saved => ("ui.projects_gh_client_id_saved", ui.p.success()),
+                ClientIdFeedback::Invalid => ("ui.projects_gh_client_id_invalid", ui.p.danger()),
+            };
+            d.child(ui.body_sm(ui.l.t(key)).text_color(color))
+        })
         .child(
             ui.field_frame().child(
                 Input::new(&this.areas.projects.client_id)

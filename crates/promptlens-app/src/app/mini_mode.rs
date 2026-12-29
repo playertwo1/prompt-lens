@@ -372,6 +372,21 @@ impl PromptLens {
                 self.pop_sel = pos;
             }
         }
+        if pop == Pop::Scope {
+            let draft = self.composer_text(cx);
+            let opened = self.st.update(cx, |s, cx| {
+                let ok = s.open_scope_preview_state(&draft);
+                if ok {
+                    cx.notify();
+                }
+                ok
+            });
+            if !opened {
+                self.pop = None;
+                self.pop_anchor = None;
+                return;
+            }
+        }
         self.pop_scroll.set_offset(Point::default());
         if self.pop_sel > 0 {
             self.scroll_pop_to_selection(pop, cx);
@@ -424,13 +439,31 @@ impl PromptLens {
                     .quick_search
                     .update(cx, |input, cx| input.focus(window, cx));
             }
+        } else if pop == Pop::Scope {
+            let active_idx = self
+                .st
+                .read(cx)
+                .scope_preview
+                .as_ref()
+                .and_then(|p| {
+                    promptlens_core::scope::ScopeMode::ALL
+                        .iter()
+                        .position(|&m| m == p.mode)
+                })
+                .unwrap_or(0);
+            self.focus
+                .get(format!("scope-mode:{active_idx}"), cx)
+                .focus(window, cx);
         } else if !self.overlay_focus.is_focused(window) {
             self.overlay_focus.focus(window, cx);
         }
     }
 
     pub fn close_pop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pop.take().is_some() {
+        if let Some(closed) = self.pop.take() {
+            if closed == Pop::Scope {
+                self.st.update(cx, |s, cx| s.cancel_scope_preview(cx));
+            }
             self.pop_anchor = None;
             self.inspect = false;
             self.refocus(window, cx);
@@ -477,11 +510,10 @@ impl PromptLens {
         if self.area_escape(window, cx) {
             return;
         }
-        let scope_open = {
-            let s = self.st.read(cx);
-            s.mode == Mode::Workbench && s.tab == Tab::Improve && s.scope_preview.is_some()
-        };
-        if scope_open && self.quick_form.is_none() && self.pop.is_none() {
+        if self.st.read(cx).scope_preview.is_some()
+            && self.quick_form.is_none()
+            && self.pop.is_none()
+        {
             self.st.update(cx, |s, cx| s.cancel_scope_preview(cx));
             self.focus_composer(window, cx);
             return;

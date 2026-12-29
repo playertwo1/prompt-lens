@@ -3397,6 +3397,24 @@ impl McpClient {
         let _ = tokio::time::timeout(timeout, self.disconnect_all()).await;
     }
 
+    /// Disconnects multiple `McpClient` instances concurrently under a single shared `timeout`.
+    pub async fn disconnect_all_clients_with_timeout(clients: Vec<Arc<Self>>, timeout: Duration) {
+        if clients.is_empty() {
+            return;
+        }
+        let mut futs: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> =
+            clients
+                .into_iter()
+                .map(|client| {
+                    Box::pin(async move {
+                        client.disconnect_all().await;
+                    })
+                        as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+                })
+                .collect();
+        let _ = tokio::time::timeout(timeout, join_all_unit(&mut futs)).await;
+    }
+
     /// Revokes all permissions for `server_id` on `gate` and disconnects the server session.
     pub async fn revoke_server(&self, server_id: &str, gate: &mut McpGate) {
         gate.revoke_server(server_id);

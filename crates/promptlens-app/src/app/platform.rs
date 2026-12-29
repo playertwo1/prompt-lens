@@ -26,6 +26,7 @@ pub enum Pop {
     AbAssertionCase,
     Attachments,
     MiniAnchor,
+    Scope,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -4,6 +4,7 @@ impl AppState {
     pub fn set_lang(&mut self, lang: Lang, cx: &mut Context<Self>) {
         self.lang = lang;
         self.refresh_history_no_project_labels();
+        self.refresh_scope_preview();
         self.settings.ui_language = lang.tag().to_string();
         self.save_settings(cx);
         crate::app::update_tray_labels(lang);

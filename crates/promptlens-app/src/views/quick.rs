@@ -10,7 +10,7 @@ use crate::app::{
     framed_input_state,
 };
 use crate::i18n::{L, tx};
-use crate::state::{AppState, Mode, Phase, QuickExportFormat, Tab, ago};
+use crate::state::{AppState, Mode, Phase, QuickExportFormat, Tab, UndoEntry, ago};
 use crate::theme::{Palette, RADIUS_MD, RADIUS_SM, SIDEBAR_WIDTH, TEXT_MICRO, TEXT_SMALL};
 use crate::views::improve::comparison;
 use crate::views::shared::{editor_action_buttons, quick_preview_line};
@@ -23,10 +23,13 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
     DeliveryMode, QuickFolder, QuickImportWarningKind, QuickPrompt, QuickRun, QuickScopeFilter,
-    SLOT_COUNT, append_to_draft, replace_trigger_token, run_quick, sanitize_trigger,
+    SLOT_COUNT, append_to_draft, has_missing_starters, inline_prompt_snippets,
+    lookup_snippet_in_prompts, replace_trigger_token, run_quick_with_library, sanitize_trigger,
     visible_folders, visible_prompts,
 };
-use promptlens_core::variables::{Variables, cursor_rewind_steps, expand, extract_cursor};
+use promptlens_core::variables::{
+    Variables, cursor_rewind_steps, expand, extract_cursor, mentions_clipboard_with_snippets,
+};
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -800,10 +803,15 @@ impl PromptLens {
             self.pending_external_trigger = Some(id.to_owned());
             return;
         }
-        let Some(prompt) = self.st.read(cx).find_quick(id) else {
-            return;
+        let (prompt, inlined_template) = {
+            let s = self.st.read(cx);
+            let Some(prompt) = s.find_quick(id) else {
+                return;
+            };
+            let inlined = inline_prompt_snippets(&prompt, &s.quick_lib.prompts);
+            (prompt, inlined)
         };
-        let fields = form_fields(&prompt.text);
+        let fields = form_fields(&inlined_template);
         if fields.is_empty() && !prompt.confirm_2_clicks {
             let _ = self.run_quick_with_form_delivery(
                 id,
@@ -817,7 +825,17 @@ impl PromptLens {
             );
             return;
         }
-        self.open_quick_form_overlay(id, &prompt, fields, false, true, None, window, cx);
+        self.open_quick_form_overlay(
+            id,
+            &prompt,
+            inlined_template,
+            fields,
+            false,
+            true,
+            None,
+            window,
+            cx,
+        );
     }
 
     /// Dispara um Quick Prompt a partir do autocomplete inline de gatilhos no composer,
@@ -866,6 +884,7 @@ impl PromptLens {
         &mut self,
         id: &str,
         prompt: &QuickPrompt,
+        inlined_template: String,
         fields: Vec<FormField>,
         append: bool,
         external_confirm: bool,
@@ -894,7 +913,7 @@ impl PromptLens {
         let mut form = PendingForm {
             id: id.to_owned(),
             title: prompt.title.clone(),
-            template: prompt.text.clone(),
+            template: inlined_template,
             preview_vars,
             delivery_mode: if external_confirm {
                 DeliveryMode::Send
@@ -991,7 +1010,7 @@ impl PromptLens {
                     select_seen += 1;
                     let label = select_group_label(
                         lang,
-                        &prompt.text,
+                        &form.template,
                         &key,
                         custom_label,
                         select_total,
@@ -1040,8 +1059,13 @@ impl PromptLens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(prompt) = self.st.read(cx).find_quick(id) else {
-            return true;
+        let (prompt, inlined_template) = {
+            let s = self.st.read(cx);
+            let Some(prompt) = s.find_quick(id) else {
+                return true;
+            };
+            let inlined = inline_prompt_snippets(&prompt, &s.quick_lib.prompts);
+            (prompt, inlined)
         };
         // Trava de 2 cliques (D13): o 1º arma em vermelho, o 2º dispara.
         if !external_confirm
@@ -1054,11 +1078,12 @@ impl PromptLens {
             return false;
         }
         if !external_confirm && values.is_empty() {
-            let fields = form_fields(&prompt.text);
+            let fields = form_fields(&inlined_template);
             if !fields.is_empty() {
                 self.open_quick_form_overlay(
                     id,
                     &prompt,
+                    inlined_template,
                     fields,
                     append,
                     false,
@@ -1069,31 +1094,53 @@ impl PromptLens {
                 return false;
             }
         }
-        let (vars, append_mode) = {
+        let active_draft = self.composer_text(cx);
+        let is_inline_replace = trigger_replace.is_some();
+        let (mut vars, append_mode, quick_lib, mentions_clip) = {
             let s = self.st.read(cx);
-            (s.quick_vars(&prompt.text, cx), s.append_mode)
+            let lookup = |target: &str| lookup_snippet_in_prompts(&s.quick_lib.prompts, target);
+            let mentions_clip = mentions_clipboard_with_snippets(&prompt.text, &lookup);
+            (
+                s.quick_vars(&prompt.text, cx),
+                s.append_mode,
+                s.quick_lib.clone(),
+                mentions_clip,
+            )
         };
         let append = if force_composer || external_confirm {
             false
         } else {
             append || append_mode
         };
-        let mut run = run_quick(&prompt, &vars);
-        if force_composer {
-            run.mode = DeliveryMode::Insert;
+        let effective_mode = if force_composer {
+            DeliveryMode::Insert
         } else if external_confirm {
-            run.mode = DeliveryMode::Send;
+            DeliveryMode::Send
+        } else {
+            prompt.delivery_mode
+        };
+        if effective_mode == DeliveryMode::Insert && !append && !is_inline_replace && mentions_clip
+        {
+            if !active_draft.trim().is_empty() {
+                vars.clipboard = Some(active_draft.clone());
+            } else if vars
+                .clipboard
+                .as_deref()
+                .is_none_or(|c| c.trim().is_empty())
+            {
+                vars.clipboard = Some("{{cursor}}".into());
+            }
         }
+        let mut run = run_quick_with_library(&prompt, &quick_lib, &vars);
+        run.mode = effective_mode;
         // Text entered into a field must never trigger a second clipboard expansion.
         if !values.is_empty() {
             run.text = resolve_form(&run.text, values);
         }
-        let is_inline_replace = trigger_replace.is_some();
         let (text, cursor_offset) = if let Some(range) = trigger_replace {
             match run.mode {
                 DeliveryMode::Send => {
-                    let (stripped, cursor) =
-                        replace_trigger_token(&self.composer_text(cx), range, "");
+                    let (stripped, cursor) = replace_trigger_token(&active_draft, range, "");
                     self.set_composer(&stripped, window, cx);
                     if let Some(offset) = cursor {
                         self.inp.composer.update(cx, |input, cx| {
@@ -1108,12 +1155,10 @@ impl PromptLens {
                     self.paste_text_with_cursor_rewind(clean, cursor_rewind, window, cx);
                     return true;
                 }
-                DeliveryMode::Insert => {
-                    replace_trigger_token(&self.composer_text(cx), range, &run.text)
-                }
+                DeliveryMode::Insert => replace_trigger_token(&active_draft, range, &run.text),
             }
         } else {
-            match plan_delivery(&self.composer_text(cx), run, append) {
+            match plan_delivery(&active_draft, run, append) {
                 Delivery::Paste(text) => {
                     let (clean, cursor_rewind) = prepare_direct_paste(&text);
                     self.paste_text_with_cursor_rewind(clean, cursor_rewind, window, cx);
@@ -1137,7 +1182,14 @@ impl PromptLens {
             self.editing_draft = false;
             self.comparing = false;
         }
+        let undo_prev = (!active_draft.is_empty() && active_draft != text).then_some(active_draft);
         self.st.update(cx, |s, cx| {
+            if let Some(prev) = undo_prev {
+                s.push_undo(UndoEntry {
+                    text: prev,
+                    result: s.result.clone(),
+                });
+            }
             // O composer só aparece fora da tela de resultado.
             if s.has_visible_result() {
                 s.result = None;
@@ -2446,6 +2498,26 @@ pub fn render(
                         .flex()
                         .flex_wrap()
                         .gap(px(8.))
+                        .when(
+                            !s.quick_lib.prompts.is_empty() && has_missing_starters(&s.quick_lib),
+                            |d| {
+                                d.child(
+                                    ui.btn_secondary(
+                                        "q-toolbar-restore",
+                                        ui.l.t("ui.quick_restore_starters"),
+                                        this.focus.get("q-toolbar-restore", cx),
+                                    )
+                                    .on_activate(
+                                        cx,
+                                        |this, _w, cx| {
+                                            this.st.update(cx, |s, cx| {
+                                                s.restore_starter_quick_prompts(cx)
+                                            });
+                                        },
+                                    ),
+                                )
+                            },
+                        )
                         .child({
                             let import_tip = ui.l.t("ui.quick_import_tooltip");
                             ui.btn_secondary(

@@ -20,7 +20,7 @@ use promptlens_core::providers::ChatRole;
 use promptlens_core::skills::catalog::{
     ASSESS, BRAINSTORM, GRILL_ME, INVESTIGATE_BUG, PLAN, QUALITY_REVIEW, SkillResolution, built_in,
 };
-use promptlens_core::skills::export::{DiffKind, InterviewExportLabels, line_diff};
+use promptlens_core::skills::export::{DiffKind, InterviewExportLabels};
 use promptlens_core::skills::interview::{
     AssessmentVerdict, BugInvestigation, BugReport, Decision, DecisionStatus, FindingStatus,
     IdeaAssessment, Interview, InterviewStatus, RegressionProof,
@@ -1718,7 +1718,13 @@ fn proposal(
     };
     if tab != ProposalTab::Original && current.trim() != original.trim() {
         let mut diff = area::panel(ui).child(ui.label(ui.l.t("ui.chat_changes")));
-        for line in line_diff(&original, &current) {
+        let diff_lines = this
+            .areas
+            .chat
+            .proposal_diff
+            .borrow_mut()
+            .get_or_compute(&original, &current);
+        for line in diff_lines.iter() {
             let (mark, color) = match line.kind {
                 DiffKind::Same => continue,
                 DiffKind::Removed => ("−", ui.p.danger()),
@@ -2056,7 +2062,7 @@ fn quality_review_card(
         }
         let fid = finding.id.clone();
         if this.areas.chat.fixing_finding.as_deref() == Some(fid.as_str()) {
-            let edited = this.areas.chat.finding_goal.read(cx).value().to_string();
+            let edited = this.areas.chat.finding_goal.read(cx).value();
             item = item
                 .child(ui.field_label(ui.l.t("ui.chat_quality_fix_label")))
                 .child(
@@ -2073,7 +2079,13 @@ fn quality_review_card(
                         .text_color(p.muted()),
                 );
             let mut diff_box = area::panel(ui);
-            for line in line_diff(&interview.goal, &edited) {
+            let diff_lines = this
+                .areas
+                .chat
+                .finding_diff
+                .borrow_mut()
+                .get_or_compute(&interview.goal, edited.as_ref());
+            for line in diff_lines.iter() {
                 let (mark, color) = match line.kind {
                     DiffKind::Same => (" ", p.muted()),
                     DiffKind::Removed => ("−", p.danger()),
@@ -2111,6 +2123,7 @@ fn quality_review_card(
                                         state.fix_finding(catalog, &fid_fix, &updated, None)
                                     });
                                     this.areas.chat.fixing_finding = None;
+                                    this.areas.chat.finding_diff.borrow_mut().clear();
                                     cx.notify();
                                 }
                             })
@@ -2124,6 +2137,7 @@ fn quality_review_card(
                         )
                         .on_activate(cx, |this, _, cx| {
                             this.areas.chat.fixing_finding = None;
+                            this.areas.chat.finding_diff.borrow_mut().clear();
                             cx.notify();
                         }),
                     ),

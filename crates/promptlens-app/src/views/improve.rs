@@ -1365,9 +1365,10 @@ fn left_column(
         .into_any_element()
     };
     div()
+        .id("improve-left-col")
         .flex()
         .flex_col()
-        .when(!stacked, |d| d.flex_1().h_full())
+        .when(!stacked, |d| d.flex_1().h_full().overflow_y_scroll())
         .when(stacked, |d| d.flex_none().min_h(px(STACKED_LEFT_HEIGHT)))
         .min_w_0()
         .gap(px(12.))
@@ -1420,11 +1421,13 @@ fn left_column(
                             },
                         )
                         .when(!busy, |d| {
-                            let scope_open = s.scope_preview.is_some();
+                            let scope_open = this.pop == Some(Pop::Scope);
+                            let has_draft = !this.composer_text(cx).trim().is_empty();
                             d.child(
-                                ui.btn_secondary(
+                                ui.btn_secondary_state(
                                     "scope-panel-toggle",
                                     ui.l.t("ui.scope_btn"),
+                                    has_draft,
                                     this.focus.get("scope-panel-toggle", cx),
                                 )
                                 .when(scope_open, |b| {
@@ -1432,14 +1435,11 @@ fn left_column(
                                         .bg(p.primary_tint())
                                         .text_color(p.primary())
                                 })
-                                .on_activate(
-                                    cx,
-                                    |this, _window, cx| {
-                                        let draft = this.composer_text(cx);
-                                        this.st
-                                            .update(cx, |s, cx| s.toggle_scope_preview(&draft, cx));
-                                    },
-                                ),
+                                .when(has_draft, |b| {
+                                    b.on_activate(cx, |this, window, cx| {
+                                        this.open_pop(Pop::Scope, window, cx);
+                                    })
+                                }),
                             )
                         })
                         .when(ab_toggle_visible, |d| {
@@ -1471,7 +1471,6 @@ fn left_column(
         .when(ab_bar_visible, |d| {
             d.child(ab_model_pair_bar(this, ui, s, cx))
         })
-        .children(scope::panel(this, ui, s, cx))
         .children(clarify::panel(this, ui, s, cx))
         .children(deepen::strip(this, ui, s, cx))
         .child(options_row(this, ui, s, viewport_w, cx))
@@ -1482,7 +1481,7 @@ pub(crate) mod clarify;
 pub(crate) mod comparison;
 mod deepen;
 pub(crate) mod fidelity;
-mod scope;
+pub(crate) mod scope;
 
 pub(crate) fn right_pane_width(viewport_w: f32, stacked: bool) -> f32 {
     let content_w = (viewport_w - SIDEBAR_WIDTH).max(0.0);
