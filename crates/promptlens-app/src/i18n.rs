@@ -1778,6 +1778,39 @@ const TABLE: &[Entry] = &[
         "Sync file saved.",
     ),
     (
+        "ui.sync_file_cleared",
+        "Sync desativado (arquivo removido).",
+        "Sync disabled (file cleared).",
+    ),
+    ("ui.sync_browse", "Escolher…", "Browse…"),
+    ("ui.sync_clear", "Limpar", "Clear"),
+    ("ui.syncing", "Sincronizando…", "Syncing…"),
+    (
+        "ui.sync_status_unconfigured",
+        "Sync desativado — escolha um arquivo JSON para ativar.",
+        "Sync disabled — choose a JSON file to enable.",
+    ),
+    (
+        "ui.sync_status_no_scope",
+        "Nenhum domínio selecionado — ative ao menos um escopo acima.",
+        "No domains selected — enable at least one scope above.",
+    ),
+    (
+        "ui.sync_status_ready",
+        "Pronto para sincronizar.",
+        "Ready to sync.",
+    ),
+    (
+        "ui.sync_status_last",
+        "Último sync às {at}: {summary}",
+        "Last synced at {at}: {summary}",
+    ),
+    (
+        "ui.sync_status_error",
+        "Erro no sync: {error}",
+        "Sync error: {error}",
+    ),
+    (
         "ui.sync_path_placeholder",
         r"C:\Users\você\OneDrive\PromptLens\sync.json",
         r"C:\Users\you\OneDrive\PromptLens\sync.json",
@@ -3795,6 +3828,34 @@ fn agent_handoff_action_keys_localize_in_both_languages() {
             "ui.agent_send_to_improve",
             "ui.copy",
             "ui.copied",
+        ] {
+            let val = l.t(key);
+            assert_ne!(val, key, "missing translation for {key} in {lang:?}");
+            assert!(!val.is_empty());
+        }
+    }
+}
+
+#[test]
+fn scope_action_keys_localize_in_both_languages() {
+    for lang in [Lang::PtBr, Lang::En] {
+        let l = L(lang);
+        for key in [
+            "ui.scope_btn",
+            "ui.scope_title",
+            "ui.scope_mode_essencial",
+            "ui.scope_mode_equilibrado",
+            "ui.scope_mode_expandido",
+            "ui.scope_mode_livre",
+            "ui.scope_requirements",
+            "ui.scope_exclusions",
+            "ui.scope_suggestions",
+            "ui.scope_none",
+            "ui.scope_diff",
+            "ui.scope_no_changes",
+            "ui.scope_apply",
+            "ui.scope_original",
+            "ui.scope_cancel",
         ] {
             let val = l.t(key);
             assert_ne!(val, key, "missing translation for {key} in {lang:?}");

@@ -83,7 +83,7 @@ class AgentImprover(
 
     override suspend fun runFreshReader(candidate: String): String = sendSingleTurn(
         sessionId = FRESH_READER_SESSION_ID,
-        system = freshReaderSystem(),
+        system = freshReaderSystem(java.util.Locale.getDefault().toLanguageTag()),
         user = freshReaderUser(candidate),
     ).text
 

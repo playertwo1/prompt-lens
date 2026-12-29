@@ -34,8 +34,9 @@ pub const REVIEW: &str = "revisar-prompt";
 pub const QUALITY_REVIEW: &str = "revisar-qualidade";
 /// Nome do arquivo de skills importadas.
 pub const FILE_NAME: &str = "skills.json";
-/// Tamanho máximo das instruções de uma skill importada.
-pub const MAX_CHARS: usize = 32_000;
+/// Limite máximo de armazenamento das instruções de uma skill importada.
+/// Skills acima da janela segura do modelo são divididas/condensadas no envio em vez de recusadas.
+pub const MAX_CHARS: usize = 1_000_000;
 
 const FILE_SCHEMA: u32 = 1;
 
@@ -940,6 +941,29 @@ pub(super) mod tests {
         assert!(c.install(&tools));
         assert!(c.find("deploy").is_some());
         assert!(c.usable(&tools.skill.skill_ref(), false).is_none());
+    }
+
+    #[test]
+    fn long_skills_of_32kb_and_64kb_are_compatible_and_preserved() {
+        let c = catalog(Memory::default());
+        let section = "## Seção\nPreserve todas as regras e critérios de aceite deste bloco.\n\n";
+        let text_32k = format!(
+            "---\nname: Skill 32K\n---\n{}",
+            section.repeat(33_000 / section.len() + 1)
+        );
+        let preview_32k = open(&c, &text_32k);
+        assert!(preview_32k.skill.compatible());
+        assert!(preview_32k.skill.blocks.is_empty());
+        assert!(preview_32k.skill.instructions.len() > 32 * 1024);
+
+        let text_64k = format!(
+            "---\nname: Skill 64K\n---\n{}",
+            section.repeat(66_000 / section.len() + 1)
+        );
+        let preview_64k = open(&c, &text_64k);
+        assert!(preview_64k.skill.compatible());
+        assert!(preview_64k.skill.blocks.is_empty());
+        assert!(preview_64k.skill.instructions.len() > 64 * 1024);
     }
 
     #[test]

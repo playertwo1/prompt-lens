@@ -6,6 +6,8 @@ import io.github.playertwo1.promptlens.core.QuickPrompt
 import io.github.playertwo1.promptlens.core.QuickPromptRevision
 import io.github.playertwo1.promptlens.core.QuickScope
 import io.github.playertwo1.promptlens.core.Rule
+import io.github.playertwo1.promptlens.core.StarterLanguage
+import io.github.playertwo1.promptlens.core.starterPack
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -160,6 +162,43 @@ class LibraryStoreTest {
         assertTrue(repo.state.value.quick.prompts.isEmpty())
         assertTrue(file.writes >= 6)
         assertTrue(file.bytes != null)
+    }
+
+    @Test
+    fun firstUseSeedsStarterPackAndRestoreKeepsWhatTheUserHas() = runTest {
+        val file = MemoryFile()
+        fun repo() = LibraryRepository(
+            LibraryStore(file),
+            scope = this,
+            ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            now = { 100L },
+            newId = { "novo-${++counter}" },
+            starterLanguage = { StarterLanguage.PT_BR },
+        )
+        val expected = starterPack(StarterLanguage.PT_BR, 100L).prompts.map { it.id }
+
+        // Primeiro uso: o pacote inteiro, com os atalhos de contexto.
+        val first = repo().also { it.load() }
+        assertEquals(expected, first.state.value.quick.prompts.map { it.id })
+        assertTrue("ctx-questionar-ideia" in expected)
+        assertFalse(first.restoreStarterPack())
+
+        // Quem apagou ou editou não é contrariado ao reabrir.
+        assertTrue(first.deletePrompt("ctx-questionar-ideia"))
+        assertTrue(first.deletePrompt("starter-fix-bug"))
+        assertNotNull(first.savePrompt("starter-review-diff", "Meu título", "Meu texto"))
+        val own = first.savePrompt(null, "Meu prompt", "Texto")!!
+        assertTrue(first.pinPrompt(own, 1))
+        val second = repo().also { it.load() }
+        assertTrue(second.state.value.quick.prompts.none { it.id == "ctx-questionar-ideia" })
+
+        // Restaurar traz só o que falta, sem trocar o texto editado nem tirar o slot ocupado.
+        assertTrue(second.restoreStarterPack())
+        val after = second.state.value.quick.prompts.associateBy { it.id }
+        assertEquals(expected.toSet() + own, after.keys)
+        assertEquals("Meu texto", after.getValue("starter-review-diff").text)
+        assertEquals(1, after.getValue(own).pinSlot)
+        assertEquals(null, after.getValue("starter-fix-bug").pinSlot)
     }
 
     @Test

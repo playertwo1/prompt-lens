@@ -23,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,8 +43,10 @@ import io.github.playertwo1.promptlens.core.MAX_RULE_CHARS
 import io.github.playertwo1.promptlens.core.QuickPrompt
 import io.github.playertwo1.promptlens.core.QuickPromptRevision
 import io.github.playertwo1.promptlens.core.Rule
+import io.github.playertwo1.promptlens.core.StarterLanguage
 import io.github.playertwo1.promptlens.core.diffLines
 import io.github.playertwo1.promptlens.core.runQuick
+import io.github.playertwo1.promptlens.core.starterPack
 import io.github.playertwo1.promptlens.editor.phoneVariables
 import io.github.playertwo1.promptlens.library.LibraryRepository
 import io.github.playertwo1.promptlens.library.LibraryState
@@ -70,6 +73,9 @@ import java.time.format.FormatStyle
 
 /** Quantidade de atalhos de teclado do Prompts rápidos (slots 1..8). */
 private const val SLOT_COUNT = 8
+
+/** Ids do pacote inicial, iguais nos dois idiomas. */
+private val STARTER_IDS: List<String> by lazy { starterPack(StarterLanguage.PT_BR, 0L).prompts.map { it.id } }
 
 /** Corpo de uma tela da biblioteca na área raiz: rola e respeita a margem, como as demais áreas. */
 @Composable
@@ -131,6 +137,7 @@ fun QuickPromptsContent(
     state: LibraryState,
     onOpenPrompt: (String?, Int?) -> Unit,
     onInsertPrompt: (QuickPrompt) -> Unit = {},
+    onRestoreStarters: () -> Unit = {},
 ) {
     val colors = LensTheme.colors
     val prompts = state.quick.prompts
@@ -204,6 +211,14 @@ fun QuickPromptsContent(
         onClick = { onOpenPrompt(null, null) },
         modifier = Modifier.padding(top = 12.dp),
     )
+    // Some assim que nada falta: quem já usava o app recebe os atalhos novos por aqui.
+    if (state.writable && STARTER_IDS.any { id -> prompts.none { it.id == id } }) {
+        LensSecondaryButton(
+            text = stringResource(R.string.quick_restore_starters),
+            onClick = onRestoreStarters,
+            modifier = Modifier.padding(top = 10.dp),
+        )
+    }
 }
 
 /**
@@ -362,9 +377,11 @@ private val REVISION_TIME_FORMATTER: DateTimeFormatter =
 @Composable
 private fun formatRevisionTimestamp(savedAt: Long): String {
     if (savedAt <= 0L) return stringResource(R.string.prompt_history_no_date)
-    return Instant.ofEpochMilli(savedAt)
-        .atZone(ZoneId.systemDefault())
-        .format(REVISION_TIME_FORMATTER)
+    return remember(savedAt) {
+        Instant.ofEpochMilli(savedAt)
+            .atZone(ZoneId.systemDefault())
+            .format(REVISION_TIME_FORMATTER)
+    }
 }
 
 @Composable
@@ -402,7 +419,9 @@ private fun PromptRevisionPreviewDialog(
 ) {
     val colors = LensTheme.colors
     val timestamp = formatRevisionTimestamp(revision.savedAt)
-    val lines = diffLines(before = revision.text, after = currentText)
+    val lines = remember(revision.text, currentText) {
+        diffLines(before = revision.text, after = currentText)
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.prompt_history_dialog_title, timestamp)) },

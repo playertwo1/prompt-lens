@@ -6,12 +6,12 @@
 //! - Nunca grava, registra ou envia teclas digitadas; todo estado do buffer vive só em RAM.
 
 use crate::app::{CLIPBOARD_RESTORE_DELAY, ExpanderSync, refresh_tray_expander_labels};
-use promptlens_core::quick::QuickPrompt;
+use promptlens_core::quick::{QuickLibrary, QuickPrompt};
 use promptlens_core::trigger_expander::{
     HookKeyInput, TriggerExpansionMatch, TriggerRollingBuffer, TriggerSnapshot,
-    plan_direct_expansion,
+    plan_direct_expansion_with_library,
 };
-use promptlens_core::variables::{Variables, mentions_clipboard};
+use promptlens_core::variables::{Variables, mentions_clipboard_with_snippets};
 use promptlens_platform::traits::{PastePolicy, is_trigger_app_blocked, resolve_paste_mode_with};
 use promptlens_platform::windows::{
     SnapshotCapture, TranslatedKeyKind, WindowsKeyboardHook, WindowsPasteBack,
@@ -29,6 +29,7 @@ const MODIFIER_POLL_INTERVAL: Duration = Duration::from_millis(10);
 pub struct ExternalTriggerOverlay {
     pub prompt_id: String,
     pub target: WindowsPasteBack,
+    pub backspace_count: usize,
 }
 
 #[derive(Clone)]
@@ -229,16 +230,31 @@ fn run_consumer_loop(
             continue;
         };
 
-        let hook_input = match translated.kind {
-            TranslatedKeyKind::Char(ch) => HookKeyInput::Char(ch),
-            TranslatedKeyKind::Backspace => HookKeyInput::Backspace,
-            TranslatedKeyKind::Clear => HookKeyInput::Clear,
-            TranslatedKeyKind::Ignore => HookKeyInput::Ignore,
-        };
-
         let window_id = translated.target.previous().0 as isize;
-        buffer.push(window_id, hook_input, Instant::now());
-        if !matches!(hook_input, HookKeyInput::Char(_)) {
+        let now = Instant::now();
+        let pushed_char = match translated.kind {
+            TranslatedKeyKind::Text(text) => {
+                let mut any = false;
+                for ch in text.chars() {
+                    buffer.push(window_id, HookKeyInput::Char(ch), now);
+                    any = true;
+                }
+                any
+            }
+            TranslatedKeyKind::Backspace => {
+                buffer.push(window_id, HookKeyInput::Backspace, now);
+                false
+            }
+            TranslatedKeyKind::Clear => {
+                buffer.push(window_id, HookKeyInput::Clear, now);
+                false
+            }
+            TranslatedKeyKind::Ignore => {
+                buffer.push(window_id, HookKeyInput::Ignore, now);
+                false
+            }
+        };
+        if !pushed_char {
             continue;
         }
 
@@ -258,7 +274,7 @@ fn run_consumer_loop(
             continue;
         }
         let target_exe = translated.target.target_executable_name();
-        let (paste_policy, paste_ctrl_shift_apps, preserve_clipboard, live_vars, blocked) = {
+        let (paste_policy, paste_ctrl_shift_apps, preserve_clipboard, live_vars, prompts, blocked) = {
             let Ok(state) = shared.read() else {
                 continue;
             };
@@ -269,6 +285,7 @@ fn run_consumer_loop(
                 state.paste_ctrl_shift_apps.clone(),
                 state.preserve_clipboard,
                 state.live_vars.clone(),
+                state.prompts.clone(),
                 blocked,
             )
         };
@@ -279,14 +296,11 @@ fn run_consumer_loop(
         wait_briefly_for_modifiers();
 
         if matched.requires_overlay {
-            if translated
-                .target
-                .erase_typed_chars(matched.backspace_count)
-                .is_ok()
-            {
+            if translated.target.validate_target().is_ok() && translated.target.is_foreground() {
                 on_overlay(ExternalTriggerOverlay {
                     prompt_id: matched.prompt.id,
                     target: translated.target,
+                    backspace_count: matched.backspace_count,
                 });
             }
         } else {
@@ -294,6 +308,7 @@ fn run_consumer_loop(
                 translated.target,
                 target_exe.as_deref(),
                 &matched,
+                &prompts,
                 paste_policy,
                 &paste_ctrl_shift_apps,
                 preserve_clipboard,
@@ -310,10 +325,15 @@ fn wait_briefly_for_modifiers() {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "executes direct trigger expansion with target context, library prompts, paste policy, and live variables"
+)]
 fn execute_direct_expansion(
     target: WindowsPasteBack,
     target_exe: Option<&str>,
     matched: &TriggerExpansionMatch,
+    prompts: &[QuickPrompt],
     paste_policy: PastePolicy,
     paste_ctrl_shift_apps: &[String],
     preserve_clipboard: bool,
@@ -332,11 +352,29 @@ fn execute_direct_expansion(
         None
     };
 
-    if mentions_clipboard(&matched.prompt.text) {
+    let library = QuickLibrary {
+        folders: Vec::new(),
+        prompts: prompts.to_vec(),
+    };
+    let lookup = |wanted: &str| -> Option<&str> {
+        let wanted = wanted.trim();
+        library
+            .prompts
+            .iter()
+            .find(|p| {
+                p.title.eq_ignore_ascii_case(wanted)
+                    || p.trigger
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case(wanted))
+                    || p.id.eq_ignore_ascii_case(wanted)
+            })
+            .map(|p| p.text.as_str())
+    };
+    if mentions_clipboard_with_snippets(&matched.prompt.text, &lookup) {
         live_vars.clipboard = read_clipboard_text();
     }
 
-    let plan = plan_direct_expansion(matched, &live_vars);
+    let plan = plan_direct_expansion_with_library(matched, &library, &live_vars);
 
     if copy_to_clipboard(0, &plan.text).is_err() {
         return;

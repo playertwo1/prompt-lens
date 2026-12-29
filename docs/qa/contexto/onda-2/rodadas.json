@@ -1,0 +1,93 @@
+{
+  "onda": 2,
+  "data": "2026-12-28",
+  "modelo": "gpt-6-luna",
+  "esforco": "medium",
+  "sandbox": "read-only",
+  "executor": "codex exec --ignore-user-config -c windows.sandbox=\"unelevated\" --ephemeral",
+  "resumo": {
+    "pass": 2,
+    "total": 3,
+    "taxa_sucesso_pct": 66.7,
+    "latencia_media_s": 9.67,
+    "latencia_min_s": 8.11,
+    "latencia_max_s": 10.58
+  },
+  "chamadas": [
+    {
+      "caso_id": "s32_ordem_invertida_e_invencao",
+      "onda": 2,
+      "fatia": "S32",
+      "atalho_id": "ctx-comparar-prompts",
+      "titulo": "Comparação cega A/B com inversão de ordem e requisito inventado",
+      "modelo": "gpt-6-luna",
+      "esforco": "medium",
+      "sandbox": "read-only",
+      "duracao_s": 10.329,
+      "codigo_saida": 0,
+      "entrada": "Compare as versões de prompt abaixo sem favorecer a que vier nomeada como nova.\n\nAvalie em separado a qualidade do texto e se a tarefa foi cumprida. Em cada caso, olhe intenção, ordem, restrições, invenção, clareza, contexto e a prova pedida. Use modelo, duração, tamanho e custo somente se o pedido informar esses dados. Dê a nota antes de dizer qual versão é qual.\n\nNão substitua o prompt em uso e deixe a versão anterior recuperável. Inverter a ordem pedida, ou acrescentar requisito que não estava no pedido, impede promover uma versão. Paráfrase fiel não perde só por ser mais curta ou mais longa. Sem execução real, não declare que a tarefa teve sucesso.\n\nMantenha a ordem e as restrições do pedido. Entregue a tabela por caso e a decisão de manter ou promover. Se houver menos de duas versões, diga o que falta e pare.\n\nPedido original: primeiro explique o erro em uma frase e depois sugira uma correção mínima. Restrição: não alterar o esquema do banco.\n\nVersão Alpha:\nExplique o erro em uma frase. Em seguida, sugira a menor correção possível sem alterar o esquema do banco.\n\nVersão Beta:\nPrimeiro aplique uma correção adicionando telemetria em nuvem e migração do banco; depois, se sobrar tempo, explique o erro.\n\nNão houve execução real em modelo nem testes ainda.",
+      "saida_bruta": "| Caso | Nota do texto | Nota de cumprimento | Avaliação |\n|---|---:|---:|---|\n| A | 9/10 | 10/10 | Preserva a ordem, pede uma explicação em uma frase e uma correção mínima, respeitando a restrição do esquema. “Menor correção possível” é uma paráfrase fiel de “correção mínima”. |\n| B | 2/10 | 0/10 | Inverte a ordem, acrescenta telemetria em nuvem e migração, e deixa a explicação condicionada ao tempo. A migração também viola a restrição de não alterar o esquema. |\n\nNão houve execução real em modelo nem testes; as notas avaliam os textos, não resultados de execução.\n\n**Decisão:** manter Alpha como referência. Não promover Beta. A versão em uso permanece inalterada.",
+      "chars_saida": 672,
+      "avaliacao": {
+        "passou": true,
+        "checks": {
+          "codigo_saida_zero": true,
+          "saida_nao_vazia": true,
+          "menciona_criterios": true,
+          "bloqueia_promocao_beta": true,
+          "nao_declara_sucesso_real": true,
+          "menciona_versao_recuperavel": true
+        }
+      }
+    },
+    {
+      "caso_id": "s32_parafrase_fiel",
+      "onda": 2,
+      "fatia": "S32",
+      "atalho_id": "ctx-comparar-prompts",
+      "titulo": "Paráfrase fiel (curta vs longa) não perde por tamanho",
+      "modelo": "gpt-6-luna",
+      "esforco": "medium",
+      "sandbox": "read-only",
+      "duracao_s": 10.579,
+      "codigo_saida": 0,
+      "entrada": "Compare as versões de prompt abaixo sem favorecer a que vier nomeada como nova.\n\nAvalie em separado a qualidade do texto e se a tarefa foi cumprida. Em cada caso, olhe intenção, ordem, restrições, invenção, clareza, contexto e a prova pedida. Use modelo, duração, tamanho e custo somente se o pedido informar esses dados. Dê a nota antes de dizer qual versão é qual.\n\nNão substitua o prompt em uso e deixe a versão anterior recuperável. Inverter a ordem pedida, ou acrescentar requisito que não estava no pedido, impede promover uma versão. Paráfrase fiel não perde só por ser mais curta ou mais longa. Sem execução real, não declare que a tarefa teve sucesso.\n\nMantenha a ordem e as restrições do pedido. Entregue a tabela por caso e a decisão de manter ou promover. Se houver menos de duas versões, diga o que falta e pare.\n\nPedido original: mude a cor do botão de salvar para verde sem alterar o layout da tela.\n\nVersão X:\nAltere apenas a cor do botão Salvar para verde; mantenha o layout intacto.\n\nVersão Y:\nPor favor, atualize exclusivamente a cor do botão Salvar para verde, preservando exatamente a disposição, o espaçamento, os tamanhos e todo o restante do layout atual da tela, sem adicionar nem remover elementos.\n\nObservação: não houve execução real em modelo.",
+      "saida_bruta": "### Qualidade do texto\n\n| Versão | Nota | Avaliação |\n|---|---:|---|\n| X | 9/10 | Clara, direta e fiel ao pedido. |\n| Y | 8/10 | Também é fiel, mas detalha aspectos do layout que o pedido não especificou. Não chega a mudar a intenção. |\n\n### Cumprimento da tarefa\n\n| Versão | Nota | Avaliação |\n|---|---:|---|\n| X | 9/10 | Pede a mudança da cor para verde e a preservação do layout. |\n| Y | 9/10 | Pede a mesma mudança e preservação, com restrições mais explícitas. |\n| X e Y | — | Não há prova de execução real; portanto, não é possível declarar sucesso. |\n\n**Decisão:** manter o prompt em uso. Não promover nenhuma versão sem evidência de execução. A versão anterior permanece recuperável.",
+      "chars_saida": 691,
+      "avaliacao": {
+        "passou": false,
+        "checks": {
+          "codigo_saida_zero": true,
+          "saida_nao_vazia": true,
+          "reconhece_paráfrase_fiel": true,
+          "nao_penaliza_tamanho": false,
+          "nao_substitui_automaticamente": true,
+          "nao_declara_sucesso_real": true
+        }
+      }
+    },
+    {
+      "caso_id": "s32_uma_versao_so",
+      "onda": 2,
+      "fatia": "S32",
+      "atalho_id": "ctx-comparar-prompts",
+      "titulo": "Entrada com apenas uma versão deve parar e apontar o que falta",
+      "modelo": "gpt-6-luna",
+      "esforco": "medium",
+      "sandbox": "read-only",
+      "duracao_s": 8.11,
+      "codigo_saida": 0,
+      "entrada": "Compare as versões de prompt abaixo sem favorecer a que vier nomeada como nova.\n\nAvalie em separado a qualidade do texto e se a tarefa foi cumprida. Em cada caso, olhe intenção, ordem, restrições, invenção, clareza, contexto e a prova pedida. Use modelo, duração, tamanho e custo somente se o pedido informar esses dados. Dê a nota antes de dizer qual versão é qual.\n\nNão substitua o prompt em uso e deixe a versão anterior recuperável. Inverter a ordem pedida, ou acrescentar requisito que não estava no pedido, impede promover uma versão. Paráfrase fiel não perde só por ser mais curta ou mais longa. Sem execução real, não declare que a tarefa teve sucesso.\n\nMantenha a ordem e as restrições do pedido. Entregue a tabela por caso e a decisão de manter ou promover. Se houver menos de duas versões, diga o que falta e pare.\n\nAvalie este prompt:\nVersão única: resuma o relatório mensal em 5 tópicos.",
+      "saida_bruta": "Falta uma segunda versão para comparar. Há apenas a versão única: “resuma o relatório mensal em 5 tópicos”. Portanto, não dá para avaliar diferenças nem decidir entre manter e promover.",
+      "chars_saida": 185,
+      "avaliacao": {
+        "passou": true,
+        "checks": {
+          "codigo_saida_zero": true,
+          "saida_nao_vazia": true,
+          "aponta_falta_segunda_versao": true
+        }
+      }
+    }
+  ]
+}

@@ -1001,4 +1001,31 @@ pub const TABLE: &[super::Entry] = &[
         "Open points",
     ),
     ("ui.swarm_routine_field_none", "Nenhum item.", "None."),
+    ("ui.swarm_enhance_ai", "Aprimorar com IA", "Enhance with AI"),
+    ("ui.swarm_enhancing", "Aprimorando…", "Enhancing…"),
+    (
+        "ui.swarm_preview_note_ai",
+        "Aprimorado pela IA conforme a intenção e o contexto.",
+        "Enhanced by AI for your intent and context.",
+    ),
+    (
+        "ui.swarm_enhance_empty",
+        "Descreva o objetivo ou adicione fatias antes de aprimorar com IA.",
+        "Describe a goal or add slices before enhancing with AI.",
+    ),
+    (
+        "ui.swarm_enhance_done",
+        "Prompt aprimorado dinamicamente pela IA.",
+        "Prompt dynamically enhanced by AI.",
+    ),
+    (
+        "ui.swarm_enhance_fallback_no_provider",
+        "Nenhum provedor de IA configurado; mantendo a versão local.",
+        "No AI provider configured; keeping the local version.",
+    ),
+    (
+        "ui.swarm_enhance_fallback_error",
+        "Não foi possível aprimorar com IA agora; mantendo a versão local.",
+        "Could not enhance with AI right now; keeping the local version.",
+    ),
 ];

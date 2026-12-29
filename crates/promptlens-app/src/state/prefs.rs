@@ -11,6 +11,14 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn set_github_oauth_client_id(&mut self, value: Option<String>, cx: &mut Context<Self>) {
+        self.prefs.github_oauth_client_id =
+            crate::agents::normalize_github_client_id(value.as_deref());
+        self.save_prefs(cx);
+        self.configure_agents();
+        cx.notify();
+    }
+
     pub fn set_theme(&mut self, theme: ThemePref, cx: &mut Context<Self>) {
         self.theme = theme;
         self.prefs.theme = theme.tag().to_string();

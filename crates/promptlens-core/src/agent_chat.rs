@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Limite do texto de um envio, em caracteres.
-pub const MAX_USER_CHARS: usize = 20_000;
+pub const MAX_USER_CHARS: usize = 200_000;
 /// Limite de uma resposta; o excedente é cortado e marcado.
 pub const MAX_RESPONSE_CHARS: usize = 200_000;
 /// Máximo de mensagens anteriores enviadas como contexto.

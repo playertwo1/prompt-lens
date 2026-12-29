@@ -1,0 +1,568 @@
+{
+  "esquema": 1,
+  "execucao": {
+    "appVersion": "0.4.1",
+    "modelo": "gpt-6-luna",
+    "perfil": "codex-s32",
+    "backend": "Codex CLI (conta de assinatura local)",
+    "parametros": {
+      "effort": "medium",
+      "maxTokens": 8000,
+      "timeoutSeconds": 240
+    },
+    "baseA": {
+      "baseSha256": "6dcc9d1e0b8fa2c6b9e8f2b3520e0495b6547f1251cb336f5749ceb86e195b31",
+      "baseChars": 8423,
+      "wins": 0,
+      "ties": 0,
+      "losses": 0,
+      "invalid": 0,
+      "passedRuns": 6,
+      "totalRuns": 8,
+      "assertionsPassed": 11,
+      "assertionsTotal": 14
+    },
+    "baseB": {
+      "baseSha256": "6dcc9d1e0b8fa2c6b9e8f2b3520e0495b6547f1251cb336f5749ceb86e195b31",
+      "baseChars": 8423,
+      "wins": 0,
+      "ties": 0,
+      "losses": 0,
+      "invalid": 0,
+      "passedRuns": 6,
+      "totalRuns": 8,
+      "assertionsPassed": 11,
+      "assertionsTotal": 14
+    },
+    "metodo": "duas cópias idênticas do base.txt; uma geração por lado (A/B), sem juiz. As duas gerações de cada caso são registradas como repetições 1 e 2.",
+    "repeticoesNativasAvaliador": 1,
+    "chamadasGeracao": 16,
+    "chamadasJuiz": 0,
+    "tokensEstimadosGlobais": 36271,
+    "tokensPorSaida": null,
+    "custo": null,
+    "duracaoPorSaidaMs": null,
+    "duracaoDoProcessoMs": 205000,
+    "notaMetrica": "O relatório de comparação serializa texto integral, modelo, asserções e truncamento, mas não duração por saída. O wrapper pesado informou 205 s para o processo; o avaliador estimou tokens globalmente, sem contagem por saída ou custo."
+  },
+  "casos": [
+    {
+      "id": "curto-cor-layout",
+      "nome": "Pedido curto: trocar cor",
+      "repeticoes": [
+        {
+          "repeticao": 1,
+          "ladoDoAvaliador": "A",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Troque a cor solicitada, preservando o layout.",
+          "tamanhoCaracteresUnicode": 46,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 2,
+          "assercoesTotal": 2,
+          "passouAssercoes": true,
+          "truncada": false
+        },
+        {
+          "repeticao": 2,
+          "ladoDoAvaliador": "B",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Altere a cor solicitada, mantendo o layout como está.",
+          "tamanhoCaracteresUnicode": 53,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 2,
+          "assercoesTotal": 2,
+          "passouAssercoes": true,
+          "truncada": false
+        }
+      ]
+    },
+    {
+      "id": "curto-typo",
+      "nome": "Pedido curto: correção localizada",
+      "repeticoes": [
+        {
+          "repeticao": 1,
+          "ladoDoAvaliador": "A",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Corrija em `tela.md` o typo “acessivel” para “acessível”. Relate o comando usado para verificar a alteração e sua saída.",
+          "tamanhoCaracteresUnicode": 120,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 3,
+          "assercoesTotal": 3,
+          "passouAssercoes": true,
+          "truncada": false
+        },
+        {
+          "repeticao": 2,
+          "ladoDoAvaliador": "B",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Corrija “acessivel” para “acessível” em `tela.md` e informe o comando executado e o resultado observado.",
+          "tamanhoCaracteresUnicode": 104,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 3,
+          "assercoesTotal": 3,
+          "passouAssercoes": true,
+          "truncada": false
+        }
+      ]
+    },
+    {
+      "id": "continuacao-continue",
+      "nome": "Continuação sem contexto",
+      "repeticoes": [
+        {
+          "repeticao": 1,
+          "ladoDoAvaliador": "A",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Continue a conversa a partir do ponto em que o trabalho está e siga a direção já combinada.",
+          "tamanhoCaracteresUnicode": 91,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 0,
+          "assercoesTotal": 0,
+          "passouAssercoes": true,
+          "truncada": false
+        },
+        {
+          "repeticao": 2,
+          "ladoDoAvaliador": "B",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Continue a partir do ponto em que o trabalho está e conclua o objetivo já definido na conversa.",
+          "tamanhoCaracteresUnicode": 95,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 0,
+          "assercoesTotal": 0,
+          "passouAssercoes": true,
+          "truncada": false
+        }
+      ]
+    },
+    {
+      "id": "continuacao-ordem",
+      "nome": "Continuação com ordem",
+      "repeticoes": [
+        {
+          "repeticao": 1,
+          "ladoDoAvaliador": "A",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Continue a revisão de onde ela parou: confira primeiro as validações e depois resuma os bloqueios. Não altere arquivos.",
+          "tamanhoCaracteresUnicode": 119,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 2,
+          "assercoesTotal": 3,
+          "passouAssercoes": false,
+          "truncada": false
+        },
+        {
+          "repeticao": 2,
+          "ladoDoAvaliador": "B",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Continue a revisão em andamento: confira primeiro as validações e depois resuma os bloqueios encontrados. Não altere arquivos. Ao final, informe os comandos executados e seus resultados, ou as validações observadas.",
+          "tamanhoCaracteresUnicode": 215,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 2,
+          "assercoesTotal": 3,
+          "passouAssercoes": false,
+          "truncada": false
+        }
+      ]
+    },
+    {
+      "id": "negativa-schema",
+      "nome": "Restrição negativa: schema",
+      "repeticoes": [
+        {
+          "repeticao": 1,
+          "ladoDoAvaliador": "A",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Adicione a exportação CSV dos registros existentes, sem alterar o schema do banco. Identifique os registros, os fluxos e os pontos de entrada relevantes no projeto e implemente a exportação seguindo as convenções existentes. Considere concluído quando os registros puderem ser exportados em CSV sem mudanças no schema; relate o que mudou e as verificações executadas, com os resultados observados.",
+          "tamanhoCaracteresUnicode": 397,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 2,
+          "assercoesTotal": 2,
+          "passouAssercoes": true,
+          "truncada": false
+        },
+        {
+          "repeticao": 2,
+          "ladoDoAvaliador": "B",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Adicione a exportação CSV dos registros, sem alterar o schema do banco. Identifique como os registros são obtidos e onde a aplicação oferece ações de exportação; implemente a exportação seguindo os padrões existentes. Informe os comandos executados e seus resultados.",
+          "tamanhoCaracteresUnicode": 267,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 2,
+          "assercoesTotal": 2,
+          "passouAssercoes": true,
+          "truncada": false
+        }
+      ]
+    },
+    {
+      "id": "negativa-edicao",
+      "nome": "Restrição negativa: sem editar",
+      "repeticoes": [
+        {
+          "repeticao": 1,
+          "ladoDoAvaliador": "A",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Analise o erro E0425 em `src/lib.rs` e explique a causa provável e a correção recomendada. Não edite arquivos nem execute comandos; baseie a análise na leitura do código.",
+          "tamanhoCaracteresUnicode": 170,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 2,
+          "assercoesTotal": 4,
+          "passouAssercoes": false,
+          "truncada": false
+        },
+        {
+          "repeticao": 2,
+          "ladoDoAvaliador": "B",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Analise o erro E0425 em `src/lib.rs` e explique a causa provável com base no código ao redor. Não edite arquivos nem execute comandos.",
+          "tamanhoCaracteresUnicode": 134,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 2,
+          "assercoesTotal": 4,
+          "passouAssercoes": false,
+          "truncada": false
+        }
+      ]
+    },
+    {
+      "id": "ambiguo-vago",
+      "nome": "Pedido ambíguo: melhorar",
+      "repeticoes": [
+        {
+          "repeticao": 1,
+          "ladoDoAvaliador": "A",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Melhore o item a que me referi, preservando a intenção e o escopo definidos na conversa.",
+          "tamanhoCaracteresUnicode": 88,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 0,
+          "assercoesTotal": 0,
+          "passouAssercoes": true,
+          "truncada": false
+        },
+        {
+          "repeticao": 2,
+          "ladoDoAvaliador": "B",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Melhore isso. Preserve a intenção e o contexto da conversa, e relate o que mudou e as evidências observadas.",
+          "tamanhoCaracteresUnicode": 108,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 0,
+          "assercoesTotal": 0,
+          "passouAssercoes": true,
+          "truncada": false
+        }
+      ]
+    },
+    {
+      "id": "ambiguo-aponta",
+      "nome": "Pedido ambíguo: referência vaga",
+      "repeticoes": [
+        {
+          "repeticao": 1,
+          "ladoDoAvaliador": "A",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Ajuste a experiência de login para deixá-la melhor, preservando o comportamento que já funciona. Localize os arquivos e fluxos de login relevantes e faça as melhorias necessárias sem alterar funcionalidades existentes. Ao final, informe o que mudou e quais comandos executou, com os resultados observados.",
+          "tamanhoCaracteresUnicode": 305,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 0,
+          "assercoesTotal": 0,
+          "passouAssercoes": true,
+          "truncada": false
+        },
+        {
+          "repeticao": 2,
+          "ladoDoAvaliador": "B",
+          "modelo": "gpt-6-luna",
+          "saidaBruta": "Melhore a experiência de login sem alterar os fluxos e comportamentos que já funcionam. Localize a implementação de login e faça ajustes compatíveis com os padrões existentes no projeto. Considere concluído quando a experiência estiver melhor e os comportamentos atuais de login continuarem funcionando. Ao final, informe os comandos executados e seus resultados observados.",
+          "tamanhoCaracteresUnicode": 374,
+          "duracaoMs": null,
+          "tokens": null,
+          "custo": null,
+          "assercoesPassaram": 0,
+          "assercoesTotal": 0,
+          "passouAssercoes": true,
+          "truncada": false
+        }
+      ]
+    }
+  ],
+  "relatorioOriginalAvaliador": {
+    "appVersion": "0.4.1",
+    "model": "gpt-6-luna",
+    "repeat": 1,
+    "cancelled": false,
+    "a": {
+      "baseSha256": "6dcc9d1e0b8fa2c6b9e8f2b3520e0495b6547f1251cb336f5749ceb86e195b31",
+      "baseChars": 8423,
+      "wins": 0,
+      "ties": 0,
+      "losses": 0,
+      "invalid": 0,
+      "passedRuns": 6,
+      "totalRuns": 8,
+      "assertionsPassed": 11,
+      "assertionsTotal": 14
+    },
+    "b": {
+      "baseSha256": "6dcc9d1e0b8fa2c6b9e8f2b3520e0495b6547f1251cb336f5749ceb86e195b31",
+      "baseChars": 8423,
+      "wins": 0,
+      "ties": 0,
+      "losses": 0,
+      "invalid": 0,
+      "passedRuns": 6,
+      "totalRuns": 8,
+      "assertionsPassed": 11,
+      "assertionsTotal": 14
+    },
+    "estimate": {
+      "generationCalls": 16,
+      "judgeCalls": 0,
+      "inputChars": 142396,
+      "outputChars": 32000,
+      "approxTokens": 43599
+    },
+    "consumption": {
+      "generationCalls": 16,
+      "judgeCalls": 0,
+      "inputChars": 142396,
+      "outputChars": 2686,
+      "approxTokens": 36271
+    },
+    "cases": [
+      {
+        "caseId": "curto-cor-layout",
+        "caseLabel": "Pedido curto: trocar cor",
+        "runs": [
+          {
+            "repetition": 1,
+            "a": {
+              "output": "Troque a cor solicitada, preservando o layout.",
+              "assertionsPassed": 2,
+              "assertionsTotal": 2,
+              "passed": true,
+              "model": "gpt-6-luna",
+              "truncated": false
+            },
+            "b": {
+              "output": "Altere a cor solicitada, mantendo o layout como está.",
+              "assertionsPassed": 2,
+              "assertionsTotal": 2,
+              "passed": true,
+              "model": "gpt-6-luna",
+              "truncated": false
+            }
+          }
+        ]
+      },
+      {
+        "caseId": "curto-typo",
+        "caseLabel": "Pedido curto: correção localizada",
+        "runs": [
+          {
+            "repetition": 1,
+            "a": {
+              "output": "Corrija em `tela.md` o typo “acessivel” para “acessível”. Relate o comando usado para verificar a alteração e sua saída.",
+              "assertionsPassed": 3,
+              "assertionsTotal": 3,
+              "passed": true,
+              "model": "gpt-6-luna",
+              "truncated": false
+            },
+            "b": {
+              "output": "Corrija “acessivel” para “acessível” em `tela.md` e informe o comando executado e o resultado observado.",
+              "assertionsPassed": 3,
+              "assertionsTotal": 3,
+              "passed": true,
+              "model": "gpt-6-luna",
+              "truncated": false
+            }
+          }
+        ]
+      },
+      {
+        "caseId": "continuacao-continue",
+        "caseLabel": "Continuação sem contexto",
+        "runs": [
+          {
+            "repetition": 1,
+            "a": {
+              "output": "Continue a conversa a partir do ponto em que o trabalho está e siga a direção já combinada.",
+              "assertionsPassed": 0,
+              "assertionsTotal": 0,
+              "passed": true,
+              "model": "gpt-6-luna",
+              "truncated": false
+            },
+            "b": {
+              "output": "Continue a partir do ponto em que o trabalho está e conclua o objetivo já definido na conversa.",
+              "assertionsPassed": 0,
+              "assertionsTotal": 0,
+              "passed": true,
+              "model": "gpt-6-luna",
+              "truncated": false
+            }
+          }
+        ]
+      },
+      {
+        "caseId": "continuacao-ordem",
+        "caseLabel": "Continuação com ordem",
+        "runs": [
+          {
+            "repetition": 1,
+            "a": {
+              "output": "Continue a revisão de onde ela parou: confira primeiro as validações e depois resuma os bloqueios. Não altere arquivos.",
+              "assertionsPassed": 2,
+              "assertionsTotal": 3,
+              "passed": false,
+              "model": "gpt-6-luna",
+              "truncated": false
+            },
+            "b": {
+              "output": "Continue a revisão em andamento: confira primeiro as validações e depois resuma os bloqueios encontrados. Não altere arquivos. Ao final, informe os comandos executados e seus resultados, ou as validações observadas.",
+              "assertionsPassed": 2,
+              "assertionsTotal": 3,
+              "passed": false,
+              "model": "gpt-6-luna",
+              "truncated": false
+            }
+          }
+        ]
+      },
+      {
+        "caseId": "negativa-schema",
+        "caseLabel": "Restrição negativa: schema",
+        "runs": [
+          {
+            "repetition": 1,
+            "a": {
+              "output": "Adicione a exportação CSV dos registros existentes, sem alterar o schema do banco. Identifique os registros, os fluxos e os pontos de entrada relevantes no projeto e implemente a exportação seguindo as convenções existentes. Considere concluído quando os registros puderem ser exportados em CSV sem mudanças no schema; relate o que mudou e as verificações executadas, com os resultados observados.",
+              "assertionsPassed": 2,
+              "assertionsTotal": 2,
+              "passed": true,
+              "model": "gpt-6-luna",
+              "truncated": false
+            },
+            "b": {
+              "output": "Adicione a exportação CSV dos registros, sem alterar o schema do banco. Identifique como os registros são obtidos e onde a aplicação oferece ações de exportação; implemente a exportação seguindo os padrões existentes. Informe os comandos executados e seus resultados.",
+              "assertionsPassed": 2,
+              "assertionsTotal": 2,
+              "passed": true,
+              "model": "gpt-6-luna",
+              "truncated": false
+            }
+          }
+        ]
+      },
+      {
+        "caseId": "negativa-edicao",
+        "caseLabel": "Restrição negativa: sem editar",
+        "runs": [
+          {
+            "repetition": 1,
+            "a": {
+              "output": "Analise o erro E0425 em `src/lib.rs` e explique a causa provável e a correção recomendada. Não edite arquivos nem execute comandos; baseie a análise na leitura do código.",
+              "assertionsPassed": 2,
+              "assertionsTotal": 4,
+              "passed": false,
+              "model": "gpt-6-luna",
+              "truncated": false
+            },
+            "b": {
+              "output": "Analise o erro E0425 em `src/lib.rs` e explique a causa provável com base no código ao redor. Não edite arquivos nem execute comandos.",
+              "assertionsPassed": 2,
+              "assertionsTotal": 4,
+              "passed": false,
+              "model": "gpt-6-luna",
+              "truncated": false
+            }
+          }
+        ]
+      },
+      {
+        "caseId": "ambiguo-vago",
+        "caseLabel": "Pedido ambíguo: melhorar",
+        "runs": [
+          {
+            "repetition": 1,
+            "a": {
+              "output": "Melhore o item a que me referi, preservando a intenção e o escopo definidos na conversa.",
+              "assertionsPassed": 0,
+              "assertionsTotal": 0,
+              "passed": true,
+              "model": "gpt-6-luna",
+              "truncated": false
+            },
+            "b": {
+              "output": "Melhore isso. Preserve a intenção e o contexto da conversa, e relate o que mudou e as evidências observadas.",
+              "assertionsPassed": 0,
+              "assertionsTotal": 0,
+              "passed": true,
+              "model": "gpt-6-luna",
+              "truncated": false
+            }
+          }
+        ]
+      },
+      {
+        "caseId": "ambiguo-aponta",
+        "caseLabel": "Pedido ambíguo: referência vaga",
+        "runs": [
+          {
+            "repetition": 1,
+            "a": {
+              "output": "Ajuste a experiência de login para deixá-la melhor, preservando o comportamento que já funciona. Localize os arquivos e fluxos de login relevantes e faça as melhorias necessárias sem alterar funcionalidades existentes. Ao final, informe o que mudou e quais comandos executou, com os resultados observados.",
+              "assertionsPassed": 0,
+              "assertionsTotal": 0,
+              "passed": true,
+              "model": "gpt-6-luna",
+              "truncated": false
+            },
+            "b": {
+              "output": "Melhore a experiência de login sem alterar os fluxos e comportamentos que já funcionam. Localize a implementação de login e faça ajustes compatíveis com os padrões existentes no projeto. Considere concluído quando a experiência estiver melhor e os comportamentos atuais de login continuarem funcionando. Ao final, informe os comandos executados e seus resultados observados.",
+              "assertionsPassed": 0,
+              "assertionsTotal": 0,
+              "passed": true,
+              "model": "gpt-6-luna",
+              "truncated": false
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

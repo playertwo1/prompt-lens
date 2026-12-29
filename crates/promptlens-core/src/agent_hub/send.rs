@@ -1,6 +1,6 @@
 //! Envio de uma conversa ao modelo escolhido, sem substituto e sem repetição automática.
 
-use super::{AgentHub, Catalog, DraftAttachment, SkillLocked, check_sources, lock};
+use super::{AgentHub, Catalog, DraftAttachment, SkillEditError, SkillLocked, check_sources, lock};
 use crate::agent_chat::{ChatError, Outgoing, Ticket, TurnAttachment, TurnFailure};
 use crate::context::CancellationToken;
 use crate::context::secrets::redact_secrets;
@@ -224,9 +224,10 @@ impl AgentHub {
         if conversation.active_request().is_some() {
             return Err(ChatError::Busy.into());
         }
-        let step = self
-            .edit_skill(id, action)
-            .map_err(|_| SendError::SkillLocked)??;
+        let step = self.edit_skill(id, action).map_err(|err| match err {
+            SkillEditError::Missing => SendError::Chat(ChatError::Missing),
+            SkillEditError::Locked => SendError::SkillLocked,
+        })??;
         match step {
             Step::Ask(turn) => self.send_turn(id, &turn, Vec::new(), None).await,
             Step::LocalOnly => Ok(()),

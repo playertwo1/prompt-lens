@@ -38,22 +38,39 @@ impl AppState {
     }
 
     /// Expande variáveis vivas (`{{branch}}`, `{{workspace}}`, `{{clipboard}}`, `{{date}}`,
-    /// `{{time}}`, `{{datetime}}`, `{{selection}}`) no texto que vai ser entregue.
+    /// `{{time}}`, `{{datetime}}`, `{{selection}}`, `{{snippet:...}}`) no texto que vai ser entregue.
     pub fn expand_for_delivery(&self, text: &str, cx: &gpui::App) -> String {
         if !text.contains("{{") {
             return text.to_string();
         }
-        let clipboard = if mentions_clipboard(text) {
-            cx.read_from_clipboard().and_then(|item| item.text())
-        } else {
-            None
+        let lookup = |wanted: &str| {
+            self.quick_lib
+                .prompts
+                .iter()
+                .find(|p| {
+                    p.title.eq_ignore_ascii_case(wanted)
+                        || p.trigger
+                            .as_deref()
+                            .is_some_and(|t| t.eq_ignore_ascii_case(wanted))
+                        || p.id.eq_ignore_ascii_case(wanted)
+                })
+                .map(|p| p.text.as_str())
         };
+        let clipboard =
+            if promptlens_core::variables::mentions_clipboard_with_snippets(text, &lookup) {
+                cx.read_from_clipboard().and_then(|item| item.text())
+            } else {
+                None
+            };
         let vars = self.quick_vars_with_clipboard(clipboard);
-        expand(text, &vars)
+        promptlens_core::variables::expand_with_snippets(text, &vars, &lookup)
     }
 
     pub fn set_sync_path(&mut self, path: Option<String>, cx: &mut Context<Self>) {
         self.settings.sync_file_path = path.filter(|p| !p.trim().is_empty());
+        if self.settings.sync_file_path.is_none() {
+            self.sync_ui.last_error = None;
+        }
         self.save_settings(cx);
         cx.notify();
     }
@@ -82,6 +99,9 @@ impl AppState {
     }
 
     pub fn run_sync(&mut self, action: SyncAction, announce: bool, cx: &mut Context<Self>) {
+        if self.sync_ui.in_flight {
+            return;
+        }
         let configured = self
             .settings
             .sync_file_path
@@ -92,6 +112,13 @@ impl AppState {
             self.notify_user(text, cx);
             return;
         }
+        if !self.settings.sync_scope.any() {
+            if announce {
+                let text = tx(self.lang, "ui.sync_status_no_scope").to_string();
+                self.notify_user(text, cx);
+            }
+            return;
+        }
         let lang = self.lang;
         let scope = self.settings.sync_scope;
         self.synced_gen += 1;
@@ -100,6 +127,9 @@ impl AppState {
         let Some(backend) = self.backend.clone() else {
             return;
         };
+        self.sync_ui.in_flight = true;
+        self.sync_ui.last_error = None;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -151,30 +181,34 @@ impl AppState {
             let cached_stamps = result.as_ref().ok().map(|(_, _, s)| *s);
             let updated = this.update(cx, |state, cx| match result {
                 Ok((report, domains, stamps)) => {
+                    let rules_status =
+                        crate::i18n::format_sync_domain_status(lang, report.rules, scope.rules);
+                    let structures_status = crate::i18n::format_sync_domain_status(
+                        lang,
+                        report.structures,
+                        scope.structures,
+                    );
+                    let quick_status = crate::i18n::format_sync_domain_status(
+                        lang,
+                        report.quick_prompts,
+                        scope.quick_prompts,
+                    );
+                    let summary = trx(
+                        lang,
+                        "ui.sync_done",
+                        &[
+                            ("rules", &rules_status),
+                            ("structures", &structures_status),
+                            ("quick", &quick_status),
+                            ("skipped", &report.skipped_secrets.to_string()),
+                        ],
+                    );
+                    state.sync_ui.in_flight = false;
+                    state.sync_ui.last_synced_at = state.quick_vars_with_clipboard(None).time;
+                    state.sync_ui.last_summary = Some(summary.clone());
+                    state.sync_ui.last_error = None;
                     if announce || report.pulled > 0 {
-                        let rules_status =
-                            crate::i18n::format_sync_domain_status(lang, report.rules, scope.rules);
-                        let structures_status = crate::i18n::format_sync_domain_status(
-                            lang,
-                            report.structures,
-                            scope.structures,
-                        );
-                        let quick_status = crate::i18n::format_sync_domain_status(
-                            lang,
-                            report.quick_prompts,
-                            scope.quick_prompts,
-                        );
-                        let text = trx(
-                            lang,
-                            "ui.sync_done",
-                            &[
-                                ("rules", &rules_status),
-                                ("structures", &structures_status),
-                                ("quick", &quick_status),
-                                ("skipped", &report.skipped_secrets.to_string()),
-                            ],
-                        );
-                        state.notify_user(text, cx);
+                        state.notify_user(summary, cx);
                     }
                     state.sync_warm_stamps(cx, |cached| stamps.apply_to(cached));
                     if let Some(domains) = domains {
@@ -185,7 +219,10 @@ impl AppState {
                 Err(error) => {
                     eprintln!("PromptLens: sync failed: {error}");
                     let text = crate::i18n::format_sync_error(lang, &error);
+                    state.sync_ui.in_flight = false;
+                    state.sync_ui.last_error = Some(text.clone());
                     state.notify_user(text, cx);
+                    cx.notify();
                 }
             });
             if updated.is_err() && (cached_stamps.is_some() || cached_domains.is_some()) {

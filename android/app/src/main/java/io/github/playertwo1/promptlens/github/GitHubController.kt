@@ -23,7 +23,12 @@ class GitHubController(
 
     val accountState: StateFlow<GitHubAccountState> get() = repository.accountStore.state
     val workspaceState: StateFlow<GitHubWorkspaceState> get() = repository.workspace
+    val customOAuthClientId: StateFlow<String> get() = repository.customOAuthClientId
     val isDeviceFlowConfigured: Boolean get() = repository.isDeviceFlowConfigured
+
+    fun saveCustomOAuthClientId(clientId: String): Boolean = repository.saveCustomOAuthClientId(clientId)
+
+    fun clearCustomOAuthClientId() = repository.clearCustomOAuthClientId()
 
     init {
         val state = accountState.value

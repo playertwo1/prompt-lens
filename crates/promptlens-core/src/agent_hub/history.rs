@@ -155,14 +155,18 @@ impl AgentHub {
 
     /// Exclui a conversa daqui e do disco e encerra o pedido dela. Falso se o disco recusou.
     pub fn delete_conversation(&self, id: &str) -> bool {
-        if let Some(request) = self
-            .chat
-            .remove(id)
-            .and_then(|c| c.active_request().map(str::to_owned))
-        {
+        let active_request = {
+            let mut skills = lock(&self.skills);
+            let req = self
+                .chat
+                .remove(id)
+                .and_then(|c| c.active_request().map(str::to_owned));
+            skills.remove(id);
+            req
+        };
+        if let Some(request) = active_request {
             self.stop(&request);
         }
-        lock(&self.skills).remove(id);
         lock(&self.drafts).remove(id);
         lock(&self.sections).drop_private_session(id);
         let deleted = {
@@ -183,11 +187,18 @@ impl AgentHub {
 
     /// Fecha a conversa: a privada e a vazia somem, com o pedido em andamento.
     pub fn close_conversation(&self, id: &str) {
-        if let Some(gone) = self.chat.close(id) {
+        let closed = {
+            let mut skills = lock(&self.skills);
+            let gone = self.chat.close(id);
+            if gone.is_some() {
+                skills.remove(id);
+            }
+            gone
+        };
+        if let Some(gone) = closed {
             if let Some(request) = gone.active_request() {
                 self.stop(request);
             }
-            lock(&self.skills).remove(id);
             lock(&self.drafts).remove(id);
             lock(&self.sections).drop_private_session(id);
         }

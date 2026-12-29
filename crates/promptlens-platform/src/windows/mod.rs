@@ -414,6 +414,23 @@ impl WindowsPasteBack {
         }
     }
 
+    /// Constrói um alvo a partir de um `HWND` capturado no momento da tecla, rejeitando
+    /// janelas nulas ou pertencentes ao próprio processo do PromptLens.
+    pub fn from_external_hwnd(hwnd_raw: isize) -> Option<Self> {
+        if hwnd_raw == 0 {
+            return None;
+        }
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let mut process = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut process));
+            if process == 0 || process == GetCurrentProcessId() {
+                return None;
+            }
+        }
+        Some(Self { previous: hwnd_raw })
+    }
+
     pub fn previous(&self) -> HWND {
         HWND(self.previous as *mut _)
     }
@@ -1722,6 +1739,7 @@ const KEY_HOOK_CHANNEL_CAPACITY: usize = 128;
 /// Evento bruto capturado no callback de `WH_KEYBOARD_LL` (sem I/O nem tradução pesada).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct RawKeyboardEvent {
+    pub foreground_hwnd: isize,
     pub vk_code: u32,
     pub scan_code: u32,
     pub ctrl: bool,
@@ -1732,16 +1750,16 @@ pub struct RawKeyboardEvent {
 }
 
 /// Resultado da tradução de um [`RawKeyboardEvent`] na thread de trabalho (fora do callback do hook).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum TranslatedKeyKind {
-    Char(char),
+    Text(String),
     Backspace,
     Clear,
     Ignore,
 }
 
 /// Evento de teclado traduzido com a janela externa em foco.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct TranslatedKeyEvent {
     pub target: WindowsPasteBack,
     pub kind: TranslatedKeyKind,
@@ -1749,6 +1767,9 @@ pub struct TranslatedKeyEvent {
 
 static HOOK_EVENT_TX: Mutex<Option<std::sync::mpsc::SyncSender<RawKeyboardEvent>>> =
     Mutex::new(None);
+static HOOK_CAPS_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DEAD_KEY_COMPOSER: Mutex<crate::key_translation::DeadKeyComposer> =
+    Mutex::new(crate::key_translation::DeadKeyComposer::default_const());
 
 fn is_key_down_async(vk: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(i32::from(vk.0)) < 0 }
@@ -1767,14 +1788,21 @@ unsafe extern "system" fn low_level_keyboard_proc(
             let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
             let injected_mask = LLKHF_INJECTED.0 | LLKHF_LOWER_IL_INJECTED_BIT;
             if (kb.flags.0 & injected_mask) == 0 {
+                let caps_lock = if kb.vkCode == u32::from(VK_CAPITAL.0) {
+                    !HOOK_CAPS_LOCK.fetch_xor(true, std::sync::atomic::Ordering::Relaxed)
+                } else {
+                    HOOK_CAPS_LOCK.load(std::sync::atomic::Ordering::Relaxed)
+                };
+                let foreground_hwnd = unsafe { GetForegroundWindow() }.0 as isize;
                 let event = RawKeyboardEvent {
+                    foreground_hwnd,
                     vk_code: kb.vkCode,
                     scan_code: kb.scanCode,
                     ctrl: is_key_down_async(VK_CONTROL),
                     alt: is_key_down_async(VK_MENU),
                     shift: is_key_down_async(VK_SHIFT),
                     win: is_key_down_async(VK_LWIN) || is_key_down_async(VK_RWIN),
-                    caps_lock: unsafe { (GetKeyState(i32::from(VK_CAPITAL.0)) & 0x0001) != 0 },
+                    caps_lock,
                 };
                 if let Ok(guard) = HOOK_EVENT_TX.try_lock()
                     && let Some(tx) = guard.as_ref()
@@ -1799,6 +1827,11 @@ impl WindowsKeyboardHook {
     pub fn start() -> Result<(Self, std::sync::mpsc::Receiver<RawKeyboardEvent>), KeyboardHookError>
     {
         let (event_tx, event_rx) = std::sync::mpsc::sync_channel(KEY_HOOK_CHANNEL_CAPACITY);
+        let initial_caps = unsafe { (GetKeyState(i32::from(VK_CAPITAL.0)) & 0x0001) != 0 };
+        HOOK_CAPS_LOCK.store(initial_caps, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut composer) = DEAD_KEY_COMPOSER.lock() {
+            composer.clear();
+        }
         {
             let mut slot = HOOK_EVENT_TX.lock().unwrap();
             *slot = Some(event_tx);
@@ -1906,10 +1939,12 @@ impl Drop for WindowsKeyboardHook {
 ///
 /// Retorna `None` quando a janela em foco pertence ao próprio processo do PromptLens ou é nula.
 pub fn translate_raw_key_event(event: RawKeyboardEvent) -> Option<TranslatedKeyEvent> {
-    let target = WindowsPasteBack::capture();
-    if target.previous == 0 {
+    let Some(target) = WindowsPasteBack::from_external_hwnd(event.foreground_hwnd) else {
+        if let Ok(mut composer) = DEAD_KEY_COMPOSER.lock() {
+            composer.clear();
+        }
         return None;
-    }
+    };
 
     let vk = VIRTUAL_KEY(event.vk_code as u16);
 
@@ -2018,25 +2053,39 @@ pub fn translate_raw_key_event(event: RawKeyboardEvent) -> Option<TranslatedKeyE
             hkl,
         )
     };
-    if count <= 0 {
+    if count < 0 {
+        let len = (-count) as usize;
+        let slice_len = len.min(utf16.len());
+        let action = if let Ok(mut composer) = DEAD_KEY_COMPOSER.lock() {
+            composer.on_dead_key(event.foreground_hwnd, &utf16[..slice_len])
+        } else {
+            crate::key_translation::DecodedKeyAction::Ignore
+        };
+        let kind = match action {
+            crate::key_translation::DecodedKeyAction::Text(t) => TranslatedKeyKind::Text(t),
+            crate::key_translation::DecodedKeyAction::Clear => TranslatedKeyKind::Clear,
+            crate::key_translation::DecodedKeyAction::Ignore => TranslatedKeyKind::Ignore,
+        };
+        return Some(TranslatedKeyEvent { target, kind });
+    }
+    if count == 0 {
         return Some(TranslatedKeyEvent {
             target,
             kind: TranslatedKeyKind::Ignore,
         });
     }
-    let decoded = String::from_utf16_lossy(&utf16[..count as usize]);
-    let ch = decoded.chars().next()?;
-    if ch == '\t' || ch == ' ' || !ch.is_control() {
-        Some(TranslatedKeyEvent {
-            target,
-            kind: TranslatedKeyKind::Char(ch),
-        })
+    let slice_len = (count as usize).min(utf16.len());
+    let action = if let Ok(mut composer) = DEAD_KEY_COMPOSER.lock() {
+        composer.on_unicode_output(event.foreground_hwnd, &utf16[..slice_len])
     } else {
-        Some(TranslatedKeyEvent {
-            target,
-            kind: TranslatedKeyKind::Clear,
-        })
-    }
+        crate::key_translation::DecodedKeyAction::Clear
+    };
+    let kind = match action {
+        crate::key_translation::DecodedKeyAction::Text(t) => TranslatedKeyKind::Text(t),
+        crate::key_translation::DecodedKeyAction::Clear => TranslatedKeyKind::Clear,
+        crate::key_translation::DecodedKeyAction::Ignore => TranslatedKeyKind::Ignore,
+    };
+    Some(TranslatedKeyEvent { target, kind })
 }
 
 // -------------------------------------------------------------------------------------------
