@@ -5290,6 +5290,8 @@ fn retry_ab_slot_preserves_slot_quick_for_adopt_ab_slot_state() {
                 output_language: "en".into(),
                 custom_instructions: String::new(),
                 rules: Vec::new(),
+                skill_directive: None,
+                swarm_directive: None,
                 attachments: Vec::new(),
                 mask_secrets: false,
                 profiles: vec![profile.clone()],

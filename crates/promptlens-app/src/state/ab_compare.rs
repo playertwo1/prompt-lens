@@ -434,6 +434,46 @@ impl AppState {
             return;
         };
 
+        let skill_directive = if self.improve_skill_mode.is_off() {
+            None
+        } else {
+            let catalog: Vec<promptlens_core::skills::catalog::Skill> = self
+                .agents
+                .as_ref()
+                .map(|hub| {
+                    hub.catalog(|c| {
+                        promptlens_core::skills::catalog::built_in()
+                            .iter()
+                            .chain(c.imported().iter())
+                            .cloned()
+                            .collect()
+                    })
+                })
+                .unwrap_or_else(|| promptlens_core::skills::catalog::built_in().to_vec());
+            match promptlens_core::skills::enhance::try_build_skill_system_directive(
+                &self.improve_skill_mode,
+                &catalog,
+                self.lang,
+            ) {
+                Ok(directive) => directive,
+                Err(err) => {
+                    self.notify_user(err.to_string(), cx);
+                    return;
+                }
+            }
+        };
+        let swarm_directive =
+            match promptlens_core::swarm::enhance::try_build_swarm_system_directive(
+                &self.improve_swarm_mode,
+                self.lang,
+            ) {
+                Ok(directive) => directive,
+                Err(err) => {
+                    self.notify_user(err.to_string(), cx);
+                    return;
+                }
+            };
+
         let mode = self.ab_mode;
         let (base_style, custom_instructions) = self.resolve_active_style_and_custom();
         let (
@@ -684,6 +724,8 @@ impl AppState {
                 output_language: settings.output_language.clone(),
                 custom_instructions,
                 rules,
+                skill_directive,
+                swarm_directive,
                 attachments,
                 mask_secrets: prefs.mask_secrets,
                 profiles,
