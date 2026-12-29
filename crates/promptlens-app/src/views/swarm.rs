@@ -568,7 +568,7 @@ pub(super) fn enhance_with_ai(
                 SwarmEnhanceSource::FallbackError => "ui.swarm_enhance_fallback_error",
             };
             view.enhanced = Some((rev, SharedString::from(result.prompt), result.source));
-            view.copied_feedback = false;
+            view.clear_copied_feedback();
             view.notice = Some(notice);
         },
     );
