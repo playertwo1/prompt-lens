@@ -41,7 +41,7 @@ pub const TABLE: &[super::Entry] = &[
     ("ui.skills_import_inactive", "Guardar inativa", "Keep it inactive"),
     ("ui.skills_import_conflict", "Você já tem a versão {old}. Esta entra como versão {new} e substitui a anterior.", "You already have version {old}. This one becomes version {new} and replaces it."),
     ("ui.skills_import_unchanged", "Esta skill já está guardada, sem mudanças.", "This skill is already saved, with no changes."),
-    ("ui.skills_import_unreadable", "Não foi possível ler este arquivo. Escolha um arquivo de texto de até 256 KB.", "This file could not be read. Choose a text file of up to 256 KB."),
+    ("ui.skills_import_unreadable", "Não foi possível ler este arquivo. Escolha um arquivo de texto de até 4 MB.", "This file could not be read. Choose a text file of up to 4 MB."),
     ("ui.skills_import_empty", "O arquivo não tem instruções.", "The file has no instructions."),
     ("ui.skills_import_reserved", "Este nome pertence a uma skill do aplicativo. Mude o nome no arquivo para importar.", "This name belongs to a built-in skill. Change the name in the file to import it."),
     ("ui.skills_cancel", "Cancelar", "Cancel"),

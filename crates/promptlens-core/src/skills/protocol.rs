@@ -19,6 +19,10 @@ use super::interview::{
 const MAX_TEXT: usize = 1_200;
 const MAX_OPTIONS: usize = 6;
 const MAX_GAPS: usize = 12;
+/// Janela segura de caracteres para enviar instruções de skill em uma única chamada ao modelo.
+/// Acima deste limite o texto é dividido em blocos e condensado preservando seções-chave.
+pub const SAFE_CONTEXT_CHARS: usize = 48_000;
+const MIN_BLOCK_CHARS: usize = 1_024;
 
 const QUESTION_FORMAT: &str = r#"Responda somente com um objeto JSON, sem texto antes ou depois:
 {"dimensions":[{"id":"objetivo","state":"clara","quote":"trecho literal"}],
@@ -164,9 +168,211 @@ impl SkillReply {
     }
 }
 
+/// Divide um texto longo em blocos semânticos (títulos Markdown, parágrafos, linhas ou limite UTF-8)
+/// sem descartar conteúdo nem cortar caracteres multibyte.
+pub fn split_into_blocks(text: &str, max_block_chars: usize) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let limit = max_block_chars.max(MIN_BLOCK_CHARS);
+    if trimmed.chars().count() <= limit {
+        return vec![trimmed.to_string()];
+    }
+
+    let mut blocks = Vec::new();
+    let mut current = String::new();
+    let mut current_chars = 0usize;
+
+    let flush = |blocks: &mut Vec<String>, current: &mut String, current_chars: &mut usize| {
+        let part = current.trim();
+        if !part.is_empty() {
+            blocks.push(part.to_string());
+        }
+        current.clear();
+        *current_chars = 0;
+    };
+
+    for paragraph in trimmed.split("\n\n") {
+        let para_chars = paragraph.chars().count();
+        let starts_heading = paragraph.trim_start().starts_with('#');
+        if !current.is_empty() && (starts_heading || current_chars + para_chars + 2 > limit) {
+            flush(&mut blocks, &mut current, &mut current_chars);
+        }
+        if para_chars <= limit {
+            if !current.is_empty() {
+                current.push_str("\n\n");
+                current_chars += 2;
+            }
+            current.push_str(paragraph);
+            current_chars += para_chars;
+            continue;
+        }
+        for line in paragraph.lines() {
+            let line_chars = line.chars().count();
+            if !current.is_empty() && current_chars + line_chars + 1 > limit {
+                flush(&mut blocks, &mut current, &mut current_chars);
+            }
+            if line_chars <= limit {
+                if !current.is_empty() {
+                    current.push('\n');
+                    current_chars += 1;
+                }
+                current.push_str(line);
+                current_chars += line_chars;
+                continue;
+            }
+            // Fallback seguro para linha única gigantesca: respeita fronteiras UTF-8.
+            let mut slice = line;
+            while !slice.is_empty() {
+                let take_bytes = slice
+                    .char_indices()
+                    .nth(limit)
+                    .map_or(slice.len(), |(idx, _)| idx);
+                let chunk = &slice[..take_bytes];
+                if !current.is_empty() {
+                    flush(&mut blocks, &mut current, &mut current_chars);
+                }
+                blocks.push(chunk.trim().to_string());
+                slice = &slice[take_bytes..];
+            }
+        }
+    }
+    flush(&mut blocks, &mut current, &mut current_chars);
+    blocks
+}
+
+/// Corta em `max` caracteres, sem partir caractere multibyte.
+fn take_chars(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => text[..end].trim_end().to_string(),
+        None => text.to_string(),
+    }
+}
+
+/// Reparte `budget` entre os blocos: quem cabe na parte igual fica inteiro e a sobra vai para os maiores.
+fn fair_shares(sizes: &[usize], budget: usize) -> Vec<usize> {
+    let mut shares = vec![0; sizes.len()];
+    let mut order: Vec<usize> = (0..sizes.len()).collect();
+    order.sort_by_key(|&i| sizes[i]);
+    let mut left = budget;
+    for (done, &i) in order.iter().enumerate() {
+        shares[i] = sizes[i].min(left / (order.len() - done));
+        left -= shares[i];
+    }
+    shares
+}
+
+/// Reduz um bloco a `max` caracteres: títulos e itens de lista primeiro, depois o texto corrido, na ordem original.
+fn excerpt(block: &str, max: usize) -> String {
+    const CUT: &str = "\n[…]";
+    if block.chars().count() <= max {
+        return block.to_string();
+    }
+    let room = max.saturating_sub(CUT.chars().count());
+    let lines: Vec<&str> = block.lines().filter(|l| !l.trim().is_empty()).collect();
+    let is_key = |line: &str| {
+        let line = line.trim_start();
+        line.starts_with('#')
+            || line.starts_with("- ")
+            || line.starts_with("* ")
+            || line
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .starts_with(". ")
+    };
+    let mut kept = vec![None; lines.len()];
+    let mut left = room;
+    for key_pass in [true, false] {
+        for (slot, line) in kept.iter_mut().zip(&lines) {
+            if is_key(line) != key_pass || left <= 1 {
+                continue;
+            }
+            let part = take_chars(line, left - 1);
+            left -= part.chars().count() + 1;
+            *slot = Some(part);
+        }
+    }
+    let mut out = kept.into_iter().flatten().collect::<Vec<_>>().join("\n");
+    out.push_str(CUT);
+    take_chars(&out, max)
+}
+
+/// Condensa textos que ultrapassam `budget_chars` aproveitando todo o espaço: abertura e fechamento têm
+/// prioridade e cada seção intermediária recebe uma parte justa, inteira quando couber.
+pub fn condense_for_context(text: &str, budget_chars: usize) -> String {
+    /// Menor trecho útil de uma seção; abaixo disso, seções são amostradas por igual.
+    const MIN_EXCERPT_CHARS: usize = 80;
+    const SEPARATOR: &str = "\n\n";
+
+    let trimmed = text.trim();
+    if trimmed.is_empty() || budget_chars == 0 {
+        return String::new();
+    }
+    if trimmed.chars().count() <= budget_chars {
+        return trimmed.to_string();
+    }
+
+    let note = "\n\n[Conteúdo longo condensado em blocos para respeitar a janela segura do modelo; abertura, seções intermediárias e fechamento foram priorizados e trechos cortados estão marcados com […].]";
+    let note_chars = note.chars().count();
+    if budget_chars <= note_chars {
+        return take_chars(trimmed, budget_chars);
+    }
+    let usable = budget_chars - note_chars;
+    let blocks = split_into_blocks(trimmed, (usable / 6).max(MIN_BLOCK_CHARS));
+    let [first, middle @ .., last] = blocks.as_slice() else {
+        return format!("{}{note}", take_chars(trimmed, usable));
+    };
+
+    let head = excerpt(first, usable / 3);
+    let tail = excerpt(last, usable / 3);
+    let edges = head.chars().count() + tail.chars().count() + SEPARATOR.len();
+    let room = usable.saturating_sub(edges);
+    // Seções pequenas não podem perder a vez por causa do tamanho mínimo de trecho.
+    let needed: usize = middle
+        .iter()
+        .map(|b| b.chars().count().min(MIN_EXCERPT_CHARS) + SEPARATOR.len())
+        .sum();
+    let fit = if needed <= room {
+        middle.len()
+    } else {
+        middle.len() * room / needed
+    };
+    let middle: Vec<&String> = (0..fit).map(|i| &middle[i * middle.len() / fit]).collect();
+    let sizes: Vec<usize> = middle.iter().map(|b| b.chars().count()).collect();
+    let shares = fair_shares(&sizes, room.saturating_sub(middle.len() * SEPARATOR.len()));
+
+    let mut parts = vec![head];
+    parts.extend(middle.iter().zip(shares).map(|(b, max)| excerpt(b, max)));
+    parts.push(tail);
+    format!("{}{note}", parts.join(SEPARATOR))
+}
+
+/// Garante que o resultado final de uma skill de documento seja sempre um Markdown estruturado pronto
+/// para uso, mesmo se o modelo responder em texto corrido sem títulos.
+pub fn ensure_markdown_document(title: &str, body: &str, fallback_goal: &str) -> String {
+    let clean_body = body.trim();
+    let heading = if title.trim().is_empty() {
+        "Documento"
+    } else {
+        title.trim()
+    };
+    if clean_body.is_empty() {
+        let goal = fallback_goal.trim();
+        return if goal.is_empty() {
+            format!("# {heading}\n")
+        } else {
+            format!("# {heading}\n\n## Objetivo\n\n{goal}\n")
+        };
+    }
+    if clean_body.starts_with('#') || clean_body.contains("\n#") {
+        return clean_body.to_string();
+    }
+    format!("# {heading}\n\n{clean_body}")
+}
+
 /// Instrução de sistema do próximo envio. `mark` delimita os dados e não aparece em nenhum deles.
 pub fn system_prompt(skill: &Skill, interview: Option<&Interview>, mark: &str) -> String {
-    let mut out = skill.instructions.trim().to_string();
+    let mut out = condense_for_context(skill.instructions.trim(), SAFE_CONTEXT_CHARS);
     let Some(interview) = interview else {
         return out;
     };
@@ -944,5 +1150,69 @@ mod tests {
         assert_eq!(parsed_q.findings.len(), 1);
         assert_eq!(parsed_q.findings[0].domain, "***");
         assert_eq!(parsed_q.findings[0].why, "*** why");
+    }
+
+    #[test]
+    fn condensing_never_passes_the_budget_and_keeps_both_ends() {
+        let sections: String = (0..4_000)
+            .map(|i| format!("## S{i}\nção {i}\n\n"))
+            .collect();
+        let one_line = "ação ".repeat(30_000);
+        let uneven = format!(
+            "# A\n\n{}\n\n## Meio\n- curto\n\n## Fim\nok",
+            "x\n".repeat(60_000)
+        );
+        for doc in [&sections, &one_line, &uneven] {
+            for budget in [50, 200, 1_000, 5_000, SAFE_CONTEXT_CHARS] {
+                let out = condense_for_context(doc, budget);
+                assert!(out.chars().count() <= budget, "{budget}");
+                assert!(!out.is_empty());
+            }
+        }
+        let out = condense_for_context(&sections, 5_000);
+        assert!(out.starts_with("## S0\n") && out.contains("## S3999\n"));
+        let out = condense_for_context(&uneven, SAFE_CONTEXT_CHARS);
+        assert!(out.contains("## Meio\n- curto") && out.contains("## Fim\nok"));
+    }
+
+    #[test]
+    fn long_skill_text_is_split_and_condensed_preserving_key_sections() {
+        let mut doc = String::from(
+            "# Abertura\nObjetivo principal: migrar fila de pagamentos com zero perda.\n\n",
+        );
+        for idx in 1..=80 {
+            doc.push_str(&format!(
+                "## Seção Intermediária {idx}\n- Regra crítica {idx}: validar idempotência antes de gravar.\n{}\n\n",
+                "Detalhe técnico complementar com acentuação e contexto operacional. ".repeat(14)
+            ));
+        }
+        doc.push_str("## Formato de Saída\nEntregar plano em Markdown (.md) com Objetivo, Entregas e Riscos.");
+        assert!(doc.len() > 64 * 1024);
+
+        let blocks = split_into_blocks(&doc, 4_000);
+        assert!(blocks.len() > 5);
+
+        let condensed = condense_for_context(&doc, SAFE_CONTEXT_CHARS);
+        assert!(condensed.chars().count() <= SAFE_CONTEXT_CHARS);
+        assert!(condensed.contains("migrar fila de pagamentos com zero perda"));
+        assert!(condensed.contains("Seção Intermediária"));
+        assert!(condensed.contains("Entregar plano em Markdown (.md)"));
+        // Nenhuma seção some e o espaço disponível é aproveitado.
+        for idx in 1..=80 {
+            assert!(condensed.contains(&format!("## Seção Intermediária {idx}\n")));
+            assert!(condensed.contains(&format!("Regra crítica {idx}:")));
+        }
+        assert!(condensed.chars().count() > SAFE_CONTEXT_CHARS * 9 / 10);
+
+        let short = "# Curto\nResumo simples.";
+        assert_eq!(condense_for_context(short, SAFE_CONTEXT_CHARS), short);
+
+        let md = ensure_markdown_document("Plano Final", "Executar piloto em 2 semanas.", "Piloto");
+        assert!(md.starts_with("# Plano Final\n\nExecutar piloto em 2 semanas."));
+        let already_md = "# Já Estruturado\n\n## Passos\n- Um";
+        assert_eq!(
+            ensure_markdown_document("Ignorar", already_md, "x"),
+            already_md
+        );
     }
 }

@@ -195,16 +195,17 @@ class AppGraph(
 
     /** Login por navegador: vive no processo, então girar a tela ou sair da tela não o cancela. */
     val login: LoginCoordinator = LoginCoordinator(appScope, LoginFlow.androidEnvironment(context))
+    val improver: AgentImprover = AgentImprover(
+        adapters = adapters,
+        choice = { agentPreferences.improve.value },
+        paused = { agentPreferences.paused.value },
+        awaitRestored = { agents.awaitRestored() },
+        choiceFlow = agentPreferences.improve,
+        pausedFlow = agentPreferences.paused,
+    )
     val editor: EditorSession = EditorSession(
         scope = appScope,
-        improver = AgentImprover(
-            adapters = adapters,
-            choice = { agentPreferences.improve.value },
-            paused = { agentPreferences.paused.value },
-            awaitRestored = { agents.awaitRestored() },
-            choiceFlow = agentPreferences.improve,
-            pausedFlow = agentPreferences.paused,
-        ),
+        improver = improver,
         payloadBuilder = PayloadBuilder(
             rules = { library.state.value.rules },
             activeProject = { projects.state.value.activeProject?.let { OriginProject(it.id, it.name, it.accessible) } },
