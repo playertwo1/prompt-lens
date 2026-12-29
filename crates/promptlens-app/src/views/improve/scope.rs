@@ -89,7 +89,8 @@ pub(crate) fn panel(
         };
         diff_box = diff_box.child(ui.body_sm(l.t(empty_key)).text_color(p.muted()));
     } else {
-        for line in &preview.diff_lines {
+        let diff_lines = this.cached_line_diff(&preview.original, &preview.preview_text);
+        for line in diff_lines.iter() {
             let (mark, color) = match line.kind {
                 DiffKind::Same => (" ", p.text2()),
                 DiffKind::Removed => ("−", p.danger()),
