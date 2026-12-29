@@ -143,25 +143,23 @@ pub fn render_main(
         _ => spec.command.to_string(),
     };
 
-    let mut main = div()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(ui.headline_md(l.t(logic::template_title_key(draft.template))))
-                        .child(badge(ui, command_badge)),
-                )
-                .child(ui.body_sm(l.t(logic::template_short_desc_key(draft.template))))
-                .child(ui.divider()),
-        )
-        .children(view.notice.map(|key| area::notice(ui, l.t(key))));
+    let mut main = div().child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(ui.headline_md(l.t(logic::template_title_key(draft.template))))
+                    .child(badge(ui, command_badge)),
+            )
+            .child(ui.body_sm(l.t(logic::template_short_desc_key(draft.template))))
+            .child(ui.divider()),
+    );
 
     main = main.child(assist::advisor_panel(
         this,
@@ -206,8 +204,7 @@ pub fn render_main(
             )
             .on_activate(cx, move |this, _, cx| {
                 this.areas.swarm.draft_mut().target = target;
-                this.areas.swarm.copied_feedback = false;
-                this.areas.swarm.notice = None;
+                this.areas.swarm.reset_feedback();
                 super::persist_draft(this, cx);
                 cx.notify();
             }),
@@ -222,7 +219,7 @@ pub fn render_main(
         .child(textarea_field(ui, l.t("ui.swarm_goal"), &view.goal))
         .child(textarea_field(
             ui,
-            l.t(logic::slices_label_key(draft.template)),
+            l.t(logic::slices_label_key(draft.template, draft.teamwork_path)),
             &view.slices,
         ))
         .children(assist::slices_extra(this, ui, cx));
@@ -258,7 +255,7 @@ pub fn render_main(
                 )
                 .on_activate(cx, move |this, _, cx| {
                     this.areas.swarm.draft_mut().workspace_isolation = ws;
-                    this.areas.swarm.notice = None;
+                    this.areas.swarm.reset_feedback();
                     super::persist_draft(this, cx);
                     cx.notify();
                 }),
@@ -317,8 +314,7 @@ pub fn render_main(
             .on_activate(cx, move |this, _, cx| {
                 let lean = !this.areas.swarm.draft().lean_mode;
                 this.areas.swarm.draft_mut().lean_mode = lean;
-                this.areas.swarm.copied_feedback = false;
-                this.areas.swarm.notice = None;
+                this.areas.swarm.reset_feedback();
                 super::persist_draft(this, cx);
                 cx.notify();
             })
@@ -341,11 +337,8 @@ pub fn render_main(
                     active,
                     this.focus.get(key, cx),
                 )
-                .on_activate(cx, move |this, _, cx| {
-                    this.areas.swarm.draft_mut().teamwork_path = path;
-                    this.areas.swarm.notice = None;
-                    super::persist_draft(this, cx);
-                    cx.notify();
+                .on_activate(cx, move |this, window, cx| {
+                    super::select_teamwork_path(this, path, window, cx);
                 }),
             );
         }
@@ -399,16 +392,25 @@ pub fn render_main(
                     .gap(px(6.))
                     .px(px(10.))
                     .py(px(4.))
+                    .max_w_full()
+                    .min_w_0()
                     .rounded(px(RADIUS_MD))
                     .border_1()
                     .border_color(p.border())
                     .bg(p.card())
-                    .child(ui.micro(note.label.clone()).text_color(p.text()))
+                    .child(
+                        ui.micro(note.label.clone())
+                            .min_w_0()
+                            .truncate()
+                            .text_color(p.text()),
+                    )
                     .child(
                         ui.btn_ghost(super::element_id(key.clone()), "×", this.focus.get(key, cx))
+                            .flex_none()
                             .on_activate(cx, move |this, _, cx| {
                                 if idx < this.areas.swarm.draft().context_notes.len() {
                                     this.areas.swarm.draft_mut().context_notes.remove(idx);
+                                    this.areas.swarm.reset_feedback();
                                     cx.notify();
                                 }
                             }),
@@ -442,9 +444,11 @@ pub fn render_main(
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
+                    .min_w_0()
                     .child(
                         ui.label(l.t("ui.swarm_preview_title"))
                             .font_weight(FontWeight::SEMIBOLD),
@@ -453,7 +457,10 @@ pub fn render_main(
             )
             .child(
                 div()
+                    .id("swarm-preview-body")
                     .w_full()
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
                     .p(px(12.))
                     .rounded(px(RADIUS_LG))
                     .border_1()
@@ -488,7 +495,7 @@ pub fn render_main(
             ui.btn_primary_state(
                 "swarm-copy",
                 copy_label,
-                None,
+                Some("Ctrl+Enter"),
                 true,
                 this.focus.get("swarm-copy", cx),
             )
@@ -503,14 +510,24 @@ pub fn render_main(
             )
             .when(can_enhance, |b| b.on_activate(cx, super::enhance_with_ai)),
         )
-        .child(
-            ui.btn_secondary(
-                "swarm-open-improve",
-                l.t("ui.swarm_open_improve"),
-                this.focus.get("swarm-open-improve", cx),
-            )
-            .on_activate(cx, super::open_in_improve),
-        )
+        .child({
+            let armed = this.is_armed(super::IMPROVE_CONFIRM_KEY);
+            let focus = this.focus.get(super::IMPROVE_CONFIRM_KEY, cx);
+            let btn = if armed {
+                ui.btn_warning(
+                    super::IMPROVE_CONFIRM_KEY,
+                    l.t("ui.swarm_open_improve_replace"),
+                    focus,
+                )
+            } else {
+                ui.btn_secondary(
+                    super::IMPROVE_CONFIRM_KEY,
+                    l.t("ui.swarm_open_improve"),
+                    focus,
+                )
+            };
+            btn.on_activate(cx, super::open_in_improve)
+        })
         .child(
             ui.btn_secondary(
                 "swarm-save-quick",
@@ -520,15 +537,17 @@ pub fn render_main(
             .on_activate(cx, super::save_to_quick),
         )
         .child(
-            ui.btn_ghost(
-                "swarm-clear",
+            ui.btn_confirm(
+                super::CLEAR_CONFIRM_KEY,
                 l.t("ui.swarm_clear_fields"),
-                this.focus.get("swarm-clear", cx),
+                this.is_armed(super::CLEAR_CONFIRM_KEY),
+                this.focus.get(super::CLEAR_CONFIRM_KEY, cx),
             )
             .on_activate(cx, super::clear_fields),
         );
 
-    main.child(bar)
+    main.children(view.notice.map(|key| area::notice(ui, l.t(key))))
+        .child(bar)
 }
 
 fn badge(ui: &Ui, text: impl Into<gpui::SharedString>) -> Div {
@@ -665,6 +684,7 @@ fn use_open_chat(this: &mut PromptLens, window: &mut Window, cx: &mut Context<Pr
         cx,
         move |hub| async move { open_chat_notes(&hub, l) },
         |this, (drop_cursor, notes), _, cx| {
+            this.areas.swarm.clear_copied_feedback();
             if notes.is_empty() {
                 this.areas.swarm.notice = Some("ui.swarm_chat_empty");
             } else {
