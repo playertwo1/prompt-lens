@@ -19,6 +19,10 @@ use super::interview::{
 const MAX_TEXT: usize = 1_200;
 const MAX_OPTIONS: usize = 6;
 const MAX_GAPS: usize = 12;
+/// Janela segura de caracteres para enviar instruções de skill em uma única chamada ao modelo.
+/// Acima deste limite o texto é dividido em blocos e condensado preservando seções-chave.
+pub const SAFE_CONTEXT_CHARS: usize = 48_000;
+const MIN_BLOCK_CHARS: usize = 1_024;
 
 const QUESTION_FORMAT: &str = r#"Responda somente com um objeto JSON, sem texto antes ou depois:
 {"dimensions":[{"id":"objetivo","state":"clara","quote":"trecho literal"}],
@@ -164,9 +168,207 @@ impl SkillReply {
     }
 }
 
+/// Divide um texto longo em blocos semânticos (títulos Markdown, parágrafos, linhas ou limite UTF-8)
+/// sem descartar conteúdo nem cortar caracteres multibyte.
+pub fn split_into_blocks(text: &str, max_block_chars: usize) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let limit = max_block_chars.max(MIN_BLOCK_CHARS);
+    if trimmed.chars().count() <= limit {
+        return vec![trimmed.to_string()];
+    }
+
+    let mut blocks = Vec::new();
+    let mut current = String::new();
+    let mut current_chars = 0usize;
+
+    let flush = |blocks: &mut Vec<String>, current: &mut String, current_chars: &mut usize| {
+        let part = current.trim();
+        if !part.is_empty() {
+            blocks.push(part.to_string());
+        }
+        current.clear();
+        *current_chars = 0;
+    };
+
+    for paragraph in trimmed.split("\n\n") {
+        let para_chars = paragraph.chars().count();
+        let starts_heading = paragraph.trim_start().starts_with('#');
+        if !current.is_empty() && (starts_heading || current_chars + para_chars + 2 > limit) {
+            flush(&mut blocks, &mut current, &mut current_chars);
+        }
+        if para_chars <= limit {
+            if !current.is_empty() {
+                current.push_str("\n\n");
+                current_chars += 2;
+            }
+            current.push_str(paragraph);
+            current_chars += para_chars;
+            continue;
+        }
+        for line in paragraph.lines() {
+            let line_chars = line.chars().count();
+            if !current.is_empty() && current_chars + line_chars + 1 > limit {
+                flush(&mut blocks, &mut current, &mut current_chars);
+            }
+            if line_chars <= limit {
+                if !current.is_empty() {
+                    current.push('\n');
+                    current_chars += 1;
+                }
+                current.push_str(line);
+                current_chars += line_chars;
+                continue;
+            }
+            // Fallback seguro para linha única gigantesca: respeita fronteiras UTF-8.
+            let mut slice = line;
+            while !slice.is_empty() {
+                let take_bytes = slice
+                    .char_indices()
+                    .nth(limit)
+                    .map_or(slice.len(), |(idx, _)| idx);
+                let chunk = &slice[..take_bytes];
+                if !current.is_empty() {
+                    flush(&mut blocks, &mut current, &mut current_chars);
+                }
+                blocks.push(chunk.trim().to_string());
+                slice = &slice[take_bytes..];
+            }
+        }
+    }
+    flush(&mut blocks, &mut current, &mut current_chars);
+    blocks
+}
+
+/// Condensa textos que ultrapassam `budget_chars` preservando abertura, títulos/linhas-chave de todos
+/// os blocos intermediários e o bloco final (formato de saída/restrições).
+pub fn condense_for_context(text: &str, budget_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || budget_chars == 0 {
+        return String::new();
+    }
+    if trimmed.chars().count() <= budget_chars {
+        return trimmed.to_string();
+    }
+
+    let note = "\n\n[Conteúdo longo condensado em blocos para respeitar a janela segura do modelo; abertura, seções intermediárias e fechamento foram preservados.]";
+    let note_chars = note.chars().count();
+    let usable_budget = budget_chars.saturating_sub(note_chars).max(256);
+    let block_target = (usable_budget / 6).max(MIN_BLOCK_CHARS);
+    let blocks = split_into_blocks(trimmed, block_target);
+    if blocks.len() <= 1 {
+        let head: String = trimmed.chars().take(usable_budget).collect();
+        return format!("{}{note}", head.trim_end());
+    }
+
+    let head_budget = usable_budget / 3;
+    let tail_budget = usable_budget / 3;
+    let mid_budget = usable_budget.saturating_sub(head_budget + tail_budget);
+
+    let take_chars = |s: &str, max: usize| -> String {
+        if s.chars().count() <= max {
+            s.to_string()
+        } else {
+            s.chars()
+                .take(max)
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        }
+    };
+
+    let head = take_chars(&blocks[0], head_budget);
+    let tail = take_chars(blocks.last().unwrap_or(&blocks[0]), tail_budget);
+    let middle = &blocks[1..blocks.len() - 1];
+
+    let mut summary_lines = Vec::new();
+    if !middle.is_empty() && mid_budget > 0 {
+        let per_block = (mid_budget / middle.len()).max(80);
+        let mut used = 0usize;
+        for (idx, block) in middle.iter().enumerate() {
+            if used >= mid_budget {
+                break;
+            }
+            let headings_and_first: Vec<&str> = block
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .filter(|line| {
+                    line.starts_with('#') || line.starts_with("- ") || line.starts_with("* ")
+                })
+                .take(4)
+                .collect();
+            let raw_excerpt = if headings_and_first.is_empty() {
+                block
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("")
+            } else {
+                ""
+            };
+            let body = if raw_excerpt.is_empty() {
+                headings_and_first.join("\n")
+            } else {
+                raw_excerpt.to_string()
+            };
+            let excerpt = take_chars(&body, per_block.min(mid_budget.saturating_sub(used)));
+            if !excerpt.is_empty() {
+                let entry = format!("[Bloco {}]\n{excerpt}", idx + 2);
+                used += entry.chars().count() + 2;
+                summary_lines.push(entry);
+            }
+        }
+    }
+
+    let mut out = head;
+    if !summary_lines.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&summary_lines.join("\n\n"));
+    }
+    if !tail.is_empty() && tail != out {
+        out.push_str("\n\n");
+        out.push_str(&tail);
+    }
+    if out.chars().count() + note_chars > budget_chars {
+        let trimmed_out: String = out
+            .chars()
+            .take(budget_chars.saturating_sub(note_chars))
+            .collect();
+        out = trimmed_out.trim_end().to_string();
+    }
+    out.push_str(note);
+    out
+}
+
+/// Garante que o resultado final de uma skill de documento seja sempre um Markdown estruturado pronto
+/// para uso, mesmo se o modelo responder em texto corrido sem títulos.
+pub fn ensure_markdown_document(title: &str, body: &str, fallback_goal: &str) -> String {
+    let clean_body = body.trim();
+    let heading = if title.trim().is_empty() {
+        "Documento"
+    } else {
+        title.trim()
+    };
+    if clean_body.is_empty() {
+        let goal = fallback_goal.trim();
+        return if goal.is_empty() {
+            format!("# {heading}\n")
+        } else {
+            format!("# {heading}\n\n## Objetivo\n\n{goal}\n")
+        };
+    }
+    if clean_body.starts_with('#') || clean_body.contains("\n#") {
+        return clean_body.to_string();
+    }
+    format!("# {heading}\n\n{clean_body}")
+}
+
 /// Instrução de sistema do próximo envio. `mark` delimita os dados e não aparece em nenhum deles.
 pub fn system_prompt(skill: &Skill, interview: Option<&Interview>, mark: &str) -> String {
-    let mut out = skill.instructions.trim().to_string();
+    let mut out = condense_for_context(skill.instructions.trim(), SAFE_CONTEXT_CHARS);
     let Some(interview) = interview else {
         return out;
     };
@@ -944,5 +1146,40 @@ mod tests {
         assert_eq!(parsed_q.findings.len(), 1);
         assert_eq!(parsed_q.findings[0].domain, "***");
         assert_eq!(parsed_q.findings[0].why, "*** why");
+    }
+
+    #[test]
+    fn long_skill_text_is_split_and_condensed_preserving_key_sections() {
+        let mut doc = String::from(
+            "# Abertura\nObjetivo principal: migrar fila de pagamentos com zero perda.\n\n",
+        );
+        for idx in 1..=80 {
+            doc.push_str(&format!(
+                "## Seção Intermediária {idx}\n- Regra crítica {idx}: validar idempotência antes de gravar.\n{}\n\n",
+                "Detalhe técnico complementar com acentuação e contexto operacional. ".repeat(14)
+            ));
+        }
+        doc.push_str("## Formato de Saída\nEntregar plano em Markdown (.md) com Objetivo, Entregas e Riscos.");
+        assert!(doc.len() > 64 * 1024);
+
+        let blocks = split_into_blocks(&doc, 4_000);
+        assert!(blocks.len() > 5);
+
+        let condensed = condense_for_context(&doc, SAFE_CONTEXT_CHARS);
+        assert!(condensed.chars().count() <= SAFE_CONTEXT_CHARS);
+        assert!(condensed.contains("migrar fila de pagamentos com zero perda"));
+        assert!(condensed.contains("Seção Intermediária"));
+        assert!(condensed.contains("Entregar plano em Markdown (.md)"));
+
+        let short = "# Curto\nResumo simples.";
+        assert_eq!(condense_for_context(short, SAFE_CONTEXT_CHARS), short);
+
+        let md = ensure_markdown_document("Plano Final", "Executar piloto em 2 semanas.", "Piloto");
+        assert!(md.starts_with("# Plano Final\n\nExecutar piloto em 2 semanas."));
+        let already_md = "# Já Estruturado\n\n## Passos\n- Um";
+        assert_eq!(
+            ensure_markdown_document("Ignorar", already_md, "x"),
+            already_md
+        );
     }
 }

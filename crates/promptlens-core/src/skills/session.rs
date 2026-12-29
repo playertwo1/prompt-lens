@@ -16,7 +16,9 @@ use super::interview::{
     RegressionProof,
 };
 use super::origins::resolve_conversation;
-use super::protocol::{answer_turn, parse_reply, skip_turn, with_open_items};
+use super::protocol::{
+    answer_turn, ensure_markdown_document, parse_reply, skip_turn, with_open_items,
+};
 
 /// O que fazer depois de uma ação.
 #[derive(Clone, PartialEq, Eq)]
@@ -536,7 +538,10 @@ impl SkillState {
         let proposal = interview.proposal.as_ref()?;
         match &proposal.edited {
             Some(edited) => Some(edited.clone()),
-            None => Some(with_open_items(reply?, interview, open_heading)),
+            None => {
+                let raw = with_open_items(reply?, interview, open_heading);
+                Some(ensure_markdown_document("Documento", &raw, &interview.goal))
+            }
         }
     }
 }

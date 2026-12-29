@@ -29,7 +29,8 @@ use crate::skills::sections::{
 };
 use crate::skills::session::SkillState;
 use crate::swarm::{
-    CompleterAgent, SwarmAccess, SwarmFileStore, SwarmHub, SwarmServices, SwarmStart,
+    CompleterAgent, SwarmAccess, SwarmEnhanceResult, SwarmFileStore, SwarmHub, SwarmPromptDraft,
+    SwarmServices, SwarmStart, enhance_swarm_draft,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -579,6 +580,43 @@ impl AgentHub {
             self.swarm.edit_draft(|draft| draft.is_private = true);
         }
         self.swarm.start().await
+    }
+
+    /// Aprimora um rascunho de Enxame usando o primeiro provedor habilitado.
+    /// Sem conta configurada ou em falha, retorna o molde local com segurança.
+    pub async fn enhance_swarm_draft(
+        &self,
+        draft: &SwarmPromptDraft,
+        lang: &str,
+        cancel: &CancellationToken,
+    ) -> SwarmEnhanceResult {
+        let timeout = self.accounts.config().timeout;
+        let first_account = self
+            .accounts
+            .config()
+            .profiles
+            .into_iter()
+            .find(|p| p.enabled)
+            .map(|p| account_of(&p));
+        let entry = match first_account {
+            Some(account) => {
+                let accounts = Arc::clone(&self.accounts);
+                tokio::task::spawn_blocking(move || accounts.entry(&account))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
+        enhance_swarm_draft(
+            draft,
+            lang,
+            Some(self.completer.as_ref()),
+            entry.as_ref(),
+            timeout,
+            cancel,
+        )
+        .await
     }
 
     fn watch_swarm(self: &Arc<Self>) {
