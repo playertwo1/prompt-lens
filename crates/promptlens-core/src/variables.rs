@@ -278,6 +278,9 @@ fn parse_base_date_time(vars: &Variables) -> Option<(i32, u8, u8, u8, u8)> {
     Some((y, mo, d, h, mi))
 }
 
+const MIN_DATE_YEAR: i32 = 1;
+const MAX_DATE_YEAR: i32 = 9_999;
+
 fn apply_date_offset(
     (mut y, mut mo, mut d, h, mi): (i32, u8, u8, u8, u8),
     offset_spec: &str,
@@ -286,15 +289,23 @@ fn apply_date_offset(
     if spec.is_empty() {
         return None;
     }
+    if !(MIN_DATE_YEAR..=MAX_DATE_YEAR).contains(&y) {
+        return None;
+    }
     let mut total_secs: i64 = 0;
-    let mut month_delta: i32 = 0;
+    let mut month_delta: i64 = 0;
     let mut any_part = false;
     for part in spec.split_whitespace() {
-        if part.len() < 2 {
+        let mut chars = part.chars();
+        let unit = chars.next_back()?;
+        if !unit.is_ascii() {
             return None;
         }
-        let unit = part.as_bytes()[part.len() - 1] as char;
-        let num: i64 = part[..part.len() - 1].parse().ok()?;
+        let num_str = chars.as_str();
+        if num_str.is_empty() {
+            return None;
+        }
+        let num: i64 = num_str.parse().ok()?;
         any_part = true;
         match unit {
             's' | 'S' => total_secs = total_secs.checked_add(num)?,
@@ -302,9 +313,9 @@ fn apply_date_offset(
             'h' | 'H' => total_secs = total_secs.checked_add(num.checked_mul(3_600)?)?,
             'd' | 'D' => total_secs = total_secs.checked_add(num.checked_mul(86_400)?)?,
             'w' | 'W' => total_secs = total_secs.checked_add(num.checked_mul(7 * 86_400)?)?,
-            'M' => month_delta = month_delta.checked_add(i32::try_from(num).ok()?)?,
+            'M' => month_delta = month_delta.checked_add(num)?,
             'y' | 'Y' => {
-                let months = i32::try_from(num).ok()?.checked_mul(12)?;
+                let months = num.checked_mul(12)?;
                 month_delta = month_delta.checked_add(months)?;
             }
             _ => return None,
@@ -315,15 +326,29 @@ fn apply_date_offset(
     }
 
     if month_delta != 0 {
-        let total_months = y * 12 + i32::from(mo - 1) + month_delta;
-        y = total_months.div_euclid(12);
+        let total_months = i64::from(y)
+            .checked_mul(12)?
+            .checked_add(i64::from(mo - 1))?
+            .checked_add(month_delta)?;
+        let next_y = i32::try_from(total_months.div_euclid(12)).ok()?;
+        if !(MIN_DATE_YEAR..=MAX_DATE_YEAR).contains(&next_y) {
+            return None;
+        }
+        y = next_y;
         mo = (total_months.rem_euclid(12) + 1) as u8;
         d = d.min(days_in_month(y, mo));
     }
 
-    let base_secs = days_from_civil(y, mo, d) * 86_400 + i64::from(h) * 3_600 + i64::from(mi) * 60;
+    let base_secs = days_from_civil(y, mo, d)
+        .checked_mul(86_400)?
+        .checked_add(i64::from(h) * 3_600)?
+        .checked_add(i64::from(mi) * 60)?;
     let shifted = base_secs.checked_add(total_secs)?;
-    Some(unix_secs_to_utc_parts(shifted))
+    let parts = unix_secs_to_utc_parts(shifted);
+    if !(MIN_DATE_YEAR..=MAX_DATE_YEAR).contains(&parts.0) {
+        return None;
+    }
+    Some(parts)
 }
 
 fn format_custom_date_time((y, mo, d, h, mi): (i32, u8, u8, u8, u8), fmt: &str) -> String {
@@ -445,7 +470,7 @@ fn percent_encode(input: &str) -> String {
     out
 }
 
-fn split_head_and_modifiers(inner: &str) -> (&str, Vec<&str>) {
+pub(crate) fn split_head_and_modifiers(inner: &str) -> (&str, Vec<&str>) {
     let bytes = inner.as_bytes();
     let mut quote: Option<u8> = None;
     let mut escaped = false;
@@ -478,14 +503,47 @@ fn split_head_and_modifiers(inner: &str) -> (&str, Vec<&str>) {
     (head, mods)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TokenModifier {
+    Uppercase,
+    Lowercase,
+    Trim,
+    PercentEncode,
+}
+
+impl TokenModifier {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("uppercase") {
+            Some(Self::Uppercase)
+        } else if trimmed.eq_ignore_ascii_case("lowercase") {
+            Some(Self::Lowercase)
+        } else if trimmed.eq_ignore_ascii_case("trim") {
+            Some(Self::Trim)
+        } else if trimmed.eq_ignore_ascii_case("percent-encode") {
+            Some(Self::PercentEncode)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Uppercase => "uppercase",
+            Self::Lowercase => "lowercase",
+            Self::Trim => "trim",
+            Self::PercentEncode => "percent-encode",
+        }
+    }
+}
+
 fn apply_modifiers(mut value: String, modifiers: &[&str]) -> Option<String> {
     for raw in modifiers {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "uppercase" => value = value.to_uppercase(),
-            "lowercase" => value = value.to_lowercase(),
-            "trim" => value = value.trim().to_string(),
-            "percent-encode" => value = percent_encode(&value),
-            _ => return None,
+        match TokenModifier::parse(raw)? {
+            TokenModifier::Uppercase => value = value.to_uppercase(),
+            TokenModifier::Lowercase => value = value.to_lowercase(),
+            TokenModifier::Trim => value = value.trim().to_string(),
+            TokenModifier::PercentEncode => value = percent_encode(&value),
         }
     }
     Some(value)
@@ -504,11 +562,10 @@ fn parse_snippet_target(head: &str) -> Option<&str> {
     }
 }
 
-fn parse_token_attributes(attrs: &str) -> Option<(Option<String>, Option<String>)> {
+pub(crate) fn parse_quoted_key_value_attrs(attrs: &str) -> Option<Vec<(&str, String)>> {
     let bytes = attrs.as_bytes();
     let mut i = 0usize;
-    let mut offset: Option<String> = None;
-    let mut format: Option<String> = None;
+    let mut out = Vec::new();
 
     while i < bytes.len() {
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -554,6 +611,16 @@ fn parse_token_attributes(attrs: &str) -> Option<(Option<String>, Option<String>
         if i < bytes.len() && !bytes[i].is_ascii_whitespace() {
             return None;
         }
+        out.push((key, value));
+    }
+    Some(out)
+}
+
+fn parse_token_attributes(attrs: &str) -> Option<(Option<String>, Option<String>)> {
+    let mut offset: Option<String> = None;
+    let mut format: Option<String> = None;
+
+    for (key, value) in parse_quoted_key_value_attrs(attrs)? {
         if key.eq_ignore_ascii_case("offset") {
             offset = Some(value);
         } else if key.eq_ignore_ascii_case("format") {
@@ -701,6 +768,68 @@ pub fn expand_with_snippets_seeded<'a>(
         .filter(|s| !s.is_empty())
         .collect();
     expand_inner(text, vars, lookup, 0, &mut stack)
+}
+
+/// Expande apenas referências de snippets aninhados (`{{snippet:...}}`, até profundidade 4,
+/// com proteção contra ciclos), preservando todos os demais tokens (incluindo formulários
+/// `{{input:...}}`, `{{select:...}}` e variáveis vivas) intactos.
+pub fn inline_snippets_seeded<'a>(
+    text: &str,
+    seed_keys: &[&str],
+    lookup: &dyn Fn(&str) -> Option<&'a str>,
+) -> String {
+    let mut stack: Vec<String> = seed_keys
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    inline_snippets_inner(text, lookup, 0, &mut stack)
+}
+
+fn inline_snippets_inner<'a>(
+    text: &str,
+    lookup: &dyn Fn(&str) -> Option<&'a str>,
+    depth: usize,
+    stack: &mut Vec<String>,
+) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        match after.find("}}") {
+            Some(end) => {
+                let inner = &after[..end];
+                let (head, modifiers) = split_head_and_modifiers(inner);
+                let mut replaced = None;
+                if let Some(target) = parse_snippet_target(head)
+                    && depth < MAX_SNIPPET_NESTING_DEPTH
+                    && modifiers.iter().all(|m| TokenModifier::parse(m).is_some())
+                {
+                    let key = target.to_ascii_lowercase();
+                    if !stack.contains(&key)
+                        && let Some(body) = lookup(target)
+                    {
+                        stack.push(key);
+                        let inlined = inline_snippets_inner(body, lookup, depth + 1, stack);
+                        stack.pop();
+                        replaced = Some(inlined);
+                    }
+                }
+                match replaced {
+                    Some(value) => out.push_str(&value),
+                    None => out.push_str(&rest[start..start + 2 + end + 2]),
+                }
+                rest = &after[end + 2..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn expand_inner<'a>(
@@ -1140,6 +1269,48 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(expand("{{date offset=\"+1d\"}}", &non_leap), "2023-03-01");
+    }
+
+    #[test]
+    fn date_offsets_reject_multibyte_utf8_and_extreme_overflow_without_panicking() {
+        let base = Variables {
+            date: Some("2026-12-13".into()),
+            time: Some("14:35".into()),
+            datetime: Some("2026-12-13 14:35".into()),
+            ..Default::default()
+        };
+        for invalid in [
+            "{{date offset=\"+1mês\"}}",
+            "{{date offset=\"+1🚀\"}}",
+            "{{date offset=\"é\"}}",
+            "{{date offset=\"+999999999999y\"}}",
+            "{{date offset=\"-999999999999M\"}}",
+            "{{date offset=\"+9223372036854775807d\"}}",
+            "{{date offset=\"-9223372036854775808s\"}}",
+            "{{date offset=\"+9000y\"}}",
+            "{{date offset=\"-3000y\"}}",
+        ] {
+            assert_eq!(expand(invalid, &base), invalid);
+        }
+    }
+
+    #[test]
+    fn inline_snippets_preserves_form_tokens_and_respects_cycles() {
+        let lookup = |name: &str| -> Option<&'static str> {
+            match name {
+                "child" => Some("Target={{input:branch}} Clip={{clipboard}}"),
+                "loop" => Some("L={{snippet:loop}}"),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            inline_snippets_seeded("Run {{snippet:child}}", &["root"], &lookup),
+            "Run Target={{input:branch}} Clip={{clipboard}}"
+        );
+        assert_eq!(
+            inline_snippets_seeded("{{snippet:loop}}", &["loop"], &lookup),
+            "{{snippet:loop}}"
+        );
     }
 
     #[test]

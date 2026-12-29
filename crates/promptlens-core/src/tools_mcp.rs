@@ -1620,9 +1620,16 @@ impl McpHttpClient {
         for server_id in &server_ids {
             self.cancel_server_calls(server_id);
         }
-        for server_id in server_ids {
-            self.disconnect(&server_id).await;
-        }
+        let mut futs: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>> =
+            server_ids
+                .into_iter()
+                .map(|server_id| {
+                    Box::pin(async move {
+                        self.disconnect(&server_id).await;
+                    }) as _
+                })
+                .collect();
+        join_all_unit(&mut futs).await;
     }
 
     /// Establishes an MCP Streamable HTTP session (`initialize` + `notifications/initialized`).
@@ -2819,9 +2826,16 @@ impl McpStdioClient {
         for server_id in &all_ids {
             self.cancel_server_calls(server_id);
         }
-        for server_id in all_ids {
-            self.disconnect(&server_id).await;
-        }
+        let mut futs: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>> =
+            all_ids
+                .into_iter()
+                .map(|server_id| {
+                    Box::pin(async move {
+                        self.disconnect(&server_id).await;
+                    }) as _
+                })
+                .collect();
+        join_all_unit(&mut futs).await;
     }
 
     /// Revokes all permissions for `server_id` on `gate` and terminates the stdio session.
@@ -3292,6 +3306,31 @@ impl Default for McpClient {
     }
 }
 
+async fn join_all_unit(
+    futs: &mut [std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>],
+) {
+    let mut done = vec![false; futs.len()];
+    std::future::poll_fn(|cx| {
+        let mut all_done = true;
+        for (fut, finished) in futs.iter_mut().zip(done.iter_mut()) {
+            if *finished {
+                continue;
+            }
+            if fut.as_mut().poll(cx).is_ready() {
+                *finished = true;
+            } else {
+                all_done = false;
+            }
+        }
+        if all_done {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+}
+
 impl McpClient {
     /// Creates a new unified [`McpClient`] with a default `reqwest::Client`.
     #[must_use]
@@ -3350,8 +3389,7 @@ impl McpClient {
 
     /// Cancels active calls and terminates all active HTTP and stdio sessions.
     pub async fn disconnect_all(&self) {
-        self.http.disconnect_all().await;
-        self.stdio.disconnect_all().await;
+        tokio::join!(self.http.disconnect_all(), self.stdio.disconnect_all());
     }
 
     /// Cancels active calls and terminates all active HTTP and stdio sessions within `timeout`.
