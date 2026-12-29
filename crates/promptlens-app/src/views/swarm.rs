@@ -28,7 +28,8 @@ use promptlens_core::quick::MAX_QUICK_TEXT_CHARS;
 use promptlens_core::storage::{Storage, load_swarm_draft, save_swarm_draft};
 use promptlens_core::swarm::advisor::SliceWarning;
 use promptlens_core::swarm::{
-    SwarmPromptDraft, SwarmRenderMode, SwarmTemplateId, render_swarm_prompt_with_mode,
+    SwarmEnhanceSource, SwarmPromptDraft, SwarmRenderMode, SwarmTemplateId,
+    render_swarm_prompt_with_mode,
 };
 use std::cell::RefCell;
 
@@ -56,6 +57,9 @@ pub struct View {
     pub(super) sources_open: bool,
     pub(super) copied_feedback: bool,
     pub(super) notice: Option<&'static str>,
+    pub(super) enhancing: bool,
+    /// Resultado aprimorado por IA atrelado à `draft_revision` em que foi gerado.
+    pub(super) enhanced: Option<(u64, SharedString, SwarmEnhanceSource)>,
     /// Só um texto do histórico aparece por vez.
     pub(super) markdown: RefCell<IncrementalMarkdown>,
 }
@@ -110,6 +114,8 @@ impl View {
             sources_open: false,
             copied_feedback: false,
             notice: None,
+            enhancing: false,
+            enhanced: None,
             markdown: RefCell::default(),
         };
         if !goal_val.is_empty() {
@@ -159,9 +165,21 @@ impl View {
     }
 
     pub(super) fn preview_prompt(&self, lang: Lang) -> SharedString {
+        if let Some((rev, text, SwarmEnhanceSource::Ai)) = &self.enhanced
+            && *rev == self.draft_revision
+        {
+            return text.clone();
+        }
         self.cache
             .borrow_mut()
             .preview_prompt(self.draft_revision, &self.draft, lang)
+    }
+
+    pub(super) fn is_ai_enhanced(&self) -> bool {
+        matches!(
+            &self.enhanced,
+            Some((rev, _, SwarmEnhanceSource::Ai)) if *rev == self.draft_revision
+        )
     }
 
     pub(super) fn slice_warnings(&self) -> Vec<SliceWarning> {
@@ -480,6 +498,46 @@ pub(super) fn select_template(
     cx.notify();
 }
 
+pub(super) fn enhance_with_ai(
+    this: &mut PromptLens,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+) {
+    if this.areas.swarm.enhancing {
+        return;
+    }
+    let draft = this.areas.swarm.draft().clone();
+    if !promptlens_core::swarm::has_meaningful_input(&draft) {
+        this.areas.swarm.notice = Some("ui.swarm_enhance_empty");
+        cx.notify();
+        return;
+    }
+    let rev = this.areas.swarm.draft_revision;
+    let lang = logic::lang_code(this.st.read(cx).l().0);
+    this.areas.swarm.enhancing = true;
+    this.areas.swarm.notice = None;
+    this.run_agent(
+        window,
+        cx,
+        move |hub| async move {
+            let cancel = promptlens_core::context::CancellationToken::new();
+            hub.enhance_swarm_draft(&draft, lang, &cancel).await
+        },
+        move |this, result, _, _| {
+            let view = &mut this.areas.swarm;
+            view.enhancing = false;
+            let notice = match result.source {
+                SwarmEnhanceSource::Ai => "ui.swarm_enhance_done",
+                SwarmEnhanceSource::FallbackNoProvider => "ui.swarm_enhance_fallback_no_provider",
+                SwarmEnhanceSource::FallbackError => "ui.swarm_enhance_fallback_error",
+            };
+            view.enhanced = Some((rev, SharedString::from(result.prompt), result.source));
+            view.copied_feedback = false;
+            view.notice = Some(notice);
+        },
+    );
+}
+
 pub(super) fn copy_prompt(
     this: &mut PromptLens,
     _window: &mut Window,
@@ -548,6 +606,7 @@ pub(super) fn clear_fields(
     persist_draft(this, cx);
     this.areas.swarm.copied_feedback = false;
     this.areas.swarm.notice = None;
+    this.areas.swarm.enhanced = None;
     this.areas.swarm.quiz = assist::Quiz::default();
     this.areas.swarm.contract_open = None;
     let view = &this.areas.swarm;

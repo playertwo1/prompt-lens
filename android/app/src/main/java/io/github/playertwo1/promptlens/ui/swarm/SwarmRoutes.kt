@@ -7,6 +7,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -20,12 +21,15 @@ import io.github.playertwo1.promptlens.library.LibraryRepository
 import io.github.playertwo1.promptlens.navigation.LensDestination
 import io.github.playertwo1.promptlens.navigation.LensRoutes
 import io.github.playertwo1.promptlens.swarm.ArtifactRef
+import io.github.playertwo1.promptlens.swarm.SwarmEnhanceResult
 import io.github.playertwo1.promptlens.swarm.SwarmProject
+import io.github.playertwo1.promptlens.swarm.SwarmPromptEnhancer
 import io.github.playertwo1.promptlens.swarm.SwarmRun
 import io.github.playertwo1.promptlens.swarm.belongsTo
 import io.github.playertwo1.promptlens.ui.agent.SendToAgentConfirm
 import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.navigation.DetailFrame
+import kotlinx.coroutines.launch
 
 /** Telas do enxame dentro do grafo de Agentes. */
 internal fun NavGraphBuilder.swarmRoutes(
@@ -110,6 +114,11 @@ private fun NavGraphBuilder.swarmPlanRoute(
             }
         }
         var saveStatus by remember { mutableStateOf(SwarmPromptSaveStatus.Idle) }
+        var enhancedResult by remember { mutableStateOf<SwarmEnhanceResult?>(null) }
+        var enhancing by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+        val enhancer = remember(graph.improver) { SwarmPromptEnhancer(graph.improver) }
+        val lang = remember { promptLangTag() }
         LaunchedEffect(Unit) { if (hub.draft.value == null) navController.popBackStack() }
         DetailFrame(title = stringResource(R.string.area_agentes), onBack = back, onOpenSettings = onOpenSettings) {
             val current = draft ?: return@DetailFrame
@@ -125,6 +134,7 @@ private fun NavGraphBuilder.swarmPlanRoute(
                 saveStatus = saveStatus,
                 onEdit = { change ->
                     saveStatus = SwarmPromptSaveStatus.Idle
+                    enhancedResult = null
                     hub.editPromptDraft(current.plan.id, initialDraft, change)
                 },
                 onCopyPrompt = { _ -> },
@@ -140,6 +150,21 @@ private fun NavGraphBuilder.swarmPlanRoute(
                     )
                 },
                 onBack = back,
+                enhancedResult = enhancedResult,
+                enhancing = enhancing,
+                onEnhanceWithAi = {
+                    if (!enhancing) {
+                        enhancing = true
+                        scope.launch {
+                            try {
+                                enhancedResult = enhancer.enhance(promptDraft, lang)
+                            } finally {
+                                enhancing = false
+                            }
+                        }
+                    }
+                },
+                onClearEnhanced = { enhancedResult = null },
             )
         }
     }

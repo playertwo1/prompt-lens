@@ -19,8 +19,8 @@ use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Maior arquivo aceito na importação.
-const MAX_FILE_BYTES: u64 = 256 * 1024;
+/// Maior arquivo aceito na importação (4 MB). Instruções maiores que a janela segura são condensadas no envio.
+const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Campos e escolhas de tela.
 pub struct View {
