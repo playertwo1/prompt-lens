@@ -17,7 +17,8 @@ use super::interview::{
 };
 use super::origins::resolve_conversation;
 use super::protocol::{
-    answer_turn, ensure_markdown_document, parse_reply, skip_turn, with_open_items,
+    SAFE_CONTEXT_CHARS, answer_turn, condense_for_context, ensure_markdown_document, parse_reply,
+    skip_turn, with_open_items,
 };
 
 /// O que fazer depois de uma ação.
@@ -73,6 +74,11 @@ pub struct SkillState {
     previous: Option<Box<Interview>>,
 }
 
+/// Pedido mascarado e reduzido à janela segura, para um texto longo ser aceito em vez de recusado.
+fn prepared<F: SkillFile>(catalog: &SkillCatalog<F>, text: &str) -> String {
+    condense_for_context(&catalog.mask(text), SAFE_CONTEXT_CHARS)
+}
+
 impl SkillState {
     /// Começa ou troca a skill de entrevista ou documento. Decisões já tomadas seguem para a nova.
     pub fn start<F: SkillFile>(
@@ -87,7 +93,9 @@ impl SkillState {
         match &mut self.interview {
             Some(interview) => interview.switch_skill(reference.clone()),
             None if goal.trim().is_empty() => return Err(SkillError::EmptyText),
-            None => self.interview = Some(Interview::new(reference.clone(), catalog.mask(goal))),
+            None => {
+                self.interview = Some(Interview::new(reference.clone(), prepared(catalog, goal)))
+            }
         }
         self.skill = Some(reference);
         self.skill_once = false;
@@ -232,7 +240,7 @@ impl SkillState {
         if updated_goal.trim().is_empty() {
             return Err(SkillError::EmptyText);
         }
-        let masked_goal = catalog.mask(updated_goal);
+        let masked_goal = prepared(catalog, updated_goal);
         let masked_note = note
             .filter(|n| !n.trim().is_empty())
             .map(|n| catalog.mask(n));
@@ -458,7 +466,7 @@ impl SkillState {
         }
         match self.refusal(catalog) {
             Some(refusal) => Err(refusal),
-            None => Ok(Step::Ask(turn)),
+            None => Ok(Step::Ask(condense_for_context(&turn, SAFE_CONTEXT_CHARS))),
         }
     }
 
