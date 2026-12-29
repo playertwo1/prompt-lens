@@ -49,4 +49,30 @@ class VariablesTest {
             missingVariables("""{{uuid}} {{date offset="+1d"}}""", full).map { it.name },
         )
     }
+
+    @Test
+    fun extremeDateOffsetsDoNotThrowAndPreserveLiteralMarker() {
+        val vars = Variables(date = "2026-04-20", datetime = "2026-04-20 10:00")
+
+        val hugeDays = """{{date offset="+999999999999999d"}}"""
+        val hugeWeeks = """{{date offset="+999999999999999999w"}}"""
+        val hugeYears = """{{date offset="+99999999y"}}"""
+        val negativeOutOfRange = """{{date offset="-3000y"}}"""
+        val hugeDatetime = """{{datetime offset="+999999999999d"}}"""
+
+        assertEquals(hugeDays, expand(hugeDays, vars))
+        assertEquals(hugeWeeks, expand(hugeWeeks, vars))
+        assertEquals(hugeYears, expand(hugeYears, vars))
+        assertEquals(negativeOutOfRange, expand(negativeOutOfRange, vars))
+        assertEquals(hugeDatetime, expand(hugeDatetime, vars))
+    }
+
+    @Test
+    fun malformedBaseDateAndLeapYearOffsetsHandleGracefully() {
+        val badVars = Variables(date = "not-a-date")
+        assertEquals("""{{date offset="+1d"}}""", expand("""{{date offset="+1d"}}""", badVars))
+
+        val leapVars = Variables(date = "2024-02-29")
+        assertEquals("2025-02-28", expand("""{{date offset="+1y"}}""", leapVars))
+    }
 }

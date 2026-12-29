@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -17,16 +19,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.BuildConfig
 import io.github.playertwo1.promptlens.R
@@ -84,17 +89,22 @@ fun GitHubPanel(
 ) {
     val colors = LensTheme.colors
     var tokenInput by remember { mutableStateOf("") }
-    var prTitleInput by remember { mutableStateOf("") }
-    var prBodyInput by remember { mutableStateOf("") }
-    var showPatFallback by remember { mutableStateOf(false) }
+    var prTitleInput by rememberSaveable { mutableStateOf("") }
+    var prBodyInput by rememberSaveable { mutableStateOf("") }
+    var showPatFallback by rememberSaveable { mutableStateOf(false) }
     var showDisconnectDialog by remember { mutableStateOf(false) }
+    var lastProposalHash by rememberSaveable { mutableStateOf(workspaceState.pendingProposal?.pushApprovalBindingHash) }
 
     val activePrompt = accountState.deviceCodePrompt
     val isBusy = accountState.isConnecting || accountState.isRefreshingRepos || workspaceState.isLoading
 
     LaunchedEffect(workspaceState.pendingProposal?.pushApprovalBindingHash) {
-        prTitleInput = ""
-        prBodyInput = ""
+        val currentHash = workspaceState.pendingProposal?.pushApprovalBindingHash
+        if (currentHash != lastProposalHash) {
+            lastProposalHash = currentHash
+            prTitleInput = ""
+            prBodyInput = ""
+        }
     }
 
     LaunchedEffect(accountState.account?.login) {
@@ -437,7 +447,7 @@ private fun PatTokenInput(
 }
 
 @Composable
-private fun GitHubAuthGuideSection(
+internal fun GitHubAuthGuideSection(
     customOAuthClientId: String,
     hasBuildDefaultClientId: Boolean,
     enabled: Boolean,
@@ -447,10 +457,13 @@ private fun GitHubAuthGuideSection(
 ) {
     val context = LocalContext.current
     val colors = LensTheme.colors
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
     var linkErrorRes by remember { mutableStateOf<Int?>(null) }
-    val stateLabel = stringResource(
+    val actionLabel = stringResource(
         if (expanded) R.string.github_guide_hide else R.string.github_guide_show,
+    )
+    val expandedStateLabel = stringResource(
+        if (expanded) R.string.state_expanded else R.string.state_collapsed,
     )
     val openValidatedLink: (String) -> Unit = { url ->
         if (!LoginFlow.isAllowedLoginUrl(url)) {
@@ -467,10 +480,9 @@ private fun GitHubAuthGuideSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
-                    .clickable(onClickLabel = stateLabel) { expanded = !expanded }
+                    .clickable(role = Role.Button, onClickLabel = actionLabel) { expanded = !expanded }
                     .semantics {
-                        heading()
-                        stateDescription = stateLabel
+                        stateDescription = expandedStateLabel
                     },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -479,10 +491,12 @@ private fun GitHubAuthGuideSection(
                     text = stringResource(R.string.github_guide_title),
                     style = LensTheme.type.action,
                     color = colors.text,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { heading() },
                 )
                 Text(
-                    text = stateLabel,
+                    text = actionLabel,
                     style = LensTheme.type.action,
                     color = colors.accent,
                 )
@@ -569,21 +583,39 @@ private fun OAuthClientIdEditor(
     var draft by remember(savedClientId) { mutableStateOf(savedClientId) }
     var feedbackRes by remember { mutableStateOf<Int?>(null) }
     var isError by remember { mutableStateOf(false) }
+    val trimmedDraft = draft.trim()
+    val canSave = enabled && trimmedDraft != savedClientId
+    val submitSave = {
+        if (canSave) {
+            val saved = onSave(draft)
+            if (saved) {
+                isError = false
+                feedbackRes = if (trimmedDraft.isEmpty()) {
+                    R.string.github_client_id_cleared
+                } else {
+                    R.string.github_client_id_saved
+                }
+            } else {
+                isError = true
+                feedbackRes = R.string.github_client_id_invalid
+            }
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
             value = draft,
             onValueChange = {
                 draft = it
-                if (isError) {
-                    isError = false
-                    feedbackRes = null
-                }
+                isError = false
+                feedbackRes = null
             },
             label = { Text(stringResource(R.string.github_client_id_label)) },
             singleLine = true,
             enabled = enabled,
             isError = isError,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { submitSave() }),
             modifier = Modifier.fillMaxWidth(),
         )
         LensCaption(
@@ -605,21 +637,8 @@ private fun OAuthClientIdEditor(
         ) {
             LensPrimaryButton(
                 text = stringResource(R.string.github_client_id_save),
-                onClick = {
-                    val saved = onSave(draft)
-                    if (saved) {
-                        isError = false
-                        feedbackRes = if (draft.trim().isEmpty()) {
-                            R.string.github_client_id_cleared
-                        } else {
-                            R.string.github_client_id_saved
-                        }
-                    } else {
-                        isError = true
-                        feedbackRes = R.string.github_client_id_invalid
-                    }
-                },
-                enabled = enabled,
+                onClick = submitSave,
+                enabled = canSave,
                 fillMaxWidth = false,
                 modifier = Modifier.weight(1f),
             )

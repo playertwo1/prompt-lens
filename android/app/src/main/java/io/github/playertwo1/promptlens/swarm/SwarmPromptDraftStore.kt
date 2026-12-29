@@ -7,6 +7,7 @@ import io.github.playertwo1.promptlens.core.SwarmTemplateId
 import io.github.playertwo1.promptlens.core.TeamworkPath
 import io.github.playertwo1.promptlens.core.WorkerSlice
 import io.github.playertwo1.promptlens.core.WorkspaceIsolation
+import io.github.playertwo1.promptlens.core.containsSecret
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -154,32 +155,38 @@ object SwarmPromptDraftCodec {
  * (sem anexos e fora de backups/sync). Chamado fora da main thread.
  */
 open class SwarmPromptDraftStore(private val file: File) {
-    open fun load(): SwarmPromptDraft? {
-        if (!file.isFile) return null
-        return try {
+    private val ioLock = Any()
+
+    open fun load(): SwarmPromptDraft? = synchronized(ioLock) {
+        if (!file.isFile) return@synchronized null
+        try {
             SwarmPromptDraftCodec.decode(file.readText(Charsets.UTF_8))
         } catch (_: IOException) {
             null
         }
     }
 
-    open fun save(draft: SwarmPromptDraft): Boolean {
+    open fun save(draft: SwarmPromptDraft): Boolean = synchronized(ioLock) {
         val sanitized = draft.withoutContextNotes()
         if (sanitized.isEffectivelyEmpty()) {
             clear()
-            return true
+            return@synchronized true
         }
-        return try {
-            writeFileAtomically(file, SwarmPromptDraftCodec.encode(sanitized).toByteArray(Charsets.UTF_8))
+        val encoded = SwarmPromptDraftCodec.encode(sanitized)
+        if (containsSecret(encoded)) {
+            return@synchronized false
+        }
+        try {
+            writeFileAtomically(file, encoded.toByteArray(Charsets.UTF_8))
             true
         } catch (_: IOException) {
             false
         }
     }
 
-    open fun clear() {
+    open fun clear() = synchronized(ioLock) {
         file.delete()
-        val parent = file.parentFile ?: return
+        val parent = file.parentFile ?: return@synchronized
         val legacyTmp = "${file.name}.tmp"
         val uniquePrefix = "${file.name}."
         parent.listFiles { candidate ->

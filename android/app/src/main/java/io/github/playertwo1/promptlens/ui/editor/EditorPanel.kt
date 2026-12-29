@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -119,7 +120,7 @@ fun EditorPanel(
         mutableStateOf<List<String>>(emptyList())
     }
     var clarifyDismissedFor by rememberSaveable { mutableStateOf<String?>(null) }
-    var scopePanelOpen by remember { mutableStateOf(false) }
+    var scopePanelOpen by rememberSaveable { mutableStateOf(false) }
     val localeTag = LocalConfiguration.current.locales[0]?.toLanguageTag() ?: "pt-BR"
 
     LaunchedEffect(draft.text) {
@@ -302,6 +303,9 @@ fun EditorPanel(
         }
         val canScope = draft.text.isNotBlank() && state.operation !is ImproveState.Running
         val scopeActionCd = stringResource(R.string.scope_action_cd)
+        val scopeStateCd = stringResource(
+            if (scopePanelOpen) R.string.state_expanded else R.string.state_collapsed,
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
@@ -316,7 +320,10 @@ fun EditorPanel(
                         role = Role.Button,
                         onClick = { scopePanelOpen = !scopePanelOpen },
                     )
-                    .semantics { contentDescription = scopeActionCd }
+                    .semantics {
+                        contentDescription = scopeActionCd
+                        stateDescription = scopeStateCd
+                    }
                     .padding(horizontal = 12.dp)
                     .testTag("scope_open_btn"),
                 contentAlignment = Alignment.Center,

@@ -196,21 +196,27 @@ private fun parseBaseDateTime(vars: Variables): LocalDateTime? {
     }
 }
 
+private const val MIN_DATE_YEAR = 1
+private const val MAX_DATE_YEAR = 9999
+
 private fun applyDateOffset(base: LocalDateTime, offset: String): LocalDateTime? {
-    val trimmed = offset.trim()
-    if (trimmed.isEmpty()) return null
-    val match = OFFSET_REGEX.matchEntire(trimmed) ?: return null
+    val match = OFFSET_REGEX.matchEntire(offset.trim()) ?: return null
     val sign = if (match.groupValues[1] == "-") -1L else 1L
-    val amount = match.groupValues[2].toLongOrNull()?.times(sign) ?: return null
-    return when (match.groupValues[3]) {
-        "y", "Y" -> base.plusYears(amount)
-        "M", "mo" -> base.plusMonths(amount)
-        "w", "W" -> base.plusWeeks(amount)
-        "d", "D" -> base.plusDays(amount)
-        "h", "H" -> base.plusHours(amount)
-        "m" -> base.plusMinutes(amount)
-        else -> null
-    }
+    val amount = match.groupValues[2].toLongOrNull()
+        ?.let { magnitude -> runCatching { Math.multiplyExact(magnitude, sign) }.getOrNull() }
+        ?: return null
+    val shifted = runCatching {
+        when (match.groupValues[3]) {
+            "y", "Y" -> base.plusYears(amount)
+            "M", "mo" -> base.plusMonths(amount)
+            "w", "W" -> base.plusWeeks(amount)
+            "d", "D" -> base.plusDays(amount)
+            "h", "H" -> base.plusHours(amount)
+            "m" -> base.plusMinutes(amount)
+            else -> null
+        }
+    }.getOrNull()
+    return shifted?.takeIf { it.year in MIN_DATE_YEAR..MAX_DATE_YEAR }
 }
 
 private fun formatDateTime(dt: LocalDateTime, pattern: String): String {

@@ -847,4 +847,6 @@
     <string name="fresh_reader_error_empty">The model returned an empty response.</string>
     <string name="fresh_reader_error_unexpected">Could not run fresh reader.</string>
     <string name="fresh_reader_hint">Only the final prompt was sent (no original request or history). Uses 1 call and never modifies the prompt.</string>
+    <string name="state_expanded">Expanded</string>
+    <string name="state_collapsed">Collapsed</string>
 </resources>
