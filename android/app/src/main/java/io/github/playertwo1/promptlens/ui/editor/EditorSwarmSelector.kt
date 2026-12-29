@@ -1,9 +1,11 @@
 package io.github.playertwo1.promptlens.ui.editor
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -13,6 +15,8 @@ import io.github.playertwo1.promptlens.core.SwarmTemplateId
 import io.github.playertwo1.promptlens.swarm.SwarmSelectionMode
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensFilterChip
+import io.github.playertwo1.promptlens.ui.components.LensMotion
+import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.swarm.SwarmTemplateChips
 import io.github.playertwo1.promptlens.ui.swarm.toggled
 
@@ -25,7 +29,12 @@ internal fun EditorSwarmSelector(selection: SwarmSelectionMode, onSelect: (Swarm
         is SwarmSelectionMode.Combined -> selection.templateIds.firstOrNull()
         SwarmSelectionMode.Off, SwarmSelectionMode.Auto -> null
     } ?: SwarmTemplateId.SwarmParallelImpl
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val reduceMotion = rememberSystemReduceMotion()
+    val contentSpec = remember(reduceMotion) { LensMotion.contentSizeSpec(reduceMotion) }
+    Column(
+        modifier = Modifier.animateContentSize(animationSpec = contentSpec),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         LensCaption(stringResource(R.string.swarm_dynamic_label))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),

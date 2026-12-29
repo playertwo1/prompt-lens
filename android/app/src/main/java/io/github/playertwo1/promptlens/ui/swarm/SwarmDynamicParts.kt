@@ -1,5 +1,6 @@
 package io.github.playertwo1.promptlens.ui.swarm
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -10,7 +11,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -25,8 +28,10 @@ import io.github.playertwo1.promptlens.swarm.SwarmSelectionMode
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensFilterChip
+import io.github.playertwo1.promptlens.ui.components.LensMotion
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
+import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.editor.improveFailureMessage
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
@@ -143,12 +148,14 @@ internal fun SwarmTemplateChips(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         SwarmTemplateId.entries.forEach { id ->
-            LensFilterChip(
-                label = stringResource(id.titleRes),
-                selected = id in selected,
-                onClick = { onClick(id) },
-                modifier = Modifier.testTag("swarm_pick_${id.wireName}"),
-            )
+            key(id) {
+                LensFilterChip(
+                    label = stringResource(id.titleRes),
+                    selected = id in selected,
+                    onClick = { onClick(id) },
+                    modifier = Modifier.testTag("swarm_pick_${id.wireName}"),
+                )
+            }
         }
     }
 }
@@ -163,28 +170,35 @@ internal fun SwarmModeSelector(
     template: SwarmTemplateId,
     onTemplate: (SwarmTemplateId) -> Unit,
 ) {
+    val reduceMotion = rememberSystemReduceMotion()
+    val contentSpec = remember(reduceMotion) { LensMotion.contentSizeSpec(reduceMotion) }
     Column(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 12.dp)
+            .animateContentSize(animationSpec = contentSpec),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SwarmModeKind.entries.forEach { kind ->
-                LensFilterChip(
-                    label = stringResource(
-                        when (kind) {
-                            SwarmModeKind.Manual -> R.string.skills_mode_manual
-                            SwarmModeKind.Combined -> R.string.skills_mode_combined
-                            SwarmModeKind.Auto -> R.string.skills_mode_auto
+                key(kind) {
+                    LensFilterChip(
+                        label = stringResource(
+                            when (kind) {
+                                SwarmModeKind.Manual -> R.string.skills_mode_manual
+                                SwarmModeKind.Combined -> R.string.skills_mode_combined
+                                SwarmModeKind.Auto -> R.string.skills_mode_auto
+                            },
+                        ),
+                        selected = state.kind == kind,
+                        onClick = {
+                            // O Combinado parte do modelo já escolhido.
+                            if (kind == SwarmModeKind.Combined && state.combined.isEmpty()) state.combined = listOf(template)
+                            state.kind = kind
                         },
-                    ),
-                    selected = state.kind == kind,
-                    onClick = {
-                        // O Combinado parte do modelo já escolhido.
-                        if (kind == SwarmModeKind.Combined && state.combined.isEmpty()) state.combined = listOf(template)
-                        state.kind = kind
-                    },
-                    modifier = Modifier.testTag("swarm_kind_${kind.name.lowercase()}"),
-                )
+                        modifier = Modifier.testTag("swarm_kind_${kind.name.lowercase()}"),
+                    )
+                }
             }
         }
         when (state.kind) {

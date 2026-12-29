@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.ui.components
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +15,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,13 +89,29 @@ fun LensFilterChip(
 ) {
     val colors = LensTheme.colors
     val shape = LensTheme.shapes.control
-    val content = if (selected) colors.accent else colors.text
+    val reduceMotion = rememberSystemReduceMotion()
+    val colorSpec = remember(reduceMotion) { LensMotion.colorSpec(reduceMotion) }
+    val content by animateColorAsState(
+        targetValue = if (selected) colors.accent else colors.text,
+        animationSpec = colorSpec,
+        label = "chip_content_color",
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) colors.accent.copy(alpha = 0.16f) else colors.surface,
+        animationSpec = colorSpec,
+        label = "chip_bg_color",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) colors.accent.copy(alpha = 0.5f) else colors.divider,
+        animationSpec = colorSpec,
+        label = "chip_border_color",
+    )
     Row(
         modifier = modifier
             .defaultMinSize(minHeight = 48.dp)
             .clip(shape)
-            .background(if (selected) colors.accent.copy(alpha = 0.16f) else colors.surface)
-            .border(1.dp, if (selected) colors.accent.copy(alpha = 0.5f) else colors.divider, shape)
+            .background(bgColor)
+            .border(1.dp, borderColor, shape)
             .selectable(selected = selected, role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,

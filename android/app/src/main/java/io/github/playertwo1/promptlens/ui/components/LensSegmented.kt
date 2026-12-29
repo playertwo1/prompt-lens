@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.ui.components
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -24,6 +25,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -130,19 +133,31 @@ private fun Segment(
 ) {
     val colors = LensTheme.colors
     val shape = LensTheme.shapes.control
-    val textColor: Color = when {
+    val reduceMotion = rememberSystemReduceMotion()
+    val colorSpec = remember(reduceMotion) { LensMotion.colorSpec(reduceMotion) }
+    val targetTextColor: Color = when {
         !enabled -> colors.control
         selected -> colors.accent
         else -> colors.textSecondary
     }
+    val textColor by animateColorAsState(
+        targetValue = targetTextColor,
+        animationSpec = colorSpec,
+        label = "segment_text_color",
+    )
+    // Selecionado: fundo tangerina translúcido (referência V2), não cinza.
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) colors.accent.copy(alpha = SELECTED_ALPHA) else Color.Transparent,
+        animationSpec = colorSpec,
+        label = "segment_bg_color",
+    )
     Box(
         modifier = modifier
             // 48 dp é a área de toque mínima e também a altura visível: a pílula ativa fica com 4 dp
             // de folga (padding do contêiner) em cima e embaixo, como na referência 01.
             .heightIn(min = SegmentHeight)
             .clip(shape)
-            // Selecionado: fundo tangerina translúcido (referência V2), não cinza.
-            .background(if (selected) colors.accent.copy(alpha = SELECTED_ALPHA) else Color.Transparent)
+            .background(bgColor)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = if (wrap) 6.dp else 0.dp),
         contentAlignment = Alignment.Center,

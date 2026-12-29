@@ -266,10 +266,14 @@ pub fn side_item(
         .py(px(10.))
         .rounded(px(RADIUS_SM))
         .border_1()
-        .border_color(if active { p.primary_tint() } else { p.border() })
+        .border_color(if active {
+            p.alpha(p.primary, 0x55)
+        } else {
+            p.border()
+        })
         .when(active, |d| d.bg(p.primary_tint()))
         .cursor_pointer()
-        .hover(|d| d.bg(p.hover()))
+        .when(!active, |d| d.hover(|d| d.bg(p.hover())))
         .focusable_ring(focus, p)
         .aria_toggled(Toggled::from(active))
         .child(icon(glyph).text_color(if active { p.primary() } else { p.text2() }))
@@ -392,7 +396,9 @@ pub fn chip(
         .border_color(if active { p.primary() } else { p.border() })
         .bg(if active { p.primary_tint() } else { p.card() })
         .cursor_pointer()
-        .hover(|d| d.bg(p.hover()))
+        .when(!active, |d| {
+            d.hover(|d| d.bg(p.hover()).border_color(p.border_control()))
+        })
         .focusable_ring(focus, p)
         .aria_toggled(Toggled::from(active))
         .child(icon(glyph).text_color(color))
@@ -447,12 +453,48 @@ pub fn row(
         .child(ui.label("›").flex_none())
 }
 
+/// Bloco de campo com rótulo acima e controle abaixo (respiro menor entre rótulo e campo).
+pub fn field_block(ui: &Ui, label: impl Into<SharedString>, control: Div) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(ui.label(label).text_color(ui.p.text()))
+        .child(control)
+}
+
+/// Linha curta de metadado/resumo com rótulo compacto acima do texto.
+pub fn summary_line(ui: &Ui, label: impl Into<SharedString>, body: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            ui.micro(label)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ui.p.text2()),
+        )
+        .child(ui.body_sm(body).text_color(ui.p.text()))
+}
+
+/// Moldura padrão de campo de texto nas áreas de agentes.
+pub fn field_frame(ui: &Ui, py: f32, child: impl IntoElement) -> Div {
+    div()
+        .rounded(px(RADIUS_SM))
+        .border_1()
+        .border_color(ui.p.border())
+        .bg(ui.p.surface())
+        .px(px(8.))
+        .py(px(py))
+        .child(child)
+}
+
 /// Cartão de conteúdo.
 pub fn panel(ui: &Ui) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(8.))
         .p(px(14.))
         .rounded(px(RADIUS_LG))
         .border_1()

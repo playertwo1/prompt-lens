@@ -659,8 +659,6 @@ object SwarmCodec {
     /** O processo morreu com a chamada em curso: ela pode ter terminado e sido cobrada. Só repete a pedido. */
     private fun restoredCallStatus(status: SwarmTaskStatus): SwarmTaskStatus = if (status == SwarmTaskStatus.Running) SwarmTaskStatus.Uncertain else status
 
-    private fun normalizeRestoredStatus(status: SwarmTaskStatus): SwarmTaskStatus = if (status == SwarmTaskStatus.Running) SwarmTaskStatus.Interrupted else status
-
     private fun JsonObject.intExact(key: String): Int {
         val primitive = getValue(key) as JsonPrimitive
         require(!primitive.isString) { "campo $key não é inteiro" }

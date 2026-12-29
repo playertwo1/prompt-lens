@@ -483,17 +483,40 @@ impl AppState {
         true
     }
 
-    /// Diretiva de Enxame do Melhorar. Seleção inválida encerra o pedido com erro visível em vez de
-    /// seguir sem enxame; o `Err` diz se a tela mudou.
-    pub(super) fn swarm_directive_for_gen(
-        &mut self,
-        generation: u64,
-    ) -> Result<Option<String>, bool> {
-        promptlens_core::swarm::try_build_swarm_system_directive(
+    /// Resolve as diretivas de Skills e Enxame para o Melhorar. Seleção inválida retorna erro
+    /// visível em vez de seguir silenciosamente sem a diretiva pedida.
+    pub(super) fn resolve_improve_directives(
+        &self,
+    ) -> Result<(Option<String>, Option<String>), String> {
+        let skill_directive = if self.improve_skill_mode.is_off() {
+            None
+        } else {
+            let catalog: Vec<promptlens_core::skills::catalog::Skill> = self
+                .agents
+                .as_ref()
+                .map(|hub| {
+                    hub.catalog(|c| {
+                        promptlens_core::skills::catalog::built_in()
+                            .iter()
+                            .chain(c.imported().iter())
+                            .cloned()
+                            .collect()
+                    })
+                })
+                .unwrap_or_else(|| promptlens_core::skills::catalog::built_in().to_vec());
+            promptlens_core::skills::enhance::try_build_skill_system_directive(
+                &self.improve_skill_mode,
+                &catalog,
+                self.lang,
+            )
+            .map_err(|err| err.to_string())?
+        };
+        let swarm_directive = promptlens_core::swarm::try_build_swarm_system_directive(
             &self.improve_swarm_mode,
             self.lang,
         )
-        .map_err(|err| self.apply_join_error_for_gen(generation, err.message(self.lang)))
+        .map_err(|err| err.message(self.lang))?;
+        Ok((skill_directive, swarm_directive))
     }
 
     pub fn enhance(&mut self, prompt: String, cx: &mut Context<Self>) {
@@ -788,41 +811,10 @@ impl AppState {
             _ => None,
         };
         let (style, custom_instructions) = self.resolve_active_style_and_custom();
-        let skill_directive = if self.improve_skill_mode.is_off() {
-            None
-        } else {
-            let catalog: Vec<promptlens_core::skills::catalog::Skill> = self
-                .agents
-                .as_ref()
-                .map(|hub| {
-                    hub.catalog(|c| {
-                        promptlens_core::skills::catalog::built_in()
-                            .iter()
-                            .chain(c.imported().iter())
-                            .cloned()
-                            .collect()
-                    })
-                })
-                .unwrap_or_else(|| promptlens_core::skills::catalog::built_in().to_vec());
-            match promptlens_core::skills::enhance::try_build_skill_system_directive(
-                &self.improve_skill_mode,
-                &catalog,
-                self.lang,
-            ) {
-                Ok(directive) => directive,
-                Err(err) => {
-                    if self.apply_join_error_for_gen(generation, err.to_string()) {
-                        cx.emit(StateEvent::EnhanceFinished);
-                        cx.notify();
-                    }
-                    return;
-                }
-            }
-        };
-        let swarm_directive = match self.swarm_directive_for_gen(generation) {
-            Ok(directive) => directive,
-            Err(changed) => {
-                if changed {
+        let (skill_directive, swarm_directive) = match self.resolve_improve_directives() {
+            Ok(directives) => directives,
+            Err(err) => {
+                if self.apply_join_error_for_gen(generation, err) {
                     cx.emit(StateEvent::EnhanceFinished);
                     cx.notify();
                 }
