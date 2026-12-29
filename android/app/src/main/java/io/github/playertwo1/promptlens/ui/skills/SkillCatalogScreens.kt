@@ -306,10 +306,11 @@ private fun SkillDynamicGeneratorSection(
                 }
             }
             val selectedHasTools = skills.any {
-                it.referencesExternalToolsOrScripts && (
-                    (modeKind == DynamicModeKind.Manual && it.id == manualId) ||
-                        (modeKind == DynamicModeKind.Combined && it.id in combinedIds)
-                    )
+                it.referencesExternalToolsOrScripts &&
+                    (
+                        (modeKind == DynamicModeKind.Manual && it.id == manualId) ||
+                            (modeKind == DynamicModeKind.Combined && it.id in combinedIds)
+                        )
             }
             if (selectedHasTools) {
                 LensNote(text = stringResource(R.string.skills_dynamic_tools_note), borderColor = LensTheme.colors.approval)
