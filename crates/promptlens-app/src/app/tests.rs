@@ -3558,14 +3558,15 @@ fn item_code_preview_cache_reuses_rows_and_invalidates_on_id_or_content_change()
 #[test]
 fn packed_context_preview_cache_reduces_repeated_frame_work_at_level_max_budget() {
     let budget = Level::Max.budget();
-    assert_eq!(budget, 45_000);
+    assert_eq!(budget, 11_250);
 
+    let target_chars = budget * 4;
     let line = "pub fn handler(token: &str) { /* [REDACTED_API_KEY] <item> payload */ }\n";
-    let mut content = String::with_capacity(budget + line.len());
-    while content.len() < budget {
+    let mut content = String::with_capacity(target_chars + line.len());
+    while content.len() < target_chars {
         content.push_str(line);
     }
-    content.truncate(budget);
+    content.truncate(target_chars);
 
     let mut s = AppState::new();
     s.context = vec![make_ctx_entry(
