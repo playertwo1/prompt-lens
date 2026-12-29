@@ -4,42 +4,75 @@ use super::*;
 use promptlens_core::scope::{
     ScopeMode, ScopeParts, apply_scope, detect_scope_mode, split_scope, strip_scope,
 };
-use promptlens_core::skills::export::{DiffLine, line_diff};
+
+const SCOPE_PREVIEW_CACHE_CAPACITY: usize = 4;
 
 /// Prévia aberta na tela Melhorar antes de aplicar um dos quatro modos ao rascunho.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopePreviewState {
     pub original: String,
     pub mode: ScopeMode,
+    pub lang: Lang,
     pub parts: ScopeParts,
     pub preview_text: String,
     pub changed: bool,
-    pub diff_lines: Vec<DiffLine>,
     pub has_existing_scope: bool,
     pub is_short_continuation: bool,
+    preview_cache: VecDeque<(ScopeMode, Lang, String)>,
 }
 
 impl ScopePreviewState {
-    fn compute(original: &str, mode: ScopeMode, lang: Lang) -> (String, bool, Vec<DiffLine>, bool) {
-        let has_existing_scope = strip_scope(original) != original;
+    fn new(original: &str, mode: ScopeMode, lang: Lang) -> Self {
+        let base = strip_scope(original);
+        let has_existing_scope = base != original;
         let preview_text = apply_scope(original, mode, lang);
         let changed = preview_text != original;
-        let diff_lines = if changed {
-            line_diff(original, &preview_text)
-        } else {
-            Vec::new()
-        };
         let is_short_continuation = !has_existing_scope && !changed;
-        (preview_text, changed, diff_lines, is_short_continuation)
+        let mut preview_cache = VecDeque::with_capacity(SCOPE_PREVIEW_CACHE_CAPACITY);
+        preview_cache.push_back((mode, lang, preview_text.clone()));
+        Self {
+            original: original.to_string(),
+            mode,
+            lang,
+            parts: split_scope(base),
+            preview_text,
+            changed,
+            has_existing_scope,
+            is_short_continuation,
+            preview_cache,
+        }
     }
 
-    fn recompute(&mut self, lang: Lang) {
-        let (preview_text, changed, diff_lines, is_short_continuation) =
-            Self::compute(&self.original, self.mode, lang);
+    fn resolve_with<F>(&mut self, mode: ScopeMode, lang: Lang, compute: F)
+    where
+        F: FnOnce(&str, ScopeMode, Lang) -> String,
+    {
+        let preview_text = if let Some(pos) = self
+            .preview_cache
+            .iter()
+            .position(|(cached_mode, cached_lang, _)| *cached_mode == mode && *cached_lang == lang)
+            && let Some(entry) = self.preview_cache.remove(pos)
+        {
+            let text = entry.2.clone();
+            self.preview_cache.push_back(entry);
+            text
+        } else {
+            let text = compute(&self.original, mode, lang);
+            if self.preview_cache.len() >= SCOPE_PREVIEW_CACHE_CAPACITY {
+                self.preview_cache.pop_front();
+            }
+            self.preview_cache.push_back((mode, lang, text.clone()));
+            text
+        };
+        self.mode = mode;
+        self.lang = lang;
+        self.changed = preview_text != self.original;
+        self.is_short_continuation = !self.has_existing_scope && !self.changed;
         self.preview_text = preview_text;
-        self.changed = changed;
-        self.diff_lines = diff_lines;
-        self.is_short_continuation = is_short_continuation;
+    }
+
+    fn recompute(&mut self, mode: ScopeMode, lang: Lang) {
+        self.resolve_with(mode, lang, apply_scope);
     }
 }
 
@@ -49,21 +82,8 @@ impl AppState {
             self.scope_preview = None;
             return false;
         }
-        let base = strip_scope(draft);
-        let has_existing_scope = base != draft;
         let mode = detect_scope_mode(draft).unwrap_or(ScopeMode::Essencial);
-        let (preview_text, changed, diff_lines, is_short_continuation) =
-            ScopePreviewState::compute(draft, mode, self.lang);
-        self.scope_preview = Some(ScopePreviewState {
-            original: draft.to_string(),
-            mode,
-            parts: split_scope(base),
-            preview_text,
-            changed,
-            diff_lines,
-            has_existing_scope,
-            is_short_continuation,
-        });
+        self.scope_preview = Some(ScopePreviewState::new(draft, mode, self.lang));
         true
     }
 
@@ -72,11 +92,10 @@ impl AppState {
         let Some(preview) = &mut self.scope_preview else {
             return false;
         };
-        if preview.mode == mode {
+        if preview.mode == mode && preview.lang == lang {
             return false;
         }
-        preview.mode = mode;
-        preview.recompute(lang);
+        preview.recompute(mode, lang);
         true
     }
 
@@ -88,8 +107,10 @@ impl AppState {
 
     pub(crate) fn refresh_scope_preview(&mut self) {
         let lang = self.lang;
-        if let Some(preview) = &mut self.scope_preview {
-            preview.recompute(lang);
+        if let Some(preview) = &mut self.scope_preview
+            && preview.lang != lang
+        {
+            preview.recompute(preview.mode, lang);
         }
     }
 
@@ -186,7 +207,7 @@ mod tests {
         assert_eq!(preview.parts.exclusions, vec!["sem alterar o layout"]);
         assert!(preview.parts.suggestions.is_empty());
         assert!(preview.changed);
-        assert!(!preview.diff_lines.is_empty());
+        assert_ne!(preview.preview_text, original);
         assert!(!preview.has_existing_scope);
 
         assert!(state.select_scope_mode_state(ScopeMode::Expandido));
@@ -212,7 +233,6 @@ mod tests {
             let preview = state.scope_preview.as_ref().expect("preview");
             assert!(preview.is_short_continuation);
             assert!(!preview.changed);
-            assert!(preview.diff_lines.is_empty());
             assert_eq!(state.scope_preview_text(), Some("continue"));
             assert_eq!(state.apply_scope_preview_state(), None);
             assert!(state.undo.is_empty());
@@ -282,5 +302,64 @@ mod tests {
                 .unwrap()
                 .contains("Scope: Essential")
         );
+    }
+
+    #[test]
+    fn scope_preview_caches_mode_and_language_variants_with_bounded_lru() {
+        let mut state = AppState::new();
+        assert!(state.open_scope_preview_state("Fix login bug"));
+
+        let calls = std::cell::Cell::new(0usize);
+        let compute = |original: &str, mode: ScopeMode, lang: Lang| {
+            calls.set(calls.get() + 1);
+            apply_scope(original, mode, lang)
+        };
+
+        let preview = state.scope_preview.as_mut().expect("preview opened");
+        assert_eq!(preview.preview_cache.len(), 1);
+
+        // Initial (Essencial, PtBr) is already cached from open_scope_preview_state.
+        preview.resolve_with(ScopeMode::Essencial, Lang::PtBr, compute);
+        assert_eq!(calls.get(), 0);
+
+        // Switching mode computes once; switching back to Essencial hits cache (0 calls).
+        preview.resolve_with(ScopeMode::Expandido, Lang::PtBr, compute);
+        assert_eq!(calls.get(), 1);
+        assert!(preview.preview_text.contains("Escopo: Expandido"));
+
+        preview.resolve_with(ScopeMode::Essencial, Lang::PtBr, compute);
+        assert_eq!(calls.get(), 1);
+        assert!(preview.preview_text.contains("Escopo: Essencial"));
+
+        // Switching language misses the cache and computes fresh English output immediately.
+        preview.resolve_with(ScopeMode::Essencial, Lang::En, compute);
+        assert_eq!(calls.get(), 2);
+        assert!(preview.preview_text.contains("Scope: Essential"));
+
+        // Fill to capacity (4 entries): (Expandido, PtBr), (Essencial, PtBr), (Essencial, En), (Livre, PtBr).
+        preview.resolve_with(ScopeMode::Livre, Lang::PtBr, compute);
+        assert_eq!(calls.get(), 3);
+        assert_eq!(preview.preview_cache.len(), SCOPE_PREVIEW_CACHE_CAPACITY);
+
+        // Adding a 5th entry evicts the least-recently-used entry: (Expandido, PtBr).
+        preview.resolve_with(ScopeMode::Equilibrado, Lang::En, compute);
+        assert_eq!(calls.get(), 4);
+        assert_eq!(preview.preview_cache.len(), SCOPE_PREVIEW_CACHE_CAPACITY);
+
+        // Recently used entries remain cached (0 additional calls).
+        preview.resolve_with(ScopeMode::Essencial, Lang::PtBr, compute);
+        preview.resolve_with(ScopeMode::Essencial, Lang::En, compute);
+        preview.resolve_with(ScopeMode::Livre, Lang::PtBr, compute);
+        preview.resolve_with(ScopeMode::Equilibrado, Lang::En, compute);
+        assert_eq!(calls.get(), 4);
+
+        // Evicted (Expandido, PtBr) must recompute.
+        preview.resolve_with(ScopeMode::Expandido, Lang::PtBr, compute);
+        assert_eq!(calls.get(), 5);
+        assert_eq!(preview.preview_cache.len(), SCOPE_PREVIEW_CACHE_CAPACITY);
+
+        // Closing the Scope Preview panel drops the state and its cached entries.
+        assert!(state.cancel_scope_preview_state().is_some());
+        assert!(state.scope_preview.is_none());
     }
 }
