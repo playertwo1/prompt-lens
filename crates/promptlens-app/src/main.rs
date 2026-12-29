@@ -855,6 +855,16 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+fn erase_trigger_before_open(
+    backspace_count: usize,
+    is_foreground: impl FnOnce() -> bool,
+    erase: impl FnOnce(usize),
+) {
+    if backspace_count > 0 && is_foreground() {
+        erase(backspace_count);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -942,15 +952,5 @@ mod tests {
         erased.clear();
         erase_trigger_before_open(0, || true, |n| erased.push(n));
         assert!(erased.is_empty());
-    }
-}
-
-fn erase_trigger_before_open(
-    backspace_count: usize,
-    is_foreground: impl FnOnce() -> bool,
-    erase: impl FnOnce(usize),
-) {
-    if backspace_count > 0 && is_foreground() {
-        erase(backspace_count);
     }
 }

@@ -716,7 +716,6 @@ const TABLE: &[Entry] = &[
         "No files above the selected token threshold.",
     ),
     ("ui.token_tree_all", "Todos", "All"),
-    ("ui.token_encoding_label", "Codificação", "Encoding"),
     (
         "ui.payload_bar_meta",
         "XML · {lines} linhas · ~{tokens} tokens (cópia inclui tudo)",
