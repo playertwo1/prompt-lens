@@ -100,7 +100,6 @@ import java.util.UUID
 const val DRAFT_COUNTER_LIMIT = 8_000
 
 private val ATTACHABLE_TYPES = arrayOf("text/*", "application/json", "application/xml")
-private val MODE_ICONS = listOf(R.drawable.ic_spark, null, null, null)
 
 /**
  * Editor completo: modos, campo, anexos, ações indisponíveis e a melhoria. Reutilizável no balão:
@@ -215,29 +214,24 @@ fun EditorPanel(
     )
     val counter = stringResource(R.string.editor_counter, draft.text.length, "${DRAFT_COUNTER_LIMIT / 1000}k")
 
-    Column(
-        modifier = modifier.animateContentSize(animationSpec = contentSpec),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
-    ) {
-        // No balão (compact) a linha de modos fica de fora; os modos seguem no botão de ajustes do campo.
-        if (!compact) {
-            LensSegmented(
-                options = modeLabels,
-                selectedIndex = modes.indexOf(draft.mode),
-                onSelect = { session.setMode(modes[it]) },
-                icons = MODE_ICONS,
-            )
-        }
+    val targetSelector: @Composable () -> Unit = {
         LensSegmented(
             options = targetLabels,
             selectedIndex = targets.indexOf(draft.target),
             onSelect = { session.setOptimizationTarget(targets[it]) },
             modifier = Modifier.testTag("optimization_target_toggle"),
         )
+    }
+
+    Column(
+        modifier = modifier.animateContentSize(animationSpec = contentSpec),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
+    ) {
+        if (compact) targetSelector()
         LensEditorField(
             state = fieldState,
             placeholder = stringResource(R.string.editor_placeholder),
-            minHeight = if (compact) 96.dp else 120.dp,
+            minHeight = if (compact) 96.dp else 84.dp,
             counter = counter,
             chips = {
                 draft.attachments.forEach { attachment ->
@@ -249,6 +243,7 @@ fun EditorPanel(
                 }
             },
             fieldDescription = stringResource(R.string.editor_field_description),
+            framed = compact,
             footer = {
                 Box {
                     LensIconButton(
@@ -389,14 +384,7 @@ fun EditorPanel(
         val availableSkills = remember(catalogState) {
             SkillDynamicPromptBuilder.allPromptSkills(catalogState?.imported.orEmpty())
         }
-        if (!compact) {
-            EditorSkillSelector(
-                selection = draft.skillSelection,
-                availableSkills = availableSkills,
-                onSelect = session::setSkillSelection,
-            )
-            EditorSwarmSelector(selection = draft.swarmSelection, onSelect = session::setSwarmSelection)
-        } else {
+        if (compact) {
             CompactActiveDirectivesChip(
                 skillSelection = draft.skillSelection,
                 swarmSelection = draft.swarmSelection,
@@ -458,38 +446,55 @@ fun EditorPanel(
                 },
             )
         }
+        val connect = presentation.primaryAction == EditorPrimaryAction.ConnectAccount
+        val startImprove = {
+            val questions = if (clarifyDismissedFor == draft.text) {
+                emptyList()
+            } else {
+                clarifyQuestions(prompt = draft.text, isContinuation = false, lang = localeTag)
+            }
+            if (questions.isNotEmpty()) {
+                clarifyText = draft.text
+                clarifyQuestions = questions
+                clarifyAnswers = List(questions.size) { "" }
+            } else {
+                session.improve()
+            }
+        }
         if (!clarifyOpen) {
-            if (presentation.primaryAction == EditorPrimaryAction.ConnectAccount) {
+            val label = stringResource(if (connect) R.string.action_connect_account else R.string.action_improve)
+            if (compact) {
                 LensPrimaryButton(
-                    text = stringResource(R.string.action_connect_account),
-                    onClick = onOpenAccounts,
-                    icon = R.drawable.ic_user,
+                    text = label,
+                    onClick = if (connect) onOpenAccounts else startImprove,
+                    enabled = connect || canImprove,
+                    icon = if (connect) R.drawable.ic_user else R.drawable.ic_spark,
                 )
             } else {
-                LensPrimaryButton(
-                    text = stringResource(R.string.action_improve),
-                    onClick = {
-                        val questions = if (clarifyDismissedFor == draft.text) {
-                            emptyList()
-                        } else {
-                            clarifyQuestions(
-                                prompt = draft.text,
-                                isContinuation = false,
-                                lang = localeTag,
-                            )
-                        }
-                        if (questions.isNotEmpty()) {
-                            clarifyText = draft.text
-                            clarifyQuestions = questions
-                            clarifyAnswers = List(questions.size) { "" }
-                        } else {
-                            session.improve()
-                        }
-                    },
-                    enabled = canImprove,
-                    icon = R.drawable.ic_spark,
+                ModeDial(
+                    labels = modeLabels,
+                    descriptions = listOf(
+                        stringResource(R.string.mode_auto_desc),
+                        stringResource(R.string.mode_bug_fix_desc),
+                        stringResource(R.string.mode_spec_desc),
+                        stringResource(R.string.mode_refactor_desc),
+                    ),
+                    selectedIndex = modes.indexOf(draft.mode),
+                    onSelect = { session.setMode(modes[it]) },
+                    actionLabel = label,
+                    onAction = if (connect) onOpenAccounts else startImprove,
+                    enabled = connect || canImprove,
                 )
             }
+        }
+        if (!compact) {
+            targetSelector()
+            EditorSkillSelector(
+                selection = draft.skillSelection,
+                availableSkills = availableSkills,
+                onSelect = session::setSkillSelection,
+            )
+            EditorSwarmSelector(selection = draft.swarmSelection, onSelect = session::setSwarmSelection)
         }
     }
 }

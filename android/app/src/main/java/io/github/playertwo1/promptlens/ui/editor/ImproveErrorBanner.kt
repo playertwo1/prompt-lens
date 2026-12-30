@@ -1,12 +1,28 @@
 package io.github.playertwo1.promptlens.ui.editor
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.editor.FailureReason
-import io.github.playertwo1.promptlens.ui.components.LensNote
+import io.github.playertwo1.promptlens.ui.components.LensBrokenIris
+import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
@@ -67,10 +83,60 @@ fun improveFailureMessage(reason: FailureReason): Int = when (reason) {
     FailureReason.SwarmUnavailable -> R.string.swarm_unavailable
 }
 
+/** Título curto da falha no Início. Só diz que o envio foi interrompido quando nada chegou a sair. */
+@StringRes
+internal fun improveFailureTitle(reason: FailureReason): Int = when (reason) {
+    FailureReason.Offline -> R.string.failure_title_offline
+    FailureReason.UsageLimit -> R.string.failure_title_limit
+    FailureReason.NoProvider -> R.string.failure_title_no_account
+    FailureReason.ReauthRequired,
+    FailureReason.ChosenUnavailable,
+    -> R.string.failure_title_account
+    FailureReason.RedactionFailed,
+    FailureReason.SourceBlocked,
+    FailureReason.SourceUnconfirmed,
+    FailureReason.OriginsChanged,
+    -> R.string.failure_title_not_sent
+    else -> R.string.failure_title_generic
+}
+
+/** Explicação abaixo do título: a mensagem completa, sem repetir o que o título já diz. */
+@StringRes
+internal fun improveFailureDetail(reason: FailureReason): Int = when (reason) {
+    FailureReason.Offline -> R.string.failure_detail_offline
+    FailureReason.UsageLimit -> R.string.failure_detail_limit
+    else -> improveFailureMessage(reason)
+}
+
 /**
- * Banner de erro de melhoria com borda semântica de erro e ação contextual de recuperação.
- * Reutilizado no Início e no Balão flutuante, preservando o rascunho em edição.
+ * Falha no Início: a íris perde duas lâminas, e abaixo ficam o motivo e a saída. O rascunho continua editável
+ * logo depois.
  */
+@Composable
+internal fun ImproveFailure(reason: FailureReason, onOpenAccounts: () -> Unit, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = LensTheme.colors
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        LensBrokenIris(size = 176.dp, modifier = Modifier.align(Alignment.CenterHorizontally))
+        Column(
+            modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(text = stringResource(improveFailureTitle(reason)), style = LensTheme.type.title, color = colors.text)
+            Text(text = stringResource(improveFailureDetail(reason)), style = LensTheme.type.body, color = colors.textSecondary)
+        }
+        when (improveRecoveryAction(reason)) {
+            ImproveRecoveryAction.OpenAccounts -> LensPrimaryButton(stringResource(R.string.action_open_accounts), onOpenAccounts)
+            ImproveRecoveryAction.Retry -> LensPrimaryButton(stringResource(R.string.action_try_again), onRetry)
+            null -> Unit
+        }
+        // Com o limite atingido, trocar de conta ou de modelo também resolve.
+        if (reason == FailureReason.UsageLimit) {
+            LensSecondaryButton(text = stringResource(R.string.action_open_accounts), onClick = onOpenAccounts)
+        }
+    }
+}
+
+/** Falha no painel do balão: a mesma íris quebrada em tamanho pequeno, com o motivo e a ação ao lado. */
 @Composable
 fun ImproveErrorBanner(
     reason: FailureReason,
@@ -78,24 +144,29 @@ fun ImproveErrorBanner(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val recovery = improveRecoveryAction(reason)
-    LensNote(
-        text = stringResource(improveFailureMessage(reason)),
-        modifier = modifier,
-        borderColor = LensTheme.colors.error,
-        action = recovery?.let { action ->
-            {
-                when (action) {
-                    ImproveRecoveryAction.OpenAccounts -> LensSecondaryButton(
-                        text = stringResource(R.string.action_open_accounts),
-                        onClick = onOpenAccounts,
-                    )
-                    ImproveRecoveryAction.Retry -> LensSecondaryButton(
-                        text = stringResource(R.string.action_try_again),
-                        onClick = onRetry,
-                    )
-                }
+    val colors = LensTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(colors.surface)
+            .border(1.dp, colors.divider, RoundedCornerShape(22.dp))
+            .padding(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        LensBrokenIris(size = 52.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = stringResource(improveFailureMessage(reason)),
+                style = LensTheme.type.body,
+                color = colors.text,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            when (improveRecoveryAction(reason)) {
+                ImproveRecoveryAction.OpenAccounts -> LensSecondaryButton(stringResource(R.string.action_open_accounts), onOpenAccounts)
+                ImproveRecoveryAction.Retry -> LensSecondaryButton(stringResource(R.string.action_try_again), onRetry)
+                null -> Unit
             }
-        },
-    )
+        }
+    }
 }

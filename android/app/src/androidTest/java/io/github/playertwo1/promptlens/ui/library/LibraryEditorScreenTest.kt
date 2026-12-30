@@ -18,10 +18,13 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -344,5 +347,25 @@ class LibraryEditorScreenTest {
             .assertIsDisplayed()
             .performClick()
         assertTrue(rulesOpened)
+    }
+
+    @Test
+    fun deckPassesTheCardAndUsesTheOneInFront() {
+        val prompts = listOf(
+            QuickPrompt(id = "a", title = "Primeiro", text = "texto a", pinSlot = 1),
+            QuickPrompt(id = "b", title = "Segundo", text = "texto b", pinSlot = 2),
+        )
+        val used = mutableListOf<String>()
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                LibraryPage { PromptDeck(prompts, onUse = { used += it.id }, onEdit = {}) }
+            }
+        }
+        rule.onNodeWithTag("deck_use").performClick()
+        rule.onNodeWithTag("deck_front").performTouchInput { swipeLeft() }
+        rule.onNodeWithTag("deck_use").performClick()
+        rule.onNodeWithContentDescription(str(R.string.deck_previous)).performClick()
+        rule.onNodeWithTag("deck_use").performClick()
+        assertEquals(listOf("a", "b", "a"), used)
     }
 }

@@ -221,7 +221,7 @@ fun ConversaContent(
             )
         }
         // Na entrevista a pergunta e a ação principal têm prioridade; conta e autonomia ficam na conversa.
-        if ((!interviewOpen && !cramped) || showAutonomy || showSwitch) {
+        if ((!interviewOpen && !cramped) || showSwitch) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -252,7 +252,7 @@ fun ConversaContent(
                 AutonomyChip(
                     mode = session.autonomy,
                     onClick = {
-                        showAutonomy = !showAutonomy
+                        showAutonomy = true
                         showSwitch = false
                     },
                 )
@@ -260,17 +260,14 @@ fun ConversaContent(
         }
         val activePreview = chatController.pendingPreview.takeUnless { retired }
         if (showAutonomy) {
-            // Ocupa o espaço da conversa: o conteúdo rola e "Usar nesta sessão" fica fixo na base.
-            AutonomyPanel(
+            AutonomySheet(
                 session = session,
-                onUseInSession = { mode ->
-                    useCases.setSessionAutonomy(sessionId, mode)
-                    showAutonomy = false
-                },
+                onUseInSession = { mode -> useCases.setSessionAutonomy(sessionId, mode) },
                 onUseAsDefault = { mode -> useCases.saveAutonomyDefault(sessionId, mode) },
-                modifier = Modifier.weight(1f),
+                onClose = { showAutonomy = false },
             )
-        } else if (showSwitch) {
+        }
+        if (showSwitch) {
             SwitchTargetPanel(
                 useCases = useCases,
                 session = session,
@@ -399,8 +396,10 @@ fun ConversaContent(
             )
             Spacer(Modifier.height(8.dp))
         }
-        // Com a escolha de autonomia ou prévia abertas o campo some da tela, mas o rascunho fica guardado.
-        if (!showAutonomy && !showSwitch && !sectionEditorOpen && (!showSkills || retired) && !interviewOpen && activePreview == null) {
+        // Com a troca de conta ou a prévia abertas o campo some da tela, mas o rascunho fica guardado.
+        val skillsOpen = showSkills && !retired
+        val panelOpen = listOf(showSwitch, sectionEditorOpen, skillsOpen, interviewOpen, activePreview != null).any { it }
+        if (!panelOpen) {
             val attachSupported = account == null || Capability.AttachText in account.capabilities
             AgentComposer(
                 value = draft,

@@ -15,7 +15,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.heading
@@ -152,6 +154,17 @@ internal fun inlineMarkdown(text: String, code: SpanStyle = SpanStyle()): Annota
     append(text.substring(end))
 }
 
+/** Destaque aplicado sobre o texto já formatado. [style] só deve mudar cor e fundo, para não mexer nas medidas. */
+@Immutable
+internal class InlineMarks(private val style: SpanStyle, private val ranges: (String) -> List<IntRange>) {
+    fun mark(text: AnnotatedString): AnnotatedString = buildAnnotatedString {
+        append(text)
+        ranges(text.text).forEach { addStyle(style, it.first, it.last + 1) }
+    }
+}
+
+internal val LocalInlineMarks = staticCompositionLocalOf<InlineMarks?> { null }
+
 /** Texto sem marcas, para prévias em listas e cartões. */
 internal fun plainMarkdown(text: String): String = parseMarkdown(text).joinToString("\n") { block ->
     when (block) {
@@ -262,7 +275,9 @@ private fun TableBlock(table: MdBlock.Table, color: Color) {
 @Composable
 private fun InlineText(text: String, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
     val code = SpanStyle(fontFamily = LensTheme.type.code.fontFamily, background = LensTheme.colors.navigation)
-    Text(text = remember(text, code) { inlineMarkdown(text, code) }, style = style, color = color, modifier = modifier)
+    val marks = LocalInlineMarks.current
+    val inline = remember(text, code, marks) { inlineMarkdown(text, code).let { marks?.mark(it) ?: it } }
+    Text(text = inline, style = style, color = color, modifier = modifier)
 }
 
 private const val MAX_DEPTH = 4

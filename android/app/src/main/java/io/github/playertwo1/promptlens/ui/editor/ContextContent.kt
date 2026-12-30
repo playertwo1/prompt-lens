@@ -26,7 +26,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,12 +42,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
-import io.github.playertwo1.promptlens.core.ContextLevel
 import io.github.playertwo1.promptlens.core.TokenEncoding
 import io.github.playertwo1.promptlens.core.TokenTreeNode
 import io.github.playertwo1.promptlens.editor.EditorSession
-import io.github.playertwo1.promptlens.editor.MAX_CONTEXT_LEVEL
-import io.github.playertwo1.promptlens.editor.MIN_CONTEXT_LEVEL
 import io.github.playertwo1.promptlens.editor.PayloadBuilder
 import io.github.playertwo1.promptlens.editor.PayloadResult
 import io.github.playertwo1.promptlens.editor.PayloadSource
@@ -64,8 +60,6 @@ import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.skills.InstructionOriginsSection
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 /** Trecho da prévia mostrado na tela (o envio completo não é limitado por isto). */
 private const val PREVIEW_CHARS = 4_000
@@ -85,66 +79,11 @@ fun ContextContent(
     val draft = state.draft
     val colors = LensTheme.colors
     val level = contextLevelOf(draft.level)
-    val result by produceState<PayloadResult?>(
-        initialValue = null,
-        draft,
-        tokenEncoding,
-        customTokenBudget,
-    ) {
-        value = withContext(Dispatchers.Default) { session.buildPreview(draft) }
-    }
+    val result = rememberPayloadPreview(session)
 
     LensScreenTitle(text = stringResource(R.string.context_title))
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        LensCaption(stringResource(R.string.context_depth))
-        Spacer(Modifier.weight(1f))
-        Text(
-            text = stringResource(
-                R.string.context_depth_value,
-                levelName(level),
-                draft.level,
-                MAX_CONTEXT_LEVEL,
-            ),
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.accent,
-        )
-    }
-    Spacer(Modifier.height(8.dp))
-    Row(
-        modifier = Modifier.fillMaxWidth().selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        (MIN_CONTEXT_LEVEL..MAX_CONTEXT_LEVEL).forEach { number ->
-            val selected = number == draft.level
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (selected) colors.accent.copy(alpha = SELECTED_ALPHA) else colors.surface)
-                    .selectable(
-                        selected = selected,
-                        role = Role.RadioButton,
-                        onClick = { session.setLevel(number) },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(R.string.context_level_number, number),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (selected) colors.accent else colors.text,
-                )
-            }
-        }
-    }
-    Spacer(Modifier.height(8.dp))
-    LensCaption(levelDescription(level))
+    ContextLens(session = session, result = result, modifier = Modifier.padding(top = 8.dp))
 
     LensSectionTitle(text = stringResource(R.string.context_sources))
     val payload = (result as? PayloadResult.Ready)?.payload
@@ -630,23 +569,6 @@ private fun SourceRow(
             }
         }
     }
-}
-
-@Composable
-private fun levelName(level: ContextLevel): String = stringResource(
-    when (level) {
-        ContextLevel.Off -> R.string.context_level_off
-        ContextLevel.Basic -> R.string.context_level_basic
-        ContextLevel.Standard -> R.string.context_level_standard
-        ContextLevel.Deep -> R.string.context_level_deep
-        ContextLevel.Max -> R.string.context_level_max
-    },
-)
-
-@Composable
-private fun levelDescription(level: ContextLevel): String = when (level) {
-    ContextLevel.Off -> stringResource(R.string.context_off_note)
-    else -> stringResource(R.string.context_level_budget, level.budget)
 }
 
 private const val SELECTED_ALPHA = 0.16f

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,7 +47,7 @@ fun LensChip(
         require(removeContentDescription.isNotBlank()) { "Chip removível precisa de removeContentDescription" }
     }
     val colors = LensTheme.colors
-    val shape = LensTheme.shapes.control
+    val shape = CircleShape
     Row(
         modifier = modifier
             .defaultMinSize(minHeight = 48.dp)
@@ -89,7 +90,7 @@ fun LensFilterChip(
     @DrawableRes icon: Int? = null,
 ) {
     val colors = LensTheme.colors
-    val shape = LensTheme.shapes.control
+    val shape = CircleShape
     val reduceMotion = rememberSystemReduceMotion()
     val colorSpec = remember(reduceMotion) { LensMotion.colorSpec(reduceMotion) }
     val content by animateColorAsState(

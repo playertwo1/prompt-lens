@@ -1,5 +1,7 @@
 package io.github.playertwo1.promptlens.ui.screens
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,12 +27,17 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
@@ -44,13 +51,16 @@ import io.github.playertwo1.promptlens.ui.components.LensBrandHeader
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
+import io.github.playertwo1.promptlens.ui.components.LensMotion
 import io.github.playertwo1.promptlens.ui.components.LensNote
-import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.components.LensWorkingIris
+import io.github.playertwo1.promptlens.ui.components.drawIris
+import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.editor.EditorPanel
-import io.github.playertwo1.promptlens.ui.editor.ImproveErrorBanner
+import io.github.playertwo1.promptlens.ui.editor.ImproveFailure
 import io.github.playertwo1.promptlens.ui.editor.LensContextStrip
 import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
@@ -60,6 +70,7 @@ import io.github.playertwo1.promptlens.ui.editor.improveFailureMessage
 import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import kotlin.math.min
 
 /**
  * Área Início. Tela 01 (escrever), 50 (primeiro acesso, rascunho vazio), 51 (melhoria em andamento).
@@ -80,6 +91,11 @@ fun InicioScreen(
     agents: AgentUseCases? = null,
     onSentToAgent: (String) -> Unit = {},
     projectName: String? = null,
+    /** Envolve a passagem para o resultado (o obturador, no app). Precisa executar a ação recebida ao terminar. */
+    revealResult: suspend (() -> Unit) -> Unit = { it() },
+    /** Primeira abertura do app: a íris das boas-vindas fica no topo até a pessoa sair daqui com algo escrito. */
+    welcome: Boolean = false,
+    onWelcomed: () -> Unit = {},
 ) {
     val state by session.state.collectAsStateWithLifecycle()
     val done = state.operation is ImproveState.Done
@@ -87,10 +103,15 @@ fun InicioScreen(
     // Resultado pronto abre a tela cheia uma única vez por resultado.
     LaunchedEffect(done, state.resultPresented, expanded) {
         if (done && !state.resultPresented && !expanded) {
-            session.markResultPresented()
-            onOpenResult()
+            revealResult {
+                session.markResultPresented()
+                onOpenResult()
+            }
         }
     }
+
+    val written = state.draft.text.isNotBlank()
+    LaunchedEffect(written) { if (written) onWelcomed() }
 
     Column(modifier = modifier.fillMaxSize()) {
         LensBrandHeader(onOpenSettings = onOpenSettings)
@@ -118,6 +139,7 @@ fun InicioScreen(
                         showResultLink = false,
                         onOpenProjects = onOpenProjects,
                         onOpenBalloon = onOpenBalloon,
+                        welcome = welcome,
                     )
                 }
                 VerticalDivider(color = LensTheme.colors.divider)
@@ -158,6 +180,7 @@ fun InicioScreen(
                     showResultLink = true,
                     onOpenProjects = onOpenProjects,
                     onOpenBalloon = onOpenBalloon,
+                    welcome = welcome,
                 )
             }
         }
@@ -179,6 +202,7 @@ private fun InicioEditorColumn(
     showResultLink: Boolean,
     onOpenProjects: () -> Unit,
     onOpenBalloon: () -> Unit,
+    welcome: Boolean,
 ) {
     LensContextStrip(level = level, onOpenContext = onOpenContext, projectName = projectName)
     if (operation is ImproveState.Running) {
@@ -197,13 +221,30 @@ private fun InicioEditorColumn(
         return
     }
     val firstAccess = draftText.isBlank()
-    LensScreenTitle(
-        text = stringResource(if (firstAccess) R.string.inicio_first_title else R.string.inicio_title),
-    )
+    // A falha traz a própria íris e o próprio título.
+    if (operation !is ImproveState.Failed) {
+        if (welcome) WelcomeIris()
+        LensScreenTitle(
+            text = stringResource(if (firstAccess) R.string.inicio_first_title else R.string.inicio_title),
+        )
+    }
     when (notice) {
         EditorNotice.StaleResultDiscarded -> LensNote(stringResource(R.string.notice_stale_result))
         EditorNotice.AttachmentsLost -> LensNote(stringResource(R.string.notice_attachments_lost))
         null -> Unit
+    }
+    // Falha e resultado pronto vêm antes do campo: abaixo do disco ficariam fora da vista.
+    if (operation is ImproveState.Failed) {
+        ImproveFailure(
+            reason = operation.reason,
+            onOpenAccounts = onOpenAccounts,
+            onRetry = session::improve,
+        )
+        Spacer(Modifier.height(20.dp))
+    }
+    if (showResultLink && operation is ImproveState.Done) {
+        ResultReadyRow(onClick = onOpenResult)
+        Spacer(Modifier.height(12.dp))
     }
     EditorPanel(
         session = session,
@@ -212,18 +253,6 @@ private fun InicioEditorColumn(
         onOpenAccounts = onOpenAccounts,
         connectFirst = true,
     )
-    if (operation is ImproveState.Failed) {
-        Spacer(Modifier.height(12.dp))
-        ImproveErrorBanner(
-            reason = operation.reason,
-            onOpenAccounts = onOpenAccounts,
-            onRetry = session::improve,
-        )
-    }
-    if (showResultLink && operation is ImproveState.Done) {
-        Spacer(Modifier.height(12.dp))
-        ResultReadyRow(onClick = onOpenResult)
-    }
     if (firstAccess) {
         FirstAccessRows(onOpenProjects = onOpenProjects, onOpenBalloon = onOpenBalloon)
     } else {
@@ -231,22 +260,20 @@ private fun InicioEditorColumn(
     }
 }
 
-/** Tela 51: o texto em edição, progresso indeterminado e cancelar. Sem dados falsos de etapa. */
+/** Tela 51: o texto em edição, a íris em movimento e cancelar. Sem dados falsos de etapa. */
 @Composable
 private fun RunningSection(draftText: String, onCancel: () -> Unit) {
     val colors = LensTheme.colors
     LensScreenTitle(text = stringResource(R.string.running_title))
+    val stage = stringResource(R.string.running_stage)
+    Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        LensWorkingIris(description = stage, modifier = Modifier.padding(vertical = 16.dp))
+        Text(text = stage, style = LensTheme.type.caption, color = colors.textSecondary)
+    }
+    Spacer(Modifier.height(16.dp))
     LensCard {
         Text(text = draftText, style = LensTheme.type.body, color = colors.text)
     }
-    Spacer(Modifier.height(20.dp))
-    Text(
-        text = stringResource(R.string.running_stage),
-        style = LensTheme.type.caption,
-        color = colors.textSecondary,
-    )
-    Spacer(Modifier.height(8.dp))
-    LensProgress(fraction = null)
     Spacer(Modifier.height(16.dp))
     LensSecondaryButton(
         text = stringResource(R.string.action_cancel),
@@ -392,3 +419,21 @@ private fun ResultPane(
 }
 
 internal fun failureMessage(reason: FailureReason): Int = improveFailureMessage(reason)
+
+/** Meia íris que nasce atrás do título e se abre na primeira vez. É só desenho: não é lida nem tocada. */
+@Composable
+private fun WelcomeIris() {
+    val spec = LensMotion.dialSpec(rememberSystemReduceMotion())
+    val open = remember { Animatable(0f) }
+    LaunchedEffect(spec::class) { open.animateTo(1f, spec) }
+    val path = remember { Path() }
+    Canvas(Modifier.fillMaxWidth().height(100.dp).clipToBounds().clearAndSetSemantics {}) {
+        val radius = min(size.width / 2, size.height)
+        translate(top = size.height / 2) {
+            drawIris(radius, radius * WELCOME_HOLE * open.value.coerceAtLeast(0f), WELCOME_TURN * open.value, path)
+        }
+    }
+}
+
+private const val WELCOME_HOLE = 0.5f
+private const val WELCOME_TURN = 90f

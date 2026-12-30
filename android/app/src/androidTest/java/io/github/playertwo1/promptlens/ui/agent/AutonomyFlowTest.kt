@@ -8,17 +8,20 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -246,6 +249,22 @@ class AutonomyConversationTest {
         rule.waitUntil(timeoutMillis = 5_000) { rule.onAllNodesWithTag(TAG_APPROVAL_CARD).fetchSemanticsNodes().isEmpty() }
         rule.waitUntil(timeoutMillis = 5_000) { executor.executedIds == listOf(effect) }
         assertEquals(EffectState.Succeeded, graph.sessions.barrierState(id)!!.effects.single().state)
+    }
+
+    @Test
+    fun touchApprovesOnlyWhenTheButtonIsHeld() {
+        val id = open("atlas", "Atlas")
+        val effect = graph.sessions.submitEffect(id, expandScope(id))!!
+        rule.waitUntil(timeoutMillis = 5_000) { rule.onAllNodesWithTag(TAG_APPROVAL_CARD).fetchSemanticsNodes().isNotEmpty() }
+        val executor = graph.effectExecutor as SimulatedEffects
+
+        rule.onNodeWithTag(TAG_APPROVE).performTouchInput { click() }
+        rule.waitForIdle()
+        rule.onNodeWithTag(TAG_APPROVAL_CARD).assertExists()
+        assertEquals(0, executor.executedIds.size)
+
+        rule.onNodeWithTag(TAG_APPROVE).performTouchInput { longClick(durationMillis = 1_500) }
+        rule.waitUntil(timeoutMillis = 5_000) { executor.executedIds == listOf(effect) }
     }
 
     @Test

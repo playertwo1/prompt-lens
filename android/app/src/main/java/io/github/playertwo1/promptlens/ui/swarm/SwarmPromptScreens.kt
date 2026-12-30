@@ -176,6 +176,7 @@ fun SwarmTemplateSelectorContent(
 
         ModeAdvisorPanel(onUseTemplate = onSelect)
 
+        SwarmFormation(selected.formation, Modifier.padding(top = 12.dp))
         LensSectionTitle(stringResource(R.string.swarm_tpl_group_swarm))
         Column(modifier = Modifier.fillMaxWidth().selectableGroup()) {
             swarmSpecs.forEachIndexed { index, spec ->

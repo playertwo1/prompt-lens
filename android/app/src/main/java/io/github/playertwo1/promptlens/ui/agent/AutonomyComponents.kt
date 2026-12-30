@@ -18,12 +18,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -48,6 +53,7 @@ import io.github.playertwo1.promptlens.agent.autonomy.EffectState
 import io.github.playertwo1.promptlens.agent.autonomy.EffectView
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
+import io.github.playertwo1.promptlens.ui.components.LensHoldButton
 import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
@@ -95,7 +101,7 @@ private fun changeRes(from: AutonomyMode, to: AutonomyMode): Int? = when {
 @Composable
 fun AutonomyChip(mode: AutonomyMode, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val colors = LensTheme.colors
-    val shape = LensTheme.shapes.control
+    val shape = CircleShape
     val name = stringResource(mode.labelRes())
     val description = stringResource(R.string.autonomy_chip_desc, name)
     Row(
@@ -127,7 +133,7 @@ fun AutonomyChip(mode: AutonomyMode, onClick: () -> Unit, modifier: Modifier = M
  * acima rola. "Usar como padrão" grava o padrão do projeto para sessões novas e exige um projeto.
  * [onUseAsDefault] devolve falso se nada foi gravado.
  *
- * [scrollMaxHeight] limita a área que rola (balão). Nulo: ela ocupa o espaço que o pai der (tela cheia, com peso).
+ * [scrollMaxHeight] limita a área que rola (balão). Nulo: ela ocupa o espaço que o pai der (folha inferior).
  */
 @Composable
 fun AutonomyPanel(
@@ -144,7 +150,7 @@ fun AutonomyPanel(
     var savedDefaultKey by rememberSaveable(session.id) { mutableStateOf<String?>(null) }
     val projectLabel = session.projectName ?: session.projectId
     Column(modifier = modifier.fillMaxWidth().testTag(TAG_PANEL)) {
-        val scrollModifier = if (scrollMaxHeight != null) Modifier.heightIn(max = scrollMaxHeight) else Modifier.weight(1f)
+        val scrollModifier = if (scrollMaxHeight != null) Modifier.heightIn(max = scrollMaxHeight) else Modifier.weight(1f, fill = false)
         Column(modifier = scrollModifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
             if (compact) {
                 LensSectionTitle(stringResource(R.string.autonomy_title))
@@ -228,10 +234,38 @@ fun AutonomyPanel(
     }
 }
 
+/** [AutonomyPanel] em folha inferior, para a tela cheia. A conversa continua atrás e nada nela se perde. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AutonomySheet(
+    session: ChatSession,
+    onUseInSession: (AutonomyMode) -> Unit,
+    onUseAsDefault: (AutonomyMode) -> Boolean,
+    onClose: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onClose,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = LensTheme.colors.background,
+        contentColor = LensTheme.colors.text,
+        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+    ) {
+        AutonomyPanel(
+            session = session,
+            onUseInSession = { mode ->
+                onUseInSession(mode)
+                onClose()
+            },
+            onUseAsDefault = onUseAsDefault,
+            modifier = Modifier.weight(1f, fill = false).padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
+        )
+    }
+}
+
 /**
  * Cartão de aprovação: só existe com um pedido pendente real da barreira, e a barreira só pede aprovação com
  * apresentação completa. Mostra a ação, o alvo, a diferença ou o comando e a consequência. A aprovação vale uma
- * vez e só para esta ação.
+ * vez e só para esta ação, e pede para segurar o botão: um toque solto não aprova.
  */
 @Composable
 fun ApprovalCard(view: EffectView, onApprove: () -> Unit, onReject: () -> Unit, modifier: Modifier = Modifier) {
@@ -262,13 +296,16 @@ fun ApprovalCard(view: EffectView, onApprove: () -> Unit, onReject: () -> Unit, 
                 style = LensTheme.type.body,
                 color = colors.text,
             )
-            LensCaption(stringResource(R.string.approval_once))
-            LensPrimaryButton(
-                text = stringResource(R.string.approval_approve),
-                onClick = onApprove,
-                icon = R.drawable.ic_check,
-                modifier = Modifier.testTag(TAG_APPROVE),
-            )
+            // Outro pedido no mesmo lugar começa do zero: o dedo que já estava na tela não aprova o seguinte.
+            key(view.id, view.fingerprint) {
+                LensHoldButton(
+                    action = stringResource(R.string.approval_approve),
+                    text = stringResource(R.string.approval_hold),
+                    hint = stringResource(R.string.approval_once),
+                    onConfirm = onApprove,
+                    modifier = Modifier.testTag(TAG_APPROVE),
+                )
+            }
             LensSecondaryButton(
                 text = stringResource(R.string.approval_reject),
                 onClick = onReject,

@@ -86,6 +86,9 @@ class LensFlowTest {
         // A lista do contexto é montada depois do toque (payload em segundo plano): o controle só é tocado
         // quando está composto e visível. Espera por condição, sem atraso fixo e sem repetir o toque.
         val remove = rule.onNode(hasContentDescription(rule.activity.getString(R.string.remove_source_cd, "notas-teste.txt")))
+        rule.waitUntil(timeoutMillis = 5_000) { runCatching { remove.fetchSemanticsNode() }.isSuccess }
+        // A íris de contexto fica acima da lista: em tela baixa é preciso rolar até a fonte.
+        remove.performScrollTo()
         rule.waitUntil(timeoutMillis = 5_000) { remove.isDisplayedNow() }
         remove.performClick()
 
@@ -105,7 +108,7 @@ class LensFlowTest {
         rule.waitUntil(timeoutMillis = 5_000) {
             rule.onAllNodes(hasText(str(R.string.action_improve)) and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNode(hasText(str(R.string.action_improve)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.action_improve)) and hasClickAction()).performScrollTo().performClick()
         // Pedido vago: as perguntas da R7 aparecem antes e nada é enviado até a pessoa escolher.
         rule.onNode(hasText(str(R.string.clarify_skip)) and hasClickAction()).performScrollTo().performClick()
         // Espera o melhorador estar em andamento (a invocação é contada antes do atraso de 1,2 s).
@@ -128,7 +131,7 @@ class LensFlowTest {
         val before = simulatedRequests()
         draftField().performTextInput("adiciona um botão")
         rule.waitUntil(timeoutMillis = 5_000) { editor.snapshot().text.contains("adiciona um botão") }
-        rule.onNode(hasText(str(R.string.action_improve)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.action_improve)) and hasClickAction()).performScrollTo().performClick()
 
         rule.onNode(hasText(str(R.string.clarify_title))).performScrollTo().assertIsDisplayed()
         assertEquals(0, simulatedRequests() - before)

@@ -9,9 +9,11 @@ import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.runtime.Composable
@@ -20,6 +22,7 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import io.github.playertwo1.promptlens.navigation.LensDestination
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +38,11 @@ data class OverlayLayout(val panelWidthPx: Int, val panelMaxHeightDp: Int) {
 /** Ações que a UI do balão pode disparar. Implementadas só pelo [OverlayWindowController]. */
 interface OverlayActions {
     fun onLensTap()
+
+    /** Lente segurada: abre as pétalas. */
+    fun onLensHold()
+    fun onClosePetals()
+    fun onPetal(petal: OverlayPetal)
     fun onLensDragStart()
     fun onLensDrag(totalDx: Float, totalDy: Float)
     fun onLensDragEnd()
@@ -49,12 +57,14 @@ interface OverlayActions {
 
 /**
  * Dona da única janela TYPE_APPLICATION_OVERLAY do balão. Recolhida = lente de 56 dp, sem foco.
- * Expandida = painel na base da área útil, focável, sem interceptar toques fora dele.
+ * Com pétalas = a mesma lente numa janela maior, ainda sem foco. Expandida = painel na base da área útil, focável, sem interceptar toques fora dele.
  * A mesma janela muda de tamanho e de flags; nunca são criadas duas.
  */
 class OverlayWindowController(
     private val appContext: Context,
     private val prefs: OverlayPrefs,
+    /** Movimento reduzido escolhido no app, somado ao do aparelho. */
+    private val reduceMotion: () -> Boolean = { false },
     /** Recebe a rota de destino: id de área ou rota interna (ex.: resultado). */
     private val openApp: (route: String) -> Unit,
 ) : OverlayActions {
@@ -74,6 +84,11 @@ class OverlayWindowController(
 
     private val layoutFlow = MutableStateFlow(OverlayLayout.Empty)
     val layout: StateFlow<OverlayLayout> = layoutFlow.asStateFlow()
+
+    private val petalFlow = MutableStateFlow<PetalWindow?>(null)
+
+    /** Janela das pétalas, preenchida enquanto elas estão abertas. */
+    val petalWindow: StateFlow<PetalWindow?> = petalFlow.asStateFlow()
 
     private var host: OverlayHostView? = null
     private var owner: OverlayComposeOwner? = null
@@ -98,7 +113,7 @@ class OverlayWindowController(
     fun show(content: @Composable () -> Unit): Boolean {
         if (host != null) return attach()
         val lifecycle = OverlayComposeOwner()
-        val root = OverlayHostView(appContext, lifecycle)
+        val root = OverlayHostView(appContext, lifecycle, onTouchOutside = ::onClosePetals)
         root.setViewTreeLifecycleOwner(lifecycle)
         root.setViewTreeViewModelStoreOwner(lifecycle)
         root.setViewTreeSavedStateRegistryOwner(lifecycle)
@@ -196,6 +211,8 @@ class OverlayWindowController(
     /** Rotação, recorte e barras: recalcula a área útil e reposiciona a lente ou o painel. */
     fun onConfigurationChanged() {
         density = appContext.resources.displayMetrics.density
+        // As pétalas foram abertas para a posição antiga da lente.
+        onClosePetals()
         refreshLayout()
         if (!attached) return
         animator?.cancel()
@@ -213,7 +230,37 @@ class OverlayWindowController(
         animator?.cancel()
         animator = null
         panelFlow.value = next
-        push(expandedParams())
+        push(currentParams())
+    }
+
+    override fun onLensHold() {
+        val next = panelFlow.value.openPetals()
+        if (next == panelFlow.value) return
+        animator?.cancel()
+        animator = null
+        panelFlow.value = next
+        push(currentParams())
+    }
+
+    override fun onClosePetals() {
+        if (!panelFlow.value.petals) return
+        panelFlow.value = panelFlow.value.closePetals()
+        push(currentParams())
+    }
+
+    override fun onPetal(petal: OverlayPetal) {
+        when (petal) {
+            OverlayPetal.Improve -> expandOn(OverlayTab.Improve)
+            OverlayPetal.Agent -> expandOn(OverlayTab.Agent)
+            OverlayPetal.OpenApp -> onOpenApp(LensDestination.Inicio.id)
+        }
+    }
+
+    private fun expandOn(tab: OverlayTab) {
+        animator?.cancel()
+        animator = null
+        panelFlow.value = panelFlow.value.selectTab(tab).expand()
+        push(currentParams())
     }
 
     override fun onLensDragStart() {
@@ -246,6 +293,7 @@ class OverlayWindowController(
     }
 
     override fun onMove(direction: MoveDirection) {
+        onClosePetals()
         val next = OverlayGeometry.moveAnchor(anchorFlow.value, direction)
         commitAnchor(next)
         if (!panelFlow.value.expanded) {
@@ -278,7 +326,11 @@ class OverlayWindowController(
         prefs.saveAnchor(next)
     }
 
-    private fun currentParams(): WindowManager.LayoutParams = if (panelFlow.value.expanded) expandedParams() else collapsedParams()
+    private fun currentParams(): WindowManager.LayoutParams = when {
+        panelFlow.value.expanded -> expandedParams()
+        panelFlow.value.petals -> petalParams()
+        else -> collapsedParams()
+    }
 
     private fun collapsedParams(): WindowManager.LayoutParams {
         val (x, y) = OverlayGeometry.lensPosition(anchorFlow.value, usable, lensPx, marginPx)
@@ -293,6 +345,28 @@ class OverlayWindowController(
             this.x = x
             this.y = y
             title = WINDOW_TITLE
+        }
+    }
+
+    /** Lente e pétalas: a lente continua no mesmo ponto da tela. Toques fora chegam ao app de baixo e fecham. */
+    private fun petalParams(): WindowManager.LayoutParams {
+        val lens = collapsedParams()
+        val window = PetalGeometry.window(
+            lensX = lens.x,
+            lensY = lens.y,
+            side = anchorFlow.value.side,
+            usable = usable,
+            lensPx = lensPx,
+            petalPx = dp(PetalGeometry.PETAL_DP),
+            reachPx = dp(PetalGeometry.REACH_DP),
+        )
+        petalFlow.value = window
+        return lens.apply {
+            width = window.width
+            height = window.height
+            x = window.x
+            y = window.y
+            flags = flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
         }
     }
 
@@ -329,12 +403,15 @@ class OverlayWindowController(
         }
     }
 
+    private fun moving(): Boolean = ValueAnimator.areAnimatorsEnabled() && !reduceMotion()
+
     private fun snapTo(target: Pair<Int, Int>, animated: Boolean) {
         val lp = params ?: return
         animator?.cancel()
         animator = null
         val (tx, ty) = target
-        if (!animated || !ValueAnimator.areAnimatorsEnabled() || (lp.x == tx && lp.y == ty)) {
+        val arrived = lp.x == tx && lp.y == ty
+        if (!animated || arrived || !moving()) {
             lp.x = tx
             lp.y = ty
             pushCurrent()
@@ -344,8 +421,10 @@ class OverlayWindowController(
         val fromY = lp.y
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = SNAP_MS
+            // Passa um pouco da borda e volta, como quem encosta.
+            interpolator = OvershootInterpolator(SNAP_TENSION)
             addUpdateListener { anim ->
-                val f = anim.animatedFraction
+                val f = anim.animatedValue as Float
                 lp.x = (fromX + (tx - fromX) * f).roundToInt()
                 lp.y = (fromY + (ty - fromY) * f).roundToInt()
                 pushCurrent()
@@ -391,7 +470,20 @@ class OverlayWindowController(
     private fun dp(value: Int): Int = (value * density).roundToInt()
 
     /** Raiz da janela: Voltar passa pelo OnBackPressedDispatcher quando o balão tem callbacks ativos. */
-    private class OverlayHostView(context: Context, private val lifecycle: OverlayComposeOwner) : FrameLayout(context) {
+    private class OverlayHostView(
+        context: Context,
+        private val lifecycle: OverlayComposeOwner,
+        private val onTouchOutside: () -> Unit,
+    ) : FrameLayout(context) {
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            // Só chega com FLAG_WATCH_OUTSIDE_TOUCH, isto é, com as pétalas abertas.
+            if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                onTouchOutside()
+                return true
+            }
+            return super.dispatchTouchEvent(event)
+        }
+
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
             val dispatcher = lifecycle.onBackPressedDispatcher
             if (event.keyCode == KeyEvent.KEYCODE_BACK && dispatcher.hasEnabledCallbacks()) {
@@ -407,7 +499,8 @@ class OverlayWindowController(
         const val WINDOW_TITLE = "PromptLensBalao"
         private const val TAG = "PromptLensBalao"
         private const val MARGIN_DP = 12
-        private const val SNAP_MS = 180L
+        private const val SNAP_MS = 260L
+        private const val SNAP_TENSION = 1.2f
         private const val PANEL_HEIGHT_FRACTION = 0.9f
     }
 }

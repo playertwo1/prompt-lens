@@ -17,6 +17,9 @@ private val LocalLensColors = staticCompositionLocalOf { LightLensColors }
 private val LocalLensType = staticCompositionLocalOf { DefaultLensType }
 private val LocalLensShapes = staticCompositionLocalOf { DefaultLensShapes }
 
+/** Movimento reduzido escolhido nos Ajustes do app. O do aparelho é lido em separado. */
+internal val LocalReduceMotion = staticCompositionLocalOf { false }
+
 /** Acesso aos tokens do PromptLens dentro de composables. */
 object LensTheme {
     val colors: LensColors
@@ -38,6 +41,7 @@ object LensTheme {
 @Composable
 fun PromptLensTheme(
     mode: ThemeMode = ThemeMode.System,
+    reduceMotion: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val dark = when (mode) {
@@ -50,6 +54,7 @@ fun PromptLensTheme(
         LocalLensColors provides colors,
         LocalLensType provides DefaultLensType,
         LocalLensShapes provides DefaultLensShapes,
+        LocalReduceMotion provides reduceMotion,
     ) {
         MaterialTheme(
             colorScheme = colors.toColorScheme(dark),
@@ -57,6 +62,12 @@ fun PromptLensTheme(
             content = content,
         )
     }
+}
+
+/** Troca só as cores do trecho. Usado onde o mesmo conteúdo aparece sobre outro fundo, como na lente do resultado. */
+@Composable
+internal fun LensColorsOverride(colors: LensColors, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalLensColors provides colors, content = content)
 }
 
 internal fun LensColors.toColorScheme(dark: Boolean): ColorScheme {

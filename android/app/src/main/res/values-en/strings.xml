@@ -19,7 +19,6 @@
     <string name="action_try_again">Try again</string>
     <string name="agents_empty_title">No conversation yet</string>
     <string name="app_name">PromptLens</string>
-    <string name="appearance_title">Appearance</string>
     <string name="area_agentes">Agents</string>
     <string name="area_biblioteca">Library</string>
     <string name="area_configuracoes">Settings</string>
@@ -48,7 +47,6 @@
     <string name="context_token_tree_tokens">%1$d tok</string>
     <string name="context_depth">Depth</string>
 <string name="context_depth_value">%1$s · %2$d of %3$d</string>
-    <string name="context_level_number">%1$02d</string>
     <string name="context_level_summary">Context %1$d/5</string>
     <string name="context_no_project">No project</string>
     <string name="context_source_draft">Current draft</string>
@@ -99,8 +97,6 @@
     <string name="settings_accounts_empty">No account connected</string>
     <string name="settings_accounts_note">Without an account the editor works locally. Improvement needs a connected account.</string>
     <string name="settings_section_accounts">Accounts</string>
-    <string name="settings_section_appearance">Appearance</string>
-    <string name="settings_theme">Theme</string>
     <string name="settings_title">Settings</string>
     <string name="shortcut_skills">Skills</string>
     <string name="shortcut_swarm">Swarm</string>
@@ -111,11 +107,8 @@
     <string name="start_swarm_creator">Swarm Prompt Creator</string>
     <string name="start_swarm_creator_detail">Build multi-agent prompts locally with no account required</string>
     <string name="theme_dark">Dark</string>
-    <string name="theme_dark_desc">Always dark</string>
     <string name="theme_light">Light</string>
-    <string name="theme_light_desc">Always light</string>
     <string name="theme_system">System</string>
-    <string name="theme_system_desc">Follow the device theme</string>
 
     <!-- Textos de exemplo usados somente nas prévias de @Preview. -->
     <string name="preview_primary_action">Improve prompt</string>
@@ -406,8 +399,7 @@
     <string name="switch_role_agent">Agent</string>
     <string name="switch_confirm">Change and continue</string>
     <string name="switch_failed">Could not change. The chosen account is not ready or a reply is in progress.</string>
-    <string name="settings_section_conversations">Conversations</string>
-    <string name="settings_retention_note">Delete chats and swarms idle for more than. Favorites are never deleted.</string>
+    <string name="settings_retention_note">Delete conversations and swarms idle for longer than this period. Favorites are never deleted.</string>
     <string name="settings_retention_never">Never</string>
     <string name="settings_retention_30">30 days</string>
     <string name="settings_retention_90">90 days</string>
