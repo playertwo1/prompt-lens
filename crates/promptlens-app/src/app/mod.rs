@@ -697,8 +697,20 @@ impl PromptLens {
         self.inp.quick_trigger.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_trigger_placeholder"), window, cx)
         });
+        self.inp.quick_include_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_app_filter_placeholder"), window, cx)
+        });
+        self.inp.quick_exclude_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_app_filter_placeholder"), window, cx)
+        });
         self.inp.quick_folder.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_folder_name"), window, cx)
+        });
+        self.inp.quick_folder_include_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_app_filter_placeholder"), window, cx)
+        });
+        self.inp.quick_folder_exclude_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_app_filter_placeholder"), window, cx)
         });
         self.inp.prov_label.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.display_name_placeholder"), window, cx)
