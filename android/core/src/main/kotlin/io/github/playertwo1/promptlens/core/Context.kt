@@ -248,6 +248,7 @@ fun buildUserMessage(
  * imagens e arquivos, separados por linha em branco. Suporta refinamento iterativo
  * (`<previous_prompt>` + `<refinement_instruction>`) e continuação de rascunho truncado.
  */
+@Suppress("LongParameterList")
 fun buildUserMessageWithRefinement(
     context: List<Item>,
     prompt: String,
@@ -258,37 +259,39 @@ fun buildUserMessageWithRefinement(
     continuation: Boolean,
     target: OptimizationTarget = OptimizationTarget.USER_PROMPT,
 ): String {
-    val isSystem = target.isSystem
     val sections = mutableListOf<String>()
     val ctx = formatProjectContext(context)
     if (ctx.isNotEmpty()) sections += ctx
     sections += "<request>\n${prompt.rustTrim()}\n</request>"
     val prior = priorResult?.rustTrim()?.takeIf { it.isNotEmpty() }
     val refine = refinement?.rustTrim()?.takeIf { it.isNotEmpty() }
-    val rewriteInstruction = if (isSystem) {
-        "Rewrite the request above into a reusable system prompt."
-    } else {
-        "Rewrite the request above into the final prompt."
+    val rewriteInstruction = when (target) {
+        OptimizationTarget.USER_PROMPT -> "Rewrite the request above into the final prompt."
+        OptimizationTarget.SYSTEM_PROMPT -> "Rewrite the request above into the final reusable system prompt."
+    }
+    val refineInstruction = when (target) {
+        OptimizationTarget.USER_PROMPT ->
+            "Revise the previous prompt above according to the refinement instruction, while staying faithful to the original request and project context."
+        OptimizationTarget.SYSTEM_PROMPT ->
+            "Revise the previous system prompt above according to the refinement instruction, while staying faithful to the original intent and project context."
+    }
+    val continueInstruction = when (target) {
+        OptimizationTarget.USER_PROMPT ->
+            "The previous prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation."
+        OptimizationTarget.SYSTEM_PROMPT ->
+            "The previous system prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the system prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation."
     }
     if (continuation) {
         if (prior != null) {
             sections += "<previous_prompt>\n${asMaterial(prior)}\n</previous_prompt>"
-            sections += if (isSystem) {
-                "The previous system prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the system prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation."
-            } else {
-                "The previous prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation."
-            }
+            sections += continueInstruction
         } else {
             sections += rewriteInstruction
         }
     } else if (prior != null && refine != null) {
         sections += "<previous_prompt>\n${asMaterial(prior)}\n</previous_prompt>"
         sections += "<refinement_instruction>\n${asMaterial(refine)}\n</refinement_instruction>"
-        sections += if (isSystem) {
-            "Revise the previous system prompt above according to the refinement instruction, while staying faithful to the original request, reusable system-instruction framing, and project context."
-        } else {
-            "Revise the previous prompt above according to the refinement instruction, while staying faithful to the original request and project context."
-        }
+        sections += refineInstruction
     } else {
         sections += rewriteInstruction
     }

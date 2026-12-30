@@ -577,61 +577,59 @@ pub fn inline_trigger_popover(
     Some(popover.into_any_element())
 }
 
+pub fn optimization_target_toggle(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
+    let p = ui.p;
+    div()
+        .id("optimization-target-toggle")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .p(px(2.))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.card())
+        .children(
+            OptimizationTarget::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(i, target)| {
+                    let active = s.settings.optimization_target == target;
+                    let key = match target {
+                        OptimizationTarget::UserPrompt => "ui.target_user_prompt",
+                        OptimizationTarget::SystemPrompt => "ui.target_system_prompt",
+                    };
+                    ui.pill(
+                        ("target-mode", i),
+                        ui.l.t(key),
+                        active,
+                        this.focus.get(format!("target-mode:{i}"), cx),
+                    )
+                    .on_activate(cx, move |this, _window, cx| {
+                        this.st
+                            .update(cx, |s, cx| s.set_optimization_target(target, cx));
+                    })
+                }),
+        )
+}
+
 pub fn quick_pills(
     this: &PromptLens,
     ui: &Ui,
     s: &AppState,
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
-    let target = s.settings.optimization_target;
-    let target_toggle = div()
-        .flex()
-        .items_center()
-        .gap(px(2.))
-        .p(px(2.))
-        .rounded(px(RADIUS_SM))
-        .border_1()
-        .border_color(ui.p.border())
-        .bg(ui.p.surface())
-        .child(
-            ui.pill(
-                "opt-target-user",
-                ui.l.t("ui.target_user"),
-                !target.is_system(),
-                this.focus.get("opt-target-user", cx),
-            )
-            .on_activate(cx, |this, _window, cx| {
-                this.st.update(cx, |s, cx| {
-                    s.set_optimization_target(
-                        promptlens_core::prompts::OptimizationTarget::UserPrompt,
-                        cx,
-                    );
-                });
-            }),
-        )
-        .child(
-            ui.pill(
-                "opt-target-system",
-                ui.l.t("ui.target_system"),
-                target.is_system(),
-                this.focus.get("opt-target-system", cx),
-            )
-            .on_activate(cx, |this, _window, cx| {
-                this.st.update(cx, |s, cx| {
-                    s.set_optimization_target(
-                        promptlens_core::prompts::OptimizationTarget::SystemPrompt,
-                        cx,
-                    );
-                });
-            }),
-        );
-
     div()
         .flex()
         .flex_wrap()
         .items_center()
         .gap(px(8.))
-        .child(target_toggle)
         .children(quick_choices().into_iter().enumerate().map(|(i, choice)| {
             let active = s.quick == choice;
             let label = ui.l.t(choice.label_key());

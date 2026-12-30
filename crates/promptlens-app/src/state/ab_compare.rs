@@ -682,7 +682,6 @@ impl AppState {
                 backend: backend.clone(),
                 prompt: expand(&prompt, &vars),
                 context: block.clone(),
-                target: settings.optimization_target,
                 slot_a: AbSlotSpec {
                     profile_id: model_a,
                     style: style_a,
@@ -693,6 +692,7 @@ impl AppState {
                     style: style_b,
                     structure: structure_b,
                 },
+                target: settings.optimization_target,
                 agent: settings.agent.clone(),
                 output_language: settings.output_language.clone(),
                 custom_instructions,

@@ -423,6 +423,15 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn set_optimization_target(&mut self, target: OptimizationTarget, cx: &mut Context<Self>) {
+        if self.settings.optimization_target == target {
+            return;
+        }
+        self.settings.optimization_target = target;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
     pub fn set_quick(&mut self, quick: QuickSel, cx: &mut Context<Self>) {
         self.quick = quick;
         match &self.quick {
@@ -457,19 +466,6 @@ impl AppState {
 
     pub fn set_custom_style(&mut self, id: String, cx: &mut Context<Self>) {
         self.set_quick(QuickSel::CustomStyle(id), cx);
-    }
-
-    pub fn set_optimization_target(
-        &mut self,
-        target: promptlens_core::prompts::OptimizationTarget,
-        cx: &mut Context<Self>,
-    ) {
-        if self.settings.optimization_target == target {
-            return;
-        }
-        self.settings.optimization_target = target;
-        self.save_settings(cx);
-        cx.notify();
     }
 
     pub fn upsert_custom_style(&mut self, style: CustomStyle, cx: &mut Context<Self>) {

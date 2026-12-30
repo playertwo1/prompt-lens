@@ -46,7 +46,7 @@ data class Draft(
     val skillSelection: SkillSelectionMode = SkillSelectionMode.Off,
     /** Estratégia dinâmica de Enxame aplicada ao envio, sozinha ou junto com Skills (começa desligada). */
     val swarmSelection: SwarmSelectionMode = SwarmSelectionMode.Off,
-    /** Alvo de otimização: prompt de usuário (padrão) ou system prompt reutilizável. */
+    /** Alvo da otimização: prompt de usuário (padrão) ou system prompt reutilizável. */
     val target: OptimizationTarget = OptimizationTarget.USER_PROMPT,
 )
 
@@ -166,6 +166,7 @@ data class DraftSnapshot(
     val projectId: String?,
     val attachments: List<Attachment>,
     val structureId: String? = null,
+    val target: OptimizationTarget = OptimizationTarget.USER_PROMPT,
 )
 
 /**

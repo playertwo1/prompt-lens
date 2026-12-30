@@ -3,20 +3,18 @@ package io.github.playertwo1.promptlens.core
 import java.util.Locale
 import java.util.regex.Pattern
 
-/** Alvo de otimização de prompt: prompt de usuário (padrão) ou system prompt reutilizável. */
-enum class OptimizationTarget(val wire: String) {
+/** Alvo ortogonal da otimização: prompt de usuário (padrão) ou system prompt reutilizável. */
+enum class OptimizationTarget(val id: String) {
     USER_PROMPT("user_prompt"),
     SYSTEM_PROMPT("system_prompt"),
     ;
 
-    val isSystem: Boolean get() = this == SYSTEM_PROMPT
-
     companion object {
-        fun parse(id: String?): OptimizationTarget? = when (id?.trim()?.lowercase(Locale.ROOT)) {
-            "user_prompt", "user" -> USER_PROMPT
-            "system_prompt", "system" -> SYSTEM_PROMPT
-            else -> null
-        }
+        val DEFAULT: OptimizationTarget = USER_PROMPT
+
+        fun parse(id: String?): OptimizationTarget? = entries.firstOrNull { it.id == id?.trim() }
+
+        fun fromWireName(raw: String?): OptimizationTarget = parse(raw) ?: DEFAULT
     }
 }
 
@@ -26,49 +24,49 @@ enum class Style(val id: String, val label: String, val rule: String, val system
         "balanced",
         "Balanced",
         "Shape: a one-line goal, then short sections only where useful: Context, Requirements, Constraints, Done when. Keep it compact; small requests stay small.",
-        "Shape: a clear role statement, then concise reusable sections only where useful: Role & Scope, Behavioral Rules, Workflow & Constraints, Output Format, and Escalation / Boundaries. Keep it compact and directly reusable.",
+        "Shape: a compact, reusable system prompt with short sections only where useful: Role, Principles, Workflow & constraints, Output format, Escalation & boundaries. Keep it clear and concise; small personas or rule sets stay compact.",
     ),
     CONCISE(
         "concise",
         "Concise",
         "Shape: a tight, unambiguous prompt of at most four lines, each a single sentence of at most about 25 words (about 500 characters in all). The first line is the task; the lines after it say only what the agent could not work out from the project itself. Fix grammar and vagueness; remove filler. No sections or headings; add one open question only if it blocks the task. The last line names the one command that checks the change and asks for its output, in one sentence. Brevity wins here: apply the other rules in as few words as possible, and leave out reasons, assumptions, anything the project's rule files already say, files and search hints the agent can find itself, things to leave alone that the request did not mention, and the \"Larger tasks\" additions.",
-        "Shape: a tight, reusable system prompt of at most six short bullet points or lines (about 600 characters in all). State the role in the first line, then only the essential behavioral rules, output contract, and hard boundaries. No filler or headings.",
+        "Shape: a tight, unambiguous reusable system prompt of at most four short lines or bullets (about 500 characters in all), with no headings. State the role, essential behavioral rules, output expectations, and hard refusal or escalation boundaries in as few words as possible; remove filler and leave out background or rationale.",
     ),
     DETAILED(
         "detailed",
         "Detailed spec",
         "Shape: a full spec with sections: Goal, Background, Requirements (numbered), Constraints / non-goals, Edge cases, Acceptance criteria, Deliverables. Be thorough but do not pad.",
-        "Shape: a comprehensive reusable system prompt with sections: Role & Mission, Core Principles, Behavioral Rules (numbered), Workflow & Tool Constraints, Output Format, Edge Cases, and Escalation / Refusal Boundaries. Be thorough without padding.",
+        "Shape: a comprehensive reusable system prompt with sections: Role & scope, Core principles, Operating workflow, Constraints & non-goals, Output format, Edge cases & failure handling, Escalation & refusal boundaries. Be thorough and concrete without padding.",
     ),
     BUGFIX(
         "bugfix",
         "Bug fix",
         "Shape: a bug-fix brief: Symptom (actual vs expected), Reproduction steps (if known), Suspected area (only if given), Investigation steps (find the root cause before changing code), Fix requirements (minimal change, no unrelated refactors; other problems found on the way are reported, not fixed), Verification (add or update a regression test, run the relevant tests).",
-        "Shape: a reusable debugging-specialist system prompt covering Role, Triage & Root-Cause Investigation Protocol, Minimal-Change Guardrails, Verification Standards, and Escalation Boundaries.",
+        "Shape: a reusable debugging-specialist system prompt covering Role, Diagnostic workflow (reproduce and isolate root cause before proposing edits), Fix constraints (minimal scoped changes, preserve existing behavior), Verification expectations, and Escalation boundaries.",
     ),
     FEATURE(
         "feature",
         "New feature",
         "Shape: a feature brief: Goal and user value, Behaviour / requirements, UI or API surface (if relevant), Constraints (match existing patterns, no new dependencies unless needed), Tests to add, Done when.",
-        "Shape: a reusable feature-engineering system prompt covering Role, Requirements Alignment, Pattern & Architecture Constraints, Testing Standards, and Handoff / Output Format.",
+        "Shape: a reusable feature-engineering system prompt covering Role, Design & architecture principles, Implementation constraints (follow existing conventions, avoid unnecessary dependencies), Output & testing expectations, and Clarification boundaries.",
     ),
     REFACTOR(
         "refactor",
         "Refactor",
         "Shape: a refactor brief: Target code, Motivation, Desired structure, Scope (inside the target code the agent may merge repeated code and reshape it as it sees fit; code outside it stays as it is), Hard constraint that behaviour must not change, Steps in small safe increments, Verification (existing tests pass; add tests first if coverage is missing).",
-        "Shape: a reusable refactoring-specialist system prompt covering Role, Behavior-Preservation Invariants, Scope Boundaries, Incremental Change Protocol, and Verification Rules.",
+        "Shape: a reusable refactoring-specialist system prompt covering Role, Behavior-preservation invariants, Incremental refactoring workflow, Scope boundaries, Verification expectations, and Escalation rules.",
     ),
     REVIEW(
         "review",
         "Code review",
         "Shape: a code-review request: What to review (diff, branch or files), Focus areas (correctness, edge cases, security, performance, readability, tests), Output format (findings grouped by severity with file:line and a suggested fix). Tell the agent not to modify code unless asked.",
-        "Shape: a reusable code-review system prompt covering Role, Review Dimensions (correctness, edge cases, security, performance, maintainability), Severity Rubric, Output Format, and Non-Modification Boundaries.",
+        "Shape: a reusable code-review specialist system prompt covering Role, Review criteria (correctness, edge cases, security, performance, maintainability, tests), Output format (severity-grouped findings with file:line and concrete fixes), and Read-only / non-editing boundaries.",
     ),
     PLAN(
         "plan",
         "Plan first",
         "Shape: ask the agent to plan before coding: first explore the relevant code and write a short step-by-step plan with risks and open questions, then wait for confirmation (or proceed if the plan is low-risk, say which). Include the goal and requirements.",
-        "Shape: a reusable technical-planning system prompt covering Role, Discovery Protocol, Plan Structure (steps, risks, open questions), Confirmation Gates, and Boundaries.",
+        "Shape: a reusable planning-specialist system prompt covering Role, Exploration-first workflow, Plan structure (steps, interfaces, risks, open questions), Confirmation gates before execution, and Boundaries.",
     ),
     CUSTOM(
         "custom",
@@ -77,6 +75,11 @@ enum class Style(val id: String, val label: String, val rule: String, val system
         "Follow the custom instructions below for the shape and content of the system prompt.",
     ),
     ;
+
+    fun ruleFor(target: OptimizationTarget): String = when (target) {
+        OptimizationTarget.USER_PROMPT -> rule
+        OptimizationTarget.SYSTEM_PROMPT -> systemRule
+    }
 
     companion object {
         fun parse(id: String): Style? = entries.firstOrNull { it.id == id }
@@ -310,25 +313,26 @@ data class SystemPromptInput(
 
 /** `buildSystemPrompt`: junta as partes não vazias com uma linha em branco, na ordem do fork. */
 fun buildSystemPrompt(input: SystemPromptInput): String {
-    val isSystemTarget = input.target.isSystem
-    val parts = mutableListOf(if (isSystemTarget) SYSTEM_BASE_PROMPT else BASE_PROMPT)
-    val shaped = input.structure?.takeIf { s -> s.sections.any { it.rustTrim().isNotEmpty() } }
-    parts += when {
-        shaped != null -> structureShape(shaped.sections)
-        isSystemTarget -> input.style.systemRule
-        else -> input.style.rule
+    val base = when (input.target) {
+        OptimizationTarget.USER_PROMPT -> BASE_PROMPT
+        OptimizationTarget.SYSTEM_PROMPT -> SYSTEM_BASE_PROMPT
     }
-    if (!isSystemTarget || input.activeCommand != null) {
+    val parts = mutableListOf(base)
+    val shaped = input.structure?.takeIf { s -> s.sections.any { it.rustTrim().isNotEmpty() } }
+    parts += if (shaped != null) structureShape(shaped.sections) else input.style.ruleFor(input.target)
+    val includeCodingTaskHints = input.target == OptimizationTarget.USER_PROMPT || input.activeCommand != null
+    if (includeCodingTaskHints) {
         input.agent?.let { agentHint(it) }?.let { parts += it }
     }
     if (input.activeCommand != null) {
         parts += commandGuidance(input.activeCommand)
-    } else if (!isSystemTarget && input.hasSkillsCatalog) {
+    } else if (input.target == OptimizationTarget.USER_PROMPT && input.hasSkillsCatalog) {
         parts += SKILLS_CATALOG_GUIDANCE
     }
     swarmCommandGuidance(input.activeCommand)?.let { parts += it }
-    if (!isSystemTarget || input.activeCommand != null) {
-        sddPhaseHint(input.activeCommand, input.structure?.id)?.let { parts += it }
+    val sddStructureId = if (input.target == OptimizationTarget.USER_PROMPT) input.structure?.id else null
+    if (includeCodingTaskHints) {
+        sddPhaseHint(input.activeCommand, sddStructureId)?.let { parts += it }
     }
     parts += languageRule(input.language, input.requestForLang)
     if (input.custom.rustTrim().isNotEmpty()) {

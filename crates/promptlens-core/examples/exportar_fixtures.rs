@@ -189,19 +189,18 @@ fn contexto_exemplo() -> ContextBlock {
     }
 }
 
-/// Sufixo do sistema: `system` = BASE + "\n\n" + sufixo (conferido aqui, falha se mudar).
-fn sufixo_sistema(sistema: &str, target: OptimizationTarget) -> &str {
-    let base = if target.is_system() {
-        SYSTEM_BASE.trim_end()
-    } else {
-        BASE
+/// Sufixo do sistema: `system` = base(alvo) + "\n\n" + sufixo (conferido aqui, falha se mudar).
+fn sufixo_sistema(sistema: &str, alvo: OptimizationTarget) -> &str {
+    let base = match alvo {
+        OptimizationTarget::UserPrompt => BASE,
+        OptimizationTarget::SystemPrompt => SYSTEM_BASE,
     };
     let resto = sistema
         .strip_prefix(base)
-        .expect("o sistema começa com a base esperada");
+        .expect("o sistema começa com a base do alvo");
     resto
         .strip_prefix("\n\n")
-        .expect("base é seguido de linha em branco")
+        .expect("a base é seguida de linha em branco")
 }
 
 // ---------------------------------------------------------------------------
@@ -248,9 +247,11 @@ fn caso_prompt(id: &str, rotulo: &str, modo: &str, p: &EnhanceParams<'_>) -> Val
         "id": id,
         "rotulo_ui": rotulo,
         "modo": modo,
+        "alvo": p.target.as_str(),
         "texto": p.prompt,
         "estilo": p.style.as_str(),
         "estrutura": p.structure.as_ref().map(|s| s.id.clone()),
+        "estrutura_secoes": p.structure.as_ref().filter(|s| find_structure(&s.id, &[]).is_none()).map(|s| s.sections.clone()),
         "idioma_saida": p.output_language,
         "agente": p.agent,
         "instrucoes_personalizadas": p.custom_instructions,
@@ -343,49 +344,78 @@ fn prompts_json() -> Value {
     p.other_files = &outros[..];
     casos.push(caso_prompt("arquivo-anexado", "Auto", "auto", &p));
 
-    // Casos de modo System Prompt (padrão, conciso, estrutura customizada, refinamento, continuação).
-    let mut casos_sistema = Vec::new();
-    let mut sp = EnhanceParams::new("You are a Rust security auditor.", &ctx_rico);
-    sp.target = OptimizationTarget::SystemPrompt;
-    sp.agent = Some("codex");
-    casos_sistema.push(caso_prompt("sistema-padrao", "Auto", "auto", &sp));
-
-    let mut sp_concise = EnhanceParams::new("Short triage persona", &ctx_vazio);
-    sp_concise.target = OptimizationTarget::SystemPrompt;
-    sp_concise.style = Style::Concise;
-    casos_sistema.push(caso_prompt(
-        "sistema-concise",
-        "Concise",
-        "concise",
-        &sp_concise,
+    // Casos de modo System prompt: padrão, Concise, estrutura personalizada, refinamento, continuação.
+    p = EnhanceParams::new(
+        "Act as a Rust reviewer who flags panics and unsafe blocks.",
+        &ctx_rico,
+    );
+    p.target = OptimizationTarget::SystemPrompt;
+    p.agent = Some("codex");
+    p.output_language = "en";
+    p.rules = aplicaveis.clone();
+    casos.push(caso_prompt(
+        "system-padrao",
+        "System",
+        "system-balanced",
+        &p,
     ));
 
-    let mut sp_struct = EnhanceParams::new("Agent persona for code reviews", &ctx_vazio);
-    sp_struct.target = OptimizationTarget::SystemPrompt;
-    sp_struct.structure = find_structure("brief", &[]);
-    casos_sistema.push(caso_prompt(
-        "sistema-estrutura",
-        "Estrutura brief",
-        "brief",
-        &sp_struct,
+    p = EnhanceParams::new("Short support bot persona.", &ctx_vazio);
+    p.target = OptimizationTarget::SystemPrompt;
+    p.style = Style::Concise;
+    p.output_language = "en";
+    casos.push(caso_prompt(
+        "system-conciso",
+        "System",
+        "system-concise",
+        &p,
     ));
 
-    let mut sp_refine = EnhanceParams::new("Security auditor persona", &ctx_vazio);
-    sp_refine.target = OptimizationTarget::SystemPrompt;
-    sp_refine.prior_result = Some("# Role\nSecurity auditor");
-    sp_refine.refinement = Some("Add stricter refusal boundary");
-    casos_sistema.push(caso_prompt(
-        "sistema-refinamento",
-        "Auto",
-        "auto",
-        &sp_refine,
+    p = EnhanceParams::new("Support bot for billing inquiries.", &ctx_vazio);
+    p.target = OptimizationTarget::SystemPrompt;
+    p.style = Style::Concise;
+    p.structure = Some(Structure {
+        id: "skill-doc".into(),
+        label: "Skill Doc".into(),
+        sections: vec![
+            "Persona".into(),
+            "Hard boundaries".into(),
+            "Response schema".into(),
+        ],
+    });
+    p.output_language = "en";
+    casos.push(caso_prompt(
+        "system-estrutura-custom",
+        "System",
+        "system-structure",
+        &p,
     ));
 
-    let mut sp_cont = EnhanceParams::new("continue", &ctx_vazio);
-    sp_cont.target = OptimizationTarget::SystemPrompt;
-    sp_cont.prior_result = Some("# Role\nSecurity auditor\n\n# Boundaries");
-    sp_cont.continuation = true;
-    casos_sistema.push(caso_prompt("sistema-continuacao", "Auto", "auto", &sp_cont));
+    let anterior_sys = "## Role\nYou are a billing support assistant.";
+    p = EnhanceParams::new("Support bot for billing inquiries.", &ctx_vazio);
+    p.target = OptimizationTarget::SystemPrompt;
+    p.prior_result = Some(anterior_sys);
+    p.refinement = Some("Add a stricter refusal boundary for refunds over $500.");
+    p.output_language = "en";
+    casos.push(caso_prompt(
+        "system-refinamento",
+        "System",
+        "system-refine",
+        &p,
+    ));
+
+    let parcial_sys = "## Role\nYou are a billing support assistant.\n\n## Boundaries";
+    p = EnhanceParams::new("Support bot for billing inquiries.", &ctx_vazio);
+    p.target = OptimizationTarget::SystemPrompt;
+    p.prior_result = Some(parcial_sys);
+    p.continuation = true;
+    p.output_language = "en";
+    casos.push(caso_prompt(
+        "system-continuacao",
+        "System",
+        "system-continue",
+        &p,
+    ));
 
     // Montagem direta do sistema com regras e instrução personalizada.
     let sistema = build_system_prompt(&SystemPromptInput {
@@ -546,9 +576,8 @@ fn prompts_json() -> Value {
 
     json!({
         "base": BASE,
-        "system_base": SYSTEM_BASE.trim_end(),
+        "system_base": SYSTEM_BASE,
         "casos": casos,
-        "casos_sistema": casos_sistema,
         "trecho_regras_do_sistema": trecho_regras,
         "idiomas_detectados": idiomas,
         "nomes_de_idioma": nomes,

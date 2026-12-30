@@ -58,10 +58,10 @@ internal object PromptsFixture {
 
     /** Contexto do exportador escolhido pelo caso (ver `caso_prompt` / `prompts_json`). */
     private fun contextoDoCaso(id: String, saida: String): ContextBlock = when (id) {
-        "comando-conhecido", "bypass-so-comando", "sistema-padrao" -> contextoRico()
+        "comando-conhecido", "bypass-so-comando", "system-padrao" -> contextoRico()
         "catalogo-skills-sem-comando" -> contextoSkills()
         "refinamento", "continuacao", "arquivo-anexado",
-        "sistema-concise", "sistema-estrutura", "sistema-refinamento", "sistema-continuacao",
+        "system-conciso", "system-estrutura-custom", "system-refinamento", "system-continuacao",
         -> ContextBlock()
         else -> if (saida == "en") contextoRico() else ContextBlock()
     }
@@ -79,14 +79,7 @@ internal object PromptsFixture {
         for (element in root.arr("casos")) {
             val c = element.let { it as JsonObject }
             val id = c.str("id")
-            ctx.case("casos/$id") { checkCaso(c, id, OptimizationTarget.USER_PROMPT) }
-        }
-
-        ctx.covers("casos_sistema")
-        for (element in root.arr("casos_sistema")) {
-            val c = element.let { it as JsonObject }
-            val id = c.str("id")
-            ctx.case("casos_sistema/$id") { checkCaso(c, id, OptimizationTarget.SYSTEM_PROMPT) }
+            ctx.case("casos/$id") { checkCaso(c, id) }
         }
 
         ctx.covers("trecho_regras_do_sistema")
@@ -185,10 +178,22 @@ internal object PromptsFixture {
     }
 
     /** Reconstrói os parâmetros do exportador a partir dos campos do caso e confere cada saída. */
-    private fun checkCaso(c: JsonObject, id: String, target: OptimizationTarget) {
+    private fun checkCaso(c: JsonObject, id: String) {
         val saida = c.str("idioma_saida")
+        val target = OptimizationTarget.parse(c.strOrNull("alvo")) ?: OptimizationTarget.USER_PROMPT
         val ctxBlock = contextoDoCaso(id, saida)
-        val structure: Structure? = c.strOrNull("estrutura")?.let { findStructure(it, emptyList()) }
+        val structureId = c.strOrNull("estrutura")
+        val structure: Structure? = structureId?.let { sid ->
+            findStructure(sid, emptyList()) ?: c["estrutura_secoes"]
+                ?.let { el -> if (el is kotlinx.serialization.json.JsonArray) el else null }
+                ?.let { arr ->
+                    Structure(
+                        id = sid,
+                        label = sid,
+                        sections = arr.map { it.jsonPrimitive.content },
+                    )
+                }
+        }
         val params = EnhanceParams(
             prompt = c.str("texto"),
             target = target,
@@ -211,11 +216,14 @@ internal object PromptsFixture {
         same("bypass", c.strOrNull("bypass"), input.bypass)
         same("prefixo_continuacao", c.strOrNull("prefixo_continuacao"), input.continuationPrefix)
         val sufixo = c.strOrNull("system_sufixo")
-        val expectedBase = if (target.isSystem) SYSTEM_BASE_PROMPT else BASE_PROMPT
         if (sufixo == null) {
             same("bypass presente quando nao ha sistema", true, input.bypass != null)
         } else {
-            same("system = BASE + sufixo", expectedBase + "\n\n" + sufixo, input.system)
+            val expectedBase = when (target) {
+                OptimizationTarget.USER_PROMPT -> BASE_PROMPT
+                OptimizationTarget.SYSTEM_PROMPT -> SYSTEM_BASE_PROMPT
+            }
+            same("system = base + sufixo", expectedBase + "\n\n" + sufixo, input.system)
         }
         same("user", c.str("user"), input.user)
     }

@@ -419,8 +419,9 @@ pub struct Settings {
     pub ui_language: String,
     /// Idioma de saída do prompt: `auto` ou código (`en`, `pt`...).
     pub output_language: String,
-    pub style: String,
+    /// Alvo de otimização: `user_prompt` (padrão) ou `system_prompt`.
     pub optimization_target: crate::prompts::OptimizationTarget,
+    pub style: String,
     pub structure_id: Option<String>,
     pub agent: Option<String>,
     pub context_level: String,
@@ -587,8 +588,8 @@ impl Default for Settings {
         Self {
             ui_language: "pt-BR".into(),
             output_language: "auto".into(),
+            optimization_target: crate::prompts::OptimizationTarget::default(),
             style: "balanced".into(),
-            optimization_target: crate::prompts::OptimizationTarget::UserPrompt,
             structure_id: None,
             agent: None,
             context_level: "standard".into(),
@@ -1497,6 +1498,27 @@ mod tests {
         }"#;
         let parsed: CustomStyle = serde_json::from_str(raw).unwrap();
         assert_eq!(parsed.color, CustomStyleColor::Amber);
+    }
+
+    #[test]
+    fn optimization_target_defaults_for_legacy_settings_and_roundtrips() {
+        let legacy: Settings = serde_json::from_str(r#"{"style":"concise"}"#).unwrap();
+        assert_eq!(
+            legacy.optimization_target,
+            crate::prompts::OptimizationTarget::UserPrompt
+        );
+
+        let (_d, s) = store();
+        let saved = Settings {
+            optimization_target: crate::prompts::OptimizationTarget::SystemPrompt,
+            ..Settings::default()
+        };
+        s.save_settings(&saved).unwrap();
+        let reloaded = s.settings().unwrap();
+        assert_eq!(
+            reloaded.optimization_target,
+            crate::prompts::OptimizationTarget::SystemPrompt
+        );
     }
 
     #[test]

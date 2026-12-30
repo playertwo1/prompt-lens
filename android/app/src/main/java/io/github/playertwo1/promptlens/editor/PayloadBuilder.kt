@@ -4,6 +4,7 @@ import io.github.playertwo1.promptlens.core.ContextBlock
 import io.github.playertwo1.promptlens.core.ContextLevel
 import io.github.playertwo1.promptlens.core.EnhanceParams
 import io.github.playertwo1.promptlens.core.Item
+import io.github.playertwo1.promptlens.core.OptimizationTarget
 import io.github.playertwo1.promptlens.core.RedactionReport
 import io.github.playertwo1.promptlens.core.Rule
 import io.github.playertwo1.promptlens.core.Structure
@@ -230,7 +231,6 @@ class PayloadBuilder(
         )
         val baseEnvelope = envelopeFor(
             text = redacted.draftReport.text,
-            target = draft.target,
             style = style,
             structure = structure,
             fitted = packed.fitted,
@@ -238,6 +238,7 @@ class PayloadBuilder(
             priorResult = redacted.priorReport?.text,
             refinement = redacted.refinementReport?.text,
             forceNoBypass = draft.skillSelection != SkillSelectionMode.Off || draft.swarmSelection != SwarmSelectionMode.Off,
+            target = draft.target,
         )
         val resolvedDirectives = when (val resolved = resolveDirectives(draft, baseEnvelope.activeCommand)) {
             is DirectivesResolution.Ready -> resolved
@@ -480,7 +481,6 @@ class PayloadBuilder(
      */
     private fun envelopeFor(
         text: String,
-        target: io.github.playertwo1.promptlens.core.OptimizationTarget,
         style: Style,
         structure: Structure?,
         fitted: List<Item>,
@@ -488,17 +488,18 @@ class PayloadBuilder(
         priorResult: String? = null,
         refinement: String? = null,
         forceNoBypass: Boolean = false,
+        target: OptimizationTarget = OptimizationTarget.USER_PROMPT,
     ): Envelope {
         val input = buildEnhanceInput(
             EnhanceParams(
                 prompt = text,
-                target = target,
                 style = style,
                 structure = structure,
                 context = ContextBlock(items = fitted),
                 rules = activeRules,
                 priorResult = priorResult,
                 refinement = refinement,
+                target = target,
             ),
         )
         if (input.bypass == null || (fitted.isEmpty() && !forceNoBypass)) {
@@ -506,22 +507,22 @@ class PayloadBuilder(
         }
         val system = buildSystemPrompt(
             SystemPromptInput(
-                target = target,
                 style = style,
                 structure = structure,
                 requestForLang = text,
                 rules = activeRules,
+                target = target,
             ),
         )
         val user = buildUserMessageWithRefinement(
-            fitted,
-            text,
-            emptyList(),
-            emptyList(),
-            priorResult,
-            refinement,
-            false,
-            target,
+            context = fitted,
+            prompt = text,
+            images = emptyList(),
+            otherFiles = emptyList(),
+            priorResult = priorResult,
+            refinement = refinement,
+            continuation = false,
+            target = target,
         )
         return Envelope(system, user, null, null)
     }

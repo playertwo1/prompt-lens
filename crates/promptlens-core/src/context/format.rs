@@ -359,8 +359,12 @@ pub fn build_user_message_with_refinement(
     )
 }
 
-/// Mensagem final do usuário parametrizada pelo alvo de otimização (`UserPrompt` ou `SystemPrompt`).
-#[allow(clippy::too_many_arguments)]
+/// Mensagem final do usuário com suporte a alvo de otimização (`UserPrompt` ou `SystemPrompt`),
+/// refinamento iterativo (`<previous_prompt>` e `<refinement_instruction>`) e continuação.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Espelha a assinatura pública de build_user_message_with_refinement adicionando apenas o alvo de otimização."
+)]
 pub fn build_user_message_for_target(
     context: &[Item],
     prompt: &str,
@@ -371,7 +375,6 @@ pub fn build_user_message_for_target(
     continuation: bool,
     target: crate::prompts::OptimizationTarget,
 ) -> String {
-    let is_system = target.is_system();
     let mut sections: Vec<String> = Vec::new();
     let ctx = format_project_context(context);
     if !ctx.is_empty() {
@@ -380,10 +383,17 @@ pub fn build_user_message_for_target(
     sections.push(format!("<request>\n{}\n</request>", prompt.trim()));
     let prior = prior_result.map(str::trim).filter(|s| !s.is_empty());
     let refine = refinement.map(str::trim).filter(|s| !s.is_empty());
-    let rewrite_instruction = if is_system {
-        "Rewrite the request above into a reusable system prompt."
-    } else {
-        "Rewrite the request above into the final prompt."
+    let (rewrite_instruction, refine_instruction, continue_instruction) = match target {
+        crate::prompts::OptimizationTarget::UserPrompt => (
+            "Rewrite the request above into the final prompt.",
+            "Revise the previous prompt above according to the refinement instruction, while staying faithful to the original request and project context.",
+            "The previous prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation.",
+        ),
+        crate::prompts::OptimizationTarget::SystemPrompt => (
+            "Rewrite the request above into the final reusable system prompt.",
+            "Revise the previous system prompt above according to the refinement instruction, while staying faithful to the original intent and project context.",
+            "The previous system prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the system prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation.",
+        ),
     };
     if continuation {
         if let Some(prior) = prior {
@@ -391,12 +401,7 @@ pub fn build_user_message_for_target(
                 "<previous_prompt>\n{}\n</previous_prompt>",
                 as_material(prior)
             ));
-            let cont_instruction = if is_system {
-                "The previous system prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the system prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation."
-            } else {
-                "The previous prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation."
-            };
-            sections.push(cont_instruction.to_string());
+            sections.push(continue_instruction.to_string());
         } else {
             sections.push(rewrite_instruction.to_string());
         }
@@ -409,11 +414,6 @@ pub fn build_user_message_for_target(
             "<refinement_instruction>\n{}\n</refinement_instruction>",
             as_material(refine)
         ));
-        let refine_instruction = if is_system {
-            "Revise the previous system prompt above according to the refinement instruction, while staying faithful to the original request, reusable system-instruction framing, and project context."
-        } else {
-            "Revise the previous prompt above according to the refinement instruction, while staying faithful to the original request and project context."
-        };
         sections.push(refine_instruction.to_string());
     } else {
         sections.push(rewrite_instruction.to_string());
