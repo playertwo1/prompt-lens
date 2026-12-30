@@ -221,6 +221,8 @@ class AppGraph(
         onTokenEncodingChange = settings::setTokenEncoding,
         customTokenBudgetFlow = customTokenBudget,
         onCustomTokenBudgetChange = { budget -> customTokenBudget.value = budget?.takeIf { it > 0 } },
+        initialTarget = settings.optimizationTarget.value,
+        onTargetChange = settings::setOptimizationTarget,
     )
     val skillPromptEnhancer: SkillPromptEnhancer = SkillPromptEnhancer(
         catalog = skillCatalog,

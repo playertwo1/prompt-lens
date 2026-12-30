@@ -688,6 +688,7 @@ impl AppState {
                     style: style_b,
                     structure: structure_b,
                 },
+                target: settings.optimization_target,
                 agent: settings.agent.clone(),
                 output_language: settings.output_language.clone(),
                 custom_instructions,

@@ -4,6 +4,7 @@ import io.github.playertwo1.promptlens.core.ContextBlock
 import io.github.playertwo1.promptlens.core.ContextLevel
 import io.github.playertwo1.promptlens.core.EnhanceParams
 import io.github.playertwo1.promptlens.core.Item
+import io.github.playertwo1.promptlens.core.OptimizationTarget
 import io.github.playertwo1.promptlens.core.RedactionReport
 import io.github.playertwo1.promptlens.core.Rule
 import io.github.playertwo1.promptlens.core.Structure
@@ -246,6 +247,7 @@ class PayloadBuilder(
             priorResult = redacted.priorReport?.text,
             refinement = redacted.refinementReport?.text,
             forceNoBypass = draft.skillSelection != SkillSelectionMode.Off || draft.swarmSelection != SwarmSelectionMode.Off,
+            target = draft.target,
         )
         val directives = when (val resolved = resolveDirectives(draft, baseEnvelope.activeCommand)) {
             is DirectivesResolution.Ready -> resolved.directives
@@ -341,6 +343,7 @@ class PayloadBuilder(
         priorResult: String? = null,
         refinement: String? = null,
         forceNoBypass: Boolean = false,
+        target: OptimizationTarget = OptimizationTarget.USER_PROMPT,
     ): Envelope {
         val input = buildEnhanceInput(
             EnhanceParams(
@@ -351,15 +354,31 @@ class PayloadBuilder(
                 rules = activeRules,
                 priorResult = priorResult,
                 refinement = refinement,
+                target = target,
             ),
         )
         if (input.bypass == null || (fitted.isEmpty() && !forceNoBypass)) {
             return Envelope(input.system, input.user, input.activeCommand, input.bypass)
         }
         val system = buildSystemPrompt(
-            SystemPromptInput(style = style, structure = structure, requestForLang = text, rules = activeRules),
+            SystemPromptInput(
+                style = style,
+                structure = structure,
+                requestForLang = text,
+                rules = activeRules,
+                target = target,
+            ),
         )
-        val user = buildUserMessageWithRefinement(fitted, text, emptyList(), emptyList(), priorResult, refinement, false)
+        val user = buildUserMessageWithRefinement(
+            context = fitted,
+            prompt = text,
+            images = emptyList(),
+            otherFiles = emptyList(),
+            priorResult = priorResult,
+            refinement = refinement,
+            continuation = false,
+            target = target,
+        )
         return Envelope(system, user, null, null)
     }
 

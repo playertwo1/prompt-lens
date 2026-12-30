@@ -84,7 +84,7 @@ use promptlens_core::presets::{
     KeySource, PRESETS, Profile, ProviderKind, detect_present_env_vars, preset_or_custom,
     secret_key_name,
 };
-use promptlens_core::prompts::{Style, stitch_continuation};
+use promptlens_core::prompts::{OptimizationTarget, Style, stitch_continuation};
 use promptlens_core::providers::ModelInfo;
 use promptlens_core::quick::{
     QuickFolder, QuickImportReport, QuickImportWarning, QuickImportWarningKind, QuickLibrary,

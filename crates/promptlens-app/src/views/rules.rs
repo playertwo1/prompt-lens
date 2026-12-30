@@ -75,6 +75,7 @@ pub(crate) fn build_rules_prompt_preview(s: &AppState) -> PromptPreview {
     let project_key = s.project_key();
     let rules = applicable_rules(&s.rules, workspace_name, project_key.as_deref());
     let prompt = build_system_prompt(&SystemPromptInput {
+        target: s.settings.optimization_target,
         style,
         structure: structure.as_ref(),
         agent: s.settings.agent.as_deref(),

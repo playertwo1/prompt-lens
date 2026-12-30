@@ -891,6 +891,7 @@ impl AppState {
                 refinement: expanded_refinement,
                 continuation,
                 context: block.clone(),
+                target: settings.optimization_target,
                 style,
                 structure,
                 agent: settings.agent.clone(),

@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.settings
 
 import android.content.Context
+import io.github.playertwo1.promptlens.core.OptimizationTarget
 import io.github.playertwo1.promptlens.core.TokenEncoding
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,14 @@ class SettingsStore(context: Context) {
         _tokenEncoding.value = encoding
     }
 
+    private val _optimizationTarget = MutableStateFlow(readOptimizationTarget())
+    val optimizationTarget: StateFlow<OptimizationTarget> = _optimizationTarget.asStateFlow()
+
+    fun setOptimizationTarget(target: OptimizationTarget) {
+        prefs.edit().putString(KEY_OPTIMIZATION_TARGET, target.id).apply()
+        _optimizationTarget.value = target
+    }
+
     private val _historyRetentionDays = MutableStateFlow(prefs.getInt(KEY_RETENTION, 0))
 
     /** Prazo das conversas paradas, em dias. 0 = guardar até apagar. Favoritas nunca vencem. */
@@ -43,10 +52,13 @@ class SettingsStore(context: Context) {
 
     private fun readTokenEncoding(): TokenEncoding = TokenEncoding.fromWireName(prefs.getString(KEY_TOKEN_ENCODING, null))
 
+    private fun readOptimizationTarget(): OptimizationTarget = OptimizationTarget.fromWireName(prefs.getString(KEY_OPTIMIZATION_TARGET, null))
+
     private companion object {
         const val FILE = "promptlens_settings"
         const val KEY_THEME = "theme_mode"
         const val KEY_TOKEN_ENCODING = "bpe_encoding"
+        const val KEY_OPTIMIZATION_TARGET = "optimization_target"
         const val KEY_RETENTION = "history_retention_days"
     }
 }

@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.editor
 
 import io.github.playertwo1.promptlens.core.FidelityReport
+import io.github.playertwo1.promptlens.core.OptimizationTarget
 import io.github.playertwo1.promptlens.core.ScopeMode
 import io.github.playertwo1.promptlens.core.TokenEncoding
 import io.github.playertwo1.promptlens.core.appendToDraft
@@ -64,6 +65,8 @@ class EditorSession(
     private val onCustomTokenBudgetChange: (Int?) -> Unit = { budget ->
         (customTokenBudgetFlow as? MutableStateFlow)?.value = budget
     },
+    private val initialTarget: OptimizationTarget = OptimizationTarget.USER_PROMPT,
+    private val onTargetChange: (OptimizationTarget) -> Unit = {},
 ) {
     private val lock = Any()
     private var job: Job? = null
@@ -87,6 +90,7 @@ class EditorSession(
                 projectId = null,
                 level = DEFAULT_CONTEXT_LEVEL,
                 attachments = emptyList(),
+                target = initialTarget,
             ),
         ),
     )
@@ -115,6 +119,11 @@ class EditorSession(
     fun updateText(text: String) = changeDraft { d -> if (d.text == text) null else d.copy(text = text) }
 
     fun setMode(mode: EditorMode) = changeDraft { d -> if (d.mode == mode) null else d.copy(mode = mode) }
+
+    fun setOptimizationTarget(target: OptimizationTarget) {
+        onTargetChange(target)
+        changeDraft { d -> if (d.target == target) null else d.copy(target = target) }
+    }
 
     fun setLevel(level: Int) {
         val clamped = level.coerceIn(MIN_CONTEXT_LEVEL, MAX_CONTEXT_LEVEL)
@@ -530,7 +539,7 @@ class EditorSession(
     /** Texto e escolhas para o SavedState da Activity. */
     fun snapshot(): DraftSnapshot {
         val d = _state.value.draft
-        return DraftSnapshot(d.text, d.mode, d.level, d.projectId, d.attachments, d.structureId)
+        return DraftSnapshot(d.text, d.mode, d.level, d.projectId, d.attachments, d.structureId, d.target)
     }
 
     /** Restaura só em sessão nova (sem edições), por exemplo após morte do processo. Não repete melhorias. */
@@ -546,6 +555,7 @@ class EditorSession(
                     projectId = snapshot.projectId,
                     attachments = snapshot.attachments,
                     structureId = snapshot.structureId,
+                    target = snapshot.target,
                     revision = 1L,
                 ),
             )
