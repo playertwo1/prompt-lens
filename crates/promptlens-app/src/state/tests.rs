@@ -2319,7 +2319,7 @@ fn sequential_and_racing_attachments_enforce_max_images_and_clean_up_rejected_fi
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn run_headless_gpui_test<F, Fut>(f: F)
+pub(super) fn run_headless_gpui_test<F, Fut>(f: F)
 where
     F: FnOnce(gpui::AsyncApp) -> Fut + 'static,
     Fut: std::future::Future<Output = ()> + 'static,

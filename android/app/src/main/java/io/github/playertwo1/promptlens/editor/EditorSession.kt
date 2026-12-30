@@ -60,6 +60,10 @@ class EditorSession(
     private val onTokenEncodingChange: (TokenEncoding) -> Unit = { encoding ->
         (tokenEncodingFlow as? MutableStateFlow)?.value = encoding
     },
+    private val customTokenBudgetFlow: StateFlow<Int?> = MutableStateFlow(null),
+    private val onCustomTokenBudgetChange: (Int?) -> Unit = { budget ->
+        (customTokenBudgetFlow as? MutableStateFlow)?.value = budget
+    },
 ) {
     private val lock = Any()
     private var job: Job? = null
@@ -91,6 +95,11 @@ class EditorSession(
     val tokenEncoding: StateFlow<TokenEncoding> get() = tokenEncodingFlow
 
     fun setTokenEncoding(encoding: TokenEncoding) = onTokenEncodingChange(encoding)
+
+    val customTokenBudget: StateFlow<Int?> get() = customTokenBudgetFlow
+
+    /** Define um teto personalizado de tokens; valores `<= 0` ou `null` voltam ao padrão do nível. */
+    fun setCustomTokenBudget(budget: Int?) = onCustomTokenBudgetChange(budget?.takeIf { it > 0 })
 
     val source: ResultSource get() = improver.source
 

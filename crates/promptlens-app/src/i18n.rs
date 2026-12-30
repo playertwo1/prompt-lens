@@ -711,6 +711,33 @@ const TABLE: &[Entry] = &[
     ),
     ("ui.token_tree_toggle", "Árvore de tokens", "Token tree"),
     (
+        "ui.tokenizer_o200k_label",
+        "GPT-4o / série o",
+        "GPT-4o / o-series",
+    ),
+    (
+        "ui.tokenizer_cl100k_label",
+        "GPT-4 / Legado",
+        "GPT-4 / Legacy",
+    ),
+    (
+        "ui.token_budget_title",
+        "Orçamento de tokens",
+        "Token budget",
+    ),
+    ("ui.token_budget_reset", "Redefinir", "Reset"),
+    (
+        "ui.token_budget_level_default",
+        "Padrão do nível",
+        "Level default",
+    ),
+    (
+        "ui.token_budget_custom_label",
+        "Tokens personalizados",
+        "Custom tokens",
+    ),
+    ("ui.token_budget_placeholder", "Ex.: 16000", "e.g. 16000"),
+    (
         "ui.token_tree_empty",
         "Nenhum arquivo acima do limite de tokens selecionado.",
         "No files above the selected token threshold.",
