@@ -621,6 +621,11 @@ impl AppState {
         let project_key = self.project_key();
         let project_name = self.project.as_ref().map(|p| p.name.as_str());
         let workspace = project_name.unwrap_or("");
+        let skill_catalog = if self.improve_skill_mode.is_off() {
+            Vec::new()
+        } else {
+            self.prompt_skill_catalog()
+        };
         resolve_editor(&EditorResolutionInput {
             rules: &self.rules,
             workspace,
@@ -635,6 +640,10 @@ impl AppState {
             request_for_lang: prompt,
             custom_instructions: &custom_instructions,
             mask_rule_texts: self.prefs.mask_secrets,
+            skill_mode: &self.improve_skill_mode,
+            skill_catalog: &skill_catalog,
+            swarm_mode: &self.improve_swarm_mode,
+            lang: self.lang,
         })
     }
 

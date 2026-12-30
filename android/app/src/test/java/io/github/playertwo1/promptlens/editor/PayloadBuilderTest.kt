@@ -2,6 +2,9 @@ package io.github.playertwo1.promptlens.editor
 
 import io.github.playertwo1.promptlens.core.SwarmTemplateId
 import io.github.playertwo1.promptlens.skills.BuiltInSkills
+import io.github.playertwo1.promptlens.skills.OriginKind
+import io.github.playertwo1.promptlens.skills.OriginReason
+import io.github.playertwo1.promptlens.skills.OriginSource
 import io.github.playertwo1.promptlens.skills.SkillDynamicPromptBuilder
 import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import io.github.playertwo1.promptlens.swarm.SwarmSelectionMode
@@ -332,6 +335,59 @@ class PayloadBuilderTest {
         assertEquals("/boost", typed.activeCommand)
         assertTrue(typed.system.contains("Não acrescente nenhum outro comando"))
         assertFalse(typed.system.contains("Comece o prompt com `/swarm`"))
+    }
+
+    @Test
+    fun originsRecordActiveSkillsSwarmAndHarmonyDirectives() {
+        val off = ready(PayloadBuilder().build(draft("migrar fila")))
+        assertFalse(off.origins.any { it.id.startsWith("skill:") || it.id.startsWith("swarm:") || it.id == "directives:harmony" })
+
+        val bothManual = ready(
+            PayloadBuilder().build(
+                draft("migrar fila").copy(
+                    skillSelection = SkillSelectionMode.Manual(BuiltInSkills.PLAN),
+                    swarmSelection = SwarmSelectionMode.Manual(SwarmTemplateId.Teamwork),
+                ),
+            ),
+        )
+        val skillOrigin = bothManual.origins.single { it.id == "skill:${BuiltInSkills.PLAN}" }
+        assertEquals(OriginKind.Skill, skillOrigin.kind)
+        assertEquals(OriginSource.Embutida, skillOrigin.source)
+        assertEquals(OriginReason.SKILL_ATIVA, skillOrigin.reason)
+        assertTrue(skillOrigin.revision.isNotEmpty())
+
+        val swarmOrigin = bothManual.origins.single { it.id == "swarm:${SwarmTemplateId.Teamwork.wireName}" }
+        assertEquals(OriginKind.InstrucaoInterna, swarmOrigin.kind)
+        assertEquals(OriginSource.Embutida, swarmOrigin.source)
+        assertEquals(OriginReason.ENXAME_ATIVO, swarmOrigin.reason)
+        assertTrue(swarmOrigin.revision.isNotEmpty())
+
+        val harmonyOrigin = bothManual.origins.single { it.id == "directives:harmony" }
+        assertEquals(OriginKind.InstrucaoInterna, harmonyOrigin.kind)
+        assertEquals(OriginSource.Embutida, harmonyOrigin.source)
+        assertEquals(OriginReason.DIRETIVAS_HARMONIA, harmonyOrigin.reason)
+        assertTrue(harmonyOrigin.revision.isNotEmpty())
+
+        val combinedAndAuto = ready(
+            PayloadBuilder().build(
+                draft("migrar fila").copy(
+                    skillSelection = SkillSelectionMode.Combined(listOf(BuiltInSkills.GRILL_ME, BuiltInSkills.PLAN)),
+                    swarmSelection = SwarmSelectionMode.Auto,
+                ),
+            ),
+        )
+        assertTrue(combinedAndAuto.origins.any { it.id == "skill:${BuiltInSkills.GRILL_ME}" })
+        assertTrue(combinedAndAuto.origins.any { it.id == "skill:${BuiltInSkills.PLAN}" })
+        assertTrue(combinedAndAuto.origins.any { it.id == "swarm:auto" && it.reason == OriginReason.ENXAME_ATIVO })
+        assertTrue(combinedAndAuto.origins.any { it.id == "directives:harmony" })
+
+        val onlyAutoSkill = ready(
+            PayloadBuilder().build(
+                draft("migrar fila").copy(skillSelection = SkillSelectionMode.Auto),
+            ),
+        )
+        assertTrue(onlyAutoSkill.origins.any { it.id == "skill:auto" && it.revision.isNotEmpty() })
+        assertFalse(onlyAutoSkill.origins.any { it.id == "directives:harmony" })
     }
 
     private companion object {

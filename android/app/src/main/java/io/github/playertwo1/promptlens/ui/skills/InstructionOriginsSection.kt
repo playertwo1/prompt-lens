@@ -152,6 +152,8 @@ fun originReasonLabel(code: String): String = when (code) {
     OriginReason.PADRAO_EMBUTIDO -> stringResource(R.string.origins_reason_padrao_embutido)
     OriginReason.ESTRUTURA_SELECIONADA -> stringResource(R.string.origins_reason_estrutura_selecionada)
     OriginReason.SKILL_ATIVA -> stringResource(R.string.origins_reason_skill_ativa)
+    OriginReason.ENXAME_ATIVO -> stringResource(R.string.origins_reason_enxame_ativo)
+    OriginReason.DIRETIVAS_HARMONIA -> stringResource(R.string.origins_reason_diretivas_harmonia)
     OriginReason.VERSAO_FIXADA -> stringResource(R.string.origins_reason_versao_fixada)
     OriginReason.REGRA_PROJETO -> stringResource(R.string.origins_reason_regra_projeto)
     OriginReason.REGRA_GLOBAL -> stringResource(R.string.origins_reason_regra_global)

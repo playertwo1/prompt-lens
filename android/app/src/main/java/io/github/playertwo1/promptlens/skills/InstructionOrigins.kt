@@ -43,6 +43,8 @@ object OriginReason {
     const val PADRAO_EMBUTIDO = "padrao_embutido"
     const val ESTRUTURA_SELECIONADA = "estrutura_selecionada"
     const val SKILL_ATIVA = "skill_ativa"
+    const val ENXAME_ATIVO = "enxame_ativo"
+    const val DIRETIVAS_HARMONIA = "diretivas_harmonia"
     const val VERSAO_FIXADA = "versao_fixada"
     const val REGRA_PROJETO = "regra_projeto"
     const val REGRA_GLOBAL = "regra_global"
@@ -156,7 +158,12 @@ private fun stripPathAndScheme(value: String): String {
         val segment = s.split('/', '\\').lastOrNull { it.isNotBlank() }.orEmpty()
         s = segment
     }
-    if (s.contains(':') && !s.startsWith("editor:") && !s.startsWith("structure:")) {
+    val hasAllowedPrefix = s.startsWith("editor:") ||
+        s.startsWith("structure:") ||
+        s.startsWith("skill:") ||
+        s.startsWith("swarm:") ||
+        s.startsWith("directives:")
+    if (s.contains(':') && !hasAllowedPrefix) {
         val tail = s.substringAfterLast(':')
         if (tail.isNotBlank()) s = tail
     }

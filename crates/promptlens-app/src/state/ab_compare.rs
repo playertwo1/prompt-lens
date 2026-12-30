@@ -208,6 +208,7 @@ pub struct AbCompareState {
     pub prepared: Option<Arc<PreparedAbJob>>,
     pub context_block: Option<ContextBlock>,
     pub assertions: OutputAssertions,
+    pub origins: Vec<InstructionOrigin>,
 }
 
 impl AbCompareState {
@@ -559,6 +560,7 @@ impl AppState {
             .find(|p| p.id == model_b)
             .map_or_else(|| model_b.clone(), |p| p.label.clone());
 
+        let resolved_origins = self.resolve_editor_instructions(&prompt).origins;
         self.enhance_gen = self.enhance_gen.wrapping_add(1);
         let generation = self.enhance_gen;
         let gather_cancel = CancellationToken::new();
@@ -597,6 +599,7 @@ impl AppState {
             prepared: None,
             context_block: None,
             assertions: self.ab_assertions.clone().sanitize(),
+            origins: resolved_origins,
         });
 
         let live_vars_gen = self.live_vars_gen;

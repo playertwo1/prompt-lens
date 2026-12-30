@@ -2308,6 +2308,7 @@ mod tests {
             prepared: None,
             context_block: None,
             assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+            origins: vec![],
         };
 
         let done_slot = || AbSlotPhase::Done {

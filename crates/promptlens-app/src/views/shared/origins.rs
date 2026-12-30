@@ -38,6 +38,8 @@ pub fn origin_reason_label(l: L, code: &str) -> String {
         reason::PADRAO_EMBUTIDO => l.t("ui.origins_reason_padrao_embutido").to_string(),
         reason::ESTRUTURA_SELECIONADA => l.t("ui.origins_reason_estrutura_selecionada").to_string(),
         reason::SKILL_ATIVA => l.t("ui.origins_reason_skill_ativa").to_string(),
+        reason::ENXAME_ATIVO => l.t("ui.origins_reason_enxame_ativo").to_string(),
+        reason::DIRETIVAS_HARMONIA => l.t("ui.origins_reason_diretivas_harmonia").to_string(),
         reason::VERSAO_FIXADA => l.t("ui.origins_reason_versao_fixada").to_string(),
         reason::REGRA_PROJETO => l.t("ui.origins_reason_regra_projeto").to_string(),
         reason::REGRA_GLOBAL => l.t("ui.origins_reason_regra_global").to_string(),
@@ -66,6 +68,7 @@ pub struct OriginCardView {
     pub revision_line: Option<String>,
     pub project_line: Option<String>,
     pub discarded_lines: Vec<String>,
+    pub highlight_directive: bool,
 }
 
 /// Modelo de apresentação do painel "Ver origem", separando ativos e indisponíveis.
@@ -100,14 +103,22 @@ pub fn build_origins_view_model(l: L, origins: &[InstructionOrigin]) -> OriginsV
                     )
                 })
                 .collect();
+            let is_swarm = safe_id.starts_with("swarm:");
+            let highlight_directive = safe_id.starts_with("skill:") || is_swarm;
+            let kind_label = if is_swarm {
+                l.t("ui.origins_kind_swarm")
+            } else {
+                origin_kind_label(l, origin.kind, origin.source)
+            };
             active.push(OriginCardView {
                 id: safe_id,
-                kind_label: origin_kind_label(l, origin.kind, origin.source),
+                kind_label,
                 source_label: origin_source_label(l, origin.source),
                 reason_label: origin_reason_label(l, &origin.reason),
                 revision_line,
                 project_line,
                 discarded_lines,
+                highlight_directive,
             });
         } else {
             let src = origin_source_label(l, OriginSource::Indisponivel);
@@ -203,8 +214,17 @@ pub fn origins_panel(
             .py(px(6.))
             .rounded(px(RADIUS_SM))
             .border_1()
-            .border_color(p.border())
-            .bg(p.card())
+            .border_color(if card.highlight_directive {
+                p.primary()
+            } else {
+                p.border()
+            })
+            .when(card.highlight_directive, |d| d.border_l_2())
+            .bg(if card.highlight_directive {
+                p.primary_tint()
+            } else {
+                p.card()
+            })
             .flex()
             .flex_col()
             .gap(px(3.))
@@ -220,9 +240,19 @@ pub fn origins_panel(
                             .py(px(1.))
                             .rounded(px(RADIUS_SM))
                             .border_1()
-                            .border_color(p.border())
+                            .border_color(if card.highlight_directive {
+                                p.primary()
+                            } else {
+                                p.border()
+                            })
                             .bg(p.surface())
-                            .child(ui.micro(card.kind_label).text_color(p.text())),
+                            .child(ui.micro(card.kind_label).text_color(
+                                if card.highlight_directive {
+                                    p.primary()
+                                } else {
+                                    p.text()
+                                },
+                            )),
                     )
                     .child(
                         div()
@@ -237,7 +267,11 @@ pub fn origins_panel(
             )
             .child(
                 ui.mono(card.id, TEXT_MICRO)
-                    .text_color(p.text())
+                    .text_color(if card.highlight_directive {
+                        p.primary()
+                    } else {
+                        p.text()
+                    })
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(ui.micro(card.reason_label).text_color(p.text2()));

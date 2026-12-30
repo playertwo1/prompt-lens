@@ -27,6 +27,8 @@ pub enum Pop {
     Attachments,
     MiniAnchor,
     Scope,
+    DirectiveSkill,
+    DirectiveSwarm,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

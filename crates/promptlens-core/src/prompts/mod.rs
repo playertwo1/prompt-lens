@@ -520,7 +520,7 @@ fn swarm_command_guidance(command: Option<&str>) -> Option<&'static str> {
 
 const SKILLS_CATALOG_GUIDANCE: &str = "The project context lists installed skills and slash commands available to the agent. Treat them as capabilities the agent already has: do not spell out procedures a listed skill already covers, and name a command or skill only when the request directly asks for that workflow.";
 
-const SKILLS_WITH_SWARM_GUIDANCE: &str = "Skills and swarm are both active. Write one single prompt that integrates them: the skills define the method and quality criteria of the work, and the swarm defines who does each part and how the work is coordinated. Assign the skill strategy to the subagents or steps where it applies, merge repeated steps and checks, and do not write one block per directive. If the two conflict, keep the user's intent and record the conflict in the open points section.";
+pub(crate) const SKILLS_WITH_SWARM_GUIDANCE: &str = "Skills and swarm are both active. Write one single prompt that integrates them: the skills define the method and quality criteria of the work, and the swarm defines who does each part and how the work is coordinated. Assign the skill strategy to the subagents or steps where it applies, merge repeated steps and checks, and do not write one block per directive. If the two conflict, keep the user's intent and record the conflict in the open points section.";
 
 fn language_rule(language: &str, request_for_lang: &str) -> String {
     let resolved = if language == "auto" {

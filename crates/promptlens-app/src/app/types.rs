@@ -973,6 +973,7 @@ impl PromptLens {
             models_account: None,
             models_account_visible_limit: crate::views::models::MODEL_PICKER_MAX_VISIBLE,
             ab_diff_mode: AbDiffMode::VsOriginal,
+            ab_origins_open: false,
             history_diff: false,
             filters_open: false,
             context_strip_expanded: false,

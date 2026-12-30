@@ -483,6 +483,78 @@ impl AppState {
         true
     }
 
+    /// Coleta o catálogo atual de skills (embutidas + importadas) para resolução de diretivas e origens.
+    pub(crate) fn prompt_skill_catalog(&self) -> Vec<promptlens_core::skills::catalog::Skill> {
+        self.agents
+            .as_ref()
+            .map(|hub| {
+                hub.catalog(|c| {
+                    promptlens_core::skills::catalog::built_in()
+                        .iter()
+                        .chain(c.imported().iter())
+                        .cloned()
+                        .collect()
+                })
+            })
+            .unwrap_or_else(|| promptlens_core::skills::catalog::built_in().to_vec())
+    }
+
+    /// Atualiza o modo de Skills do Melhorar e refresca `previewed_origins` para manter a prévia sincronizada.
+    pub fn set_improve_skill_mode_state(
+        &mut self,
+        mode: promptlens_core::skills::enhance::SkillSelectionMode,
+        prompt: &str,
+    ) {
+        self.improve_skill_mode = mode;
+        let _ = self.record_previewed_origins(prompt);
+    }
+
+    /// Atualiza o modo de Skills do Melhorar e refresca `previewed_origins` para manter a prévia sincronizada.
+    pub fn set_improve_skill_mode(
+        &mut self,
+        mode: promptlens_core::skills::enhance::SkillSelectionMode,
+        prompt: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_improve_skill_mode_state(mode, prompt);
+        cx.notify();
+    }
+
+    /// Desativa a diretiva de Skills do Melhorar (`Off`) e refresca `previewed_origins`.
+    pub fn clear_improve_skill_mode(&mut self, prompt: &str, cx: &mut Context<Self>) {
+        self.set_improve_skill_mode(
+            promptlens_core::skills::enhance::SkillSelectionMode::Off,
+            prompt,
+            cx,
+        );
+    }
+
+    /// Atualiza o modo de Enxame do Melhorar e refresca `previewed_origins` para manter a prévia sincronizada.
+    pub fn set_improve_swarm_mode_state(
+        &mut self,
+        mode: promptlens_core::swarm::SwarmSelectionMode,
+        prompt: &str,
+    ) {
+        self.improve_swarm_mode = mode;
+        let _ = self.record_previewed_origins(prompt);
+    }
+
+    /// Atualiza o modo de Enxame do Melhorar e refresca `previewed_origins` para manter a prévia sincronizada.
+    pub fn set_improve_swarm_mode(
+        &mut self,
+        mode: promptlens_core::swarm::SwarmSelectionMode,
+        prompt: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_improve_swarm_mode_state(mode, prompt);
+        cx.notify();
+    }
+
+    /// Desativa a diretiva de Enxame do Melhorar (`Off`) e refresca `previewed_origins`.
+    pub fn clear_improve_swarm_mode(&mut self, prompt: &str, cx: &mut Context<Self>) {
+        self.set_improve_swarm_mode(promptlens_core::swarm::SwarmSelectionMode::Off, prompt, cx);
+    }
+
     /// Resolve as diretivas de Skills e Enxame para o Melhorar. Seleção inválida retorna erro
     /// visível em vez de seguir silenciosamente sem a diretiva pedida.
     pub(super) fn resolve_improve_directives(
@@ -491,19 +563,7 @@ impl AppState {
         let skill_directive = if self.improve_skill_mode.is_off() {
             None
         } else {
-            let catalog: Vec<promptlens_core::skills::catalog::Skill> = self
-                .agents
-                .as_ref()
-                .map(|hub| {
-                    hub.catalog(|c| {
-                        promptlens_core::skills::catalog::built_in()
-                            .iter()
-                            .chain(c.imported().iter())
-                            .cloned()
-                            .collect()
-                    })
-                })
-                .unwrap_or_else(|| promptlens_core::skills::catalog::built_in().to_vec());
+            let catalog = self.prompt_skill_catalog();
             promptlens_core::skills::enhance::try_build_skill_system_directive(
                 &self.improve_skill_mode,
                 &catalog,
