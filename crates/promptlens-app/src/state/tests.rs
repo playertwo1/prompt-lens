@@ -4688,6 +4688,8 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
                 context_block: None,
                 assertions: promptlens_core::eval_structure::OutputAssertions::default(),
                 origins: vec![],
+                skill_label: None,
+                swarm_label: None,
             });
             s
         });
@@ -4866,6 +4868,8 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
         context_block: None,
         assertions: promptlens_core::eval_structure::OutputAssertions::default(),
         origins: vec![],
+        skill_label: None,
+        swarm_label: None,
     };
     assert!(ab.is_busy());
     ab.slot_mut(AbSlotId::A).cancel.cancel();
@@ -5053,6 +5057,8 @@ fn adopt_ab_slot_state_is_idempotent_and_avoids_duplicate_undo() {
         context_block: None,
         assertions: promptlens_core::eval_structure::OutputAssertions::default(),
         origins: vec![],
+        skill_label: None,
+        swarm_label: None,
     });
 
     // First adoption of Slot A succeeds and records one undo entry.
@@ -5126,6 +5132,8 @@ fn is_enhance_or_ab_busy_covers_single_and_ab_flows() {
         context_block: None,
         assertions: promptlens_core::eval_structure::OutputAssertions::default(),
         origins: vec![],
+        skill_label: None,
+        swarm_label: None,
     });
     assert!(state.is_enhance_or_ab_busy());
 
@@ -5352,6 +5360,8 @@ fn retry_ab_slot_preserves_slot_quick_for_adopt_ab_slot_state() {
                 context_block: Some(ContextBlock::default()),
                 assertions: promptlens_core::eval_structure::OutputAssertions::default(),
                 origins: vec![],
+                skill_label: None,
+                swarm_label: None,
             });
             s
         });
@@ -5475,6 +5485,8 @@ fn retry_ab_slot_persists_composer_models_only_in_models_mode_and_preserves_vari
             context_block: None,
             assertions: promptlens_core::eval_structure::OutputAssertions::default(),
             origins: vec![],
+            skill_label: None,
+            swarm_label: None,
         };
 
     // Style mode: retrying a failed slot with a new model does NOT overwrite composer picks,
@@ -6616,6 +6628,8 @@ fn ab_compare_evaluates_deterministic_output_assertions_on_slot_completion() {
                         ..Default::default()
                     },
                     origins: vec![],
+                    skill_label: None,
+                    swarm_label: None,
                 });
                 s
             })
@@ -7195,4 +7209,52 @@ fn resolve_editor_instructions_and_clear_directives_keep_origins_in_sync() {
             .iter()
             .any(|o| o.id == "directives:harmony")
     );
+}
+
+#[test]
+fn active_directive_labels_format_skill_and_swarm_modes_by_language() {
+    use promptlens_core::skills::catalog::{PLAN, REVIEW};
+    use promptlens_core::skills::enhance::SkillSelectionMode;
+    use promptlens_core::swarm::{SwarmSelectionMode, SwarmTemplateId};
+
+    let mut state = AppState::new();
+    state.lang = Lang::PtBr;
+    assert_eq!(state.active_skill_directive_label(), None);
+    assert_eq!(state.active_swarm_directive_label(), None);
+
+    state.improve_skill_mode = SkillSelectionMode::Auto;
+    state.improve_swarm_mode = SwarmSelectionMode::Auto;
+    assert_eq!(
+        state.active_skill_directive_label().as_deref(),
+        Some("Skills: Automático")
+    );
+    assert_eq!(
+        state.active_swarm_directive_label().as_deref(),
+        Some("Enxame: Automático")
+    );
+
+    state.improve_skill_mode = SkillSelectionMode::Combined(vec![PLAN.into(), REVIEW.into()]);
+    state.improve_swarm_mode = SwarmSelectionMode::Manual(SwarmTemplateId::SwarmParallelImpl);
+    let skill_pt = state.active_skill_directive_label().unwrap();
+    assert!(skill_pt.starts_with("Skills: "));
+    assert!(skill_pt.contains(" + "));
+    let swarm_pt = state.active_swarm_directive_label().unwrap();
+    assert!(swarm_pt.starts_with("Enxame: "));
+
+    state.lang = Lang::En;
+    state.improve_skill_mode = SkillSelectionMode::Auto;
+    state.improve_swarm_mode = SwarmSelectionMode::Auto;
+    assert_eq!(
+        state.active_skill_directive_label().as_deref(),
+        Some("Skills: Auto")
+    );
+    assert_eq!(
+        state.active_swarm_directive_label().as_deref(),
+        Some("Swarm: Auto")
+    );
+
+    state.improve_skill_mode = SkillSelectionMode::Combined(Vec::new());
+    state.improve_swarm_mode = SwarmSelectionMode::Combined(Vec::new());
+    assert_eq!(state.active_skill_directive_label(), None);
+    assert_eq!(state.active_swarm_directive_label(), None);
 }

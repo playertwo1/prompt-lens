@@ -1,11 +1,16 @@
 package io.github.playertwo1.promptlens.ui.editor
 
+import io.github.playertwo1.promptlens.core.SwarmTemplateId
 import io.github.playertwo1.promptlens.editor.FailureReason
 import io.github.playertwo1.promptlens.editor.ImproveResult
 import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.editor.ResultSource
+import io.github.playertwo1.promptlens.skills.BuiltInSkills
+import io.github.playertwo1.promptlens.skills.SkillSelectionMode
+import io.github.playertwo1.promptlens.swarm.SwarmSelectionMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -169,6 +174,70 @@ class EditorPresentationTest {
                 hasMissingVariables = false,
                 operation = ImproveState.Idle,
                 hasPendingClarify = true,
+            ),
+        )
+        assertFalse(
+            canImproveDraft(
+                "corrigir busca",
+                hasMissingVariables = false,
+                operation = ImproveState.Idle,
+                skillSelection = SkillSelectionMode.Combined(emptyList()),
+            ),
+        )
+        assertFalse(
+            canImproveDraft(
+                "corrigir busca",
+                hasMissingVariables = false,
+                operation = ImproveState.Idle,
+                swarmSelection = SwarmSelectionMode.Combined(emptyList()),
+            ),
+        )
+        assertTrue(
+            canImproveDraft(
+                "corrigir busca",
+                hasMissingVariables = false,
+                operation = ImproveState.Idle,
+                skillSelection = SkillSelectionMode.Combined(listOf(BuiltInSkills.REVIEW)),
+                swarmSelection = SwarmSelectionMode.Combined(listOf(SwarmTemplateId.SwarmParallelImpl)),
+            ),
+        )
+    }
+
+    @Test
+    fun formatCompactDirectivesSummaryOmitsWhenBothOffAndFormatsActive() {
+        val labels = CompactDirectivesLabels(
+            skills = "Skills",
+            swarm = "Enxame",
+            auto = "Automático",
+            combined = "Combinado",
+        )
+        assertNull(
+            formatCompactDirectivesSummary(
+                skillSelection = SkillSelectionMode.Off,
+                swarmSelection = SwarmSelectionMode.Off,
+                labels = labels,
+                resolveSkillName = { it },
+                resolveSwarmName = { it.wireName },
+            ),
+        )
+        assertEquals(
+            "Skills: Planejar + Revisar · Enxame: Paralelo",
+            formatCompactDirectivesSummary(
+                skillSelection = SkillSelectionMode.Combined(listOf("plan", "review")),
+                swarmSelection = SwarmSelectionMode.Manual(SwarmTemplateId.SwarmParallelImpl),
+                labels = labels,
+                resolveSkillName = { if (it == "plan") "Planejar" else "Revisar" },
+                resolveSwarmName = { "Paralelo" },
+            ),
+        )
+        assertEquals(
+            "Enxame: Automático",
+            formatCompactDirectivesSummary(
+                skillSelection = SkillSelectionMode.Off,
+                swarmSelection = SwarmSelectionMode.Auto,
+                labels = labels,
+                resolveSkillName = { it },
+                resolveSwarmName = { it.wireName },
             ),
         )
     }
