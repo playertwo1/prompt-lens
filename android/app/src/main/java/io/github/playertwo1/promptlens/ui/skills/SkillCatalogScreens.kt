@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -25,9 +26,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -44,6 +47,7 @@ import io.github.playertwo1.promptlens.skills.SkillCapability
 import io.github.playertwo1.promptlens.skills.SkillCatalog
 import io.github.playertwo1.promptlens.skills.SkillCatalogStatus
 import io.github.playertwo1.promptlens.skills.SkillDynamicPromptBuilder
+import io.github.playertwo1.promptlens.skills.SkillEnhanceOutput
 import io.github.playertwo1.promptlens.skills.SkillEnhanceResult
 import io.github.playertwo1.promptlens.skills.SkillGroup
 import io.github.playertwo1.promptlens.skills.SkillImportResult
@@ -64,6 +68,7 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
+import io.github.playertwo1.promptlens.ui.swarm.shouldStackSecondaryActions
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -195,6 +200,49 @@ fun SkillCatalogContent(
 
 private enum class DynamicModeKind { Manual, Combined, Auto }
 
+private const val SAVED_OUTPUT_FIELD_COUNT = 3
+
+/** Resumo persistível do resultado da geração dinâmica de Skills (sobrevive à rotação). */
+internal data class SkillGeneratedOutput(
+    val appliedSkillIds: List<String>,
+    val rationale: String,
+    val warnings: List<String>,
+) {
+    companion object {
+        fun from(output: SkillEnhanceOutput): SkillGeneratedOutput = SkillGeneratedOutput(
+            appliedSkillIds = output.appliedSkillIds,
+            rationale = output.rationale,
+            warnings = output.warnings,
+        )
+
+        fun saver(): Saver<SkillGeneratedOutput?, Any> = Saver(
+            save = { current ->
+                if (current == null) {
+                    false
+                } else {
+                    arrayListOf<Any>(
+                        ArrayList(current.appliedSkillIds),
+                        current.rationale,
+                        ArrayList(current.warnings),
+                    )
+                }
+            },
+            restore = { saved ->
+                val fields = saved as? List<*> ?: return@Saver null
+                if (fields.size < SAVED_OUTPUT_FIELD_COUNT) return@Saver null
+                val applied = (fields[0] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                val rationale = fields[1] as? String ?: ""
+                val warnings = (fields[2] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                SkillGeneratedOutput(
+                    appliedSkillIds = applied,
+                    rationale = rationale,
+                    warnings = warnings,
+                )
+            },
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SkillDynamicGeneratorSection(
@@ -211,9 +259,9 @@ private fun SkillDynamicGeneratorSection(
     var request by rememberSaveable { mutableStateOf(initialDraft) }
     var adjustment by rememberSaveable { mutableStateOf("") }
     var generating by remember { mutableStateOf(false) }
-    var hasOutput by rememberSaveable { mutableStateOf(false) }
-    var outputRationale by rememberSaveable { mutableStateOf("") }
-    var outputWarnings by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var output by rememberSaveable(stateSaver = SkillGeneratedOutput.saver()) {
+        mutableStateOf<SkillGeneratedOutput?>(null)
+    }
     var editableMarkdown by rememberSaveable { mutableStateOf("") }
     var errorRes by remember { mutableIntStateOf(0) }
     var copiedNotice by remember { mutableStateOf(false) }
@@ -236,9 +284,7 @@ private fun SkillDynamicGeneratorSection(
             try {
                 when (val result = enhancer.enhance(request, selectedMode, adjustment.takeIf { it.isNotBlank() })) {
                     is SkillEnhanceResult.Success -> {
-                        hasOutput = true
-                        outputRationale = result.output.rationale
-                        outputWarnings = result.output.warnings
+                        output = SkillGeneratedOutput.from(result.output)
                         editableMarkdown = result.output.markdown
                         errorRes = 0
                     }
@@ -351,14 +397,14 @@ private fun SkillDynamicGeneratorSection(
                 enabled = request.isNotBlank() && !needsSelection && !generating,
             )
         }
-        if (hasOutput) {
-            if (outputRationale.isNotBlank()) {
+        output?.let { current ->
+            if (current.rationale.isNotBlank()) {
                 LensCard {
                     LensCaption(stringResource(R.string.skills_dynamic_rationale_label))
-                    Text(text = outputRationale, style = LensTheme.type.body, color = LensTheme.colors.text)
+                    Text(text = current.rationale, style = LensTheme.type.body, color = LensTheme.colors.text)
                 }
             }
-            outputWarnings.forEach { warning ->
+            current.warnings.forEach { warning ->
                 LensNote(text = warning, borderColor = LensTheme.colors.approval)
             }
             SkillTextField(
@@ -374,29 +420,63 @@ private fun SkillDynamicGeneratorSection(
             if (copiedNotice) {
                 LensCaption(stringResource(R.string.skills_dynamic_copied))
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                LensSecondaryButton(
-                    text = stringResource(R.string.skills_dynamic_copy),
-                    onClick = {
-                        val clipboard = context.getSystemService(ClipboardManager::class.java)
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("prompt", editableMarkdown))
-                        copiedNotice = true
-                    },
-                )
-                LensSecondaryButton(
-                    text = stringResource(R.string.skills_dynamic_redo),
-                    onClick = ::runGenerate,
-                    enabled = request.isNotBlank() && !needsSelection && !generating,
-                )
-            }
+            SkillDynamicSecondaryActions(
+                redoEnabled = request.isNotBlank() && !needsSelection && !generating,
+                onCopy = {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("prompt", editableMarkdown))
+                    copiedNotice = true
+                },
+                onRedo = ::runGenerate,
+            )
             LensPrimaryButton(
                 text = stringResource(R.string.skills_dynamic_use_editor),
                 onClick = { onUseInEditor(editableMarkdown) },
                 enabled = editableMarkdown.isNotBlank(),
             )
+        }
+    }
+}
+
+@Composable
+private fun SkillDynamicSecondaryActions(
+    redoEnabled: Boolean,
+    onCopy: () -> Unit,
+    onRedo: () -> Unit,
+) {
+    val fontScale = LocalConfiguration.current.fontScale
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val copyButton: @Composable (Modifier) -> Unit = { own ->
+            LensSecondaryButton(
+                text = stringResource(R.string.skills_dynamic_copy),
+                onClick = onCopy,
+                modifier = own,
+            )
+        }
+        val redoButton: @Composable (Modifier) -> Unit = { own ->
+            LensSecondaryButton(
+                text = stringResource(R.string.skills_dynamic_redo),
+                onClick = onRedo,
+                enabled = redoEnabled,
+                modifier = own,
+            )
+        }
+        if (shouldStackSecondaryActions(maxWidth.value, fontScale)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                copyButton(Modifier)
+                redoButton(Modifier)
+            }
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                copyButton(Modifier.weight(1f))
+                redoButton(Modifier.weight(1f))
+            }
         }
     }
 }

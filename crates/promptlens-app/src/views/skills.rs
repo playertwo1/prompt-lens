@@ -7,7 +7,7 @@ use crate::state::{AppState, Tab};
 use crate::theme::TEXT_SMALL;
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, Focusable as _,
+    AnyElement, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, Focusable,
     ParentElement, PathPromptOptions, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -27,7 +27,7 @@ use std::time::Duration;
 
 /// Maior arquivo aceito na importação (4 MB). Instruções maiores que a janela segura são condensadas no envio.
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
-const SKILLS_IMPROVE_CONFIRM_KEY: &str = "skills:send_improve";
+const IMPROVE_CONFIRM_KEY: &str = "skills-gen-send-improve";
 
 /// Modo do gerador dinâmico na tela Skills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +50,6 @@ pub struct View {
     gen_request: Entity<TextareaState>,
     gen_refinement: Entity<InputState>,
     gen_result_editor: Entity<TextareaState>,
-    gen_busy: bool,
     gen_cancel: Option<CancellationToken>,
     gen_seq: u64,
     gen_error: Option<String>,
@@ -73,7 +72,6 @@ impl View {
             gen_request: app::textarea(window, cx, &l.t("ui.skills_gen_request_ph"), (2, 6)),
             gen_refinement: app::input(window, cx, &l.t("ui.skills_gen_refinement_ph")),
             gen_result_editor: app::textarea(window, cx, "", (6, 16)),
-            gen_busy: false,
             gen_cancel: None,
             gen_seq: 0,
             gen_error: None,
@@ -88,22 +86,23 @@ impl View {
         (!self.selected.is_empty()).then_some(self.selected.as_str())
     }
 
+    fn clear_copied_feedback(&mut self) {
+        self.gen_copied = false;
+        self.gen_copied_gen = self.gen_copied_gen.wrapping_add(1);
+    }
+
     pub fn subscribe(
         &self,
         window: &mut Window,
         cx: &mut Context<PromptLens>,
     ) -> Vec<Subscription> {
         vec![
-            on_change(&self.gen_result_editor, window, cx, |this, _, _| {
-                let v = &mut this.areas.skills;
-                v.gen_copied = false;
-                v.gen_copied_gen = v.gen_copied_gen.wrapping_add(1);
-                v.gen_notice = None;
-            }),
             on_change(&self.gen_request, window, cx, |this, _, _| {
-                let v = &mut this.areas.skills;
-                v.gen_error = None;
-                v.gen_notice = None;
+                this.areas.skills.gen_error = None;
+            }),
+            on_change(&self.gen_result_editor, window, cx, |this, _, _| {
+                this.areas.skills.clear_copied_feedback();
+                this.areas.skills.gen_notice = None;
             }),
         ]
     }
@@ -157,30 +156,26 @@ fn on_change<T: EventEmitter<InputEvent> + 'static>(
 pub fn confirm(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
     if this.areas.skills.preview.is_some() {
         install(this, window, cx);
-    } else if this
-        .areas
-        .skills
-        .gen_request
-        .read(cx)
-        .focus_handle(cx)
-        .is_focused(window)
-        || this
-            .areas
-            .skills
-            .gen_refinement
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window)
-    {
+        return;
+    }
+    let in_generator = {
+        let v = &this.areas.skills;
+        v.gen_request.read(cx).focus_handle(cx).is_focused(window)
+            || v.gen_refinement
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+    };
+    if in_generator {
         run_generate(this, window, cx);
-    } else {
-        let selected = this.areas.skills.selected.clone();
-        let ready = this
-            .agents(cx)
-            .is_some_and(|hub| hub.catalog(|c| c.find(&selected).is_some_and(Skill::compatible)));
-        if ready {
-            use_skill(this, &selected, window, cx);
-        }
+        return;
+    }
+    let selected = this.areas.skills.selected.clone();
+    let ready = this
+        .agents(cx)
+        .is_some_and(|hub| hub.catalog(|c| c.find(&selected).is_some_and(Skill::compatible)));
+    if ready {
+        use_skill(this, &selected, window, cx);
     }
 }
 
@@ -687,42 +682,101 @@ fn detail(this: &PromptLens, ui: &Ui, hub: &Arc<AgentHub>, cx: &Context<PromptLe
         .child(generator_panel(this, ui, hub, cx))
 }
 
-fn format_enhance_error(err: &SkillEnhanceError, l: L) -> String {
+fn can_run_generate(busy: bool, request: &str, mode: GenMode, combined: &[String]) -> bool {
+    !busy && !request.trim().is_empty() && (mode != GenMode::Combined || !combined.is_empty())
+}
+
+fn skill_enhance_error_message(l: L, err: &SkillEnhanceError) -> String {
     match err {
-        SkillEnhanceError::EmptyRequest => l.t("ui.skills_gen_blank_request").to_string(),
+        SkillEnhanceError::EmptyRequest => l.t("ui.skills_gen_err_empty_request").to_string(),
+        SkillEnhanceError::MissingSkill(id) if id.trim().is_empty() => {
+            l.t("ui.skills_gen_none_selected").to_string()
+        }
         SkillEnhanceError::MissingSkill(id) => {
-            l.f("ui.skills_gen_err_missing", &[("id", id)]).to_string()
+            l.f("ui.skills_gen_err_missing_skill", &[("skill", id)])
         }
         SkillEnhanceError::NoProvider => l.t("ui.skills_gen_err_no_provider").to_string(),
         SkillEnhanceError::Cancelled => l.t("ui.skills_gen_err_cancelled").to_string(),
         SkillEnhanceError::EmptyResponse => l.t("ui.skills_gen_err_empty_response").to_string(),
-        SkillEnhanceError::ProviderFailed(msg) => msg.clone(),
+        SkillEnhanceError::ProviderFailed(detail) if detail.trim().is_empty() => {
+            l.t("ui.skills_gen_err_provider_failed").to_string()
+        }
+        SkillEnhanceError::ProviderFailed(detail) => l.f(
+            "ui.skills_gen_err_provider_failed_detail",
+            &[("detail", detail)],
+        ),
     }
 }
 
 fn cancel_generate(this: &mut PromptLens, cx: &mut Context<PromptLens>) {
     let v = &mut this.areas.skills;
-    if let Some(cancel) = v.gen_cancel.take() {
-        cancel.cancel();
+    if let Some(token) = v.gen_cancel.take() {
+        token.cancel();
     }
     v.gen_seq = v.gen_seq.wrapping_add(1);
-    v.gen_busy = false;
+    v.gen_notice = None;
     cx.notify();
 }
 
+fn copy_generated(this: &mut PromptLens, _window: &mut Window, cx: &mut Context<PromptLens>) {
+    let text = this
+        .areas
+        .skills
+        .gen_result_editor
+        .read(cx)
+        .value()
+        .to_string();
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    let v = &mut this.areas.skills;
+    v.gen_copied = true;
+    v.gen_copied_gen = v.gen_copied_gen.wrapping_add(1);
+    let generation = v.gen_copied_gen;
+    cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(Duration::from_secs(4)).await;
+        let _ = this.update(cx, |this, cx| {
+            let v = &mut this.areas.skills;
+            if v.gen_copied && v.gen_copied_gen == generation {
+                v.gen_copied = false;
+                cx.notify();
+            }
+        });
+    })
+    .detach();
+    cx.notify();
+}
+
+fn send_to_improve(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
+    let text = this
+        .areas
+        .skills
+        .gen_result_editor
+        .read(cx)
+        .value()
+        .to_string();
+    let current = this.composer_text(cx);
+    if super::swarm::needs_improve_overwrite_confirm(&current, &text)
+        && !this.confirm_click(IMPROVE_CONFIRM_KEY, cx)
+    {
+        this.areas.skills.gen_notice = Some("ui.skills_gen_send_improve_notice");
+        cx.notify();
+        return;
+    }
+    this.areas.skills.gen_notice = None;
+    this.set_composer(&text, window, cx);
+    this.set_tab(Tab::Improve, window, cx);
+}
+
 fn run_generate(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
-    if this.areas.skills.gen_busy {
+    if this.areas.skills.gen_cancel.is_some() {
         return;
     }
     let request_text = this.areas.skills.gen_request.read(cx).value().to_string();
     if request_text.trim().is_empty() {
-        this.areas.skills.gen_error = Some(
-            this.st
-                .read(cx)
-                .l()
-                .t("ui.skills_gen_blank_request")
-                .to_string(),
-        );
+        let l = this.st.read(cx).l();
+        this.areas.skills.gen_error = Some(skill_enhance_error_message(
+            l,
+            &SkillEnhanceError::EmptyRequest,
+        ));
         cx.notify();
         return;
     }
@@ -756,6 +810,15 @@ fn run_generate(this: &mut PromptLens, window: &mut Window, cx: &mut Context<Pro
         }
         GenMode::Auto => SkillSelectionMode::Auto,
     };
+    if this.agents(cx).is_none() {
+        let l = this.st.read(cx).l();
+        this.areas.skills.gen_error = Some(skill_enhance_error_message(
+            l,
+            &SkillEnhanceError::NoProvider,
+        ));
+        cx.notify();
+        return;
+    }
     let req = SkillEnhanceRequest {
         request: request_text,
         mode,
@@ -764,14 +827,12 @@ fn run_generate(this: &mut PromptLens, window: &mut Window, cx: &mut Context<Pro
     };
     let cancel = CancellationToken::new();
     let v = &mut this.areas.skills;
-    v.gen_busy = true;
-    v.gen_cancel = Some(cancel.clone());
     v.gen_seq = v.gen_seq.wrapping_add(1);
     let seq = v.gen_seq;
+    v.gen_cancel = Some(cancel.clone());
     v.gen_error = None;
     v.gen_notice = None;
-    v.gen_copied = false;
-    v.gen_copied_gen = v.gen_copied_gen.wrapping_add(1);
+    v.clear_copied_feedback();
     cx.notify();
 
     let job_cancel = cancel.clone();
@@ -782,21 +843,23 @@ fn run_generate(this: &mut PromptLens, window: &mut Window, cx: &mut Context<Pro
         move |this, outcome, window, cx| {
             let l = this.st.read(cx).l();
             let v = &mut this.areas.skills;
-            if v.gen_seq != seq || cancel.is_cancelled() {
+            if cancel.is_cancelled() || v.gen_seq != seq {
                 return;
             }
-            v.gen_busy = false;
             v.gen_cancel = None;
             match outcome {
                 Ok(result) => {
                     v.gen_error = None;
+                    v.gen_notice = None;
+                    v.clear_copied_feedback();
                     v.gen_result_editor.update(cx, |editor, cx| {
                         editor.set_value(result.prompt_markdown.clone(), window, cx);
                     });
                     v.gen_result = Some(result);
                 }
+                Err(SkillEnhanceError::Cancelled) => {}
                 Err(err) => {
-                    v.gen_error = Some(format_enhance_error(&err, l));
+                    v.gen_error = Some(skill_enhance_error_message(l, &err));
                 }
             }
             cx.notify();
@@ -837,7 +900,7 @@ fn generator_panel(
                 this.focus.get(key, cx),
             )
             .on_activate(cx, move |this, _, cx| {
-                if this.areas.skills.gen_busy {
+                if this.areas.skills.gen_mode != mode {
                     cancel_generate(this, cx);
                 }
                 this.areas.skills.gen_mode = mode;
@@ -897,29 +960,28 @@ fn generator_panel(
         panel = panel.child(picks);
     }
 
-    let can_run = !v.gen_busy
-        && !v.gen_request.read(cx).value().trim().is_empty()
-        && !(v.gen_mode == GenMode::Combined && v.gen_combined.is_empty());
-
+    let busy = v.gen_cancel.is_some();
+    let request_text = v.gen_request.read(cx).value();
+    let can_run = can_run_generate(busy, request_text.as_ref(), v.gen_mode, &v.gen_combined);
     let mut run_row = div().flex().flex_wrap().gap(px(8.)).child(
-        area::cta(
-            ui,
+        ui.btn_primary_state(
             "skills-gen-run",
-            ui.l.t(if v.gen_busy {
+            ui.l.t(if busy {
                 "ui.skills_gen_running"
             } else {
                 "ui.skills_gen_run"
             }),
+            Some("Ctrl+Enter"),
             can_run,
             this.focus.get("skills-gen-run", cx),
         )
         .when(can_run, |b| b.on_activate(cx, run_generate)),
     );
-    if v.gen_busy {
+    if busy {
         run_row = run_row.child(
             ui.btn_secondary(
                 "skills-gen-cancel",
-                ui.l.t("ui.skills_gen_cancel"),
+                ui.l.t("ui.skills_cancel"),
                 this.focus.get("skills-gen-cancel", cx),
             )
             .on_activate(cx, |this, _, cx| cancel_generate(this, cx)),
@@ -942,12 +1004,13 @@ fn generator_panel(
     if let Some(err) = &v.gen_error {
         panel = panel.child(area::notice(ui, err.clone())).child(
             div().flex().child(
-                ui.btn_secondary(
+                ui.btn_secondary_state(
                     "skills-gen-retry",
                     ui.l.t("ui.skills_gen_retry"),
+                    can_run,
                     this.focus.get("skills-gen-retry", cx),
                 )
-                .on_activate(cx, run_generate),
+                .when(can_run, |b| b.on_activate(cx, run_generate)),
             ),
         );
     }
@@ -970,97 +1033,48 @@ fn generator_panel(
         for warning in &result.warnings {
             panel = panel.child(area::notice(ui, warning.clone()));
         }
-        panel = panel
-            .child(area::field_block(
-                ui,
-                ui.l.t("ui.skills_gen_result"),
-                area::field_frame(ui, 6., Textarea::new(&v.gen_result_editor)),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .child(
-                        ui.btn_secondary(
-                            "skills-gen-copy",
-                            ui.l.t(if v.gen_copied {
-                                "ui.skills_gen_copied"
-                            } else {
-                                "ui.skills_gen_copy"
-                            }),
-                            this.focus.get("skills-gen-copy", cx),
-                        )
-                        .on_activate(cx, |this, _, cx| {
-                            let text = this
-                                .areas
-                                .skills
-                                .gen_result_editor
-                                .read(cx)
-                                .value()
-                                .to_string();
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            let v = &mut this.areas.skills;
-                            v.gen_copied = true;
-                            v.gen_copied_gen = v.gen_copied_gen.wrapping_add(1);
-                            let generation = v.gen_copied_gen;
-                            cx.spawn(async move |this, cx| {
-                                cx.background_executor().timer(Duration::from_secs(4)).await;
-                                let _ = this.update(cx, |this, cx| {
-                                    let v = &mut this.areas.skills;
-                                    if v.gen_copied && v.gen_copied_gen == generation {
-                                        v.gen_copied = false;
-                                        cx.notify();
-                                    }
-                                });
-                            })
-                            .detach();
-                            cx.notify();
-                        }),
-                    )
-                    .child({
-                        let armed = this.is_armed(SKILLS_IMPROVE_CONFIRM_KEY);
-                        let focus = this.focus.get(SKILLS_IMPROVE_CONFIRM_KEY, cx);
-                        let btn = if armed {
-                            ui.btn_warning(
-                                SKILLS_IMPROVE_CONFIRM_KEY,
-                                ui.l.t("ui.skills_gen_send_improve_confirm"),
-                                focus,
-                            )
-                        } else {
-                            ui.btn_secondary(
-                                SKILLS_IMPROVE_CONFIRM_KEY,
-                                ui.l.t("ui.skills_gen_send_improve"),
-                                focus,
-                            )
-                        };
-                        btn.on_activate(cx, |this, window, cx| {
-                            let text = this
-                                .areas
-                                .skills
-                                .gen_result_editor
-                                .read(cx)
-                                .value()
-                                .to_string();
-                            let current = this.composer_text(cx);
-                            if !current.trim().is_empty()
-                                && current.trim() != text.trim()
-                                && !this.confirm_click(SKILLS_IMPROVE_CONFIRM_KEY, cx)
-                            {
-                                this.areas.skills.gen_notice =
-                                    Some("ui.skills_gen_send_improve_replace");
-                                cx.notify();
-                                return;
-                            }
-                            this.areas.skills.gen_notice = None;
-                            this.set_composer(&text, window, cx);
-                            this.set_tab(Tab::Improve, window, cx);
-                        })
-                    }),
-            );
-        if let Some(notice_key) = v.gen_notice {
-            panel = panel.child(area::notice(ui, ui.l.t(notice_key)));
+        let armed = this.is_armed(IMPROVE_CONFIRM_KEY);
+        let improve_focus = this.focus.get(IMPROVE_CONFIRM_KEY, cx);
+        let improve_btn = if armed {
+            ui.btn_warning(
+                IMPROVE_CONFIRM_KEY,
+                ui.l.t("ui.skills_gen_send_improve_replace"),
+                improve_focus,
+            )
+        } else {
+            ui.btn_secondary(
+                IMPROVE_CONFIRM_KEY,
+                ui.l.t("ui.skills_gen_send_improve"),
+                improve_focus,
+            )
+        };
+        panel = panel.child(area::field_block(
+            ui,
+            ui.l.t("ui.skills_gen_result"),
+            area::field_frame(ui, 6., Textarea::new(&v.gen_result_editor)),
+        ));
+        if armed && let Some(notice) = v.gen_notice {
+            panel = panel.child(area::notice(ui, ui.l.t(notice)));
         }
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(
+                    ui.btn_secondary(
+                        "skills-gen-copy",
+                        ui.l.t(if v.gen_copied {
+                            "ui.skills_gen_copied"
+                        } else {
+                            "ui.skills_gen_copy"
+                        }),
+                        this.focus.get("skills-gen-copy", cx),
+                    )
+                    .on_activate(cx, copy_generated),
+                )
+                .child(improve_btn.on_activate(cx, send_to_improve)),
+        );
     }
 
     panel
@@ -1150,5 +1164,90 @@ mod tests {
             import_problem(ImportError::ReservedName),
             "ui.skills_import_reserved"
         );
+    }
+
+    #[test]
+    fn generator_cta_blocks_blank_requests_busy_and_empty_combined() {
+        let selected = vec![QUESTIONNAIRE.to_string()];
+        assert!(!can_run_generate(false, "", GenMode::Manual, &selected));
+        assert!(!can_run_generate(
+            false,
+            "   \n\t ",
+            GenMode::Auto,
+            &selected
+        ));
+        assert!(!can_run_generate(
+            true,
+            "Review webhook handler",
+            GenMode::Manual,
+            &selected
+        ));
+        assert!(!can_run_generate(
+            false,
+            "Review webhook handler",
+            GenMode::Combined,
+            &[]
+        ));
+        assert!(can_run_generate(
+            false,
+            "Review webhook handler",
+            GenMode::Manual,
+            &[]
+        ));
+        assert!(can_run_generate(
+            false,
+            "Review webhook handler",
+            GenMode::Auto,
+            &[]
+        ));
+        assert!(can_run_generate(
+            false,
+            "Review webhook handler",
+            GenMode::Combined,
+            &selected
+        ));
+    }
+
+    #[test]
+    fn enhance_errors_are_localized_in_both_languages() {
+        for lang in [
+            promptlens_core::i18n::Lang::PtBr,
+            promptlens_core::i18n::Lang::En,
+        ] {
+            let l = L(lang);
+            let cases = [
+                SkillEnhanceError::EmptyRequest,
+                SkillEnhanceError::MissingSkill(String::new()),
+                SkillEnhanceError::MissingSkill("custom-skill".to_string()),
+                SkillEnhanceError::NoProvider,
+                SkillEnhanceError::Cancelled,
+                SkillEnhanceError::EmptyResponse,
+                SkillEnhanceError::ProviderFailed(String::new()),
+                SkillEnhanceError::ProviderFailed("HTTP 503".to_string()),
+            ];
+            for err in &cases {
+                let msg = skill_enhance_error_message(l, err);
+                assert!(!msg.is_empty(), "empty message for {err:?} in {lang:?}");
+                assert!(
+                    msg.strip_prefix("ui")
+                        .is_none_or(|rest| !rest.starts_with('.')),
+                    "untranslated key {msg} for {err:?} in {lang:?}"
+                );
+            }
+            assert!(
+                skill_enhance_error_message(
+                    l,
+                    &SkillEnhanceError::MissingSkill("custom-skill".to_string())
+                )
+                .contains("custom-skill")
+            );
+            assert!(
+                skill_enhance_error_message(
+                    l,
+                    &SkillEnhanceError::ProviderFailed("HTTP 503".to_string())
+                )
+                .contains("HTTP 503")
+            );
+        }
     }
 }
