@@ -1229,7 +1229,8 @@ mod tests {
                 let msg = skill_enhance_error_message(l, err);
                 assert!(!msg.is_empty(), "empty message for {err:?} in {lang:?}");
                 assert!(
-                    !msg.starts_with("ui."),
+                    msg.strip_prefix("ui")
+                        .is_none_or(|rest| !rest.starts_with('.')),
                     "untranslated key {msg} for {err:?} in {lang:?}"
                 );
             }
