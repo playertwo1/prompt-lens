@@ -96,7 +96,7 @@ class ContasSelecaoTest {
         rule.openArea(str(R.string.area_configuracoes_short), str(R.string.area_configuracoes))
         rule.onNode(hasText(str(R.string.settings_accounts)) and hasClickAction()).performClick()
 
-        rule.onAllNodes(hasText(str(R.string.shortcut_swarm))).assertCountEquals(0)
+        rule.onAllNodes(hasText(str(R.string.swarm_dynamic_label))).assertCountEquals(0)
 
         rule.onNode(hasText(str(R.string.contas_segment_improve)) and hasClickAction()).performScrollTo().performClick()
         rule.onNode(hasText("Simulado") and hasClickAction()).performScrollTo().performClick()

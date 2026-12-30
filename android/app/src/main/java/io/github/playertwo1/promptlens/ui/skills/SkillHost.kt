@@ -1,12 +1,7 @@
 package io.github.playertwo1.promptlens.ui.skills
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
@@ -16,12 +11,11 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.skills.BuiltInSkills
 import io.github.playertwo1.promptlens.skills.Skill
 import io.github.playertwo1.promptlens.skills.SkillSessions
-import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import io.github.playertwo1.promptlens.ui.components.LensTextField
 
 /** O que as telas de skill podem fazer. O app e o balão fornecem o seu; sem ele, as entradas não aparecem. */
 class SkillHost(
@@ -90,25 +84,13 @@ internal fun SkillTextField(
     minLines: Int = 1,
     maxLines: Int = 6,
 ) {
-    val colors = LensTheme.colors
-    OutlinedTextField(
+    LensTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier,
+        label = label,
         minLines = minLines,
         maxLines = maxLines,
-        shape = RoundedCornerShape(16.dp),
-        label = { Text(text = label, style = LensTheme.type.caption) },
-        textStyle = LensTheme.type.body.copy(color = colors.text),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = colors.accent,
-            unfocusedBorderColor = colors.divider,
-            focusedContainerColor = colors.surface,
-            unfocusedContainerColor = colors.surface,
-            focusedLabelColor = colors.accent,
-            unfocusedLabelColor = colors.textSecondary,
-            cursorColor = colors.accent,
-        ),
     )
 }

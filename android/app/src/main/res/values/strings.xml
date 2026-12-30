@@ -98,8 +98,8 @@
     <string name="settings_accounts_note">Sem conta, o editor funciona localmente. A melhoria precisa de uma conta conectada.</string>
     <string name="settings_section_accounts">Contas</string>
     <string name="settings_title">Configurações</string>
-    <string name="shortcut_skills">Skills</string>
-    <string name="shortcut_swarm">Enxame</string>
+    <string name="shortcut_skills">Ver catálogo</string>
+    <string name="shortcut_swarm">Montar enxame</string>
     <string name="start_balloon">Ativar balão</string>
     <string name="start_balloon_detail">Mostra a lente sobre outros apps para abrir o editor</string>
     <string name="start_select_project">Selecionar projeto</string>
@@ -837,6 +837,9 @@
     <string name="clarify_answer_ph">Resposta opcional…</string>
     <string name="clarify_submit">Melhorar com respostas</string>
     <string name="clarify_skip">Seguir assim mesmo</string>
+    <string name="clarify_place">Pergunta %1$d de %2$d · opcional</string>
+    <string name="clarify_previous">Pergunta anterior</string>
+    <string name="clarify_next">Próxima pergunta</string>
     <string name="fresh_reader_btn">Leitor novo</string>
     <string name="fresh_reader_loading">Lendo como leitor novo…</string>
     <string name="fresh_reader_title">Leitor novo</string>

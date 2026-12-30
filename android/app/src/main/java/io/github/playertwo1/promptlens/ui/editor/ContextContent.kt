@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,15 +12,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,7 +30,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -52,11 +47,14 @@ import io.github.playertwo1.promptlens.editor.PreparedPayload
 import io.github.playertwo1.promptlens.editor.contextLevelOf
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
+import io.github.playertwo1.promptlens.ui.components.LensExpandTitle
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
+import io.github.playertwo1.promptlens.ui.components.LensSegmented
+import io.github.playertwo1.promptlens.ui.components.LensTextField
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.skills.InstructionOriginsSection
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
@@ -102,14 +100,8 @@ fun ContextContent(
     Spacer(Modifier.height(12.dp))
     val activeBudget = payload?.budgetTokens ?: level.budget
     val usedTokens = payload?.usedTokens ?: 0
-    LensCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = stringResource(R.string.context_budget_title),
-                style = LensTheme.type.action,
-                color = colors.text,
-                modifier = Modifier.weight(1f),
-            )
+    Column {
+        LensSectionTitle(text = stringResource(R.string.context_budget_title)) {
             if (payload != null && activeBudget > 0) {
                 val fraction = (usedTokens.toFloat() / activeBudget).coerceIn(0f, 1f)
                 // Rascunho pequeno com orçamento grande: 0% enganaria; qualquer uso não nulo mostra "<1%".
@@ -200,56 +192,24 @@ private fun BudgetOverrideControls(
     )
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            presets.forEach { (cap, label) ->
-                val isSelected = customBudget == cap
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isSelected) colors.accent.copy(alpha = SELECTED_ALPHA) else colors.surface)
-                        .selectable(
-                            selected = isSelected,
-                            role = Role.RadioButton,
-                            onClick = { onSelectBudget(cap) },
-                        )
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = label,
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isSelected) colors.accent else colors.text,
-                    )
-                }
-            }
-        }
+        LensSegmented(
+            options = presets.map { it.second },
+            selectedIndex = presets.indexOfFirst { it.first == customBudget },
+            onSelect = { onSelectBudget(presets[it].first) },
+            minSegment = 64.dp,
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedTextField(
+            LensTextField(
                 value = budgetInput,
                 onValueChange = { raw -> budgetInput = raw.filter { it.isDigit() } },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
-                placeholder = {
-                    Text(
-                        text = stringResource(R.string.context_budget_custom_placeholder),
-                        style = LensTheme.type.body,
-                        color = colors.textSecondary,
-                    )
-                },
-                label = {
-                    Text(
-                        text = stringResource(R.string.context_budget_custom_label),
-                        fontSize = 12.sp,
-                    )
-                },
+                placeholder = stringResource(R.string.context_budget_custom_placeholder),
+                label = stringResource(R.string.context_budget_custom_label),
                 textStyle = LensTheme.type.code,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Number,
@@ -258,28 +218,9 @@ private fun BudgetOverrideControls(
                 keyboardActions = KeyboardActions(
                     onDone = { onSelectBudget(parseCustomTokenBudget(budgetInput)) },
                 ),
-                shape = LensTheme.shapes.control,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = colors.text,
-                    unfocusedTextColor = colors.text,
-                    focusedBorderColor = colors.accent,
-                    unfocusedBorderColor = colors.divider,
-                    cursorColor = colors.accent,
-                ),
             )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.accent.copy(alpha = SELECTED_ALPHA))
-                    .clickable { onSelectBudget(parseCustomTokenBudget(budgetInput)) }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.context_budget_apply),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.accent,
-                )
+            TextButton(onClick = { onSelectBudget(parseCustomTokenBudget(budgetInput)) }) {
+                Text(text = stringResource(R.string.context_budget_apply), style = LensTheme.type.action, color = colors.accent)
             }
         }
     }
@@ -290,51 +231,17 @@ private fun EncodingSelectorRow(
     selected: TokenEncoding,
     onSelect: (TokenEncoding) -> Unit,
 ) {
-    val colors = LensTheme.colors
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         LensCaption(stringResource(R.string.context_encoding_title))
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            TokenEncoding.entries.forEach { enc ->
-                val isSelected = enc == selected
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isSelected) colors.accent.copy(alpha = SELECTED_ALPHA) else colors.surface)
-                        .selectable(
-                            selected = isSelected,
-                            role = Role.RadioButton,
-                            onClick = { onSelect(enc) },
-                        )
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = stringResource(encodingLabelRes(enc)),
-                            fontSize = 12.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (isSelected) colors.accent else colors.text,
-                        )
-                        Text(
-                            text = enc.wireName,
-                            fontSize = 10.sp,
-                            style = LensTheme.type.code,
-                            color = if (isSelected) {
-                                colors.accent.copy(alpha = SECONDARY_LABEL_ALPHA)
-                            } else {
-                                colors.textSecondary
-                            },
-                        )
-                    }
-                }
-            }
-        }
+        LensSegmented(
+            options = TokenEncoding.entries.map { stringResource(encodingLabelRes(it)) },
+            selectedIndex = selected.ordinal,
+            onSelect = { onSelect(TokenEncoding.entries[it]) },
+        )
+        Text(text = selected.wireName, style = LensTheme.type.code, color = LensTheme.colors.textSecondary)
     }
 }
 
@@ -373,26 +280,13 @@ private fun TokenTreeCard(root: TokenTreeNode) {
     var minTokens by remember { mutableIntStateOf(0) }
     var collapsedDirs by remember { mutableStateOf(emptySet<String>()) }
 
-    LensCard {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = if (expanded) "▾ " else "▸ ",
-                style = LensTheme.type.code,
-                color = colors.accent,
-            )
-            Text(
-                text = stringResource(R.string.context_token_tree_title),
-                style = LensTheme.type.action,
-                color = colors.text,
-                modifier = Modifier.weight(1f),
-            )
-            LensCaption(stringResource(R.string.context_token_tree_tokens, root.tokens))
-        }
+    Column {
+        LensExpandTitle(
+            text = stringResource(R.string.context_token_tree_title),
+            expanded = expanded,
+            onToggle = { expanded = !expanded },
+            detail = stringResource(R.string.context_token_tree_tokens, root.tokens),
+        )
         if (expanded) {
             Spacer(Modifier.height(10.dp))
             val thresholds = listOf(
@@ -401,28 +295,11 @@ private fun TokenTreeCard(root: TokenTreeNode) {
                 500 to "≥500t",
                 1000 to "≥1kt",
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                thresholds.forEach { (value, label) ->
-                    val active = minTokens == value
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (active) colors.accent.copy(alpha = SELECTED_ALPHA) else colors.surface)
-                            .clickable { minTokens = value }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 12.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) colors.accent else colors.text,
-                        )
-                    }
-                }
-            }
+            LensSegmented(
+                options = thresholds.map { it.second },
+                selectedIndex = thresholds.indexOfFirst { it.first == minTokens },
+                onSelect = { minTokens = thresholds[it].first },
+            )
             Spacer(Modifier.height(8.dp))
             val filtered = remember(root, minTokens) { filterTokenTree(root, minTokens) }
             val rows = remember(filtered, collapsedDirs) {
@@ -571,8 +448,6 @@ private fun SourceRow(
     }
 }
 
-private const val SELECTED_ALPHA = 0.16f
-private const val SECONDARY_LABEL_ALPHA = 0.75f
 private const val BUDGET_PRESET_4K = 4_000
 private const val BUDGET_PRESET_8K = 8_000
 private const val BUDGET_PRESET_16K = 16_000

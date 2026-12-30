@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -48,6 +50,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -56,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -189,6 +193,13 @@ fun LensApp(
             }
             val bigFont = LocalConfiguration.current.fontScale >= BIG_FONT_SCALE
             val select: (LensDestination) -> Unit = { navigateToArea(navController, it) }
+            var areaBarHeight by remember { mutableIntStateOf(0) }
+            // O teclado cobre a barra de áreas: sem descontar a altura dela, o imePadding das telas deixaria uma faixa vazia.
+            val underKeyboard = if (layout == LensLayout.Compact) {
+                WindowInsets.safeDrawing.exclude(WindowInsets.ime).add(WindowInsets(bottom = areaBarHeight))
+            } else {
+                WindowInsets(0)
+            }
 
             Row(modifier = Modifier.fillMaxSize()) {
                 if (layout != LensLayout.Compact) {
@@ -220,14 +231,16 @@ fun LensApp(
                             reduceMotion = reduceMotion,
                             shutter = shutter,
                             onSelectArea = select,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).consumeWindowInsets(underKeyboard),
                         )
                     }
                     if (layout == LensLayout.Compact) {
-                        if (bigFont) {
-                            LensAreaMenu(current = current, onSelect = select)
-                        } else {
-                            LensBottomBar(current = current, onSelect = select)
+                        Box(Modifier.onSizeChanged { areaBarHeight = it.height }) {
+                            if (bigFont) {
+                                LensAreaMenu(current = current, onSelect = select)
+                            } else {
+                                LensBottomBar(current = current, onSelect = select)
+                            }
                         }
                     }
                 }
@@ -475,10 +488,11 @@ private fun LensNavHost(
                 val customClientId by githubController.customOAuthClientId.collectAsStateWithLifecycle()
                 val deviceFlowEnabled = customClientId.isNotEmpty() || githubController.isDeviceFlowConfigured
                 DetailFrame(
-                    title = stringResource(R.string.github_title),
+                    title = stringResource(R.string.area_configuracoes),
                     onBack = { navController.popBackStack() },
                     onOpenSettings = openSettings,
                 ) {
+                    LensScreenTitle(text = stringResource(R.string.github_title))
                     GitHubPanel(
                         accountState = accountState,
                         workspaceState = workspaceState,
@@ -506,10 +520,11 @@ private fun LensNavHost(
             }
             composable(LensRoutes.CONTAS) {
                 DetailFrame(
-                    title = stringResource(R.string.contas_title),
+                    title = stringResource(R.string.area_configuracoes),
                     onBack = { navController.popBackStack() },
                     onOpenSettings = openSettings,
                 ) {
+                    LensScreenTitle(text = stringResource(R.string.contas_title))
                     ContasContent(
                         useCases = graph.agents,
                         login = graph.login,

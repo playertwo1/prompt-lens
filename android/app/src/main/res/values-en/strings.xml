@@ -98,8 +98,8 @@
     <string name="settings_accounts_note">Without an account the editor works locally. Improvement needs a connected account.</string>
     <string name="settings_section_accounts">Accounts</string>
     <string name="settings_title">Settings</string>
-    <string name="shortcut_skills">Skills</string>
-    <string name="shortcut_swarm">Swarm</string>
+    <string name="shortcut_skills">Browse catalog</string>
+    <string name="shortcut_swarm">Build a swarm</string>
     <string name="start_balloon">Turn on bubble</string>
     <string name="start_balloon_detail">Shows the lens over other apps to open the editor</string>
     <string name="start_select_project">Select project</string>
@@ -839,6 +839,9 @@
     <string name="clarify_answer_ph">Optional answer…</string>
     <string name="clarify_submit">Improve with answers</string>
     <string name="clarify_skip">Proceed anyway</string>
+    <string name="clarify_place">Question %1$d of %2$d · optional</string>
+    <string name="clarify_previous">Previous question</string>
+    <string name="clarify_next">Next question</string>
     <string name="fresh_reader_btn">Fresh reader</string>
     <string name="fresh_reader_loading">Reading as a fresh reader…</string>
     <string name="fresh_reader_title">Fresh reader</string>

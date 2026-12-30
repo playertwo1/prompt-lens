@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.unit.sp
 
 enum class ThemeMode { System, Light, Dark }
 
@@ -101,6 +102,8 @@ internal fun LensColors.toColorScheme(dark: Boolean): ColorScheme {
 
 private fun LensType.toMaterialTypography() = Typography(
     headlineMedium = title,
+    // Títulos de janela e de estado vazio.
+    headlineSmall = title.copy(fontSize = 22.sp, lineHeight = 28.sp),
     titleMedium = appName,
     bodyLarge = body,
     bodyMedium = editor,

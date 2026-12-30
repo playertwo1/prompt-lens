@@ -1,10 +1,7 @@
 package io.github.playertwo1.promptlens.ui.agent
 
 import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,13 +41,12 @@ import io.github.playertwo1.promptlens.agent.anthropic.AnthropicApiAdapter
 import io.github.playertwo1.promptlens.agent.catalog.CatalogCapableAdapter
 import io.github.playertwo1.promptlens.agent.catalog.CatalogState
 import io.github.playertwo1.promptlens.agent.gemini.GeminiApiAdapter
-import io.github.playertwo1.promptlens.ui.components.LensCard
-import io.github.playertwo1.promptlens.ui.components.LensFilterChip
 import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
+import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.components.LineField
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
@@ -90,7 +86,6 @@ internal fun sessionsWithoutModel(sessions: List<ChatSession>, account: AccountR
 }
 
 /** Catálogo de modelos de uma conta (A13): só lista o que o provedor confirmou. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProviderCatalogContent(
     useCases: AgentUseCases,
@@ -138,19 +133,12 @@ fun ProviderCatalogContent(
     val ready = account.status == AccountStatus.Ready
     val view = catalogView(state, last).let { if (ready) it else it.copy(confirmed = false) }
 
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        LensFilterChip(
-            label = stringResource(R.string.contas_function_agent),
-            selected = !improve,
-            onClick = { function = 0 },
-            icon = R.drawable.ic_nav_chat,
-        )
-        LensFilterChip(
-            label = stringResource(R.string.contas_segment_improve),
-            selected = improve,
-            onClick = { function = 1 },
-        )
-    }
+    LensSegmented(
+        options = listOf(stringResource(R.string.contas_function_agent), stringResource(R.string.contas_segment_improve)),
+        selectedIndex = function,
+        onSelect = { function = it },
+        icons = listOf(R.drawable.ic_nav_chat, R.drawable.ic_spark),
+    )
     LensListRow(
         headline = account.displayName,
         supporting = listOfNotNull(providerLabel, account.detail).distinct().joinToString(" · "),
@@ -280,32 +268,30 @@ internal fun ApiKeyCard(
             }
         }
     }
-    LensCard(modifier = Modifier.padding(vertical = 8.dp)) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(bodyRes), style = LensTheme.type.body, color = LensTheme.colors.text)
-            TextButton(shape = RectangleShape, contentPadding = PaddingValues(0.dp), onClick = {
-                if (!LoginFlow.openBrowser(context, consoleUrl)) failure = AgentFailure.BrowserUnavailable
-            }) { Text(stringResource(openConsoleRes)) }
-            LineField(
-                value = key,
-                onChange = { key = it },
-                label = stringResource(R.string.claude_key_label),
-                secret = true,
-                enabled = !checking,
-                onDone = submitKey,
-            )
-            failure?.let {
-                val message = if (it == AgentFailure.ReauthRequired) rejectedRes else agentFailureMessage(it)
-                LensNote(stringResource(message), Modifier.padding(top = 12.dp), LensTheme.colors.error)
-            }
-            if (checking) LensProgress(fraction = null, modifier = Modifier.padding(top = 12.dp))
-            LensPrimaryButton(
-                text = stringResource(R.string.claude_key_use),
-                onClick = submitKey,
-                enabled = canSubmit,
-                modifier = Modifier.padding(top = 12.dp),
-            )
-            Row { TextButton(onClick = onCancel, contentPadding = PaddingValues(0.dp)) { Text(stringResource(R.string.action_cancel)) } }
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Text(stringResource(bodyRes), style = LensTheme.type.body, color = LensTheme.colors.text)
+        TextButton(shape = RectangleShape, contentPadding = PaddingValues(0.dp), onClick = {
+            if (!LoginFlow.openBrowser(context, consoleUrl)) failure = AgentFailure.BrowserUnavailable
+        }) { Text(stringResource(openConsoleRes)) }
+        LineField(
+            value = key,
+            onChange = { key = it },
+            label = stringResource(R.string.claude_key_label),
+            secret = true,
+            enabled = !checking,
+            onDone = submitKey,
+        )
+        failure?.let {
+            val message = if (it == AgentFailure.ReauthRequired) rejectedRes else agentFailureMessage(it)
+            LensNote(stringResource(message), Modifier.padding(top = 12.dp), LensTheme.colors.error)
         }
+        if (checking) LensProgress(fraction = null, modifier = Modifier.padding(top = 12.dp))
+        LensPrimaryButton(
+            text = stringResource(R.string.claude_key_use),
+            onClick = submitKey,
+            enabled = canSubmit,
+            modifier = Modifier.padding(top = 12.dp),
+        )
+        Row { TextButton(onClick = onCancel, contentPadding = PaddingValues(0.dp)) { Text(stringResource(R.string.action_cancel)) } }
     }
 }
