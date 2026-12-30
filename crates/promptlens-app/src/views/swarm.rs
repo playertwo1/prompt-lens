@@ -22,7 +22,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use logic::{GenMode, Screen};
-pub use logic::{template_glyph, template_title_key, toggle};
+pub use logic::{needs_improve_overwrite_confirm, template_glyph, template_title_key, toggle};
 use promptlens_core::agent_chat::Conversation;
 use promptlens_core::agent_hub::AgentHub;
 use promptlens_core::context::CancellationToken;
