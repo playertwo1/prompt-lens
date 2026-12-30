@@ -86,6 +86,9 @@ class LensFlowTest {
         // A lista do contexto é montada depois do toque (payload em segundo plano): o controle só é tocado
         // quando está composto e visível. Espera por condição, sem atraso fixo e sem repetir o toque.
         val remove = rule.onNode(hasContentDescription(rule.activity.getString(R.string.remove_source_cd, "notas-teste.txt")))
+        rule.waitUntil(timeoutMillis = 5_000) { runCatching { remove.fetchSemanticsNode() }.isSuccess }
+        // A íris de contexto fica acima da lista: em tela baixa é preciso rolar até a fonte.
+        remove.performScrollTo()
         rule.waitUntil(timeoutMillis = 5_000) { remove.isDisplayedNow() }
         remove.performClick()
 

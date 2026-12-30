@@ -102,12 +102,23 @@ private fun LibraryNotice(state: LibraryState) {
     LensNote(text = text, modifier = Modifier.padding(bottom = 12.dp))
 }
 
-/** Início da Biblioteca: Prompts rápidos e Regras. */
+/** Início da Biblioteca: baralho com os prompts mais à mão e as listas de Prompts rápidos, Regras e Skills. */
 @Composable
-fun LibraryHomeContent(state: LibraryState, onOpenPrompts: () -> Unit, onOpenRules: () -> Unit, onOpenSkills: () -> Unit) {
+fun LibraryHomeContent(
+    state: LibraryState,
+    onOpenPrompts: () -> Unit,
+    onOpenRules: () -> Unit,
+    onOpenSkills: () -> Unit,
+    onInsertPrompt: (QuickPrompt) -> Unit = {},
+    onEditPrompt: (QuickPrompt) -> Unit = {},
+) {
     val colors = LensTheme.colors
     LensScreenTitle(text = stringResource(R.string.area_biblioteca))
     LibraryNotice(state)
+    val deck = remember(state.quick.prompts) { deckPrompts(state.quick.prompts) }
+    if (deck.isNotEmpty()) {
+        PromptDeck(deck, onUse = onInsertPrompt, onEdit = onEditPrompt, modifier = Modifier.padding(bottom = 14.dp))
+    }
     LensListRow(
         headline = stringResource(R.string.library_prompts_title),
         supporting = stringResource(R.string.library_prompts_detail, state.quick.prompts.size),

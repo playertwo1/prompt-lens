@@ -85,6 +85,7 @@ import io.github.playertwo1.promptlens.AppGraph
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.ProviderRegistry
 import io.github.playertwo1.promptlens.agent.catalog.CatalogCapableAdapter
+import io.github.playertwo1.promptlens.editor.EditorSession
 import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.navigation.LensDestination
 import io.github.playertwo1.promptlens.navigation.LensRoutes
@@ -104,9 +105,11 @@ import io.github.playertwo1.promptlens.ui.components.LensSubHeader
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.components.LocalOpenHistory
 import io.github.playertwo1.promptlens.ui.editor.ContextContent
+import io.github.playertwo1.promptlens.ui.editor.ContextLens
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.editor.ModesContent
 import io.github.playertwo1.promptlens.ui.editor.ResultContent
+import io.github.playertwo1.promptlens.ui.editor.rememberPayloadPreview
 import io.github.playertwo1.promptlens.ui.github.GitHubPanel
 import io.github.playertwo1.promptlens.ui.keyboardFillsWindow
 import io.github.playertwo1.promptlens.ui.library.libraryRoutes
@@ -391,6 +394,7 @@ private fun LensNavHost(
                         onCreateProject = { graph.projects.createProject(it) },
                         onOpenSources = { navController.navigate(LensRoutes.projectSourcesRoute(it)) { launchSingleTop = true } },
                         onOpenGitHub = { openGitHub(navController) },
+                        editor = editor,
                     )
                 }
             }
@@ -641,6 +645,7 @@ internal fun ProjetosContent(
     onCreateProject: ((String) -> Unit)? = null,
     onOpenSources: ((String) -> Unit)? = null,
     onOpenGitHub: (() -> Unit)? = null,
+    editor: EditorSession? = null,
 ) {
     Column(
         modifier = modifier
@@ -650,6 +655,9 @@ internal fun ProjetosContent(
             .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
     ) {
         LensScreenTitle(text = stringResource(R.string.area_projetos))
+        // Com projeto aberto, o ajuste do contexto é o que a pessoa vem fazer; sem projeto, é escolher um.
+        val lensFirst = state.activeProject != null
+        if (editor != null && lensFirst) ContextLens(editor, rememberPayloadPreview(editor), Modifier.padding(bottom = 14.dp))
         ProjectSelectorSection(
             state = state,
             onOpenFolder = onOpenFolder,
@@ -659,6 +667,7 @@ internal fun ProjetosContent(
             onCreateProject = onCreateProject,
             onOpenSources = onOpenSources,
         )
+        if (editor != null && !lensFirst) ContextLens(editor, rememberPayloadPreview(editor), Modifier.padding(top = 24.dp))
         if (onOpenGitHub != null) {
             LensSectionTitle(text = stringResource(R.string.github_title))
             LensListRow(

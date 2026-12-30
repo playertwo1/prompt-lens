@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -62,9 +61,7 @@ fun ProjectSelectorSection(
     }
     LensCard(modifier = modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -74,7 +71,7 @@ fun ProjectSelectorSection(
             )
             Text(
                 text = state.activeProject?.name ?: stringResource(R.string.project_none),
-                style = LensTheme.type.action,
+                style = LensTheme.type.title,
                 color = LensTheme.colors.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

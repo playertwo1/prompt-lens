@@ -48,7 +48,6 @@
     <string name="context_token_tree_tokens">%1$d tok</string>
     <string name="context_depth">Depth</string>
 <string name="context_depth_value">%1$s · %2$d of %3$d</string>
-    <string name="context_level_number">%1$02d</string>
     <string name="context_level_summary">Context %1$d/5</string>
     <string name="context_no_project">No project</string>
     <string name="context_source_draft">Current draft</string>
