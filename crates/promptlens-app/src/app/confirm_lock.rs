@@ -287,20 +287,19 @@ impl PromptLens {
                 &self.inp.quick_title.read(cx).value(),
                 &self.inp.quick_trigger.read(cx).value(),
                 &self.inp.quick_text.read(cx).value(),
-            ) || self.inp.quick_include_apps.read(cx).value().as_str()
-                != self.quick_edit_initial_apps.0
-                || self.inp.quick_exclude_apps.read(cx).value().as_str()
-                    != self.quick_edit_initial_apps.1
+                &self.inp.quick_include_apps.read(cx).value(),
+                &self.inp.quick_exclude_apps.read(cx).value(),
+            )
         })
     }
 
     pub fn is_folder_edit_dirty(&self, cx: &App) -> bool {
         self.folder_edit.as_ref().is_some_and(|edit| {
-            edit.is_dirty(&self.inp.quick_folder.read(cx).value())
-                || self.inp.quick_include_apps.read(cx).value().as_str()
-                    != self.folder_edit_initial_apps.0
-                || self.inp.quick_exclude_apps.read(cx).value().as_str()
-                    != self.folder_edit_initial_apps.1
+            edit.is_dirty(
+                &self.inp.quick_folder.read(cx).value(),
+                &self.inp.quick_folder_include_apps.read(cx).value(),
+                &self.inp.quick_folder_exclude_apps.read(cx).value(),
+            )
         })
     }
 

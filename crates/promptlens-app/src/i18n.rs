@@ -2005,26 +2005,6 @@ const TABLE: &[Entry] = &[
         "Pressing Backspace right after expansion reverts the inserted text back to the original trigger.",
     ),
     (
-        "ui.quick_include_apps_label",
-        "Somente nos apps",
-        "Only in apps",
-    ),
-    (
-        "ui.quick_include_apps_placeholder",
-        "ex.: windowsterminal.exe, code.exe",
-        "e.g. windowsterminal.exe, code.exe",
-    ),
-    (
-        "ui.quick_exclude_apps_label",
-        "Excluir nos apps",
-        "Exclude in apps",
-    ),
-    (
-        "ui.quick_exclude_apps_placeholder",
-        "ex.: chrome.exe, msedge.exe",
-        "e.g. chrome.exe, msedge.exe",
-    ),
-    (
         "ui.external_terminal",
         "Terminal externo",
         "External terminal",
@@ -2122,6 +2102,17 @@ const TABLE: &[Entry] = &[
         "ui.quick_trigger_placeholder",
         ":review (opcional)",
         ":review (optional)",
+    ),
+    ("ui.quick_include_apps_label", "Só nos apps", "Only in apps"),
+    (
+        "ui.quick_exclude_apps_label",
+        "Excluir nos apps",
+        "Exclude in apps",
+    ),
+    (
+        "ui.quick_app_filter_placeholder",
+        "windowsterminal.exe, code.exe (opcional)",
+        "windowsterminal.exe, code.exe (optional)",
     ),
     (
         "ui.err_quick_trigger_whitespace",

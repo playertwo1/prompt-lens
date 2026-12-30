@@ -59,7 +59,7 @@ impl PromptLens {
                 .as_mut()
                 .and_then(|e| e.out_max_latency_error.take()),
             "quick_text" => self.quick_edit.as_mut().and_then(|e| e.error.take()),
-            "quick_trigger" => self
+            "quick_trigger" | "quick_include_apps" | "quick_exclude_apps" => self
                 .quick_edit
                 .as_mut()
                 .and_then(|e| e.trigger_error.take()),

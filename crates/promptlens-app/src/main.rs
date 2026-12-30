@@ -301,14 +301,7 @@ async fn desktop(
             let _ = send.try_send(LoopEvent::Desktop(event));
         });
     }
-    let (
-        initial_prefs,
-        lang,
-        initial_folders,
-        initial_prompts,
-        initial_project_key,
-        initial_live_vars,
-    ) = cx
+    let (initial_prefs, lang, initial_quick_lib, initial_project_key, initial_live_vars) = cx
         .background_executor()
         .spawn(async move {
             let dir = promptlens_core::storage::Storage::default_dir();
@@ -329,14 +322,7 @@ async fn desktop(
                 }
                 _ => (None, promptlens_core::variables::Variables::default()),
             };
-            (
-                prefs,
-                lang,
-                quick_lib.folders,
-                quick_lib.prompts,
-                project_key,
-                live_vars,
-            )
+            (prefs, lang, quick_lib, project_key, live_vars)
         })
         .await;
     // Win32 requires the tray and hotkey windows to share the thread that pumps their messages.
@@ -389,8 +375,7 @@ async fn desktop(
         initial_prefs.preserve_clipboard,
         initial_prefs.trigger_blocked_apps.clone(),
         initial_prefs.trigger_undo_backspace,
-        initial_folders,
-        initial_prompts,
+        initial_quick_lib,
         initial_project_key,
         initial_live_vars,
         {

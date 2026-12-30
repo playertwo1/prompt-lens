@@ -355,8 +355,6 @@ pub struct PromptLens {
     pub show_prompt_preview: bool,
     pub quick_edit: Option<QuickEdit>,
     pub folder_edit: Option<FolderEdit>,
-    pub quick_edit_initial_apps: (String, String),
-    pub folder_edit_initial_apps: (String, String),
     pub custom_style_edit: Option<CustomStyleEdit>,
     pub rules_scroll: ScrollHandle,
     pub quick_scroll: ScrollHandle,
@@ -702,14 +700,20 @@ impl PromptLens {
         self.inp.quick_trigger.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_trigger_placeholder"), window, cx)
         });
+        self.inp.quick_include_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_app_filter_placeholder"), window, cx)
+        });
+        self.inp.quick_exclude_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_app_filter_placeholder"), window, cx)
+        });
         self.inp.quick_folder.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_folder_name"), window, cx)
         });
-        self.inp.quick_include_apps.update(cx, |i, cx| {
-            i.set_placeholder(l.t("ui.quick_include_apps_placeholder"), window, cx)
+        self.inp.quick_folder_include_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_app_filter_placeholder"), window, cx)
         });
-        self.inp.quick_exclude_apps.update(cx, |i, cx| {
-            i.set_placeholder(l.t("ui.quick_exclude_apps_placeholder"), window, cx)
+        self.inp.quick_folder_exclude_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_app_filter_placeholder"), window, cx)
         });
         self.inp.custom_token_budget.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.token_budget_custom_placeholder"), window, cx)

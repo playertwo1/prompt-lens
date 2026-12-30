@@ -5,7 +5,8 @@
 //! navegação, atalhos com modificadores ou inatividade.
 
 use crate::quick::{
-    QuickAppFilter, QuickFolder, QuickLibrary, QuickPrompt, has_form_fields_with_prompts,
+    AppFilter, QuickFolder, QuickLibrary, QuickPrompt, effective_app_filter_for_prompt,
+    has_form_fields_with_prompts,
 };
 use crate::variables::{Variables, cursor_rewind_steps, extract_cursor};
 use std::collections::HashMap;
@@ -227,9 +228,9 @@ pub struct TriggerEntry {
     pub trigger: String,
     pub trigger_lower: String,
     pub trigger_graphemes: usize,
+    pub effective_app_filter: AppFilter,
     pub has_longer_prefix_sibling: bool,
     pub requires_overlay: bool,
-    pub effective_filter: QuickAppFilter,
 }
 
 /// Correspondência exata de gatilho detectada no buffer deslizante.
@@ -258,22 +259,20 @@ impl TriggerSnapshot {
         Self::from_library_with_folders(&[], prompts, project_key)
     }
 
-    /// Constrói um snapshot respeitando escopo global/projeto e filtros de executável por pasta e
-    /// snippet.
+    /// Constrói um snapshot respeitando o escopo global, `project_key` e a herança de filtros de
+    /// aplicativos das pastas pai.
     ///
-    /// Precedência determinística entre candidatos que correspondem ao executável ativo:
-    /// 1. correspondência com lista de permissão (`include_apps`) antes de fallback;
-    /// 2. escopo de projeto antes de global;
+    /// Mantém múltiplos candidatos por gatilho normalizado ordenados por precedência determinística:
+    /// 1. Correspondência com allowlist de app (`include_apps`) primeiro;
+    /// 2. Escopo de projeto acima de global;
     /// 3. `updated_at` mais recente;
-    /// 4. desempate lexical por `id`.
+    /// 4. Menor `id` léxico.
     pub fn from_library_with_folders(
         folders: &[QuickFolder],
         prompts: &[QuickPrompt],
         project_key: Option<&str>,
     ) -> Self {
-        let folder_by_id: HashMap<&str, &QuickFolder> =
-            folders.iter().map(|f| (f.id.as_str(), f)).collect();
-        let mut grouped: HashMap<String, Vec<(&QuickPrompt, QuickAppFilter)>> = HashMap::new();
+        let mut grouped: HashMap<String, Vec<(&QuickPrompt, String, AppFilter)>> = HashMap::new();
         for prompt in prompts {
             if !prompt.scope.applies_to(project_key) {
                 continue;
@@ -285,58 +284,50 @@ impl TriggerSnapshot {
             if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
                 continue;
             }
-            let folder_filter = prompt
-                .folder_id
-                .as_deref()
-                .and_then(|id| folder_by_id.get(id))
-                .map(|f| &f.app_filter);
-            let effective_filter = QuickAppFilter::effective(folder_filter, &prompt.app_filter);
             let key = trimmed.to_lowercase();
+            let effective_filter = effective_app_filter_for_prompt(
+                folders,
+                prompt.folder_id.as_deref(),
+                &prompt.app_filter,
+            );
             grouped
                 .entry(key)
                 .or_default()
-                .push((prompt, effective_filter));
+                .push((prompt, trimmed.to_string(), effective_filter));
         }
 
         let all_keys: Vec<String> = grouped.keys().cloned().collect();
-        let mut entries: HashMap<String, Vec<TriggerEntry>> = HashMap::with_capacity(grouped.len());
-        for (key, mut candidates) in grouped {
-            candidates.sort_by(|(a_prompt, a_filter), (b_prompt, b_filter)| {
-                let a_key = (
-                    a_filter.has_allowlist(),
-                    !a_prompt.scope.is_global(),
-                    a_prompt.updated_at,
-                    std::cmp::Reverse(a_prompt.id.as_str()),
-                );
-                let b_key = (
-                    b_filter.has_allowlist(),
-                    !b_prompt.scope.is_global(),
-                    b_prompt.updated_at,
-                    std::cmp::Reverse(b_prompt.id.as_str()),
-                );
-                b_key.cmp(&a_key)
-            });
+        let mut entries = HashMap::with_capacity(grouped.len());
+        for (key, candidates) in grouped {
             let has_longer_prefix_sibling = all_keys
                 .iter()
                 .any(|other| other.len() > key.len() && other.starts_with(&key));
-            let built: Vec<TriggerEntry> = candidates
+            let mut entry_list: Vec<TriggerEntry> = candidates
                 .into_iter()
-                .map(|(prompt, effective_filter)| {
-                    let trigger = prompt.trigger.as_deref().unwrap_or_default().trim();
+                .map(|(prompt, trigger, effective_app_filter)| {
                     let requires_overlay =
                         prompt.confirm_2_clicks || has_form_fields_with_prompts(prompt, prompts);
+                    let trigger_graphemes = trigger.graphemes(true).count();
                     TriggerEntry {
                         prompt: prompt.clone(),
-                        trigger: trigger.to_string(),
+                        trigger,
                         trigger_lower: key.clone(),
-                        trigger_graphemes: trigger.graphemes(true).count(),
+                        trigger_graphemes,
+                        effective_app_filter,
                         has_longer_prefix_sibling,
                         requires_overlay,
-                        effective_filter,
                     }
                 })
                 .collect();
-            entries.insert(key, built);
+            entry_list.sort_by(|a, b| {
+                b.effective_app_filter
+                    .has_allowlist()
+                    .cmp(&a.effective_app_filter.has_allowlist())
+                    .then_with(|| (!b.prompt.scope.is_global()).cmp(&(!a.prompt.scope.is_global())))
+                    .then_with(|| b.prompt.updated_at.cmp(&a.prompt.updated_at))
+                    .then_with(|| a.prompt.id.cmp(&b.prompt.id))
+            });
+            entries.insert(key, entry_list);
         }
         Self { entries }
     }
@@ -349,51 +340,38 @@ impl TriggerSnapshot {
         self.entries.len()
     }
 
-    fn best_entry_for(&self, key: &str, target_exe: Option<&str>) -> Option<&TriggerEntry> {
+    fn select_candidate(&self, key: &str, target_exe: Option<&str>) -> Option<&TriggerEntry> {
         self.entries
             .get(key)?
             .iter()
-            .find(|entry| entry.effective_filter.matches(target_exe))
+            .find(|entry| entry.effective_app_filter.matches_exe(target_exe))
     }
 
-    fn has_longer_prefix_sibling_for(&self, key: &str, target_exe: Option<&str>) -> bool {
+    fn has_active_longer_prefix_sibling(&self, key: &str, target_exe: Option<&str>) -> bool {
         self.entries.iter().any(|(other_key, candidates)| {
             other_key.len() > key.len()
                 && other_key.starts_with(key)
                 && candidates
                     .iter()
-                    .any(|entry| entry.effective_filter.matches(target_exe))
+                    .any(|entry| entry.effective_app_filter.matches_exe(target_exe))
         })
     }
 
-    /// Avalia o conteúdo atual do buffer deslizante sem contexto de executável alvo.
-    pub fn match_buffer(&self, buffer: &TriggerRollingBuffer) -> Option<TriggerExpansionMatch> {
-        self.match_str_for_exe(buffer.as_str(), None)
-    }
-
-    /// Avalia o conteúdo atual do buffer deslizante considerando o executável alvo em foco.
-    pub fn match_buffer_for_exe(
+    /// Avalia o conteúdo atual do buffer deslizante para o executável em foco `target_exe` e
+    /// retorna uma correspondência exata quando:
+    /// 1. O buffer termina com um delimitador (`' '` ou `'\t'`) imediatamente após um gatilho
+    ///    exato delimitado no início; ou
+    /// 2. O buffer termina diretamente com um gatilho exato delimitado no início e nenhum outro
+    ///    gatilho ativo para `target_exe` tem esse texto como prefixo estrito.
+    pub fn match_buffer(
         &self,
         buffer: &TriggerRollingBuffer,
         target_exe: Option<&str>,
     ) -> Option<TriggerExpansionMatch> {
-        self.match_str_for_exe(buffer.as_str(), target_exe)
+        self.match_str(buffer.as_str(), target_exe)
     }
 
-    pub fn match_str(&self, raw: &str) -> Option<TriggerExpansionMatch> {
-        self.match_str_for_exe(raw, None)
-    }
-
-    /// Avalia `raw` para `target_exe` e retorna uma correspondência exata quando:
-    /// 1. O buffer termina com um delimitador (`' '` ou `'\t'`) imediatamente após um gatilho
-    ///    exato delimitado no início; ou
-    /// 2. O buffer termina diretamente com um gatilho exato delimitado no início e nenhum outro
-    ///    gatilho aplicável a `target_exe` tem esse texto como prefixo estrito.
-    pub fn match_str_for_exe(
-        &self,
-        raw: &str,
-        target_exe: Option<&str>,
-    ) -> Option<TriggerExpansionMatch> {
+    pub fn match_str(&self, raw: &str, target_exe: Option<&str>) -> Option<TriggerExpansionMatch> {
         if self.entries.is_empty() || raw.is_empty() {
             return None;
         }
@@ -405,7 +383,7 @@ impl TriggerSnapshot {
             let before_delim = &raw[..raw.len() - last.len_utf8()];
             if let Some(token) = trailing_boundary_token(before_delim) {
                 let key = token.to_lowercase();
-                if let Some(entry) = self.best_entry_for(&key, target_exe) {
+                if let Some(entry) = self.select_candidate(&key, target_exe) {
                     return Some(TriggerExpansionMatch {
                         prompt: entry.prompt.clone(),
                         trigger: entry.trigger.clone(),
@@ -418,12 +396,12 @@ impl TriggerSnapshot {
             return None;
         }
 
-        // Caso 2: correspondência exata imediata quando não há outro gatilho aplicável mais longo
-        // com o mesmo prefixo.
+        // Caso 2: correspondência exata imediata quando não há outro gatilho mais longo ativo
+        // para `target_exe` com o mesmo prefixo.
         let token = trailing_boundary_token(raw)?;
         let key = token.to_lowercase();
-        let entry = self.best_entry_for(&key, target_exe)?;
-        if self.has_longer_prefix_sibling_for(&key, target_exe) {
+        let entry = self.select_candidate(&key, target_exe)?;
+        if self.has_active_longer_prefix_sibling(&key, target_exe) {
             return None;
         }
         Some(TriggerExpansionMatch {
@@ -594,7 +572,7 @@ mod tests {
         // Unambiguous trigger expands immediately on final char.
         let mut buf = TriggerRollingBuffer::default();
         type_text(&mut buf, 1, "hello :sig", t0);
-        let m = snap.match_buffer(&buf).expect("should match :sig");
+        let m = snap.match_buffer(&buf, None).expect("should match :sig");
         assert_eq!(m.prompt.id, "p3");
         assert_eq!(m.backspace_count, 4);
         assert_eq!(m.trailing_delimiter, None);
@@ -604,12 +582,12 @@ mod tests {
         let mut buf = TriggerRollingBuffer::default();
         type_text(&mut buf, 1, ":rev", t0);
         assert!(
-            snap.match_buffer(&buf).is_none(),
+            snap.match_buffer(&buf, None).is_none(),
             ":rev must wait for delimiter because :review exists"
         );
         buf.push(1, HookKeyInput::Char(' '), t0);
         let m = snap
-            .match_buffer(&buf)
+            .match_buffer(&buf, None)
             .expect(":rev + space should disambiguate");
         assert_eq!(m.prompt.id, "p1");
         assert_eq!(m.backspace_count, 5);
@@ -618,7 +596,7 @@ mod tests {
         // Typing full :review expands immediately without needing delimiter.
         let mut buf = TriggerRollingBuffer::default();
         type_text(&mut buf, 1, ":review", t0);
-        let m = snap.match_buffer(&buf).expect(":review should match");
+        let m = snap.match_buffer(&buf, None).expect(":review should match");
         assert_eq!(m.prompt.id, "p2");
         assert_eq!(m.backspace_count, 7);
         assert_eq!(m.trailing_delimiter, None);
@@ -631,7 +609,7 @@ mod tests {
         let mut buf = TriggerRollingBuffer::default();
         type_text(&mut buf, 1, "abc:sig", Instant::now());
         assert!(
-            snap.match_buffer(&buf).is_none(),
+            snap.match_buffer(&buf, None).is_none(),
             "mid-word trigger must not fire"
         );
     }
@@ -649,15 +627,15 @@ mod tests {
         let snap_proj = TriggerSnapshot::from_library(&prompts, Some("c:/work/repo"));
         let mut buf = TriggerRollingBuffer::default();
         type_text(&mut buf, 1, ":review", Instant::now());
-        let m = snap_proj.match_buffer(&buf).unwrap();
+        let m = snap_proj.match_buffer(&buf, None).unwrap();
         assert_eq!(m.prompt.id, "proj");
 
         let mut buf_other = TriggerRollingBuffer::default();
         type_text(&mut buf_other, 1, ":only", Instant::now());
-        assert!(snap_proj.match_buffer(&buf_other).is_none());
+        assert!(snap_proj.match_buffer(&buf_other, None).is_none());
 
         let snap_global = TriggerSnapshot::from_library(&prompts, None);
-        let m_global = snap_global.match_buffer(&buf).unwrap();
+        let m_global = snap_global.match_buffer(&buf, None).unwrap();
         assert_eq!(m_global.prompt.id, "global");
     }
 
@@ -673,9 +651,9 @@ mod tests {
         let plain = prompt("p1", ":hi", "Hello {{branch}}");
 
         let snap = TriggerSnapshot::from_library(&[confirm, form, plain], None);
-        assert!(snap.match_str(":deploy").unwrap().requires_overlay);
-        assert!(snap.match_str(":bug").unwrap().requires_overlay);
-        assert!(!snap.match_str(":hi").unwrap().requires_overlay);
+        assert!(snap.match_str(":deploy", None).unwrap().requires_overlay);
+        assert!(snap.match_str(":bug", None).unwrap().requires_overlay);
+        assert!(!snap.match_str(":hi", None).unwrap().requires_overlay);
     }
 
     #[test]
@@ -687,7 +665,7 @@ mod tests {
         );
         p.delivery_mode = DeliveryMode::Send;
         let snap = TriggerSnapshot::from_library(&[p], None);
-        let matched = snap.match_str(":note ").unwrap();
+        let matched = snap.match_str(":note ", None).unwrap();
         let vars = Variables {
             branch: Some("main".into()),
             workspace: Some("prompt-lens".into()),
@@ -715,7 +693,7 @@ mod tests {
             prompts: vec![sig, main.clone(), cyc_a.clone(), cyc_b],
         };
         let snap = TriggerSnapshot::from_library(&lib.prompts, None);
-        let matched = snap.match_str(":hello ").unwrap();
+        let matched = snap.match_str(":hello ", None).unwrap();
         let vars = Variables {
             clipboard: Some("  hello world  ".into()),
             ..Variables::default()
@@ -724,7 +702,7 @@ mod tests {
         assert!(plan.mentions_clipboard);
         assert_eq!(plan.text, "Hi! Clip=HELLO WORLD ");
 
-        let cyc_match = snap.match_str(":ca ").unwrap();
+        let cyc_match = snap.match_str(":ca ", None).unwrap();
         let cyc_plan = plan_direct_expansion_with_library(&cyc_match, &lib, &vars);
         assert_eq!(cyc_plan.text, "A:B:{{snippet:ca}} ");
     }
@@ -734,7 +712,7 @@ mod tests {
         let child = prompt("child", ":child", "Branch: {{input:branch}}");
         let parent = prompt("parent", ":deploy", "Deploy {{snippet:child}}");
         let snap = TriggerSnapshot::from_library(&[child, parent], None);
-        let matched = snap.match_str(":deploy ").unwrap();
+        let matched = snap.match_str(":deploy ", None).unwrap();
         assert!(matched.requires_overlay);
     }
 
@@ -762,123 +740,215 @@ mod tests {
     }
 
     #[test]
-    fn app_filter_allowlist_blocklist_folder_inheritance_and_precedence() {
-        let mut folder = QuickFolder::new("f-term", "Terminal", 10);
-        folder.app_filter = QuickAppFilter {
-            include_apps: vec!["WindowsTerminal.exe".into()],
-            exclude_apps: Vec::new(),
-        };
+    fn snapshot_respects_prompt_include_and_exclude_app_filters() {
+        let mut only_code = prompt("p-code", ":gc", "git commit -m ''");
+        only_code.app_filter = AppFilter::new(vec!["Code.exe".into()], Vec::new());
 
-        let mut inherited = prompt("p-term", ":gc", "git commit -m ''");
+        let mut no_chrome = prompt("p-no-chrome", ":hi", "Hello");
+        no_chrome.app_filter = AppFilter::new(Vec::new(), vec!["chrome.exe".into()]);
+
+        let snap = TriggerSnapshot::from_library(&[only_code, no_chrome], None);
+
+        // Allowlist matches case-insensitively and rejects other apps or unknown target.
+        assert_eq!(
+            snap.match_str(":gc", Some("code.exe")).unwrap().prompt.id,
+            "p-code"
+        );
+        assert_eq!(
+            snap.match_str(":gc", Some("CODE.EXE")).unwrap().prompt.id,
+            "p-code"
+        );
+        assert!(snap.match_str(":gc", Some("chrome.exe")).is_none());
+        assert!(snap.match_str(":gc", None).is_none());
+
+        // Blocklist expands in non-excluded apps and blocks excluded app.
+        assert_eq!(
+            snap.match_str(":hi", Some("notepad.exe"))
+                .unwrap()
+                .prompt
+                .id,
+            "p-no-chrome"
+        );
+        assert!(snap.match_str(":hi", Some("Chrome.exe")).is_none());
+    }
+
+    #[test]
+    fn snapshot_inherits_and_narrows_folder_app_filters() {
+        let mut term_folder = QuickFolder::new("f-term", "Terminal", 1);
+        term_folder.app_filter = AppFilter::new(
+            vec!["windowsterminal.exe".into(), "code.exe".into()],
+            Vec::new(),
+        );
+
+        let mut inherited = prompt("p-inh", ":gc", "git commit");
         inherited.folder_id = Some("f-term".into());
 
-        let mut excluded = prompt("p-nochrome", ":note", "plain note");
-        excluded.app_filter.exclude_apps = vec!["chrome.exe".into()];
+        let mut narrowed = prompt("p-nar", ":gp", "git push");
+        narrowed.folder_id = Some("f-term".into());
+        narrowed.app_filter = AppFilter::new(Vec::new(), vec!["code.exe".into()]);
 
-        let mut sig_global = prompt("sig-global", ":sig", "Best,");
-        sig_global.updated_at = 200;
+        let mut browser_excl_folder = QuickFolder::new("f-ide", "IDE", 1);
+        browser_excl_folder.app_filter =
+            AppFilter::new(Vec::new(), vec!["chrome.exe".into(), "msedge.exe".into()]);
 
-        let mut sig_project = prompt("sig-project", ":sig", "Project sig");
-        sig_project.scope = QuickScope::project("c:/work/repo");
-        sig_project.updated_at = 100;
+        let mut ide_prompt = prompt("p-ide", ":rev", "Review code");
+        ide_prompt.folder_id = Some("f-ide".into());
 
-        let mut sig_outlook = prompt("sig-outlook", ":sig", "Kind regards,");
-        sig_outlook.app_filter.include_apps = vec!["Outlook.exe".into()];
-        sig_outlook.updated_at = 50;
-
-        let prompts = vec![inherited, excluded, sig_global, sig_project, sig_outlook];
-        let snap =
-            TriggerSnapshot::from_library_with_folders(&[folder], &prompts, Some("c:/work/repo"));
-
-        // Folder inheritance: :gc matches only in windowsterminal.exe (case-insensitive)
-        assert_eq!(
-            snap.match_str_for_exe(":gc", Some("windowsterminal.exe"))
-                .map(|m| m.prompt.id),
-            Some("p-term".into())
-        );
-        assert!(snap.match_str_for_exe(":gc", Some("chrome.exe")).is_none());
-
-        // Blocklist: :note matches in notepad.exe, blocked in chrome.exe
-        assert_eq!(
-            snap.match_str_for_exe(":note", Some("notepad.exe"))
-                .map(|m| m.prompt.id),
-            Some("p-nochrome".into())
-        );
-        assert!(
-            snap.match_str_for_exe(":note", Some("Chrome.exe"))
-                .is_none()
+        let snap = TriggerSnapshot::from_library_with_folders(
+            &[term_folder, browser_excl_folder],
+            &[inherited, narrowed, ide_prompt],
+            None,
         );
 
-        // Precedence: allowlisted match beats project-scoped, which beats global
         assert_eq!(
-            snap.match_str_for_exe(":sig", Some("outlook.exe"))
-                .map(|m| m.prompt.id),
-            Some("sig-outlook".into())
+            snap.match_str(":gc", Some("windowsterminal.exe"))
+                .unwrap()
+                .prompt
+                .id,
+            "p-inh"
         );
         assert_eq!(
-            snap.match_str_for_exe(":sig", Some("notepad.exe"))
-                .map(|m| m.prompt.id),
-            Some("sig-project".into())
+            snap.match_str(":gc", Some("code.exe")).unwrap().prompt.id,
+            "p-inh"
+        );
+        assert!(snap.match_str(":gc", Some("chrome.exe")).is_none());
+
+        // Prompt-level exclusion narrows folder allowlist.
+        assert_eq!(
+            snap.match_str(":gp", Some("windowsterminal.exe"))
+                .unwrap()
+                .prompt
+                .id,
+            "p-nar"
+        );
+        assert!(snap.match_str(":gp", Some("code.exe")).is_none());
+
+        // Folder exclusion applies to all snippets inside the folder.
+        assert_eq!(
+            snap.match_str(":rev", Some("code.exe")).unwrap().prompt.id,
+            "p-ide"
+        );
+        assert!(snap.match_str(":rev", Some("chrome.exe")).is_none());
+        assert!(snap.match_str(":rev", Some("msedge.exe")).is_none());
+    }
+
+    #[test]
+    fn snapshot_disambiguates_prefix_siblings_per_target_app() {
+        let short = prompt("p-short", ":rev", "Short review");
+        let mut long_code_only = prompt("p-long", ":review", "Full VS Code review");
+        long_code_only.app_filter = AppFilter::new(vec!["code.exe".into()], Vec::new());
+
+        let snap = TriggerSnapshot::from_library(&[short, long_code_only], None);
+
+        // In code.exe, :review is active so :rev must wait for a delimiter.
+        assert!(snap.match_str(":rev", Some("code.exe")).is_none());
+        assert_eq!(
+            snap.match_str(":rev ", Some("code.exe")).unwrap().prompt.id,
+            "p-short"
+        );
+        assert_eq!(
+            snap.match_str(":review", Some("code.exe"))
+                .unwrap()
+                .prompt
+                .id,
+            "p-long"
         );
 
-        let snap_global = TriggerSnapshot::from_library_with_folders(&[], &prompts, None);
+        // In notepad.exe, :review is inactive so :rev expands immediately without a delimiter.
         assert_eq!(
-            snap_global
-                .match_str_for_exe(":sig", Some("notepad.exe"))
-                .map(|m| m.prompt.id),
-            Some("sig-global".into())
+            snap.match_str(":rev", Some("notepad.exe"))
+                .unwrap()
+                .prompt
+                .id,
+            "p-short"
         );
     }
 
     #[test]
-    fn app_scoped_longer_prefix_sibling_does_not_block_unrelated_app() {
-        let short = prompt("p-short", ":g", "generic");
-        let mut long_code = prompt("p-long", ":git", "git in code");
-        long_code.app_filter.include_apps = vec!["code.exe".into()];
+    fn snapshot_resolves_deterministic_precedence_for_shared_triggers() {
+        // Scenario: :sig shared by outlook.exe, slack.exe, project-scoped fallback, and global fallback.
+        let mut global_fallback = prompt("z-global", ":sig", "Regards");
+        global_fallback.updated_at = 500;
 
-        let snap = TriggerSnapshot::from_library_with_folders(&[], &[short, long_code], None);
-        // In code.exe, :git is active so :g waits for delimiter
-        assert!(snap.match_str_for_exe(":g", Some("code.exe")).is_none());
-        assert_eq!(
-            snap.match_str_for_exe(":g ", Some("code.exe"))
-                .map(|m| m.prompt.id),
-            Some("p-short".into())
+        let mut project_fallback = prompt("m-project", ":sig", "Project regards");
+        project_fallback.scope = QuickScope::project("c:/work/repo");
+        project_fallback.updated_at = 200;
+
+        let mut outlook_global = prompt("o-outlook", ":sig", "Formal signature");
+        outlook_global.app_filter = AppFilter::new(vec!["outlook.exe".into()], Vec::new());
+        outlook_global.updated_at = 100;
+
+        let mut slack_global = prompt("s-slack", ":sig", "Thanks!");
+        slack_global.app_filter = AppFilter::new(vec!["slack.exe".into()], Vec::new());
+        slack_global.updated_at = 100;
+
+        let snap = TriggerSnapshot::from_library(
+            &[
+                global_fallback,
+                project_fallback,
+                outlook_global,
+                slack_global,
+            ],
+            Some("c:/work/repo"),
         );
-        // In notepad.exe, :git does not apply so :g expands immediately
+
+        // Allowlisted match beats project-scoped and newer global fallback.
         assert_eq!(
-            snap.match_str_for_exe(":g", Some("notepad.exe"))
-                .map(|m| m.prompt.id),
-            Some("p-short".into())
+            snap.match_str(":sig", Some("outlook.exe"))
+                .unwrap()
+                .prompt
+                .id,
+            "o-outlook"
         );
-    }
+        assert_eq!(
+            snap.match_str(":sig", Some("slack.exe")).unwrap().prompt.id,
+            "s-slack"
+        );
+        // Project-scoped fallback beats newer global fallback in other apps.
+        assert_eq!(
+            snap.match_str(":sig", Some("notepad.exe"))
+                .unwrap()
+                .prompt
+                .id,
+            "m-project"
+        );
 
-    #[test]
-    fn app_filter_duplicate_trigger_conflict_rules() {
-        let fallback = QuickAppFilter::default();
-        let outlook = QuickAppFilter {
-            include_apps: vec!["outlook.exe".into()],
-            exclude_apps: Vec::new(),
-        };
-        let slack = QuickAppFilter {
-            include_apps: vec!["slack.exe".into()],
-            exclude_apps: Vec::new(),
-        };
-        let both = QuickAppFilter {
-            include_apps: vec!["outlook.exe".into(), "slack.exe".into()],
-            exclude_apps: Vec::new(),
-        };
+        // Tie-breaking among same-tier allowlisted candidates: project > updated_at > lexical id.
+        let mut a_old = prompt("a-id", ":tie_time", "A");
+        a_old.app_filter = AppFilter::new(vec!["code.exe".into()], Vec::new());
+        a_old.updated_at = 100;
 
-        assert!(!QuickAppFilter::conflicts_for_duplicate_trigger(
-            &fallback, &outlook
-        ));
-        assert!(!QuickAppFilter::conflicts_for_duplicate_trigger(
-            &outlook, &slack
-        ));
-        assert!(QuickAppFilter::conflicts_for_duplicate_trigger(
-            &outlook, &both
-        ));
-        assert!(QuickAppFilter::conflicts_for_duplicate_trigger(
-            &fallback, &fallback
-        ));
+        let mut b_new = prompt("b-id", ":tie_time", "B");
+        b_new.app_filter = AppFilter::new(vec!["code.exe".into()], Vec::new());
+        b_new.updated_at = 200;
+
+        let mut a_same_time = prompt("a-tie", ":tie_id", "A2");
+        a_same_time.app_filter = AppFilter::new(vec!["code.exe".into()], Vec::new());
+        a_same_time.updated_at = 200;
+
+        let mut b_same_time = prompt("b-tie", ":tie_id", "B2");
+        b_same_time.app_filter = AppFilter::new(vec!["code.exe".into()], Vec::new());
+        b_same_time.updated_at = 200;
+
+        let snap_ties = TriggerSnapshot::from_library(
+            &[a_old, b_new, b_same_time, a_same_time],
+            Some("c:/work/repo"),
+        );
+        assert_eq!(
+            snap_ties
+                .match_str(":tie_time", Some("code.exe"))
+                .unwrap()
+                .prompt
+                .id,
+            "b-id"
+        );
+        assert_eq!(
+            snap_ties
+                .match_str(":tie_id", Some("code.exe"))
+                .unwrap()
+                .prompt
+                .id,
+            "a-tie"
+        );
     }
 }
