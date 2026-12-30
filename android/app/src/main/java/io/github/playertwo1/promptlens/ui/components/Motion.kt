@@ -12,10 +12,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
+import io.github.playertwo1.promptlens.ui.theme.LocalReduceMotion
 
-/** Movimento reduzido do sistema: escala de animação do aparelho igual a zero. */
+/** Movimento reduzido: pedido nos Ajustes do app ou no aparelho. */
 @Composable
-fun rememberSystemReduceMotion(): Boolean {
+fun rememberSystemReduceMotion(): Boolean = LocalReduceMotion.current || rememberDeviceReduceMotion()
+
+/** Movimento reduzido do aparelho: escala de animação igual a zero. */
+@Composable
+fun rememberDeviceReduceMotion(): Boolean {
     val context = LocalContext.current
     return remember(context) {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f

@@ -19,7 +19,6 @@
     <string name="action_try_again">Tentar de novo</string>
     <string name="agents_empty_title">Nenhuma conversa ainda</string>
     <string name="app_name">PromptLens</string>
-    <string name="appearance_title">Aparência</string>
     <string name="area_agentes">Agentes</string>
     <string name="area_biblioteca">Biblioteca</string>
     <string name="area_configuracoes">Configurações</string>
@@ -98,8 +97,6 @@
     <string name="settings_accounts_empty">Nenhuma conta conectada</string>
     <string name="settings_accounts_note">Sem conta, o editor funciona localmente. A melhoria precisa de uma conta conectada.</string>
     <string name="settings_section_accounts">Contas</string>
-    <string name="settings_section_appearance">Aparência</string>
-    <string name="settings_theme">Tema</string>
     <string name="settings_title">Configurações</string>
     <string name="shortcut_skills">Skills</string>
     <string name="shortcut_swarm">Enxame</string>
@@ -110,11 +107,8 @@
     <string name="start_swarm_creator">Criador de prompt de enxame</string>
     <string name="start_swarm_creator_detail">Monte prompts multiagente localmente, sem precisar de conta</string>
     <string name="theme_dark">Escuro</string>
-    <string name="theme_dark_desc">Sempre escuro</string>
     <string name="theme_light">Claro</string>
-    <string name="theme_light_desc">Sempre claro</string>
     <string name="theme_system">Sistema</string>
-    <string name="theme_system_desc">Seguir o tema do aparelho</string>
 
     <!-- Textos de exemplo usados somente nas prévias de @Preview. -->
     <string name="preview_primary_action">Melhorar prompt</string>
@@ -461,8 +455,7 @@
     <string name="switch_role_agent">Agente</string>
     <string name="switch_confirm">Trocar e continuar</string>
     <string name="switch_failed">Não foi possível trocar. A conta escolhida não está pronta ou há uma resposta em andamento.</string>
-    <string name="settings_section_conversations">Conversas</string>
-    <string name="settings_retention_note">Apagar conversas e enxames parados há mais de. Favoritas nunca são apagadas.</string>
+    <string name="settings_retention_note">Apagar conversas e enxames parados há mais tempo que o prazo. Favoritas nunca são apagadas.</string>
     <string name="settings_retention_never">Nunca</string>
     <string name="settings_retention_30">30 dias</string>
     <string name="settings_retention_90">90 dias</string>

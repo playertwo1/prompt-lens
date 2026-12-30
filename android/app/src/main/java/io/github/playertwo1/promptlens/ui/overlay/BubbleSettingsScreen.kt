@@ -128,7 +128,8 @@ fun BubbleSettingsScreen(
 @Composable
 private fun FirstAccessBubble(onEnable: () -> Unit, onLater: () -> Unit) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        LensScreenTitle(text = stringResource(R.string.bubble_title))
+        BubbleStage(active = false)
+        LensScreenTitle(text = stringResource(R.string.bubble_first_title))
         Text(
             text = stringResource(R.string.bubble_explain),
             style = LensTheme.type.body,
@@ -146,6 +147,7 @@ private fun FirstAccessBubble(onEnable: () -> Unit, onLater: () -> Unit) {
 private fun DeniedBubble(onOpenSettings: () -> Unit, onBack: () -> Unit) {
     val colors = LensTheme.colors
     Column(modifier = Modifier.fillMaxWidth()) {
+        BubbleStage(active = false)
         LensScreenTitle(text = stringResource(R.string.bubble_denied_title))
         LensCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -184,21 +186,10 @@ private fun ActiveBubble(
 ) {
     val colors = LensTheme.colors
     Column(modifier = Modifier.fillMaxWidth()) {
-        LensScreenTitle(text = stringResource(R.string.bubble_title))
-        LensCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                LensTile(icon = R.drawable.ic_lens, tint = colors.accent)
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = stringResource(if (running) R.string.bubble_status_on else R.string.bubble_status_off),
-                    style = LensTheme.type.action,
-                    color = colors.text,
-                )
-            }
-        }
-        Spacer(Modifier.height(16.dp))
+        BubbleStage(active = running)
+        LensScreenTitle(text = stringResource(if (running) R.string.bubble_status_on else R.string.bubble_status_off))
         Text(
-            text = stringResource(R.string.bubble_explain),
+            text = stringResource(if (running) R.string.bubble_gestures else R.string.bubble_explain),
             style = LensTheme.type.body,
             color = colors.textSecondary,
         )

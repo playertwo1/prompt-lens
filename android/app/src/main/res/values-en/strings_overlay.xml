@@ -28,7 +28,6 @@
     <string name="settings_bubble_on">On</string>
     <string name="settings_bubble_off">Off</string>
     <string name="settings_bubble_denied">No overlay permission</string>
-    <string name="bubble_title">Floating bubble</string>
     <string name="bubble_explain">Shows the PromptLens lens over other apps, so you can open the editor without leaving the screen. You choose when to turn it on and can turn it off at any time.</string>
     <string name="bubble_action_enable">Turn on bubble</string>
     <string name="bubble_action_later">Not now</string>

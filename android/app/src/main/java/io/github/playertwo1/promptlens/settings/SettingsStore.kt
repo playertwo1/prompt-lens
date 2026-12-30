@@ -45,6 +45,21 @@ class SettingsStore(context: Context) {
         _historyRetentionDays.value = days
     }
 
+    private val _reduceMotion = MutableStateFlow(prefs.getBoolean(KEY_REDUCE_MOTION, false))
+
+    /** Troca as animações por mudanças diretas, mesmo que o aparelho não peça. */
+    val reduceMotion: StateFlow<Boolean> = _reduceMotion.asStateFlow()
+
+    fun setReduceMotion(reduce: Boolean) {
+        prefs.edit().putBoolean(KEY_REDUCE_MOTION, reduce).apply()
+        _reduceMotion.value = reduce
+    }
+
+    /** Verdadeiro depois do primeiro texto escrito: o Início deixa de mostrar as boas-vindas. */
+    val welcomed: Boolean get() = prefs.getBoolean(KEY_WELCOMED, false)
+
+    fun markWelcomed() = prefs.edit().putBoolean(KEY_WELCOMED, true).apply()
+
     private fun readTheme(): ThemeMode {
         val stored = prefs.getString(KEY_THEME, null) ?: return ThemeMode.System
         return ThemeMode.entries.firstOrNull { it.name == stored } ?: ThemeMode.System
@@ -60,5 +75,7 @@ class SettingsStore(context: Context) {
         const val KEY_TOKEN_ENCODING = "bpe_encoding"
         const val KEY_OPTIMIZATION_TARGET = "optimization_target"
         const val KEY_RETENTION = "history_retention_days"
+        const val KEY_REDUCE_MOTION = "reduce_motion"
+        const val KEY_WELCOMED = "welcomed"
     }
 }

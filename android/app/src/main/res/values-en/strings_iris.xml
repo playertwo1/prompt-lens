@@ -13,4 +13,14 @@
     <string name="deck_previous">Previous prompt</string>
     <string name="deck_next">Next prompt</string>
     <string name="deck_use">Use in the editor</string>
+    <string name="overlay_petals_close">Close shortcuts</string>
+    <string name="overlay_open_agent">Open on the Agent tab</string>
+    <string name="overlay_petal_app">Open app</string>
+    <string name="settings_section_preferences">Preferences</string>
+    <string name="settings_retention_row">Keep conversations</string>
+    <string name="settings_reduce_motion">Reduce motion</string>
+    <string name="settings_reduce_motion_detail">Replaces animations with direct changes</string>
+    <string name="settings_reduce_motion_device">Already on in the device settings</string>
+    <string name="bubble_first_title">The lens over other apps</string>
+    <string name="bubble_gestures">Tap to open. Hold for shortcuts. Drag it anywhere: it sticks to the edge of the screen.</string>
 </resources>

@@ -39,7 +39,8 @@ class MainActivity : ComponentActivity() {
         pendingRoute = routeFrom(intent)
         setContent {
             val themeMode by graph.settings.themeMode.collectAsStateWithLifecycle()
-            PromptLensTheme(mode = themeMode) {
+            val reduceMotion by graph.settings.reduceMotion.collectAsStateWithLifecycle()
+            PromptLensTheme(mode = themeMode, reduceMotion = reduceMotion) {
                 LensApp(
                     graph = graph,
                     pendingRoute = pendingRoute,

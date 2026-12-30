@@ -1,6 +1,5 @@
 package io.github.playertwo1.promptlens.ui.navigation
 
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.EnterTransition
@@ -58,7 +57,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -104,6 +102,7 @@ import io.github.playertwo1.promptlens.ui.components.LensShutterState
 import io.github.playertwo1.promptlens.ui.components.LensSubHeader
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.components.LocalOpenHistory
+import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.editor.ContextContent
 import io.github.playertwo1.promptlens.ui.editor.ContextLens
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
@@ -119,8 +118,8 @@ import io.github.playertwo1.promptlens.ui.project.ProjectSelectorSection
 import io.github.playertwo1.promptlens.ui.project.ProjectSourcesContent
 import io.github.playertwo1.promptlens.ui.project.SourcePreviewContent
 import io.github.playertwo1.promptlens.ui.project.rememberSourcesBack
-import io.github.playertwo1.promptlens.ui.screens.AppearanceScreen
 import io.github.playertwo1.promptlens.ui.screens.InicioScreen
+import io.github.playertwo1.promptlens.ui.screens.RetentionScreen
 import io.github.playertwo1.promptlens.ui.screens.SettingsScreen
 import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import io.github.playertwo1.promptlens.ui.skills.SkillHost
@@ -153,7 +152,7 @@ fun LensApp(
     onRouteConsumed: () -> Unit,
 ) {
     val navController = rememberNavController()
-    val reduceMotion = rememberReduceMotion()
+    val reduceMotion = rememberSystemReduceMotion()
     val scope = rememberCoroutineScope()
     val shutter = remember(scope, reduceMotion) { LensShutterState(scope, reduceMotion) }
     val entry by navController.currentBackStackEntryAsState()
@@ -281,6 +280,8 @@ private fun LensNavHost(
                     onSentToAgent = onSentToAgent,
                     projectName = projects.activeProject?.name,
                     revealResult = shutter::cross,
+                    welcome = remember { !graph.settings.welcomed },
+                    onWelcomed = graph.settings::markWelcomed,
                 )
             }
             composable(LensRoutes.RESULT) {
@@ -457,12 +458,11 @@ private fun LensNavHost(
                 val githubAccountState by graph.githubController.accountState.collectAsStateWithLifecycle()
                 AreaFrame(onOpenSettings = openSettings) {
                     SettingsScreen(
-                        onOpenAppearance = { navController.navigate(LensRoutes.APPEARANCE) },
+                        onOpenRetention = { navController.navigate(LensRoutes.RETENTION) },
                         onOpenBubble = { navController.navigate(BUBBLE_ROUTE) },
                         settings = graph.settings,
                         agents = graph.agents,
                         onOpenAccounts = { navController.navigate(LensRoutes.CONTAS) },
-                        swarm = graph.swarm,
                         onOpenGitHub = { navController.navigate(LensRoutes.GITHUB) },
                         githubAccountState = githubAccountState,
                     )
@@ -545,13 +545,13 @@ private fun LensNavHost(
                     )
                 }
             }
-            composable(LensRoutes.APPEARANCE) {
+            composable(LensRoutes.RETENTION) {
                 DetailFrame(
                     title = stringResource(R.string.area_configuracoes),
                     onBack = { navController.popBackStack() },
                     onOpenSettings = openSettings,
                 ) {
-                    AppearanceScreen(settings = graph.settings)
+                    RetentionScreen(settings = graph.settings, agents = graph.agents, swarm = graph.swarm)
                 }
             }
             composable(BUBBLE_ROUTE) {
@@ -753,7 +753,7 @@ private fun LensRail(current: LensDestination, onSelect: (LensDestination) -> Un
 @Composable
 private fun LensBottomBar(current: LensDestination, onSelect: (LensDestination) -> Unit) {
     val colors = LensTheme.colors
-    val reduceMotion = rememberReduceMotion()
+    val reduceMotion = rememberSystemReduceMotion()
     val position = remember { Animatable(current.ordinal.toFloat()) }
     LaunchedEffect(current) { position.animateTo(current.ordinal.toFloat(), LensMotion.tabSpec(reduceMotion)) }
     BoxWithConstraints(
@@ -911,14 +911,5 @@ internal fun navigateToArea(navController: NavHostController, destination: LensD
         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
         launchSingleTop = true
         restoreState = true
-    }
-}
-
-/** Movimento reduzido do sistema (escala de animação zero): trocas de tela sem animação. */
-@Composable
-fun rememberReduceMotion(): Boolean {
-    val context = LocalContext.current
-    return remember(context) {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }
 }

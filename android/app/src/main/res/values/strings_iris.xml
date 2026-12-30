@@ -13,4 +13,14 @@
     <string name="deck_previous">Prompt anterior</string>
     <string name="deck_next">Próximo prompt</string>
     <string name="deck_use">Usar no editor</string>
+    <string name="overlay_petals_close">Fechar atalhos</string>
+    <string name="overlay_open_agent">Abrir na aba Agente</string>
+    <string name="overlay_petal_app">Abrir app</string>
+    <string name="settings_section_preferences">Preferências</string>
+    <string name="settings_retention_row">Guardar conversas</string>
+    <string name="settings_reduce_motion">Reduzir movimento</string>
+    <string name="settings_reduce_motion_detail">Troca as animações por mudanças diretas</string>
+    <string name="settings_reduce_motion_device">Já ligado nas configurações do aparelho</string>
+    <string name="bubble_first_title">A lente sobre outros apps</string>
+    <string name="bubble_gestures">Toque para abrir. Segure para ver os atalhos. Arraste para onde quiser: ele gruda na borda da tela.</string>
 </resources>
