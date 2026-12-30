@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dial_mode_cd">Modo do pedido</string>
+    <string name="dial_previous_cd">Modo anterior</string>
+    <string name="dial_next_cd">Próximo modo</string>
+    <string name="draft_lens_hint">Arraste a lente. Em preto, o que já estava no seu rascunho.</string>
+    <string name="draft_lens_whole_hint">Em preto, o que já estava no seu rascunho.</string>
+    <string name="draft_lens_show_all">Ver tudo</string>
+    <string name="draft_lens_close">Voltar à lente</string>
+</resources>

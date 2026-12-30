@@ -45,10 +45,10 @@ import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
 import io.github.playertwo1.promptlens.ui.components.LensNote
-import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.components.LensWorkingIris
 import io.github.playertwo1.promptlens.ui.editor.EditorPanel
 import io.github.playertwo1.promptlens.ui.editor.ImproveErrorBanner
 import io.github.playertwo1.promptlens.ui.editor.LensContextStrip
@@ -80,6 +80,8 @@ fun InicioScreen(
     agents: AgentUseCases? = null,
     onSentToAgent: (String) -> Unit = {},
     projectName: String? = null,
+    /** Envolve a passagem para o resultado (o obturador, no app). Precisa executar a ação recebida ao terminar. */
+    revealResult: suspend (() -> Unit) -> Unit = { it() },
 ) {
     val state by session.state.collectAsStateWithLifecycle()
     val done = state.operation is ImproveState.Done
@@ -87,8 +89,10 @@ fun InicioScreen(
     // Resultado pronto abre a tela cheia uma única vez por resultado.
     LaunchedEffect(done, state.resultPresented, expanded) {
         if (done && !state.resultPresented && !expanded) {
-            session.markResultPresented()
-            onOpenResult()
+            revealResult {
+                session.markResultPresented()
+                onOpenResult()
+            }
         }
     }
 
@@ -205,6 +209,19 @@ private fun InicioEditorColumn(
         EditorNotice.AttachmentsLost -> LensNote(stringResource(R.string.notice_attachments_lost))
         null -> Unit
     }
+    // Falha e resultado pronto vêm antes do campo: abaixo do disco ficariam fora da vista.
+    if (operation is ImproveState.Failed) {
+        ImproveErrorBanner(
+            reason = operation.reason,
+            onOpenAccounts = onOpenAccounts,
+            onRetry = session::improve,
+        )
+        Spacer(Modifier.height(12.dp))
+    }
+    if (showResultLink && operation is ImproveState.Done) {
+        ResultReadyRow(onClick = onOpenResult)
+        Spacer(Modifier.height(12.dp))
+    }
     EditorPanel(
         session = session,
         compact = false,
@@ -212,18 +229,6 @@ private fun InicioEditorColumn(
         onOpenAccounts = onOpenAccounts,
         connectFirst = true,
     )
-    if (operation is ImproveState.Failed) {
-        Spacer(Modifier.height(12.dp))
-        ImproveErrorBanner(
-            reason = operation.reason,
-            onOpenAccounts = onOpenAccounts,
-            onRetry = session::improve,
-        )
-    }
-    if (showResultLink && operation is ImproveState.Done) {
-        Spacer(Modifier.height(12.dp))
-        ResultReadyRow(onClick = onOpenResult)
-    }
     if (firstAccess) {
         FirstAccessRows(onOpenProjects = onOpenProjects, onOpenBalloon = onOpenBalloon)
     } else {
@@ -231,22 +236,20 @@ private fun InicioEditorColumn(
     }
 }
 
-/** Tela 51: o texto em edição, progresso indeterminado e cancelar. Sem dados falsos de etapa. */
+/** Tela 51: o texto em edição, a íris em movimento e cancelar. Sem dados falsos de etapa. */
 @Composable
 private fun RunningSection(draftText: String, onCancel: () -> Unit) {
     val colors = LensTheme.colors
     LensScreenTitle(text = stringResource(R.string.running_title))
+    val stage = stringResource(R.string.running_stage)
+    Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        LensWorkingIris(description = stage, modifier = Modifier.padding(vertical = 16.dp))
+        Text(text = stage, style = LensTheme.type.caption, color = colors.textSecondary)
+    }
+    Spacer(Modifier.height(16.dp))
     LensCard {
         Text(text = draftText, style = LensTheme.type.body, color = colors.text)
     }
-    Spacer(Modifier.height(20.dp))
-    Text(
-        text = stringResource(R.string.running_stage),
-        style = LensTheme.type.caption,
-        color = colors.textSecondary,
-    )
-    Spacer(Modifier.height(8.dp))
-    LensProgress(fraction = null)
     Spacer(Modifier.height(16.dp))
     LensSecondaryButton(
         text = stringResource(R.string.action_cancel),

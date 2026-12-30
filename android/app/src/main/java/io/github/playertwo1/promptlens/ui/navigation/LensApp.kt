@@ -5,9 +5,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -34,6 +37,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
@@ -46,10 +50,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -58,6 +64,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -88,7 +95,10 @@ import io.github.playertwo1.promptlens.ui.agent.ProviderCatalogContent
 import io.github.playertwo1.promptlens.ui.components.LensBrandHeader
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
 import io.github.playertwo1.promptlens.ui.components.LensListRow
+import io.github.playertwo1.promptlens.ui.components.LensMotion
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
+import io.github.playertwo1.promptlens.ui.components.LensShutter
+import io.github.playertwo1.promptlens.ui.components.LensShutterState
 import io.github.playertwo1.promptlens.ui.components.LensSubHeader
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.components.LocalOpenHistory
@@ -113,9 +123,12 @@ import io.github.playertwo1.promptlens.ui.skills.SkillHost
 import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import io.github.playertwo1.promptlens.ui.swarm.rememberSwarmHost
 import io.github.playertwo1.promptlens.ui.swarm.swarmRoutes
+import io.github.playertwo1.promptlens.ui.theme.LensBrand
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** Fonte ampliada a partir da qual a barra vira menu de áreas (tela 61). */
 private const val BIG_FONT_SCALE = 1.5f
@@ -137,6 +150,8 @@ fun LensApp(
 ) {
     val navController = rememberNavController()
     val reduceMotion = rememberReduceMotion()
+    val scope = rememberCoroutineScope()
+    val shutter = remember(scope, reduceMotion) { LensShutterState(scope, reduceMotion) }
     val entry by navController.currentBackStackEntryAsState()
     val current = LensDestination.entries.firstOrNull { dest ->
         entry?.destination?.hierarchy?.any { it.route == dest.graphRoute } == true
@@ -156,62 +171,66 @@ fun LensApp(
         onRouteConsumed()
     }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(LensTheme.colors.background)
-            // Insets de sistema e recortes, sem o teclado: a tela sobe com imePadding onde há campo.
-            .windowInsetsPadding(WindowInsets.safeDrawing.exclude(WindowInsets.ime)),
-    ) {
-        val layout = when {
-            maxWidth < MediumMinWidth -> LensLayout.Compact
-            maxWidth < ExpandedMinWidth -> LensLayout.Medium
-            else -> LensLayout.Expanded
-        }
-        val bigFont = LocalConfiguration.current.fontScale >= BIG_FONT_SCALE
-        val select: (LensDestination) -> Unit = { navigateToArea(navController, it) }
-
-        Row(modifier = Modifier.fillMaxSize()) {
-            if (layout != LensLayout.Compact) {
-                LensRail(current = current, onSelect = select)
+    Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(LensTheme.colors.background)
+                // Insets de sistema e recortes, sem o teclado: a tela sobe com imePadding onde há campo.
+                .windowInsetsPadding(WindowInsets.safeDrawing.exclude(WindowInsets.ime)),
+        ) {
+            val layout = when {
+                maxWidth < MediumMinWidth -> LensLayout.Compact
+                maxWidth < ExpandedMinWidth -> LensLayout.Medium
+                else -> LensLayout.Expanded
             }
-            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                val skillHost = remember(graph, navController) {
-                    SkillHost(
-                        skills = graph.skills,
-                        openCatalog = { openSkillCatalog(navController) },
-                        useInEditor = { text ->
-                            graph.editor.replaceText(text)
-                            navigateToArea(navController, LensDestination.Inicio)
-                            navController.popBackStack(LensDestination.Inicio.id, inclusive = false)
-                        },
-                        saveToLibrary = { title, text -> graph.library.savePrompt(null, title, text) != null },
-                    )
+            val bigFont = LocalConfiguration.current.fontScale >= BIG_FONT_SCALE
+            val select: (LensDestination) -> Unit = { navigateToArea(navController, it) }
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (layout != LensLayout.Compact) {
+                    LensRail(current = current, onSelect = select)
                 }
-                val swarmHost = rememberSwarmHost(graph, navController)
-                CompositionLocalProvider(
-                    LocalOpenHistory provides { openHistory(navController) },
-                    LocalSkillHost provides skillHost,
-                    LocalSwarmHost provides swarmHost,
-                ) {
-                    LensNavHost(
-                        navController = navController,
-                        graph = graph,
-                        expanded = layout == LensLayout.Expanded,
-                        reduceMotion = reduceMotion,
-                        onSelectArea = select,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (layout == LensLayout.Compact) {
-                    if (bigFont) {
-                        LensAreaMenu(current = current, onSelect = select)
-                    } else {
-                        LensBottomBar(current = current, onSelect = select)
+                Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    val skillHost = remember(graph, navController) {
+                        SkillHost(
+                            skills = graph.skills,
+                            openCatalog = { openSkillCatalog(navController) },
+                            useInEditor = { text ->
+                                graph.editor.replaceText(text)
+                                navigateToArea(navController, LensDestination.Inicio)
+                                navController.popBackStack(LensDestination.Inicio.id, inclusive = false)
+                            },
+                            saveToLibrary = { title, text -> graph.library.savePrompt(null, title, text) != null },
+                        )
+                    }
+                    val swarmHost = rememberSwarmHost(graph, navController)
+                    CompositionLocalProvider(
+                        LocalOpenHistory provides { openHistory(navController) },
+                        LocalSkillHost provides skillHost,
+                        LocalSwarmHost provides swarmHost,
+                    ) {
+                        LensNavHost(
+                            navController = navController,
+                            graph = graph,
+                            expanded = layout == LensLayout.Expanded,
+                            reduceMotion = reduceMotion,
+                            shutter = shutter,
+                            onSelectArea = select,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (layout == LensLayout.Compact) {
+                        if (bigFont) {
+                            LensAreaMenu(current = current, onSelect = select)
+                        } else {
+                            LensBottomBar(current = current, onSelect = select)
+                        }
                     }
                 }
             }
         }
+        LensShutter(shutter)
     }
 }
 
@@ -221,6 +240,7 @@ private fun LensNavHost(
     graph: AppGraph,
     expanded: Boolean,
     reduceMotion: Boolean,
+    shutter: LensShutterState,
     onSelectArea: (LensDestination) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -231,9 +251,9 @@ private fun LensNavHost(
         navController = navController,
         startDestination = LensDestination.Inicio.graphRoute,
         modifier = modifier,
-        enterTransition = { if (reduceMotion) EnterTransition.None else fadeIn(tween(220)) },
+        enterTransition = { if (reduceMotion) EnterTransition.None else fadeIn(tween(220)) + scaleIn(tween(260), initialScale = 1.04f) },
         exitTransition = { if (reduceMotion) ExitTransition.None else fadeOut(tween(160)) },
-        popEnterTransition = { if (reduceMotion) EnterTransition.None else fadeIn(tween(220)) },
+        popEnterTransition = { if (reduceMotion) EnterTransition.None else fadeIn(tween(220)) + scaleIn(tween(260), initialScale = 1.04f) },
         popExitTransition = { if (reduceMotion) ExitTransition.None else fadeOut(tween(160)) },
     ) {
         navigation(startDestination = LensDestination.Inicio.id, route = LensDestination.Inicio.graphRoute) {
@@ -256,6 +276,7 @@ private fun LensNavHost(
                     agents = graph.agents,
                     onSentToAgent = onSentToAgent,
                     projectName = projects.activeProject?.name,
+                    revealResult = shutter::cross,
                 )
             }
             composable(LensRoutes.RESULT) {
@@ -718,36 +739,57 @@ private fun LensRail(current: LensDestination, onSelect: (LensDestination) -> Un
     }
 }
 
+/** Barra de áreas: o indicador laranja desliza até a área escolhida e estica enquanto anda. */
 @Composable
 private fun LensBottomBar(current: LensDestination, onSelect: (LensDestination) -> Unit) {
     val colors = LensTheme.colors
-    Row(
+    val reduceMotion = rememberReduceMotion()
+    val position = remember { Animatable(current.ordinal.toFloat()) }
+    LaunchedEffect(current) { position.animateTo(current.ordinal.toFloat(), LensMotion.tabSpec(reduceMotion)) }
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.navigation)
-            .border(width = 1.dp, color = colors.divider)
-            .padding(top = 9.dp, bottom = 4.dp, start = 5.dp, end = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .background(colors.surface, CircleShape)
+            .border(width = 1.dp, color = colors.divider, shape = CircleShape)
+            .padding(4.dp),
     ) {
-        LensDestination.entries.forEach { dest ->
-            val selected = dest == current
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 56.dp)
-                    .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(dest) })
-                    .semantics(mergeDescendants = true) {},
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                AreaPill(dest = dest, selected = selected)
-                Text(
-                    text = stringResource(dest.shortLabelRes()),
-                    fontSize = 12.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                    color = if (selected) colors.accent else colors.textSecondary,
-                    maxLines = 1,
-                )
+        val tab = maxWidth / LensDestination.entries.size
+        Box(
+            modifier = Modifier
+                .offset { IntOffset((position.value * tab.toPx()).roundToInt(), 0) }
+                .size(width = tab, height = 56.dp)
+                .graphicsLayer {
+                    val stretch = (abs(position.velocity) / 40f).coerceAtMost(0.35f)
+                    scaleX = 1f + stretch
+                    scaleY = 1f - stretch / 2
+                }
+                .background(LensBrand.Orange, CircleShape),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LensDestination.entries.forEach { dest ->
+                val selected = dest == current
+                val tint = if (selected) LensBrand.Ink else colors.textSecondary
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp)
+                        .clip(CircleShape)
+                        .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(dest) })
+                        .semantics(mergeDescendants = true) {},
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(painter = painterResource(dest.iconRes), contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+                    Text(
+                        text = stringResource(dest.shortLabelRes()),
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                        color = tint,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }

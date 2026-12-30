@@ -59,6 +59,12 @@ fun PromptLensTheme(
     }
 }
 
+/** Troca só as cores do trecho. Usado onde o mesmo conteúdo aparece sobre outro fundo, como na lente do resultado. */
+@Composable
+internal fun LensColorsOverride(colors: LensColors, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalLensColors provides colors, content = content)
+}
+
 internal fun LensColors.toColorScheme(dark: Boolean): ColorScheme {
     val base = if (dark) darkColorScheme() else lightColorScheme()
     return base.copy(

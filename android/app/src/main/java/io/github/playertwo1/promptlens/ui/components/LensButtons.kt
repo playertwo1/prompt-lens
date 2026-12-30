@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -28,6 +29,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.ui.theme.LensBrand
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
@@ -57,17 +59,17 @@ fun LensPrimaryButton(
         onClick = onClick,
         modifier = buttonModifier,
         enabled = enabled,
-        shape = LensTheme.shapes.control,
+        shape = CircleShape,
         contentPadding = ButtonPadding,
         interactionSource = interactionSource,
         colors = ButtonDefaults.buttonColors(
-            containerColor = colors.accent,
-            contentColor = colors.onAccent,
+            containerColor = LensBrand.Orange,
+            contentColor = LensBrand.Ink,
             disabledContainerColor = colors.divider,
             disabledContentColor = colors.textSecondary,
         ),
     ) {
-        ButtonLabel(text = text, icon = icon, tint = if (enabled) colors.onAccent else colors.textSecondary)
+        ButtonLabel(text = text, icon = icon, tint = if (enabled) LensBrand.Ink else colors.textSecondary)
     }
 }
 
@@ -94,7 +96,7 @@ fun LensSecondaryButton(
         onClick = onClick,
         modifier = buttonModifier,
         enabled = enabled,
-        shape = LensTheme.shapes.control,
+        shape = CircleShape,
         contentPadding = ButtonPadding,
         interactionSource = interactionSource,
         border = BorderStroke(1.dp, if (enabled) colors.divider else colors.divider.copy(alpha = 0.5f)),

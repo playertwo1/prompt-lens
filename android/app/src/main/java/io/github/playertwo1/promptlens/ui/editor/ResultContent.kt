@@ -196,7 +196,7 @@ fun ResultContent(
             onSelect = { tab = it },
         )
         when (tab) {
-            TAB_RESULT -> ResultSections(text = current)
+            TAB_RESULT -> if (compact) ResultSections(text = current) else DraftLens(draft = state.draft.text, result = current)
             TAB_ORIGINAL -> OriginalText(text = state.draft.text)
             else -> EditResult(value = current, onChange = session::editResult)
         }

@@ -105,7 +105,7 @@ class LensFlowTest {
         rule.waitUntil(timeoutMillis = 5_000) {
             rule.onAllNodes(hasText(str(R.string.action_improve)) and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNode(hasText(str(R.string.action_improve)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.action_improve)) and hasClickAction()).performScrollTo().performClick()
         // Pedido vago: as perguntas da R7 aparecem antes e nada é enviado até a pessoa escolher.
         rule.onNode(hasText(str(R.string.clarify_skip)) and hasClickAction()).performScrollTo().performClick()
         // Espera o melhorador estar em andamento (a invocação é contada antes do atraso de 1,2 s).
@@ -128,7 +128,7 @@ class LensFlowTest {
         val before = simulatedRequests()
         draftField().performTextInput("adiciona um botão")
         rule.waitUntil(timeoutMillis = 5_000) { editor.snapshot().text.contains("adiciona um botão") }
-        rule.onNode(hasText(str(R.string.action_improve)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.action_improve)) and hasClickAction()).performScrollTo().performClick()
 
         rule.onNode(hasText(str(R.string.clarify_title))).performScrollTo().assertIsDisplayed()
         assertEquals(0, simulatedRequests() - before)

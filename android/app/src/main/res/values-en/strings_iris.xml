@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dial_mode_cd">Request mode</string>
+    <string name="dial_previous_cd">Previous mode</string>
+    <string name="dial_next_cd">Next mode</string>
+    <string name="draft_lens_hint">Drag the lens. In black, what was already in your draft.</string>
+    <string name="draft_lens_whole_hint">In black, what was already in your draft.</string>
+    <string name="draft_lens_show_all">Show all</string>
+    <string name="draft_lens_close">Back to lens</string>
+</resources>
