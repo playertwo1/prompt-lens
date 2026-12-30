@@ -200,6 +200,8 @@ pub struct QuickEditSnapshot {
     pub title: String,
     pub trigger: String,
     pub text: String,
+    pub include_apps: String,
+    pub exclude_apps: String,
     pub folder_id: Option<String>,
     pub slot: Option<u8>,
     pub icon: String,
@@ -228,10 +230,19 @@ pub struct QuickEdit {
 }
 
 impl QuickEdit {
-    pub fn is_dirty(&self, title: &str, trigger: &str, text: &str) -> bool {
+    pub fn is_dirty(
+        &self,
+        title: &str,
+        trigger: &str,
+        text: &str,
+        include_apps: &str,
+        exclude_apps: &str,
+    ) -> bool {
         title != self.initial.title
             || trigger != self.initial.trigger
             || text != self.initial.text
+            || include_apps != self.initial.include_apps
+            || exclude_apps != self.initial.exclude_apps
             || self.folder_id != self.initial.folder_id
             || self.slot != self.initial.slot
             || self.icon != self.initial.icon
@@ -246,6 +257,8 @@ impl QuickEdit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderEditSnapshot {
     pub name: String,
+    pub include_apps: String,
+    pub exclude_apps: String,
     pub icon: String,
     pub color: String,
     pub project_only: bool,
@@ -263,8 +276,10 @@ pub struct FolderEdit {
 }
 
 impl FolderEdit {
-    pub fn is_dirty(&self, name: &str) -> bool {
+    pub fn is_dirty(&self, name: &str, include_apps: &str, exclude_apps: &str) -> bool {
         name != self.initial.name
+            || include_apps != self.initial.include_apps
+            || exclude_apps != self.initial.exclude_apps
             || self.icon != self.initial.icon
             || self.color != self.initial.color
             || self.project_only != self.initial.project_only
@@ -304,7 +319,11 @@ pub struct Inputs {
     pub quick_title: Entity<InputState>,
     pub quick_trigger: Entity<InputState>,
     pub quick_text: Entity<TextareaState>,
+    pub quick_include_apps: Entity<InputState>,
+    pub quick_exclude_apps: Entity<InputState>,
     pub quick_folder: Entity<InputState>,
+    pub quick_folder_include_apps: Entity<InputState>,
+    pub quick_folder_exclude_apps: Entity<InputState>,
     pub prov_label: Entity<InputState>,
     pub prov_key: Entity<InputState>,
     pub prov_model: Entity<InputState>,
@@ -594,7 +613,7 @@ pub enum ExpanderSync {
         preserve_clipboard: bool,
         trigger_blocked_apps: Vec<String>,
     },
-    QuickPrompts(Vec<promptlens_core::quick::QuickPrompt>),
+    QuickLibrary(promptlens_core::quick::QuickLibrary),
     ProjectScope {
         project_key: Option<String>,
     },

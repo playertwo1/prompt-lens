@@ -57,6 +57,7 @@ use promptlens_core::attachments::{RedactedFileGuard, SavedAttachment};
 use promptlens_core::cli_runner::CliKind;
 use promptlens_core::context::{ContextFormat, Level};
 use promptlens_core::quick::{QuickScopeFilter, match_inline_triggers_at};
+use promptlens_core::skills::export::{DiffLine, line_diff};
 use promptlens_core::storage::{
     Project, SecretGuardTarget, SessionDraft, Storage, StorageError, clear_session_draft,
     load_session_draft, save_session_draft,
@@ -95,9 +96,12 @@ struct StreamListSync {
 }
 
 const DIFF_CACHE_CAPACITY: usize = 4;
+const LINE_DIFF_CACHE_CAPACITY: usize = 8;
 
 type MarkdownCache = RefCell<IncrementalMarkdown>;
 type DiffCache = RefCell<VecDeque<(String, String, Rc<DiffResult>)>>;
+type LineDiffCache = RefCell<VecDeque<(String, String, Rc<Vec<DiffLine>>)>>;
+
 fn cached_diff_in(cache: &DiffCache, base: &str, text: &str) -> Rc<DiffResult> {
     let mut cache = cache.borrow_mut();
     if let Some(pos) = cache
@@ -115,6 +119,36 @@ fn cached_diff_in(cache: &DiffCache, base: &str, text: &str) -> Rc<DiffResult> {
     }
     cache.push_back((base.to_string(), text.to_string(), diff.clone()));
     diff
+}
+
+fn cached_line_diff_with<F>(
+    cache: &LineDiffCache,
+    before: &str,
+    after: &str,
+    compute: F,
+) -> Rc<Vec<DiffLine>>
+where
+    F: FnOnce(&str, &str) -> Vec<DiffLine>,
+{
+    let mut cache = cache.borrow_mut();
+    if let Some(pos) = cache.iter().position(|(cached_before, cached_after, _)| {
+        cached_before == before && cached_after == after
+    }) && let Some(entry) = cache.remove(pos)
+    {
+        let diff = Rc::clone(&entry.2);
+        cache.push_back(entry);
+        return diff;
+    }
+    let diff = Rc::new(compute(before, after));
+    if cache.len() >= LINE_DIFF_CACHE_CAPACITY {
+        cache.pop_front();
+    }
+    cache.push_back((before.to_string(), after.to_string(), Rc::clone(&diff)));
+    diff
+}
+
+fn cached_line_diff_in(cache: &LineDiffCache, before: &str, after: &str) -> Rc<Vec<DiffLine>> {
+    cached_line_diff_with(cache, before, after, line_diff)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -361,6 +395,8 @@ pub struct PromptLens {
     followup_has_text: bool,
     /// Cache do diff LCS do painel de comparação.
     diff_cache: DiffCache,
+    /// Cache LRU limitado de `line_diff` compartilhado entre prévia de escopo e entrevistas.
+    line_diff_cache: LineDiffCache,
     /// Cache lazy do XML `<project_context>` e das linhas pré-analisadas do preview empacotado.
     packed_preview_cache: PackedPreviewCache,
     /// Cache lazy das linhas pré-analisadas do preview de um item individual de contexto.
@@ -473,6 +509,10 @@ impl PromptLens {
 
     pub fn cached_diff(&self, base: &str, text: &str) -> Rc<DiffResult> {
         cached_diff_in(&self.diff_cache, base, text)
+    }
+
+    pub fn cached_line_diff(&self, before: &str, after: &str) -> Rc<Vec<DiffLine>> {
+        cached_line_diff_in(&self.line_diff_cache, before, after)
     }
 
     pub fn cached_packed_context_preview(&self, s: &AppState) -> Rc<CachedPackedContextPreview> {
@@ -657,8 +697,20 @@ impl PromptLens {
         self.inp.quick_trigger.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_trigger_placeholder"), window, cx)
         });
+        self.inp.quick_include_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_app_filter_placeholder"), window, cx)
+        });
+        self.inp.quick_exclude_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_app_filter_placeholder"), window, cx)
+        });
         self.inp.quick_folder.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_folder_name"), window, cx)
+        });
+        self.inp.quick_folder_include_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_app_filter_placeholder"), window, cx)
+        });
+        self.inp.quick_folder_exclude_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_app_filter_placeholder"), window, cx)
         });
         self.inp.prov_label.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.display_name_placeholder"), window, cx)
