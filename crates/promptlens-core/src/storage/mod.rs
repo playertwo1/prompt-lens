@@ -420,6 +420,7 @@ pub struct Settings {
     /// Idioma de saída do prompt: `auto` ou código (`en`, `pt`...).
     pub output_language: String,
     pub style: String,
+    pub optimization_target: crate::prompts::OptimizationTarget,
     pub structure_id: Option<String>,
     pub agent: Option<String>,
     pub context_level: String,
@@ -587,6 +588,7 @@ impl Default for Settings {
             ui_language: "pt-BR".into(),
             output_language: "auto".into(),
             style: "balanced".into(),
+            optimization_target: crate::prompts::OptimizationTarget::UserPrompt,
             structure_id: None,
             agent: None,
             context_level: "standard".into(),

@@ -711,6 +711,72 @@ const TABLE: &[Entry] = &[
     ),
     ("ui.token_tree_toggle", "Árvore de tokens", "Token tree"),
     (
+        "ui.tokenizer_o200k_label",
+        "GPT-4o / série o",
+        "GPT-4o / o-series",
+    ),
+    (
+        "ui.tokenizer_cl100k_label",
+        "GPT-4 / Legado",
+        "GPT-4 / Legacy",
+    ),
+    (
+        "ui.tokenizer_o200k_tip",
+        "Codificação BPE o200k_base (GPT-4o, o1, o3, o4-mini)",
+        "o200k_base BPE encoding (GPT-4o, o1, o3, o4-mini)",
+    ),
+    (
+        "ui.tokenizer_cl100k_tip",
+        "Codificação BPE cl100k_base (GPT-4, GPT-3.5 e modelos legados)",
+        "cl100k_base BPE encoding (GPT-4, GPT-3.5, and legacy models)",
+    ),
+    ("ui.token_budget_title", "Limite de tokens", "Token budget"),
+    (
+        "ui.token_budget_default",
+        "Padrão do nível",
+        "Level default",
+    ),
+    (
+        "ui.token_budget_custom",
+        "Tokens personalizados",
+        "Custom tokens",
+    ),
+    (
+        "ui.token_budget_custom_placeholder",
+        "ex.: 16000",
+        "e.g. 16000",
+    ),
+    ("ui.token_budget_reset", "Redefinir", "Reset"),
+    (
+        "ui.directive_skill_prefix",
+        "Skill: {label}",
+        "Skill: {label}",
+    ),
+    (
+        "ui.directive_swarm_prefix",
+        "Enxame: {label}",
+        "Swarm: {label}",
+    ),
+    (
+        "ui.directive_clear_tip",
+        "Desativar diretiva",
+        "Turn directive off",
+    ),
+    ("ui.directive_mode_auto", "Automático", "Auto"),
+    ("ui.directive_mode_off", "Desligado", "Off"),
+    (
+        "ui.directive_open_workbench",
+        "Personalizar no Melhorar",
+        "Customize in Improve",
+    ),
+    (
+        "ui.directive_combined_count",
+        "{count} selecionados",
+        "{count} selected",
+    ),
+    ("ui.target_user", "Prompt de usuário", "User prompt"),
+    ("ui.target_system", "Prompt de sistema", "System prompt"),
+    (
         "ui.token_tree_empty",
         "Nenhum arquivo acima do limite de tokens selecionado.",
         "No files above the selected token threshold.",
@@ -1927,6 +1993,36 @@ const TABLE: &[Entry] = &[
         "ui.trigger_blocked_apps_saved",
         "Lista de apps bloqueados salva.",
         "Blocked apps list saved.",
+    ),
+    (
+        "ui.trigger_undo_backspace",
+        "Desfazer expansão com Backspace",
+        "Undo expansion with Backspace",
+    ),
+    (
+        "ui.trigger_undo_backspace_hint",
+        "Pressionar Backspace logo após expandir reverte o texto inserido para o gatilho original.",
+        "Pressing Backspace right after expansion reverts the inserted text back to the original trigger.",
+    ),
+    (
+        "ui.quick_include_apps_label",
+        "Somente nos apps",
+        "Only in apps",
+    ),
+    (
+        "ui.quick_include_apps_placeholder",
+        "ex.: windowsterminal.exe, code.exe",
+        "e.g. windowsterminal.exe, code.exe",
+    ),
+    (
+        "ui.quick_exclude_apps_label",
+        "Excluir nos apps",
+        "Exclude in apps",
+    ),
+    (
+        "ui.quick_exclude_apps_placeholder",
+        "ex.: chrome.exe, msedge.exe",
+        "e.g. chrome.exe, msedge.exe",
     ),
     (
         "ui.external_terminal",

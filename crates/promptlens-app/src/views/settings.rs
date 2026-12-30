@@ -983,6 +983,40 @@ fn system_trigger_expansion_row(
                 div()
                     .flex()
                     .flex_col()
+                    .gap(px(4.))
+                    .pt(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(ui.field_label(ui.l.t("ui.trigger_undo_backspace")))
+                            .child(
+                                ui.toggle(
+                                    "t-trigger-undo-backspace",
+                                    ui.l.t("ui.trigger_undo_backspace"),
+                                    s.prefs.trigger_undo_backspace,
+                                    this.focus.get("t-trigger-undo-backspace", cx),
+                                )
+                                .on_activate(cx, |this, _w, cx| {
+                                    this.st.update(cx, |s, cx| {
+                                        s.prefs.trigger_undo_backspace =
+                                            !s.prefs.trigger_undo_backspace;
+                                        s.save_prefs(cx);
+                                    })
+                                }),
+                            ),
+                    )
+                    .child(
+                        ui.micro(ui.l.t("ui.trigger_undo_backspace_hint"))
+                            .text_color(p.muted()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
                     .gap(px(6.))
                     .pt(px(4.))
                     .child(ui.field_label(ui.l.t("ui.trigger_blocked_apps")))

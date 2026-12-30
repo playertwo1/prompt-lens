@@ -1,5 +1,6 @@
 package io.github.playertwo1.promptlens.ui.editor
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,9 +17,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +39,8 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -75,10 +83,11 @@ fun ContextContent(
 ) {
     val state by session.state.collectAsStateWithLifecycle()
     val tokenEncoding by session.tokenEncoding.collectAsStateWithLifecycle()
+    val customTokenBudget by session.customTokenBudget.collectAsStateWithLifecycle()
     val draft = state.draft
     val colors = LensTheme.colors
     val level = contextLevelOf(draft.level)
-    val result by produceState<PayloadResult?>(initialValue = null, draft, tokenEncoding) {
+    val result by produceState<PayloadResult?>(initialValue = null, draft, tokenEncoding, customTokenBudget) {
         value = withContext(Dispatchers.Default) { session.buildPreview(draft) }
     }
 
@@ -191,6 +200,11 @@ fun ContextContent(
             },
         )
         Spacer(Modifier.height(10.dp))
+        BudgetOverrideControls(
+            customBudget = customTokenBudget,
+            onSelectBudget = session::setCustomTokenBudget,
+        )
+        Spacer(Modifier.height(10.dp))
         EncodingSelectorRow(
             selected = tokenEncoding,
             onSelect = session::setTokenEncoding,
@@ -228,22 +242,135 @@ fun ContextContent(
     )
 }
 
+@StringRes
+internal fun encodingDisplayLabelRes(encoding: TokenEncoding): Int = when (encoding) {
+    TokenEncoding.O200kBase -> R.string.context_encoding_o200k_label
+    TokenEncoding.Cl100kBase -> R.string.context_encoding_cl100k_label
+}
+
+private val BUDGET_PRESETS: List<Pair<Int?, String>> = listOf(
+    null to "",
+    4_000 to "4k",
+    8_000 to "8k",
+    16_000 to "16k",
+    32_000 to "32k",
+)
+
+@Composable
+private fun BudgetOverrideControls(
+    customBudget: Int?,
+    onSelectBudget: (Int?) -> Unit,
+) {
+    val colors = LensTheme.colors
+    var inputText by remember { mutableStateOf(customBudget?.toString().orEmpty()) }
+    LaunchedEffect(customBudget) {
+        val target = customBudget?.toString().orEmpty()
+        if (inputText != target) {
+            inputText = target
+        }
+    }
+    val applyCustom: () -> Unit = {
+        val parsed = inputText.trim().toIntOrNull()
+        onSelectBudget(parsed?.takeIf { it > 0 })
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            BUDGET_PRESETS.forEach { (value, presetLabel) ->
+                val isSelected = customBudget == value
+                val label = if (value == null) stringResource(R.string.context_budget_default) else presetLabel
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isSelected) colors.accent.copy(alpha = SELECTED_ALPHA) else colors.surface)
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.RadioButton,
+                            onClick = { onSelectBudget(value) },
+                        )
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isSelected) colors.accent else colors.text,
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = inputText,
+                onValueChange = { next -> inputText = next.filter(Char::isDigit).take(7) },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                label = { Text(stringResource(R.string.context_budget_custom_label), fontSize = 12.sp) },
+                placeholder = {
+                    Text(
+                        stringResource(R.string.context_budget_custom_placeholder),
+                        style = LensTheme.type.body,
+                        color = colors.textSecondary,
+                    )
+                },
+                textStyle = LensTheme.type.body,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { applyCustom() }),
+                shape = LensTheme.shapes.control,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.accent,
+                    unfocusedBorderColor = colors.divider,
+                    focusedTextColor = colors.text,
+                    unfocusedTextColor = colors.text,
+                    cursorColor = colors.accent,
+                    focusedContainerColor = colors.surface,
+                    unfocusedContainerColor = colors.surface,
+                ),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.accent.copy(alpha = SELECTED_ALPHA))
+                    .clickable(onClick = applyCustom)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.context_budget_apply),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.accent,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun EncodingSelectorRow(
     selected: TokenEncoding,
     onSelect: (TokenEncoding) -> Unit,
 ) {
     val colors = LensTheme.colors
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         LensCaption(stringResource(R.string.context_encoding_title))
-        Spacer(Modifier.weight(1f))
-        Row(
-            modifier = Modifier.selectableGroup(),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             TokenEncoding.entries.forEach { enc ->
                 val isSelected = enc == selected
@@ -258,12 +385,19 @@ private fun EncodingSelectorRow(
                         )
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
-                    Text(
-                        text = enc.wireName,
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isSelected) colors.accent else colors.text,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = stringResource(encodingDisplayLabelRes(enc)),
+                            fontSize = 12.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) colors.accent else colors.text,
+                        )
+                        Text(
+                            text = enc.wireName,
+                            fontSize = 10.sp,
+                            color = if (isSelected) colors.accent else colors.textSecondary,
+                        )
+                    }
                 }
             }
         }

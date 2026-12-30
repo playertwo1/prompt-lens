@@ -34,7 +34,13 @@
     <string name="context_budget_percent">%1$d%%</string>
     <string name="context_budget_under_one">&lt;1%</string>
     <string name="context_budget_title">Orçamento de contexto</string>
+    <string name="context_budget_default">Padrão</string>
+    <string name="context_budget_custom_label">Limite personalizado de tokens</string>
+    <string name="context_budget_custom_placeholder">ex.: 16000</string>
+    <string name="context_budget_apply">Aplicar</string>
     <string name="context_encoding_title">Codificação BPE</string>
+    <string name="context_encoding_o200k_label">GPT-4o / série o</string>
+    <string name="context_encoding_cl100k_label">GPT-4 / Legado</string>
     <string name="context_token_tree_title">Árvore de tokens</string>
     <string name="context_token_tree_empty">Nenhum arquivo acima do limite de tokens selecionado.</string>
     <string name="context_token_tree_all">Todos</string>
@@ -52,6 +58,9 @@
     <string name="editor_counter">%1$d / %2$s</string>
     <string name="editor_field_description">Prompt em edição</string>
     <string name="editor_placeholder">Escreva ou cole seu prompt…</string>
+    <string name="editor_target_user">Prompt de usuário</string>
+    <string name="editor_target_system">Prompt de sistema</string>
+    <string name="editor_active_directives_summary">Diretivas ativas (%1$d)</string>
     <string name="editor_title_short">Editor</string>
     <string name="failure_no_provider">Conecte uma conta para melhorar. Seu rascunho continua aqui.</string>
     <string name="failure_unexpected">Não foi possível melhorar agora. Tente de novo.</string>

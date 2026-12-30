@@ -7,10 +7,10 @@ use crate::state::{AppState, Tab};
 use crate::theme::TEXT_SMALL;
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, ElementId, Entity, ParentElement, PathPromptOptions,
-    Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, Focusable as _,
+    ParentElement, PathPromptOptions, Styled, Subscription, Window, div, prelude::*, px,
 };
-use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use promptlens_core::agent_hub::AgentHub;
 use promptlens_core::context::CancellationToken;
 use promptlens_core::skills::catalog::{
@@ -18,14 +18,16 @@ use promptlens_core::skills::catalog::{
     SkillOrigin, SkillPreview, built_in,
 };
 use promptlens_core::skills::enhance::{
-    SkillEnhanceRequest, SkillEnhanceResult, SkillSelectionMode,
+    SkillEnhanceError, SkillEnhanceRequest, SkillEnhanceResult, SkillSelectionMode,
 };
 use std::io::Read as _;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Maior arquivo aceito na importação (4 MB). Instruções maiores que a janela segura são condensadas no envio.
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const SKILLS_IMPROVE_CONFIRM_KEY: &str = "skills:send_improve";
 
 /// Modo do gerador dinâmico na tela Skills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,9 +51,13 @@ pub struct View {
     gen_refinement: Entity<InputState>,
     gen_result_editor: Entity<TextareaState>,
     gen_busy: bool,
+    gen_cancel: Option<CancellationToken>,
+    gen_seq: u64,
     gen_error: Option<String>,
     gen_result: Option<SkillEnhanceResult>,
     gen_copied: bool,
+    gen_copied_gen: u64,
+    gen_notice: Option<&'static str>,
 }
 
 impl View {
@@ -68,9 +74,13 @@ impl View {
             gen_refinement: app::input(window, cx, &l.t("ui.skills_gen_refinement_ph")),
             gen_result_editor: app::textarea(window, cx, "", (6, 16)),
             gen_busy: false,
+            gen_cancel: None,
+            gen_seq: 0,
             gen_error: None,
             gen_result: None,
             gen_copied: false,
+            gen_copied_gen: 0,
+            gen_notice: None,
         }
     }
 
@@ -80,10 +90,22 @@ impl View {
 
     pub fn subscribe(
         &self,
-        _window: &mut Window,
-        _cx: &mut Context<PromptLens>,
+        window: &mut Window,
+        cx: &mut Context<PromptLens>,
     ) -> Vec<Subscription> {
-        Vec::new()
+        vec![
+            on_change(&self.gen_result_editor, window, cx, |this, _, _| {
+                let v = &mut this.areas.skills;
+                v.gen_copied = false;
+                v.gen_copied_gen = v.gen_copied_gen.wrapping_add(1);
+                v.gen_notice = None;
+            }),
+            on_change(&self.gen_request, window, cx, |this, _, _| {
+                let v = &mut this.areas.skills;
+                v.gen_error = None;
+                v.gen_notice = None;
+            }),
+        ]
     }
 
     pub fn set_placeholders(&self, l: L, window: &mut Window, cx: &mut Context<PromptLens>) {
@@ -113,10 +135,44 @@ pub fn use_skill(
     chat::start_skill(this, skill_id, window, cx);
 }
 
+fn on_change<T: EventEmitter<InputEvent> + 'static>(
+    entity: &Entity<T>,
+    window: &mut Window,
+    cx: &mut Context<PromptLens>,
+    handler: impl Fn(&mut PromptLens, &mut Window, &mut Context<PromptLens>) + 'static,
+) -> Subscription {
+    cx.subscribe_in(
+        entity,
+        window,
+        move |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                handler(this, window, cx);
+                cx.notify();
+            }
+        },
+    )
+}
+
 /// Ação principal da tela (`Ctrl+Enter`).
 pub fn confirm(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
     if this.areas.skills.preview.is_some() {
         install(this, window, cx);
+    } else if this
+        .areas
+        .skills
+        .gen_request
+        .read(cx)
+        .focus_handle(cx)
+        .is_focused(window)
+        || this
+            .areas
+            .skills
+            .gen_refinement
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+    {
+        run_generate(this, window, cx);
     } else {
         let selected = this.areas.skills.selected.clone();
         let ready = this
@@ -631,11 +687,45 @@ fn detail(this: &PromptLens, ui: &Ui, hub: &Arc<AgentHub>, cx: &Context<PromptLe
         .child(generator_panel(this, ui, hub, cx))
 }
 
+fn format_enhance_error(err: &SkillEnhanceError, l: L) -> String {
+    match err {
+        SkillEnhanceError::EmptyRequest => l.t("ui.skills_gen_blank_request").to_string(),
+        SkillEnhanceError::MissingSkill(id) => {
+            l.f("ui.skills_gen_err_missing", &[("id", id)]).to_string()
+        }
+        SkillEnhanceError::NoProvider => l.t("ui.skills_gen_err_no_provider").to_string(),
+        SkillEnhanceError::Cancelled => l.t("ui.skills_gen_err_cancelled").to_string(),
+        SkillEnhanceError::EmptyResponse => l.t("ui.skills_gen_err_empty_response").to_string(),
+        SkillEnhanceError::ProviderFailed(msg) => msg.clone(),
+    }
+}
+
+fn cancel_generate(this: &mut PromptLens, cx: &mut Context<PromptLens>) {
+    let v = &mut this.areas.skills;
+    if let Some(cancel) = v.gen_cancel.take() {
+        cancel.cancel();
+    }
+    v.gen_seq = v.gen_seq.wrapping_add(1);
+    v.gen_busy = false;
+    cx.notify();
+}
+
 fn run_generate(this: &mut PromptLens, window: &mut Window, cx: &mut Context<PromptLens>) {
     if this.areas.skills.gen_busy {
         return;
     }
     let request_text = this.areas.skills.gen_request.read(cx).value().to_string();
+    if request_text.trim().is_empty() {
+        this.areas.skills.gen_error = Some(
+            this.st
+                .read(cx)
+                .l()
+                .t("ui.skills_gen_blank_request")
+                .to_string(),
+        );
+        cx.notify();
+        return;
+    }
     let refinement_text = this
         .areas
         .skills
@@ -672,21 +762,31 @@ fn run_generate(this: &mut PromptLens, window: &mut Window, cx: &mut Context<Pro
         refinement: (!refinement_text.trim().is_empty()).then_some(refinement_text),
         language: lang,
     };
-    this.areas.skills.gen_busy = true;
-    this.areas.skills.gen_error = None;
-    this.areas.skills.gen_copied = false;
+    let cancel = CancellationToken::new();
+    let v = &mut this.areas.skills;
+    v.gen_busy = true;
+    v.gen_cancel = Some(cancel.clone());
+    v.gen_seq = v.gen_seq.wrapping_add(1);
+    let seq = v.gen_seq;
+    v.gen_error = None;
+    v.gen_notice = None;
+    v.gen_copied = false;
+    v.gen_copied_gen = v.gen_copied_gen.wrapping_add(1);
     cx.notify();
 
+    let job_cancel = cancel.clone();
     this.run_agent(
         window,
         cx,
-        move |hub| async move {
-            let cancel = CancellationToken::new();
-            hub.enhance_with_skills(&req, &cancel).await
-        },
-        |this, outcome, window, cx| {
+        move |hub| async move { hub.enhance_with_skills(&req, &job_cancel).await },
+        move |this, outcome, window, cx| {
+            let l = this.st.read(cx).l();
             let v = &mut this.areas.skills;
+            if v.gen_seq != seq || cancel.is_cancelled() {
+                return;
+            }
             v.gen_busy = false;
+            v.gen_cancel = None;
             match outcome {
                 Ok(result) => {
                     v.gen_error = None;
@@ -696,7 +796,7 @@ fn run_generate(this: &mut PromptLens, window: &mut Window, cx: &mut Context<Pro
                     v.gen_result = Some(result);
                 }
                 Err(err) => {
-                    v.gen_error = Some(err.to_string());
+                    v.gen_error = Some(format_enhance_error(&err, l));
                 }
             }
             cx.notify();
@@ -737,8 +837,12 @@ fn generator_panel(
                 this.focus.get(key, cx),
             )
             .on_activate(cx, move |this, _, cx| {
+                if this.areas.skills.gen_busy {
+                    cancel_generate(this, cx);
+                }
                 this.areas.skills.gen_mode = mode;
                 this.areas.skills.gen_error = None;
+                this.areas.skills.gen_notice = None;
                 cx.notify();
             }),
         );
@@ -793,6 +897,35 @@ fn generator_panel(
         panel = panel.child(picks);
     }
 
+    let can_run = !v.gen_busy
+        && !v.gen_request.read(cx).value().trim().is_empty()
+        && !(v.gen_mode == GenMode::Combined && v.gen_combined.is_empty());
+
+    let mut run_row = div().flex().flex_wrap().gap(px(8.)).child(
+        area::cta(
+            ui,
+            "skills-gen-run",
+            ui.l.t(if v.gen_busy {
+                "ui.skills_gen_running"
+            } else {
+                "ui.skills_gen_run"
+            }),
+            can_run,
+            this.focus.get("skills-gen-run", cx),
+        )
+        .when(can_run, |b| b.on_activate(cx, run_generate)),
+    );
+    if v.gen_busy {
+        run_row = run_row.child(
+            ui.btn_secondary(
+                "skills-gen-cancel",
+                ui.l.t("ui.skills_gen_cancel"),
+                this.focus.get("skills-gen-cancel", cx),
+            )
+            .on_activate(cx, |this, _, cx| cancel_generate(this, cx)),
+        );
+    }
+
     panel = panel
         .child(area::field_block(
             ui,
@@ -804,22 +937,7 @@ fn generator_panel(
             ui.l.t("ui.skills_gen_refinement"),
             area::field_frame(ui, 4., Input::new(&v.gen_refinement).cleanable(false)),
         ))
-        .child(
-            div().flex().flex_wrap().gap(px(8.)).child(
-                area::cta(
-                    ui,
-                    "skills-gen-run",
-                    ui.l.t(if v.gen_busy {
-                        "ui.skills_gen_running"
-                    } else {
-                        "ui.skills_gen_run"
-                    }),
-                    !v.gen_busy,
-                    this.focus.get("skills-gen-run", cx),
-                )
-                .when(!v.gen_busy, |b| b.on_activate(cx, run_generate)),
-            ),
-        );
+        .child(run_row);
 
     if let Some(err) = &v.gen_error {
         panel = panel.child(area::notice(ui, err.clone())).child(
@@ -882,17 +1000,41 @@ fn generator_panel(
                                 .value()
                                 .to_string();
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            this.areas.skills.gen_copied = true;
+                            let v = &mut this.areas.skills;
+                            v.gen_copied = true;
+                            v.gen_copied_gen = v.gen_copied_gen.wrapping_add(1);
+                            let generation = v.gen_copied_gen;
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(Duration::from_secs(4)).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    let v = &mut this.areas.skills;
+                                    if v.gen_copied && v.gen_copied_gen == generation {
+                                        v.gen_copied = false;
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
                             cx.notify();
                         }),
                     )
-                    .child(
-                        ui.btn_secondary(
-                            "skills-gen-send-improve",
-                            ui.l.t("ui.skills_gen_send_improve"),
-                            this.focus.get("skills-gen-send-improve", cx),
-                        )
-                        .on_activate(cx, |this, window, cx| {
+                    .child({
+                        let armed = this.is_armed(SKILLS_IMPROVE_CONFIRM_KEY);
+                        let focus = this.focus.get(SKILLS_IMPROVE_CONFIRM_KEY, cx);
+                        let btn = if armed {
+                            ui.btn_warning(
+                                SKILLS_IMPROVE_CONFIRM_KEY,
+                                ui.l.t("ui.skills_gen_send_improve_confirm"),
+                                focus,
+                            )
+                        } else {
+                            ui.btn_secondary(
+                                SKILLS_IMPROVE_CONFIRM_KEY,
+                                ui.l.t("ui.skills_gen_send_improve"),
+                                focus,
+                            )
+                        };
+                        btn.on_activate(cx, |this, window, cx| {
                             let text = this
                                 .areas
                                 .skills
@@ -900,11 +1042,25 @@ fn generator_panel(
                                 .read(cx)
                                 .value()
                                 .to_string();
+                            let current = this.composer_text(cx);
+                            if !current.trim().is_empty()
+                                && current.trim() != text.trim()
+                                && !this.confirm_click(SKILLS_IMPROVE_CONFIRM_KEY, cx)
+                            {
+                                this.areas.skills.gen_notice =
+                                    Some("ui.skills_gen_send_improve_replace");
+                                cx.notify();
+                                return;
+                            }
+                            this.areas.skills.gen_notice = None;
                             this.set_composer(&text, window, cx);
                             this.set_tab(Tab::Improve, window, cx);
-                        }),
-                    ),
+                        })
+                    }),
             );
+        if let Some(notice_key) = v.gen_notice {
+            panel = panel.child(area::notice(ui, ui.l.t(notice_key)));
+        }
     }
 
     panel

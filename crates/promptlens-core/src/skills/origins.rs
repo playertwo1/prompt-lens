@@ -10,10 +10,13 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::context::secrets::redact_secrets;
-use crate::prompts::{Style, SystemPromptInput, build_system_prompt};
+use crate::i18n::Lang;
+use crate::prompts::{OptimizationTarget, Style, SystemPromptInput, build_system_prompt};
 use crate::rules::{Rule, Structure, rule_applies};
+use crate::swarm::{SwarmSelectionMode, try_build_swarm_system_directive};
 
-use super::catalog::{SkillCatalog, SkillFile, SkillOrigin, SkillResolution, skill_digest};
+use super::catalog::{Skill, SkillCatalog, SkillFile, SkillOrigin, SkillResolution, skill_digest};
+use super::enhance::{SkillSelectionMode, try_build_skill_system_directive};
 use super::protocol::system_prompt;
 use super::sections::{self, SectionApplyResult, SkillSectionOverride};
 use super::session::SkillState;
@@ -165,6 +168,7 @@ pub struct EditorResolutionInput<'a> {
     pub project_name: Option<&'a str>,
     pub project_accessible: bool,
     pub mode_id: &'a str,
+    pub target: OptimizationTarget,
     pub style: Style,
     pub structure: Option<&'a Structure>,
     pub agent: Option<&'a str>,
@@ -172,6 +176,10 @@ pub struct EditorResolutionInput<'a> {
     pub request_for_lang: &'a str,
     pub custom_instructions: &'a str,
     pub mask_rule_texts: bool,
+    pub skill_mode: Option<&'a SkillSelectionMode>,
+    pub skills_catalog: &'a [Skill],
+    pub swarm_mode: Option<&'a SwarmSelectionMode>,
+    pub lang: Lang,
 }
 
 /// Resultado da resolução conjunta de prompt de sistema, regras ativas e origens do editor.
@@ -289,7 +297,13 @@ fn strip_path_and_scheme(value: &str) -> String {
             .rfind(|part| !part.is_empty())
             .unwrap_or("");
     }
-    if s.contains(':') && !s.starts_with("editor:") && !s.starts_with("structure:") {
+    if s.contains(':')
+        && !s.starts_with("editor:")
+        && !s.starts_with("structure:")
+        && !s.starts_with("skill:")
+        && !s.starts_with("swarm:")
+        && !s.starts_with("directive:")
+    {
         let tail = s.rsplit_once(':').map_or("", |(_, right)| right);
         s = tail;
     }
@@ -632,7 +646,19 @@ pub fn resolve_editor(input: &EditorResolutionInput<'_>) -> ResolvedEditor {
         raw_active_rules.clone()
     };
 
+    let skill_directive = input.skill_mode.filter(|m| !m.is_off()).and_then(|mode| {
+        try_build_skill_system_directive(mode, input.skills_catalog, input.lang)
+            .ok()
+            .flatten()
+    });
+    let swarm_directive = input.swarm_mode.filter(|m| !m.is_off()).and_then(|mode| {
+        try_build_swarm_system_directive(mode, input.lang)
+            .ok()
+            .flatten()
+    });
+
     let system = build_system_prompt(&SystemPromptInput {
+        target: input.target,
         style: input.style,
         structure: input.structure,
         agent: input.agent,
@@ -642,15 +668,15 @@ pub fn resolve_editor(input: &EditorResolutionInput<'_>) -> ResolvedEditor {
         request_for_lang: input.request_for_lang,
         custom: input.custom_instructions,
         rules: &active_rules,
-        skill_directive: None,
-        swarm_directive: None,
+        skill_directive: skill_directive.as_deref(),
+        swarm_directive: swarm_directive.as_deref(),
     });
 
     let safe_project = input
         .project_key
         .and_then(|key| sanitize_project_label(input.project_name.or(Some(key)), redact_secrets));
 
-    let mut origins = Vec::with_capacity(2 + resolved_rules.origins.len());
+    let mut origins = Vec::with_capacity(4 + resolved_rules.origins.len());
     origins.push(InstructionOrigin {
         id: format!(
             "editor:{}",
@@ -669,11 +695,20 @@ pub fn resolve_editor(input: &EditorResolutionInput<'_>) -> ResolvedEditor {
             kind: OriginKind::InstrucaoInterna,
             source: OriginSource::Embutida,
             revision: skill_digest(&st.sections.join("\n")),
-            project: safe_project,
+            project: safe_project.clone(),
             reason: reason::ESTRUTURA_SELECIONADA.to_string(),
             discarded: Vec::new(),
         });
     }
+    append_editor_directive_origins(
+        &mut origins,
+        input.skill_mode,
+        input.skills_catalog,
+        skill_directive.as_deref(),
+        input.swarm_mode,
+        swarm_directive.as_deref(),
+        safe_project.as_deref(),
+    );
     origins.extend(resolved_rules.origins);
 
     ResolvedEditor {
@@ -681,6 +716,189 @@ pub fn resolve_editor(input: &EditorResolutionInput<'_>) -> ResolvedEditor {
         active_rules,
         raw_active_rules,
         origins,
+    }
+}
+
+fn append_editor_directive_origins(
+    origins: &mut Vec<InstructionOrigin>,
+    skill_mode: Option<&SkillSelectionMode>,
+    catalog: &[Skill],
+    skill_directive: Option<&str>,
+    swarm_mode: Option<&SwarmSelectionMode>,
+    swarm_directive: Option<&str>,
+    safe_project: Option<&str>,
+) {
+    if let Some(mode) = skill_mode {
+        match mode {
+            SkillSelectionMode::Off => {}
+            SkillSelectionMode::Auto => {
+                if let Some(dir) = skill_directive {
+                    origins.push(InstructionOrigin {
+                        id: "skill:auto".to_string(),
+                        kind: OriginKind::Skill,
+                        source: OriginSource::Embutida,
+                        revision: skill_digest(dir),
+                        project: safe_project.map(str::to_string),
+                        reason: reason::SKILL_ATIVA.to_string(),
+                        discarded: Vec::new(),
+                    });
+                } else {
+                    origins.push(InstructionOrigin {
+                        id: "skill:auto".to_string(),
+                        kind: OriginKind::Skill,
+                        source: OriginSource::Indisponivel,
+                        revision: String::new(),
+                        project: safe_project.map(str::to_string),
+                        reason: reason::FONTE_INDISPONIVEL.to_string(),
+                        discarded: Vec::new(),
+                    });
+                }
+            }
+            SkillSelectionMode::Manual(id) => {
+                push_skill_origin_entry(origins, id, catalog, safe_project);
+            }
+            SkillSelectionMode::Combined(ids) => {
+                if ids.is_empty() {
+                    origins.push(InstructionOrigin {
+                        id: "skill:combined".to_string(),
+                        kind: OriginKind::Skill,
+                        source: OriginSource::Indisponivel,
+                        revision: String::new(),
+                        project: safe_project.map(str::to_string),
+                        reason: reason::FONTE_INDISPONIVEL.to_string(),
+                        discarded: Vec::new(),
+                    });
+                } else {
+                    let mut seen = HashSet::new();
+                    for id in ids {
+                        if seen.insert(id.as_str()) {
+                            push_skill_origin_entry(origins, id, catalog, safe_project);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(mode) = swarm_mode {
+        match mode {
+            SwarmSelectionMode::Off => {}
+            SwarmSelectionMode::Auto => {
+                if let Some(dir) = swarm_directive {
+                    origins.push(InstructionOrigin {
+                        id: "swarm:auto".to_string(),
+                        kind: OriginKind::InstrucaoInterna,
+                        source: OriginSource::Embutida,
+                        revision: skill_digest(dir),
+                        project: safe_project.map(str::to_string),
+                        reason: reason::PADRAO_EMBUTIDO.to_string(),
+                        discarded: Vec::new(),
+                    });
+                }
+            }
+            SwarmSelectionMode::Manual(tid) => {
+                if let Some(dir) = swarm_directive {
+                    origins.push(InstructionOrigin {
+                        id: format!("swarm:{}", tid.as_str()),
+                        kind: OriginKind::InstrucaoInterna,
+                        source: OriginSource::Embutida,
+                        revision: skill_digest(dir),
+                        project: safe_project.map(str::to_string),
+                        reason: reason::PADRAO_EMBUTIDO.to_string(),
+                        discarded: Vec::new(),
+                    });
+                }
+            }
+            SwarmSelectionMode::Combined(tids) => {
+                if tids.is_empty() {
+                    origins.push(InstructionOrigin {
+                        id: "swarm:combined".to_string(),
+                        kind: OriginKind::InstrucaoInterna,
+                        source: OriginSource::Indisponivel,
+                        revision: String::new(),
+                        project: safe_project.map(str::to_string),
+                        reason: reason::FONTE_INDISPONIVEL.to_string(),
+                        discarded: Vec::new(),
+                    });
+                } else if let Some(dir) = swarm_directive {
+                    let rev = skill_digest(dir);
+                    let mut seen = HashSet::new();
+                    for tid in tids {
+                        if seen.insert(*tid) {
+                            origins.push(InstructionOrigin {
+                                id: format!("swarm:{}", tid.as_str()),
+                                kind: OriginKind::InstrucaoInterna,
+                                source: OriginSource::Embutida,
+                                revision: rev.clone(),
+                                project: safe_project.map(str::to_string),
+                                reason: reason::PADRAO_EMBUTIDO.to_string(),
+                                discarded: Vec::new(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let (Some(sk), Some(sw)) = (skill_directive, swarm_directive) {
+        origins.push(InstructionOrigin {
+            id: "directive:harmony".to_string(),
+            kind: OriginKind::InstrucaoInterna,
+            source: OriginSource::Embutida,
+            revision: skill_digest(&format!("{sk}\n{sw}")),
+            project: safe_project.map(str::to_string),
+            reason: reason::PADRAO_EMBUTIDO.to_string(),
+            discarded: Vec::new(),
+        });
+    }
+}
+
+fn push_skill_origin_entry(
+    origins: &mut Vec<InstructionOrigin>,
+    raw_id: &str,
+    catalog: &[Skill],
+    safe_project: Option<&str>,
+) {
+    let safe_id = format!("skill:{}", sanitize_origin_id(raw_id, redact_secrets));
+    match catalog.iter().find(|s| s.id == raw_id) {
+        Some(skill) if skill.compatible() => {
+            let source = match skill.origin {
+                SkillOrigin::BuiltIn => OriginSource::Embutida,
+                SkillOrigin::Imported => OriginSource::Importada,
+            };
+            origins.push(InstructionOrigin {
+                id: format!("skill:{}", sanitize_origin_id(&skill.id, redact_secrets)),
+                kind: OriginKind::Skill,
+                source,
+                revision: skill.digest(),
+                project: safe_project.map(str::to_string),
+                reason: reason::SKILL_ATIVA.to_string(),
+                discarded: Vec::new(),
+            });
+        }
+        Some(_) => {
+            origins.push(InstructionOrigin {
+                id: safe_id,
+                kind: OriginKind::Skill,
+                source: OriginSource::Indisponivel,
+                revision: String::new(),
+                project: safe_project.map(str::to_string),
+                reason: reason::INCOMPATIVEL.to_string(),
+                discarded: Vec::new(),
+            });
+        }
+        None => {
+            origins.push(InstructionOrigin {
+                id: safe_id,
+                kind: OriginKind::Skill,
+                source: OriginSource::Indisponivel,
+                revision: String::new(),
+                project: safe_project.map(str::to_string),
+                reason: reason::FONTE_INDISPONIVEL.to_string(),
+                discarded: Vec::new(),
+            });
+        }
     }
 }
 
@@ -983,6 +1201,7 @@ mod tests {
             project_name: Some("Alpha"),
             project_accessible: true,
             mode_id: "auto",
+            target: OptimizationTarget::UserPrompt,
             style: Style::Balanced,
             structure: None,
             agent: None,
@@ -990,6 +1209,10 @@ mod tests {
             request_for_lang: "pedido",
             custom_instructions: "",
             mask_rule_texts: true,
+            skill_mode: None,
+            skills_catalog: &[],
+            swarm_mode: None,
+            lang: Lang::PtBr,
         });
         assert!(base.system.contains("Use Rust idiomático"));
         assert!(!base.system.contains("Use testes de integração"));
@@ -1003,6 +1226,7 @@ mod tests {
             project_name: Some("Alpha"),
             project_accessible: true,
             mode_id: "bugfix",
+            target: OptimizationTarget::UserPrompt,
             style: Style::Bugfix,
             structure: Some(&spec),
             agent: None,
@@ -1010,6 +1234,10 @@ mod tests {
             request_for_lang: "pedido",
             custom_instructions: "",
             mask_rule_texts: true,
+            skill_mode: None,
+            skills_catalog: &[],
+            swarm_mode: None,
+            lang: Lang::PtBr,
         });
         assert!(!editor_origins_changed(
             Some(key_a),
@@ -1026,6 +1254,7 @@ mod tests {
             project_name: Some("Beta"),
             project_accessible: true,
             mode_id: "auto",
+            target: OptimizationTarget::UserPrompt,
             style: Style::Balanced,
             structure: None,
             agent: None,
@@ -1033,6 +1262,10 @@ mod tests {
             request_for_lang: "pedido",
             custom_instructions: "",
             mask_rule_texts: true,
+            skill_mode: None,
+            skills_catalog: &[],
+            swarm_mode: None,
+            lang: Lang::PtBr,
         });
         assert!(editor_origins_changed(
             Some(key_a),
@@ -1049,6 +1282,7 @@ mod tests {
             project_name: Some("Alpha"),
             project_accessible: false,
             mode_id: "auto",
+            target: OptimizationTarget::UserPrompt,
             style: Style::Balanced,
             structure: None,
             agent: None,
@@ -1056,6 +1290,10 @@ mod tests {
             request_for_lang: "pedido",
             custom_instructions: "",
             mask_rule_texts: true,
+            skill_mode: None,
+            skills_catalog: &[],
+            swarm_mode: None,
+            lang: Lang::PtBr,
         });
         let folder = blocked
             .origins
@@ -1231,5 +1469,94 @@ mod tests {
                 && d.source == OriginSource::Usuario
                 && d.reason == reason::SECAO_CONFLITO
         }));
+    }
+
+    #[test]
+    fn resolve_editor_records_active_skill_swarm_and_harmony_origins() {
+        let skills = built_in();
+        let skill_mode = SkillSelectionMode::Manual(PLAN.to_string());
+        let swarm_mode = SwarmSelectionMode::Auto;
+        let resolved = resolve_editor(&EditorResolutionInput {
+            rules: &[],
+            workspace: "Alpha",
+            project_key: Some("c:/work/alpha"),
+            project_name: Some("Alpha"),
+            project_accessible: true,
+            mode_id: "auto",
+            target: OptimizationTarget::UserPrompt,
+            style: Style::Balanced,
+            structure: None,
+            agent: None,
+            output_language: "auto",
+            request_for_lang: "criar plano",
+            custom_instructions: "",
+            mask_rule_texts: true,
+            skill_mode: Some(&skill_mode),
+            skills_catalog: skills,
+            swarm_mode: Some(&swarm_mode),
+            lang: Lang::PtBr,
+        });
+
+        let skill_entry = resolved
+            .origins
+            .iter()
+            .find(|o| o.id == format!("skill:{PLAN}"))
+            .expect("skill origin");
+        assert_eq!(skill_entry.kind, OriginKind::Skill);
+        assert_eq!(skill_entry.source, OriginSource::Embutida);
+        assert!(!skill_entry.revision.is_empty());
+        assert_eq!(skill_entry.reason, reason::SKILL_ATIVA);
+
+        let swarm_entry = resolved
+            .origins
+            .iter()
+            .find(|o| o.id == "swarm:auto")
+            .expect("swarm origin");
+        assert_eq!(swarm_entry.kind, OriginKind::InstrucaoInterna);
+        assert_eq!(swarm_entry.source, OriginSource::Embutida);
+        assert!(!swarm_entry.revision.is_empty());
+
+        let harmony_entry = resolved
+            .origins
+            .iter()
+            .find(|o| o.id == "directive:harmony")
+            .expect("harmony origin");
+        assert_eq!(harmony_entry.kind, OriginKind::InstrucaoInterna);
+        assert!(!harmony_entry.revision.is_empty());
+    }
+
+    #[test]
+    fn resolve_editor_marks_missing_skill_as_unavailable() {
+        let missing_mode = SkillSelectionMode::Manual("removed-skill".to_string());
+        let resolved = resolve_editor(&EditorResolutionInput {
+            rules: &[],
+            workspace: "",
+            project_key: None,
+            project_name: None,
+            project_accessible: true,
+            mode_id: "auto",
+            target: OptimizationTarget::UserPrompt,
+            style: Style::Balanced,
+            structure: None,
+            agent: None,
+            output_language: "auto",
+            request_for_lang: "pedido",
+            custom_instructions: "",
+            mask_rule_texts: true,
+            skill_mode: Some(&missing_mode),
+            skills_catalog: built_in(),
+            swarm_mode: None,
+            lang: Lang::En,
+        });
+
+        let missing_entry = resolved
+            .origins
+            .iter()
+            .find(|o| o.id == "skill:removed-skill")
+            .expect("unavailable skill origin");
+        assert_eq!(missing_entry.kind, OriginKind::Skill);
+        assert_eq!(missing_entry.source, OriginSource::Indisponivel);
+        assert_eq!(missing_entry.reason, reason::FONTE_INDISPONIVEL);
+        assert!(!missing_entry.is_active());
     }
 }

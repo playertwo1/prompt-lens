@@ -208,6 +208,7 @@ pub struct AbCompareState {
     pub prepared: Option<Arc<PreparedAbJob>>,
     pub context_block: Option<ContextBlock>,
     pub assertions: OutputAssertions,
+    pub origins: Vec<InstructionOrigin>,
 }
 
 impl AbCompareState {
@@ -565,6 +566,8 @@ impl AppState {
         let cancel_a = CancellationToken::new();
         let cancel_b = CancellationToken::new();
 
+        let ab_origins = self.record_previewed_origins(&prompt);
+
         self.ab_compare = Some(AbCompareState {
             generation,
             mode,
@@ -597,6 +600,7 @@ impl AppState {
             prepared: None,
             context_block: None,
             assertions: self.ab_assertions.clone().sanitize(),
+            origins: ab_origins,
         });
 
         let live_vars_gen = self.live_vars_gen;
@@ -678,6 +682,7 @@ impl AppState {
                 backend: backend.clone(),
                 prompt: expand(&prompt, &vars),
                 context: block.clone(),
+                target: settings.optimization_target,
                 slot_a: AbSlotSpec {
                     profile_id: model_a,
                     style: style_a,

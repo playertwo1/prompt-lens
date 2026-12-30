@@ -143,6 +143,10 @@ private fun looksLikePathOrUri(value: String): Boolean = WINDOWS_DRIVE_PREFIX.co
     value.contains('/') ||
     value.contains('\\')
 
+private val LOGICAL_ORIGIN_PREFIXES = listOf("editor:", "structure:", "skill:", "swarm:", "directive:")
+
+private fun isLogicalOriginPrefix(value: String): Boolean = LOGICAL_ORIGIN_PREFIXES.any { value.startsWith(it) }
+
 private fun stripPathAndScheme(value: String): String {
     var s = value
     if (URI_SCHEME_PREFIX.containsMatchIn(s)) {
@@ -156,7 +160,7 @@ private fun stripPathAndScheme(value: String): String {
         val segment = s.split('/', '\\').lastOrNull { it.isNotBlank() }.orEmpty()
         s = segment
     }
-    if (s.contains(':') && !s.startsWith("editor:") && !s.startsWith("structure:")) {
+    if (s.contains(':') && !isLogicalOriginPrefix(s)) {
         val tail = s.substringAfterLast(':')
         if (tail.isNotBlank()) s = tail
     }

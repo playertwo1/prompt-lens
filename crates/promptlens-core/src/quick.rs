@@ -66,6 +66,185 @@ pub enum DeliveryMode {
     Send,
 }
 
+/// Normaliza um nome ou caminho de executável para o nome-base em minúsculas (ex.: `Code.exe` -> `code.exe`).
+pub fn normalize_app_exe_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let basename = trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .map(str::trim)
+        .unwrap_or_default();
+    if basename.is_empty() {
+        return None;
+    }
+    Some(basename.to_ascii_lowercase())
+}
+
+/// Analisa uma lista separada por vírgula, ponto e vírgula ou quebra de linha em nomes-base normalizados.
+pub fn parse_app_filter_list(raw: &str) -> Vec<String> {
+    let mut apps: Vec<String> = Vec::new();
+    for entry in raw.split([',', ';', '\n', '\r']) {
+        let Some(name) = normalize_app_exe_name(entry) else {
+            continue;
+        };
+        if !apps
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&name))
+        {
+            apps.push(name);
+        }
+    }
+    apps
+}
+
+/// Formata uma lista de executáveis normalizados para exibição em campo de texto.
+pub fn format_app_filter_list(apps: &[String]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for raw in apps {
+        if let Some(name) = normalize_app_exe_name(raw)
+            && !out
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&name))
+        {
+            out.push(name);
+        }
+    }
+    out.join(", ")
+}
+
+/// Filtro opcional de executáveis (lista de permissão e bloqueio) para pastas e snippets.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickAppFilter {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include_apps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_apps: Vec<String>,
+}
+
+impl QuickAppFilter {
+    pub fn is_empty(&self) -> bool {
+        self.include_apps.is_empty() && self.exclude_apps.is_empty()
+    }
+
+    pub fn has_allowlist(&self) -> bool {
+        !self.include_apps.is_empty()
+    }
+
+    pub fn normalized(&self) -> Self {
+        let mut include_apps: Vec<String> = Vec::new();
+        for raw in &self.include_apps {
+            if let Some(name) = normalize_app_exe_name(raw)
+                && !include_apps
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&name))
+            {
+                include_apps.push(name);
+            }
+        }
+        let mut exclude_apps: Vec<String> = Vec::new();
+        for raw in &self.exclude_apps {
+            if let Some(name) = normalize_app_exe_name(raw)
+                && !exclude_apps
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&name))
+            {
+                exclude_apps.push(name);
+            }
+        }
+        Self {
+            include_apps,
+            exclude_apps,
+        }
+    }
+
+    /// Retorna `true` se `target_exe` satisfaz este filtro (comparação case-insensitive por nome-base).
+    pub fn matches(&self, target_exe: Option<&str>) -> bool {
+        let normalized_target = target_exe.and_then(normalize_app_exe_name);
+        if !self.include_apps.is_empty() {
+            let Some(ref target) = normalized_target else {
+                return false;
+            };
+            let allowed = self
+                .include_apps
+                .iter()
+                .filter_map(|raw| normalize_app_exe_name(raw))
+                .any(|app| app.eq_ignore_ascii_case(target));
+            if !allowed {
+                return false;
+            }
+        }
+        if let Some(ref target) = normalized_target {
+            let excluded = self
+                .exclude_apps
+                .iter()
+                .filter_map(|raw| normalize_app_exe_name(raw))
+                .any(|app| app.eq_ignore_ascii_case(target));
+            if excluded {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Calcula o filtro efetivo de um snippet combinando sua pasta pai (quando presente) e seu
+    /// próprio filtro: herda o filtro da pasta quando vazio, ou restringe/sobrescreve quando definido.
+    pub fn effective(folder: Option<&QuickAppFilter>, prompt: &QuickAppFilter) -> Self {
+        let prompt_norm = prompt.normalized();
+        let Some(folder_norm) = folder.map(Self::normalized).filter(|f| !f.is_empty()) else {
+            return prompt_norm;
+        };
+        if prompt_norm.is_empty() {
+            return folder_norm;
+        }
+        let include_apps = if !prompt_norm.include_apps.is_empty() {
+            prompt_norm.include_apps.clone()
+        } else {
+            folder_norm.include_apps
+        };
+        let mut exclude_apps = prompt_norm.exclude_apps;
+        for app in folder_norm.exclude_apps {
+            let explicitly_allowed_by_prompt = prompt_norm
+                .include_apps
+                .iter()
+                .any(|inc| inc.eq_ignore_ascii_case(&app));
+            if !explicitly_allowed_by_prompt
+                && !exclude_apps
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&app))
+            {
+                exclude_apps.push(app);
+            }
+        }
+        Self {
+            include_apps,
+            exclude_apps,
+        }
+    }
+
+    /// Retorna `true` se dois filtros efetivos entram em conflito na validação de gatilho duplicado
+    /// dentro do mesmo escopo. Permite duplicatas quando um tem allowlist e o outro é fallback, ou
+    /// quando ambos têm allowlists disjuntas.
+    pub fn conflicts_for_duplicate_trigger(a: &Self, b: &Self) -> bool {
+        let a = a.normalized();
+        let b = b.normalized();
+        match (a.has_allowlist(), b.has_allowlist()) {
+            (true, false) | (false, true) => false,
+            (true, true) => a.include_apps.iter().any(|app| {
+                b.include_apps
+                    .iter()
+                    .any(|other| other.eq_ignore_ascii_case(app))
+                    && !a.exclude_apps.iter().any(|ex| ex.eq_ignore_ascii_case(app))
+                    && !b.exclude_apps.iter().any(|ex| ex.eq_ignore_ascii_case(app))
+            }),
+            (false, false) => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickFolder {
@@ -77,6 +256,8 @@ pub struct QuickFolder {
     pub color: String,
     #[serde(default)]
     pub scope: QuickScope,
+    #[serde(default, skip_serializing_if = "QuickAppFilter::is_empty")]
+    pub app_filter: QuickAppFilter,
     #[serde(default)]
     pub collapsed: bool,
     #[serde(default)]
@@ -108,6 +289,8 @@ pub struct QuickPrompt {
     pub color: String,
     #[serde(default)]
     pub scope: QuickScope,
+    #[serde(default, skip_serializing_if = "QuickAppFilter::is_empty")]
+    pub app_filter: QuickAppFilter,
     /// Slot fixo `1..=8` (`Ctrl+1..8`), ou `None`.
     #[serde(default)]
     pub pin_slot: Option<u8>,
@@ -141,6 +324,7 @@ impl QuickPrompt {
             icon: String::new(),
             color: String::new(),
             scope: QuickScope::Global,
+            app_filter: QuickAppFilter::default(),
             pin_slot: None,
             trigger: None,
             confirm_2_clicks: false,
@@ -159,6 +343,7 @@ impl QuickFolder {
             icon: String::new(),
             color: String::new(),
             scope: QuickScope::Global,
+            app_filter: QuickAppFilter::default(),
             collapsed: false,
             updated_at: now,
         }

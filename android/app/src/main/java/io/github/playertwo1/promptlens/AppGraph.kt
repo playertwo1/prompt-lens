@@ -64,6 +64,7 @@ import io.github.playertwo1.promptlens.swarm.SwarmRunStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -205,6 +206,8 @@ class AppGraph(
         choiceFlow = agentPreferences.improve,
         pausedFlow = agentPreferences.paused,
     )
+    private val customTokenBudgetFlow: MutableStateFlow<Int?> = MutableStateFlow(null)
+
     val editor: EditorSession = EditorSession(
         scope = appScope,
         improver = improver,
@@ -212,11 +215,14 @@ class AppGraph(
             rules = { library.state.value.rules },
             activeProject = { projects.state.value.activeProject?.let { OriginProject(it.id, it.name, it.accessible) } },
             tokenEncoding = { settings.tokenEncoding.value },
+            customTokenBudget = { customTokenBudgetFlow.value },
             availableSkills = { SkillDynamicPromptBuilder.allPromptSkills(skillCatalog.state.value.imported) },
         ),
         sourceGate = sourceGate,
         tokenEncodingFlow = settings.tokenEncoding,
         onTokenEncodingChange = settings::setTokenEncoding,
+        customTokenBudgetFlow = customTokenBudgetFlow,
+        onCustomTokenBudgetChange = { budget -> customTokenBudgetFlow.value = budget?.takeIf { it > 0 } },
     )
     val skillPromptEnhancer: SkillPromptEnhancer = SkillPromptEnhancer(
         catalog = skillCatalog,

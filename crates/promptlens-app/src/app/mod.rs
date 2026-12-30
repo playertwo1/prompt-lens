@@ -336,6 +336,9 @@ pub struct PromptLens {
     pub preview_context_payload: bool,
     pub show_omitted_context: bool,
     pub show_token_tree: bool,
+    pub show_budget_popover: bool,
+    pub active_directive_popover: Option<crate::views::shared::DirectiveBadgeKind>,
+    pub ab_origins_open: bool,
     pub collapsed_token_dirs: std::collections::HashSet<String>,
     pub token_tree_min_tokens: usize,
     pub inspect_pre_send_secrets: bool,
@@ -352,6 +355,8 @@ pub struct PromptLens {
     pub show_prompt_preview: bool,
     pub quick_edit: Option<QuickEdit>,
     pub folder_edit: Option<FolderEdit>,
+    pub quick_edit_initial_apps: (String, String),
+    pub folder_edit_initial_apps: (String, String),
     pub custom_style_edit: Option<CustomStyleEdit>,
     pub rules_scroll: ScrollHandle,
     pub quick_scroll: ScrollHandle,
@@ -699,6 +704,15 @@ impl PromptLens {
         });
         self.inp.quick_folder.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_folder_name"), window, cx)
+        });
+        self.inp.quick_include_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_include_apps_placeholder"), window, cx)
+        });
+        self.inp.quick_exclude_apps.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.quick_exclude_apps_placeholder"), window, cx)
+        });
+        self.inp.custom_token_budget.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.token_budget_custom_placeholder"), window, cx)
         });
         self.inp.prov_label.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.display_name_placeholder"), window, cx)

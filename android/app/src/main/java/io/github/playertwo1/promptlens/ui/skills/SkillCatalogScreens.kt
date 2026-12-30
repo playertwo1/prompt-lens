@@ -44,7 +44,6 @@ import io.github.playertwo1.promptlens.skills.SkillCapability
 import io.github.playertwo1.promptlens.skills.SkillCatalog
 import io.github.playertwo1.promptlens.skills.SkillCatalogStatus
 import io.github.playertwo1.promptlens.skills.SkillDynamicPromptBuilder
-import io.github.playertwo1.promptlens.skills.SkillEnhanceOutput
 import io.github.playertwo1.promptlens.skills.SkillEnhanceResult
 import io.github.playertwo1.promptlens.skills.SkillGroup
 import io.github.playertwo1.promptlens.skills.SkillImportResult
@@ -212,7 +211,9 @@ private fun SkillDynamicGeneratorSection(
     var request by rememberSaveable { mutableStateOf(initialDraft) }
     var adjustment by rememberSaveable { mutableStateOf("") }
     var generating by remember { mutableStateOf(false) }
-    var output by remember { mutableStateOf<SkillEnhanceOutput?>(null) }
+    var hasOutput by rememberSaveable { mutableStateOf(false) }
+    var outputRationale by rememberSaveable { mutableStateOf("") }
+    var outputWarnings by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var editableMarkdown by rememberSaveable { mutableStateOf("") }
     var errorRes by remember { mutableIntStateOf(0) }
     var copiedNotice by remember { mutableStateOf(false) }
@@ -235,7 +236,9 @@ private fun SkillDynamicGeneratorSection(
             try {
                 when (val result = enhancer.enhance(request, selectedMode, adjustment.takeIf { it.isNotBlank() })) {
                     is SkillEnhanceResult.Success -> {
-                        output = result.output
+                        hasOutput = true
+                        outputRationale = result.output.rationale
+                        outputWarnings = result.output.warnings
                         editableMarkdown = result.output.markdown
                         errorRes = 0
                     }
@@ -348,19 +351,22 @@ private fun SkillDynamicGeneratorSection(
                 enabled = request.isNotBlank() && !needsSelection && !generating,
             )
         }
-        output?.let { current ->
-            if (current.rationale.isNotBlank()) {
+        if (hasOutput) {
+            if (outputRationale.isNotBlank()) {
                 LensCard {
                     LensCaption(stringResource(R.string.skills_dynamic_rationale_label))
-                    Text(text = current.rationale, style = LensTheme.type.body, color = LensTheme.colors.text)
+                    Text(text = outputRationale, style = LensTheme.type.body, color = LensTheme.colors.text)
                 }
             }
-            current.warnings.forEach { warning ->
+            outputWarnings.forEach { warning ->
                 LensNote(text = warning, borderColor = LensTheme.colors.approval)
             }
             SkillTextField(
                 value = editableMarkdown,
-                onValueChange = { editableMarkdown = it },
+                onValueChange = {
+                    editableMarkdown = it
+                    copiedNotice = false
+                },
                 label = stringResource(R.string.skills_dynamic_result_label),
                 minLines = 6,
                 maxLines = 16,
@@ -368,7 +374,10 @@ private fun SkillDynamicGeneratorSection(
             if (copiedNotice) {
                 LensCaption(stringResource(R.string.skills_dynamic_copied))
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 LensSecondaryButton(
                     text = stringResource(R.string.skills_dynamic_copy),
                     onClick = {
@@ -376,13 +385,11 @@ private fun SkillDynamicGeneratorSection(
                         clipboard?.setPrimaryClip(ClipData.newPlainText("prompt", editableMarkdown))
                         copiedNotice = true
                     },
-                    modifier = Modifier.weight(1f),
                 )
                 LensSecondaryButton(
                     text = stringResource(R.string.skills_dynamic_redo),
                     onClick = ::runGenerate,
                     enabled = request.isNotBlank() && !needsSelection && !generating,
-                    modifier = Modifier.weight(1f),
                 )
             }
             LensPrimaryButton(

@@ -507,6 +507,34 @@ impl WindowsPasteBack {
         Ok(())
     }
 
+    /// Apaga `count` caracteres à frente do cursor na janela de destino enviando pares de
+    /// `VK_DELETE` estendidos via `SendInput`. Respeita UIPI e verifica o foco antes de cada lote.
+    pub fn erase_forward_chars(&self, count: usize) -> Result<(), PasteError> {
+        if count == 0 {
+            return Ok(());
+        }
+        self.validate_target()?;
+        if self.is_target_elevated() {
+            return Err(PasteError::ElevatedTarget);
+        }
+        let mut remaining = count;
+        while remaining > 0 {
+            if unsafe { GetForegroundWindow() != self.previous() } {
+                return Err(PasteError::FocusLostBeforePaste);
+            }
+            let batch = remaining.min(CURSOR_REWIND_BATCH_STEPS);
+            let inputs = delete_forward_inputs(batch);
+            let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+            if sent != inputs.len() as u32 {
+                return Err(PasteError::SendInputIncomplete {
+                    mode: PasteMode::CtrlV,
+                });
+            }
+            remaining -= batch;
+        }
+        Ok(())
+    }
+
     /// Envia `Ctrl+V` ou `Ctrl+Shift+V` (terminais). Nunca envia `Enter`.
     pub fn paste_clipboard_with(&self, mode: PasteMode) -> Result<(), PasteError> {
         self.paste_clipboard_with_rewind(mode, 0)
@@ -1725,6 +1753,15 @@ fn backspace_inputs(steps: usize) -> Vec<INPUT> {
     for _ in 0..steps {
         inputs.push(key(VK_BACK, false));
         inputs.push(key(VK_BACK, true));
+    }
+    inputs
+}
+
+fn delete_forward_inputs(steps: usize) -> Vec<INPUT> {
+    let mut inputs = Vec::with_capacity(steps.saturating_mul(2));
+    for _ in 0..steps {
+        inputs.push(extended_key(VK_DELETE, false));
+        inputs.push(extended_key(VK_DELETE, true));
     }
     inputs
 }
@@ -3084,6 +3121,20 @@ mod tests {
             assert_eq!(down.dwFlags, Default::default());
             assert_eq!(up.wVk, VK_BACK);
             assert_eq!(up.dwFlags, KEYEVENTF_KEYUP);
+        }
+    }
+
+    #[test]
+    fn delete_forward_inputs_emits_extended_vk_delete_down_up_pairs() {
+        let inputs = delete_forward_inputs(2);
+        assert_eq!(inputs.len(), 4);
+        for pair in inputs.as_chunks::<2>().0 {
+            let down = unsafe { pair[0].Anonymous.ki };
+            let up = unsafe { pair[1].Anonymous.ki };
+            assert_eq!(down.wVk, VK_DELETE);
+            assert_eq!(down.dwFlags, KEYEVENTF_EXTENDEDKEY);
+            assert_eq!(up.wVk, VK_DELETE);
+            assert_eq!(up.dwFlags, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
         }
     }
 

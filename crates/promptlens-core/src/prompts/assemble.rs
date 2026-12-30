@@ -4,14 +4,15 @@ use super::command::{
     LeadCommand, clean_continuation_suffix, clean_output, has_lead_command, is_bare_command,
     restore_lead_command, split_lead_command, stitch_continuation, strip_lead_command, strip_think,
 };
-use super::{Style, SystemPromptInput, build_system_prompt};
-use crate::context::{AttachedImage, ContextBlock, build_user_message_with_refinement};
+use super::{OptimizationTarget, Style, SystemPromptInput, build_system_prompt};
+use crate::context::{AttachedImage, ContextBlock, format::build_user_message_for_target};
 use crate::rules::Structure;
 
 /// Tudo o que define uma chamada de "melhorar".
 #[derive(Debug, Clone)]
 pub struct EnhanceParams<'a> {
     pub prompt: &'a str,
+    pub target: OptimizationTarget,
     pub style: Style,
     pub structure: Option<Structure>,
     pub agent: Option<&'a str>,
@@ -41,6 +42,7 @@ impl<'a> EnhanceParams<'a> {
     pub fn new(prompt: &'a str, context: &'a ContextBlock) -> Self {
         Self {
             prompt,
+            target: OptimizationTarget::UserPrompt,
             style: Style::Balanced,
             structure: None,
             agent: None,
@@ -105,6 +107,7 @@ pub fn build_enhance_input(p: &EnhanceParams<'_>) -> EnhanceInput {
     };
     let has_skills_catalog = p.context.items.iter().any(|i| i.kind == "skills");
     let system = build_system_prompt(&SystemPromptInput {
+        target: p.target,
         style: p.style,
         structure: p.structure.as_ref(),
         agent: p.agent,
@@ -117,7 +120,7 @@ pub fn build_enhance_input(p: &EnhanceParams<'_>) -> EnhanceInput {
         skill_directive: p.skill_directive,
         swarm_directive: p.swarm_directive,
     });
-    let user = build_user_message_with_refinement(
+    let user = build_user_message_for_target(
         &p.context.items,
         &request,
         p.images,
@@ -125,6 +128,7 @@ pub fn build_enhance_input(p: &EnhanceParams<'_>) -> EnhanceInput {
         p.prior_result,
         p.refinement,
         is_continuing,
+        p.target,
     );
     EnhanceInput {
         system,
@@ -462,5 +466,91 @@ mod tests {
         let with_command = system("/tdd fix login", None, Some(&swarm));
         assert!(with_command.contains("already starts with `/tdd`"));
         assert!(!only_swarm.contains("already starts with"));
+    }
+
+    #[test]
+    fn system_prompt_mode_uses_system_base_and_omits_coding_task_hints() {
+        let ctx = ContextBlock {
+            items: vec![
+                Item::new(
+                    "stack",
+                    "stack",
+                    "Stack & commands",
+                    "Test: cargo test".into(),
+                ),
+                Item::new("skills", "skills", "Skills", "- tdd".into()),
+            ],
+            ..Default::default()
+        };
+        let mut p = EnhanceParams::new("You are a Rust security auditor.", &ctx);
+        p.target = OptimizationTarget::SystemPrompt;
+        p.agent = Some("codex");
+        p.structure = crate::rules::find_structure("spec", &[]);
+        let input = build_enhance_input(&p);
+        assert!(
+            input
+                .system
+                .starts_with(super::super::SYSTEM_BASE.trim_end())
+        );
+        assert!(
+            !input
+                .system
+                .contains("Complete every part of this task before you end your turn")
+        );
+        assert!(!input.system.contains("Target is OpenAI Codex CLI"));
+        assert!(
+            !input
+                .system
+                .contains("Treat them as capabilities the agent already has")
+        );
+        assert!(!input.system.contains("specification phase (what and why)"));
+        assert!(input.user.contains("reusable system prompt"));
+
+        // Custom structure overrides shape in system prompt mode too.
+        assert!(
+            input
+                .system
+                .contains("write the prompt under exactly these headings")
+        );
+
+        // Concise style uses system_rule.
+        let mut concise = EnhanceParams::new("Short triage persona", &ctx);
+        concise.target = OptimizationTarget::SystemPrompt;
+        concise.style = Style::Concise;
+        let concise_in = build_enhance_input(&concise);
+        assert!(concise_in.system.contains(Style::Concise.system_rule()));
+
+        // Refinement in system prompt mode preserves system-instruction framing.
+        let mut refine = EnhanceParams::new("Security auditor persona", &ctx);
+        refine.target = OptimizationTarget::SystemPrompt;
+        refine.prior_result = Some("# Role\nSecurity auditor");
+        refine.refinement = Some("Add stricter refusal boundary");
+        let refine_in = build_enhance_input(&refine);
+        assert!(
+            refine_in
+                .user
+                .contains("Revise the previous system prompt above")
+        );
+        assert!(
+            refine_in
+                .user
+                .contains("reusable system-instruction framing")
+        );
+
+        // Continuation in system prompt mode.
+        let mut cont = EnhanceParams::new("continue", &ctx);
+        cont.target = OptimizationTarget::SystemPrompt;
+        cont.prior_result = Some("# Role\nSecurity auditor\n\n# Boundaries");
+        cont.continuation = true;
+        let cont_in = build_enhance_input(&cont);
+        assert!(
+            cont_in
+                .user
+                .contains("The previous system prompt above was cut off")
+        );
+        assert_eq!(
+            cont_in.continuation_prefix.as_deref(),
+            Some("# Role\nSecurity auditor\n\n# Boundaries")
+        );
     }
 }

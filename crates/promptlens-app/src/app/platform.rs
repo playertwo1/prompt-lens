@@ -305,6 +305,8 @@ pub struct Inputs {
     pub quick_trigger: Entity<InputState>,
     pub quick_text: Entity<TextareaState>,
     pub quick_folder: Entity<InputState>,
+    pub quick_include_apps: Entity<InputState>,
+    pub quick_exclude_apps: Entity<InputState>,
     pub prov_label: Entity<InputState>,
     pub prov_key: Entity<InputState>,
     pub prov_model: Entity<InputState>,
@@ -321,6 +323,7 @@ pub struct Inputs {
     pub paste_ctrl_shift_apps: Entity<InputState>,
     pub trigger_blocked_apps: Entity<InputState>,
     pub timeout_secs: Entity<InputState>,
+    pub custom_token_budget: Entity<InputState>,
     pub custom_style_name: Entity<InputState>,
     pub custom_style_instructions: Entity<TextareaState>,
 }
@@ -593,8 +596,12 @@ pub enum ExpanderSync {
         paste_ctrl_shift_apps: Vec<String>,
         preserve_clipboard: bool,
         trigger_blocked_apps: Vec<String>,
+        trigger_undo_backspace: bool,
     },
-    QuickPrompts(Vec<promptlens_core::quick::QuickPrompt>),
+    QuickLibrary {
+        folders: Vec<promptlens_core::quick::QuickFolder>,
+        prompts: Vec<promptlens_core::quick::QuickPrompt>,
+    },
     ProjectScope {
         project_key: Option<String>,
     },

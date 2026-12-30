@@ -25,8 +25,9 @@ use promptlens_core::prompts::command::{
     clean_output, is_bare_command, split_lead_command, stitch_continuation,
 };
 use promptlens_core::prompts::{
-    BASE, EnhanceParams, Style, SystemPromptInput, build_enhance_input, build_system_prompt,
-    detect_language, finish_continuation_output, finish_output, language_name, plainly_not_english,
+    BASE, EnhanceParams, OptimizationTarget, SYSTEM_BASE, Style, SystemPromptInput,
+    build_enhance_input, build_system_prompt, detect_language, finish_continuation_output,
+    finish_output, language_name, plainly_not_english,
 };
 use promptlens_core::quick::{
     DeliveryMode, MAX_QUICK_FOLDERS, MAX_QUICK_NAME_CHARS, MAX_QUICK_PROMPTS, MAX_QUICK_TEXT_CHARS,
@@ -189,13 +190,18 @@ fn contexto_exemplo() -> ContextBlock {
 }
 
 /// Sufixo do sistema: `system` = BASE + "\n\n" + sufixo (conferido aqui, falha se mudar).
-fn sufixo_sistema(sistema: &str) -> &str {
+fn sufixo_sistema(sistema: &str, target: OptimizationTarget) -> &str {
+    let base = if target.is_system() {
+        SYSTEM_BASE.trim_end()
+    } else {
+        BASE
+    };
     let resto = sistema
-        .strip_prefix(BASE)
-        .expect("o sistema começa com BASE");
+        .strip_prefix(base)
+        .expect("o sistema começa com a base esperada");
     resto
         .strip_prefix("\n\n")
-        .expect("BASE é seguido de linha em branco")
+        .expect("base é seguido de linha em branco")
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +243,7 @@ fn texto_de(chave: &str) -> &'static str {
 
 fn caso_prompt(id: &str, rotulo: &str, modo: &str, p: &EnhanceParams<'_>) -> Value {
     let entrada = build_enhance_input(p);
-    let sufixo = (entrada.bypass.is_none()).then(|| sufixo_sistema(&entrada.system));
+    let sufixo = (entrada.bypass.is_none()).then(|| sufixo_sistema(&entrada.system, p.target));
     json!({
         "id": id,
         "rotulo_ui": rotulo,
@@ -336,6 +342,50 @@ fn prompts_json() -> Value {
     p = EnhanceParams::new("analise o anexo", &ctx_vazio);
     p.other_files = &outros[..];
     casos.push(caso_prompt("arquivo-anexado", "Auto", "auto", &p));
+
+    // Casos de modo System Prompt (padrão, conciso, estrutura customizada, refinamento, continuação).
+    let mut casos_sistema = Vec::new();
+    let mut sp = EnhanceParams::new("You are a Rust security auditor.", &ctx_rico);
+    sp.target = OptimizationTarget::SystemPrompt;
+    sp.agent = Some("codex");
+    casos_sistema.push(caso_prompt("sistema-padrao", "Auto", "auto", &sp));
+
+    let mut sp_concise = EnhanceParams::new("Short triage persona", &ctx_vazio);
+    sp_concise.target = OptimizationTarget::SystemPrompt;
+    sp_concise.style = Style::Concise;
+    casos_sistema.push(caso_prompt(
+        "sistema-concise",
+        "Concise",
+        "concise",
+        &sp_concise,
+    ));
+
+    let mut sp_struct = EnhanceParams::new("Agent persona for code reviews", &ctx_vazio);
+    sp_struct.target = OptimizationTarget::SystemPrompt;
+    sp_struct.structure = find_structure("brief", &[]);
+    casos_sistema.push(caso_prompt(
+        "sistema-estrutura",
+        "Estrutura brief",
+        "brief",
+        &sp_struct,
+    ));
+
+    let mut sp_refine = EnhanceParams::new("Security auditor persona", &ctx_vazio);
+    sp_refine.target = OptimizationTarget::SystemPrompt;
+    sp_refine.prior_result = Some("# Role\nSecurity auditor");
+    sp_refine.refinement = Some("Add stricter refusal boundary");
+    casos_sistema.push(caso_prompt(
+        "sistema-refinamento",
+        "Auto",
+        "auto",
+        &sp_refine,
+    ));
+
+    let mut sp_cont = EnhanceParams::new("continue", &ctx_vazio);
+    sp_cont.target = OptimizationTarget::SystemPrompt;
+    sp_cont.prior_result = Some("# Role\nSecurity auditor\n\n# Boundaries");
+    sp_cont.continuation = true;
+    casos_sistema.push(caso_prompt("sistema-continuacao", "Auto", "auto", &sp_cont));
 
     // Montagem direta do sistema com regras e instrução personalizada.
     let sistema = build_system_prompt(&SystemPromptInput {
@@ -496,7 +546,9 @@ fn prompts_json() -> Value {
 
     json!({
         "base": BASE,
+        "system_base": SYSTEM_BASE.trim_end(),
         "casos": casos,
+        "casos_sistema": casos_sistema,
         "trecho_regras_do_sistema": trecho_regras,
         "idiomas_detectados": idiomas,
         "nomes_de_idioma": nomes,

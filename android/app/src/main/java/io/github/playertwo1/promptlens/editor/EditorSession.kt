@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.editor
 
 import io.github.playertwo1.promptlens.core.FidelityReport
+import io.github.playertwo1.promptlens.core.OptimizationTarget
 import io.github.playertwo1.promptlens.core.ScopeMode
 import io.github.playertwo1.promptlens.core.TokenEncoding
 import io.github.playertwo1.promptlens.core.appendToDraft
@@ -60,6 +61,10 @@ class EditorSession(
     private val onTokenEncodingChange: (TokenEncoding) -> Unit = { encoding ->
         (tokenEncodingFlow as? MutableStateFlow)?.value = encoding
     },
+    private val customTokenBudgetFlow: StateFlow<Int?> = MutableStateFlow(null),
+    private val onCustomTokenBudgetChange: (Int?) -> Unit = { budget ->
+        (customTokenBudgetFlow as? MutableStateFlow)?.value = budget
+    },
 ) {
     private val lock = Any()
     private var job: Job? = null
@@ -92,6 +97,13 @@ class EditorSession(
 
     fun setTokenEncoding(encoding: TokenEncoding) = onTokenEncodingChange(encoding)
 
+    val customTokenBudget: StateFlow<Int?> get() = customTokenBudgetFlow
+
+    fun setCustomTokenBudget(budget: Int?) {
+        val normalized = budget?.takeIf { it > 0 }
+        onCustomTokenBudgetChange(normalized)
+    }
+
     val source: ResultSource get() = improver.source
 
     /** Origem reativa para a UI atualizar automaticamente quando contas, pausas ou escolhas mudam. */
@@ -106,6 +118,10 @@ class EditorSession(
     fun updateText(text: String) = changeDraft { d -> if (d.text == text) null else d.copy(text = text) }
 
     fun setMode(mode: EditorMode) = changeDraft { d -> if (d.mode == mode) null else d.copy(mode = mode) }
+
+    fun setOptimizationTarget(target: OptimizationTarget) = changeDraft { d ->
+        if (d.target == target) null else d.copy(target = target)
+    }
 
     fun setLevel(level: Int) {
         val clamped = level.coerceIn(MIN_CONTEXT_LEVEL, MAX_CONTEXT_LEVEL)

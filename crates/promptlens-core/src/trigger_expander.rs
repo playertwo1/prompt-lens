@@ -4,7 +4,9 @@
 //! grava nem imprime caracteres digitados, e limpa o buffer em trocas de janela, teclas de
 //! navegação, atalhos com modificadores ou inatividade.
 
-use crate::quick::{QuickLibrary, QuickPrompt, has_form_fields_with_prompts};
+use crate::quick::{
+    QuickAppFilter, QuickFolder, QuickLibrary, QuickPrompt, has_form_fields_with_prompts,
+};
 use crate::variables::{Variables, cursor_rewind_steps, extract_cursor};
 use std::collections::HashMap;
 use std::fmt;
@@ -16,6 +18,9 @@ pub const MAX_ROLLING_BUFFER_CHARS: usize = 64;
 
 /// Tempo de inatividade após o qual o buffer deslizante é limpo automaticamente.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Janela padrão durante a qual um único `Backspace` reverte a última expansão direta.
+pub const DEFAULT_UNDO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Evento de teclado já traduzido enviado ao buffer deslizante.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -143,6 +148,78 @@ impl TriggerRollingBuffer {
     }
 }
 
+/// Estado efêmero em RAM da última expansão direta para permitir desfazer com um `Backspace`.
+///
+/// Nunca expõe o texto original em `Debug` nem persiste conteúdo em disco.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PendingExpansionUndo {
+    window_id: isize,
+    original_typed: String,
+    expanded_graphemes: usize,
+    cursor_rewind: usize,
+    expanded_at: Instant,
+}
+
+impl fmt::Debug for PendingExpansionUndo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingExpansionUndo")
+            .field("window_id", &self.window_id)
+            .field("original_typed", &"<redacted>")
+            .field("expanded_graphemes", &self.expanded_graphemes)
+            .field("cursor_rewind", &self.cursor_rewind)
+            .finish()
+    }
+}
+
+impl PendingExpansionUndo {
+    /// Cria um registro de desfazer quando houve ao menos um grafema expandido antes do cursor.
+    ///
+    /// Quando `before_cursor == 0` (cursor posicionado no início do snippet), retorna `None` para
+    /// que o `Backspace` físico não apague texto anterior ao snippet.
+    pub fn new(
+        window_id: isize,
+        original_typed: String,
+        expanded_graphemes: usize,
+        cursor_rewind: usize,
+        expanded_at: Instant,
+    ) -> Option<Self> {
+        let before_cursor = expanded_graphemes.saturating_sub(cursor_rewind);
+        if expanded_graphemes == 0 || before_cursor == 0 {
+            return None;
+        }
+        Some(Self {
+            window_id,
+            original_typed,
+            expanded_graphemes,
+            cursor_rewind,
+            expanded_at,
+        })
+    }
+
+    pub fn is_valid_for(&self, window_id: isize, now: Instant, timeout: Duration) -> bool {
+        self.window_id == window_id && now.saturating_duration_since(self.expanded_at) < timeout
+    }
+
+    /// Quantidade de grafemas antes do cursor após a expansão (sempre >= 1).
+    pub fn before_cursor_graphemes(&self) -> usize {
+        self.expanded_graphemes.saturating_sub(self.cursor_rewind)
+    }
+
+    /// Quantidade adicional de `VK_BACK` após o `Backspace` físico já encaminhado ao app alvo.
+    pub fn additional_backward_deletes(&self) -> usize {
+        self.before_cursor_graphemes().saturating_sub(1)
+    }
+
+    /// Quantidade de `VK_DELETE` (para frente) necessária quando havia `{{cursor}}`.
+    pub fn forward_deletes(&self) -> usize {
+        self.cursor_rewind
+    }
+
+    pub fn original_typed(&self) -> &str {
+        &self.original_typed
+    }
+}
+
 /// Entrada pré-computada de um gatilho ativo no snapshot sincronizado.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriggerEntry {
@@ -152,6 +229,7 @@ pub struct TriggerEntry {
     pub trigger_graphemes: usize,
     pub has_longer_prefix_sibling: bool,
     pub requires_overlay: bool,
+    pub effective_filter: QuickAppFilter,
 }
 
 /// Correspondência exata de gatilho detectada no buffer deslizante.
@@ -171,17 +249,31 @@ pub struct TriggerExpansionMatch {
 /// Snapshot imutável dos gatilhos aplicáveis ao escopo ativo (global + projeto atual).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TriggerSnapshot {
-    entries: HashMap<String, TriggerEntry>,
+    entries: HashMap<String, Vec<TriggerEntry>>,
 }
 
 impl TriggerSnapshot {
-    /// Constrói um snapshot respeitando o escopo global e `project_key`.
-    ///
-    /// Segue exatamente a mesma precedência de [`crate::quick::match_inline_triggers_at`]:
-    /// gatilhos do projeto ativo prevalecem sobre globais, seguidos por `updated_at` mais
-    /// recente e desempate determinístico por `id`.
+    /// Constrói um snapshot respeitando o escopo global e `project_key` (sem filtros de pasta).
     pub fn from_library(prompts: &[QuickPrompt], project_key: Option<&str>) -> Self {
-        let mut selected: HashMap<String, &QuickPrompt> = HashMap::new();
+        Self::from_library_with_folders(&[], prompts, project_key)
+    }
+
+    /// Constrói um snapshot respeitando escopo global/projeto e filtros de executável por pasta e
+    /// snippet.
+    ///
+    /// Precedência determinística entre candidatos que correspondem ao executável ativo:
+    /// 1. correspondência com lista de permissão (`include_apps`) antes de fallback;
+    /// 2. escopo de projeto antes de global;
+    /// 3. `updated_at` mais recente;
+    /// 4. desempate lexical por `id`.
+    pub fn from_library_with_folders(
+        folders: &[QuickFolder],
+        prompts: &[QuickPrompt],
+        project_key: Option<&str>,
+    ) -> Self {
+        let folder_by_id: HashMap<&str, &QuickFolder> =
+            folders.iter().map(|f| (f.id.as_str(), f)).collect();
+        let mut grouped: HashMap<String, Vec<(&QuickPrompt, QuickAppFilter)>> = HashMap::new();
         for prompt in prompts {
             if !prompt.scope.applies_to(project_key) {
                 continue;
@@ -193,50 +285,58 @@ impl TriggerSnapshot {
             if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
                 continue;
             }
+            let folder_filter = prompt
+                .folder_id
+                .as_deref()
+                .and_then(|id| folder_by_id.get(id))
+                .map(|f| &f.app_filter);
+            let effective_filter = QuickAppFilter::effective(folder_filter, &prompt.app_filter);
             let key = trimmed.to_lowercase();
-            match selected.get(&key) {
-                Some(existing) => {
-                    let candidate_is_project = !prompt.scope.is_global();
-                    let existing_is_project = !existing.scope.is_global();
-                    let better = (
-                        candidate_is_project,
-                        prompt.updated_at,
-                        std::cmp::Reverse(prompt.id.as_str()),
-                    ) > (
-                        existing_is_project,
-                        existing.updated_at,
-                        std::cmp::Reverse(existing.id.as_str()),
-                    );
-                    if better {
-                        selected.insert(key, prompt);
-                    }
-                }
-                None => {
-                    selected.insert(key, prompt);
-                }
-            }
+            grouped
+                .entry(key)
+                .or_default()
+                .push((prompt, effective_filter));
         }
 
-        let all_keys: Vec<String> = selected.keys().cloned().collect();
-        let mut entries = HashMap::with_capacity(selected.len());
-        for (key, prompt) in selected {
-            let trigger = prompt.trigger.as_deref().unwrap_or_default().trim();
+        let all_keys: Vec<String> = grouped.keys().cloned().collect();
+        let mut entries: HashMap<String, Vec<TriggerEntry>> = HashMap::with_capacity(grouped.len());
+        for (key, mut candidates) in grouped {
+            candidates.sort_by(|(a_prompt, a_filter), (b_prompt, b_filter)| {
+                let a_key = (
+                    a_filter.has_allowlist(),
+                    !a_prompt.scope.is_global(),
+                    a_prompt.updated_at,
+                    std::cmp::Reverse(a_prompt.id.as_str()),
+                );
+                let b_key = (
+                    b_filter.has_allowlist(),
+                    !b_prompt.scope.is_global(),
+                    b_prompt.updated_at,
+                    std::cmp::Reverse(b_prompt.id.as_str()),
+                );
+                b_key.cmp(&a_key)
+            });
             let has_longer_prefix_sibling = all_keys
                 .iter()
                 .any(|other| other.len() > key.len() && other.starts_with(&key));
-            let requires_overlay =
-                prompt.confirm_2_clicks || has_form_fields_with_prompts(prompt, prompts);
-            entries.insert(
-                key.clone(),
-                TriggerEntry {
-                    prompt: prompt.clone(),
-                    trigger: trigger.to_string(),
-                    trigger_lower: key,
-                    trigger_graphemes: trigger.graphemes(true).count(),
-                    has_longer_prefix_sibling,
-                    requires_overlay,
-                },
-            );
+            let built: Vec<TriggerEntry> = candidates
+                .into_iter()
+                .map(|(prompt, effective_filter)| {
+                    let trigger = prompt.trigger.as_deref().unwrap_or_default().trim();
+                    let requires_overlay =
+                        prompt.confirm_2_clicks || has_form_fields_with_prompts(prompt, prompts);
+                    TriggerEntry {
+                        prompt: prompt.clone(),
+                        trigger: trigger.to_string(),
+                        trigger_lower: key.clone(),
+                        trigger_graphemes: trigger.graphemes(true).count(),
+                        has_longer_prefix_sibling,
+                        requires_overlay,
+                        effective_filter,
+                    }
+                })
+                .collect();
+            entries.insert(key, built);
         }
         Self { entries }
     }
@@ -249,16 +349,51 @@ impl TriggerSnapshot {
         self.entries.len()
     }
 
-    /// Avalia o conteúdo atual do buffer deslizante e retorna uma correspondência exata quando:
-    /// 1. O buffer termina com um delimitador (`' '` ou `'\t'`) imediatamente após um gatilho
-    ///    exato delimitado no início; ou
-    /// 2. O buffer termina diretamente com um gatilho exato delimitado no início e nenhum outro
-    ///    gatilho ativo tem esse texto como prefixo estrito.
+    fn best_entry_for(&self, key: &str, target_exe: Option<&str>) -> Option<&TriggerEntry> {
+        self.entries
+            .get(key)?
+            .iter()
+            .find(|entry| entry.effective_filter.matches(target_exe))
+    }
+
+    fn has_longer_prefix_sibling_for(&self, key: &str, target_exe: Option<&str>) -> bool {
+        self.entries.iter().any(|(other_key, candidates)| {
+            other_key.len() > key.len()
+                && other_key.starts_with(key)
+                && candidates
+                    .iter()
+                    .any(|entry| entry.effective_filter.matches(target_exe))
+        })
+    }
+
+    /// Avalia o conteúdo atual do buffer deslizante sem contexto de executável alvo.
     pub fn match_buffer(&self, buffer: &TriggerRollingBuffer) -> Option<TriggerExpansionMatch> {
-        self.match_str(buffer.as_str())
+        self.match_str_for_exe(buffer.as_str(), None)
+    }
+
+    /// Avalia o conteúdo atual do buffer deslizante considerando o executável alvo em foco.
+    pub fn match_buffer_for_exe(
+        &self,
+        buffer: &TriggerRollingBuffer,
+        target_exe: Option<&str>,
+    ) -> Option<TriggerExpansionMatch> {
+        self.match_str_for_exe(buffer.as_str(), target_exe)
     }
 
     pub fn match_str(&self, raw: &str) -> Option<TriggerExpansionMatch> {
+        self.match_str_for_exe(raw, None)
+    }
+
+    /// Avalia `raw` para `target_exe` e retorna uma correspondência exata quando:
+    /// 1. O buffer termina com um delimitador (`' '` ou `'\t'`) imediatamente após um gatilho
+    ///    exato delimitado no início; ou
+    /// 2. O buffer termina diretamente com um gatilho exato delimitado no início e nenhum outro
+    ///    gatilho aplicável a `target_exe` tem esse texto como prefixo estrito.
+    pub fn match_str_for_exe(
+        &self,
+        raw: &str,
+        target_exe: Option<&str>,
+    ) -> Option<TriggerExpansionMatch> {
         if self.entries.is_empty() || raw.is_empty() {
             return None;
         }
@@ -270,7 +405,7 @@ impl TriggerSnapshot {
             let before_delim = &raw[..raw.len() - last.len_utf8()];
             if let Some(token) = trailing_boundary_token(before_delim) {
                 let key = token.to_lowercase();
-                if let Some(entry) = self.entries.get(&key) {
+                if let Some(entry) = self.best_entry_for(&key, target_exe) {
                     return Some(TriggerExpansionMatch {
                         prompt: entry.prompt.clone(),
                         trigger: entry.trigger.clone(),
@@ -283,12 +418,12 @@ impl TriggerSnapshot {
             return None;
         }
 
-        // Caso 2: correspondência exata imediata quando não há outro gatilho mais longo com o
-        // mesmo prefixo.
+        // Caso 2: correspondência exata imediata quando não há outro gatilho aplicável mais longo
+        // com o mesmo prefixo.
         let token = trailing_boundary_token(raw)?;
         let key = token.to_lowercase();
-        let entry = self.entries.get(&key)?;
-        if entry.has_longer_prefix_sibling {
+        let entry = self.best_entry_for(&key, target_exe)?;
+        if self.has_longer_prefix_sibling_for(&key, target_exe) {
             return None;
         }
         Some(TriggerExpansionMatch {
@@ -321,6 +456,10 @@ pub struct DirectExpansionPlan {
     pub backspace_count: usize,
     pub cursor_rewind: usize,
     pub mentions_clipboard: bool,
+    /// Texto original digitado pelo usuário (gatilho + eventual delimitador final), usado no undo.
+    pub original_typed: String,
+    /// Total de grafemas no texto expandido `text`, usado para calcular deleções no undo.
+    pub expanded_graphemes: usize,
 }
 
 /// Expande variáveis vivas/estáticas do snippet e calcula o texto final e o recuo de `{{cursor}}`.
@@ -358,17 +497,22 @@ pub fn plan_direct_expansion_with_library(
     let run = crate::quick::run_quick_with_library(&matched.prompt, library, &vars);
     let (mut clean, cursor_offset) = extract_cursor(&run.text);
     let mut cursor_rewind = cursor_rewind_steps(&clean, cursor_offset);
+    let mut original_typed = matched.trigger.clone();
     if let Some(delim) = matched.trailing_delimiter {
         clean.push(delim);
+        original_typed.push(delim);
         if cursor_rewind > 0 {
             cursor_rewind = cursor_rewind.saturating_add(1);
         }
     }
+    let expanded_graphemes = clean.graphemes(true).count();
     DirectExpansionPlan {
         text: clean,
         backspace_count: matched.backspace_count,
         cursor_rewind,
         mentions_clipboard: uses_clipboard,
+        original_typed,
+        expanded_graphemes,
     }
 }
 
@@ -592,5 +736,149 @@ mod tests {
         let snap = TriggerSnapshot::from_library(&[child, parent], None);
         let matched = snap.match_str(":deploy ").unwrap();
         assert!(matched.requires_overlay);
+    }
+
+    #[test]
+    fn pending_expansion_undo_validates_window_timeout_counts_and_redacts_debug() {
+        let t0 = Instant::now();
+        // Cursor in the middle: "Hello world!" (12 graphemes), cursor_rewind = 6 ("world!")
+        let undo = PendingExpansionUndo::new(42, ":secret ".into(), 12, 6, t0).unwrap();
+        assert_eq!(undo.before_cursor_graphemes(), 6);
+        assert_eq!(undo.additional_backward_deletes(), 5);
+        assert_eq!(undo.forward_deletes(), 6);
+        assert_eq!(undo.original_typed(), ":secret ");
+        assert!(undo.is_valid_for(42, t0 + Duration::from_secs(2), DEFAULT_UNDO_TIMEOUT));
+        assert!(!undo.is_valid_for(99, t0 + Duration::from_secs(2), DEFAULT_UNDO_TIMEOUT));
+        assert!(!undo.is_valid_for(42, t0 + DEFAULT_UNDO_TIMEOUT, DEFAULT_UNDO_TIMEOUT));
+
+        let debug_str = format!("{undo:?}");
+        assert!(!debug_str.contains(":secret"));
+        assert!(debug_str.contains("<redacted>"));
+
+        // Cursor at start of snippet (before_cursor == 0) must not create undo
+        assert!(PendingExpansionUndo::new(42, ":a".into(), 5, 5, t0).is_none());
+        // Empty expansion must not create undo
+        assert!(PendingExpansionUndo::new(42, ":a".into(), 0, 0, t0).is_none());
+    }
+
+    #[test]
+    fn app_filter_allowlist_blocklist_folder_inheritance_and_precedence() {
+        let mut folder = QuickFolder::new("f-term", "Terminal", 10);
+        folder.app_filter = QuickAppFilter {
+            include_apps: vec!["WindowsTerminal.exe".into()],
+            exclude_apps: Vec::new(),
+        };
+
+        let mut inherited = prompt("p-term", ":gc", "git commit -m ''");
+        inherited.folder_id = Some("f-term".into());
+
+        let mut excluded = prompt("p-nochrome", ":note", "plain note");
+        excluded.app_filter.exclude_apps = vec!["chrome.exe".into()];
+
+        let mut sig_global = prompt("sig-global", ":sig", "Best,");
+        sig_global.updated_at = 200;
+
+        let mut sig_project = prompt("sig-project", ":sig", "Project sig");
+        sig_project.scope = QuickScope::project("c:/work/repo");
+        sig_project.updated_at = 100;
+
+        let mut sig_outlook = prompt("sig-outlook", ":sig", "Kind regards,");
+        sig_outlook.app_filter.include_apps = vec!["Outlook.exe".into()];
+        sig_outlook.updated_at = 50;
+
+        let prompts = vec![inherited, excluded, sig_global, sig_project, sig_outlook];
+        let snap =
+            TriggerSnapshot::from_library_with_folders(&[folder], &prompts, Some("c:/work/repo"));
+
+        // Folder inheritance: :gc matches only in windowsterminal.exe (case-insensitive)
+        assert_eq!(
+            snap.match_str_for_exe(":gc", Some("windowsterminal.exe"))
+                .map(|m| m.prompt.id),
+            Some("p-term".into())
+        );
+        assert!(snap.match_str_for_exe(":gc", Some("chrome.exe")).is_none());
+
+        // Blocklist: :note matches in notepad.exe, blocked in chrome.exe
+        assert_eq!(
+            snap.match_str_for_exe(":note", Some("notepad.exe"))
+                .map(|m| m.prompt.id),
+            Some("p-nochrome".into())
+        );
+        assert!(
+            snap.match_str_for_exe(":note", Some("Chrome.exe"))
+                .is_none()
+        );
+
+        // Precedence: allowlisted match beats project-scoped, which beats global
+        assert_eq!(
+            snap.match_str_for_exe(":sig", Some("outlook.exe"))
+                .map(|m| m.prompt.id),
+            Some("sig-outlook".into())
+        );
+        assert_eq!(
+            snap.match_str_for_exe(":sig", Some("notepad.exe"))
+                .map(|m| m.prompt.id),
+            Some("sig-project".into())
+        );
+
+        let snap_global = TriggerSnapshot::from_library_with_folders(&[], &prompts, None);
+        assert_eq!(
+            snap_global
+                .match_str_for_exe(":sig", Some("notepad.exe"))
+                .map(|m| m.prompt.id),
+            Some("sig-global".into())
+        );
+    }
+
+    #[test]
+    fn app_scoped_longer_prefix_sibling_does_not_block_unrelated_app() {
+        let short = prompt("p-short", ":g", "generic");
+        let mut long_code = prompt("p-long", ":git", "git in code");
+        long_code.app_filter.include_apps = vec!["code.exe".into()];
+
+        let snap = TriggerSnapshot::from_library_with_folders(&[], &[short, long_code], None);
+        // In code.exe, :git is active so :g waits for delimiter
+        assert!(snap.match_str_for_exe(":g", Some("code.exe")).is_none());
+        assert_eq!(
+            snap.match_str_for_exe(":g ", Some("code.exe"))
+                .map(|m| m.prompt.id),
+            Some("p-short".into())
+        );
+        // In notepad.exe, :git does not apply so :g expands immediately
+        assert_eq!(
+            snap.match_str_for_exe(":g", Some("notepad.exe"))
+                .map(|m| m.prompt.id),
+            Some("p-short".into())
+        );
+    }
+
+    #[test]
+    fn app_filter_duplicate_trigger_conflict_rules() {
+        let fallback = QuickAppFilter::default();
+        let outlook = QuickAppFilter {
+            include_apps: vec!["outlook.exe".into()],
+            exclude_apps: Vec::new(),
+        };
+        let slack = QuickAppFilter {
+            include_apps: vec!["slack.exe".into()],
+            exclude_apps: Vec::new(),
+        };
+        let both = QuickAppFilter {
+            include_apps: vec!["outlook.exe".into(), "slack.exe".into()],
+            exclude_apps: Vec::new(),
+        };
+
+        assert!(!QuickAppFilter::conflicts_for_duplicate_trigger(
+            &fallback, &outlook
+        ));
+        assert!(!QuickAppFilter::conflicts_for_duplicate_trigger(
+            &outlook, &slack
+        ));
+        assert!(QuickAppFilter::conflicts_for_duplicate_trigger(
+            &outlook, &both
+        ));
+        assert!(QuickAppFilter::conflicts_for_duplicate_trigger(
+            &fallback, &fallback
+        ));
     }
 }

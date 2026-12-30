@@ -19,10 +19,44 @@ pub use language::{detect_language, language_name, plainly_not_english, prose_wo
 
 use crate::rules::Structure;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
 /// Prompt base do sistema, idêntico ao do fork.
 pub const BASE: &str = include_str!("base.txt");
+
+/// Prompt base para otimização de system prompts reutilizáveis, Skills e arquivos de regras.
+pub const SYSTEM_BASE: &str = include_str!("system_base.txt");
+
+/// Alvo da otimização de prompt: prompt de usuário (padrão) ou system prompt reutilizável.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptimizationTarget {
+    #[default]
+    UserPrompt,
+    SystemPrompt,
+}
+
+impl OptimizationTarget {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OptimizationTarget::UserPrompt => "user_prompt",
+            OptimizationTarget::SystemPrompt => "system_prompt",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "user_prompt" | "user" => Some(OptimizationTarget::UserPrompt),
+            "system_prompt" | "system" => Some(OptimizationTarget::SystemPrompt),
+            _ => None,
+        }
+    }
+
+    pub fn is_system(self) -> bool {
+        matches!(self, OptimizationTarget::SystemPrompt)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Style {
@@ -123,6 +157,39 @@ impl Style {
             }
             Style::Custom => {
                 "Follow the custom instructions below for the shape and content of the prompt."
+            }
+        }
+    }
+
+    /// Regras de forma adaptadas para otimização de system prompts reutilizáveis.
+    pub fn system_rule(self) -> &'static str {
+        match self {
+            Style::Balanced => {
+                "Shape: a clear role statement, then concise reusable sections only where useful: Role & Scope, Behavioral Rules, Workflow & Constraints, Output Format, and Escalation / Boundaries. Keep it compact and directly reusable."
+            }
+            Style::Concise => {
+                "Shape: a tight, reusable system prompt of at most six short bullet points or lines (about 600 characters in all). State the role in the first line, then only the essential behavioral rules, output contract, and hard boundaries. No filler or headings."
+            }
+            Style::Detailed => {
+                "Shape: a comprehensive reusable system prompt with sections: Role & Mission, Core Principles, Behavioral Rules (numbered), Workflow & Tool Constraints, Output Format, Edge Cases, and Escalation / Refusal Boundaries. Be thorough without padding."
+            }
+            Style::Bugfix => {
+                "Shape: a reusable debugging-specialist system prompt covering Role, Triage & Root-Cause Investigation Protocol, Minimal-Change Guardrails, Verification Standards, and Escalation Boundaries."
+            }
+            Style::Feature => {
+                "Shape: a reusable feature-engineering system prompt covering Role, Requirements Alignment, Pattern & Architecture Constraints, Testing Standards, and Handoff / Output Format."
+            }
+            Style::Refactor => {
+                "Shape: a reusable refactoring-specialist system prompt covering Role, Behavior-Preservation Invariants, Scope Boundaries, Incremental Change Protocol, and Verification Rules."
+            }
+            Style::Review => {
+                "Shape: a reusable code-review system prompt covering Role, Review Dimensions (correctness, edge cases, security, performance, maintainability), Severity Rubric, Output Format, and Non-Modification Boundaries."
+            }
+            Style::Plan => {
+                "Shape: a reusable technical-planning system prompt covering Role, Discovery Protocol, Plan Structure (steps, risks, open questions), Confirmation Gates, and Boundaries."
+            }
+            Style::Custom => {
+                "Follow the custom instructions below for the shape and content of the system prompt."
             }
         }
     }
@@ -461,6 +528,7 @@ pub fn structure_shape(sections: &[String]) -> String {
 /// Entrada de [`build_system_prompt`].
 #[derive(Debug, Clone)]
 pub struct SystemPromptInput<'a> {
+    pub target: OptimizationTarget,
     pub style: Style,
     pub structure: Option<&'a Structure>,
     pub agent: Option<&'a str>,
@@ -481,6 +549,7 @@ pub struct SystemPromptInput<'a> {
 impl Default for SystemPromptInput<'_> {
     fn default() -> Self {
         Self {
+            target: OptimizationTarget::UserPrompt,
             style: Style::Balanced,
             structure: None,
             agent: None,
@@ -549,26 +618,42 @@ fn language_rule(language: &str, request_for_lang: &str) -> String {
 
 /// `buildSystemPrompt`: junta as partes não vazias com uma linha em branco, na ordem do fork.
 pub fn build_system_prompt(input: &SystemPromptInput<'_>) -> String {
-    let mut parts: Vec<String> = vec![BASE.to_string()];
+    let is_system_target = input.target.is_system();
+    let mut parts: Vec<String> = vec![if is_system_target {
+        SYSTEM_BASE.trim_end().to_string()
+    } else {
+        BASE.to_string()
+    }];
     match input
         .structure
         .filter(|s| s.sections.iter().any(|x| !x.trim().is_empty()))
     {
         Some(s) => parts.push(structure_shape(&s.sections)),
-        None => parts.push(input.style.rule().to_string()),
+        None => parts.push(
+            if is_system_target {
+                input.style.system_rule()
+            } else {
+                input.style.rule()
+            }
+            .to_string(),
+        ),
     }
-    if let Some(hint) = input.agent.and_then(agent_hint) {
+    if (!is_system_target || input.active_command.is_some())
+        && let Some(hint) = input.agent.and_then(agent_hint)
+    {
         parts.push(hint.to_string());
     }
     if let Some(cmd) = input.active_command {
         parts.push(command_guidance(cmd));
-    } else if input.has_skills_catalog {
+    } else if !is_system_target && input.has_skills_catalog {
         parts.push(SKILLS_CATALOG_GUIDANCE.to_string());
     }
     if let Some(hint) = swarm_command_guidance(input.active_command) {
         parts.push(hint.to_string());
     }
-    if let Some(hint) = sdd_phase_hint(input.active_command, input.structure.map(|s| s.id.as_str()))
+    if (!is_system_target || input.active_command.is_some())
+        && let Some(hint) =
+            sdd_phase_hint(input.active_command, input.structure.map(|s| s.id.as_str()))
     {
         parts.push(hint.to_string());
     }

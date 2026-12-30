@@ -201,6 +201,8 @@ fun EditorPanel(
         hasMissingVariables = missing.isNotEmpty(),
         operation = state.operation,
         hasPendingClarify = clarifyQuestions.isNotEmpty(),
+        skillSelection = draft.skillSelection,
+        swarmSelection = draft.swarmSelection,
     )
     val counter = stringResource(R.string.editor_counter, draft.text.length, "${DRAFT_COUNTER_LIMIT / 1000}k")
 
@@ -216,6 +218,29 @@ fun EditorPanel(
                 onSelect = { session.setMode(modes[it]) },
                 icons = MODE_ICONS,
             )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LensFilterChip(
+                    label = stringResource(R.string.editor_target_user),
+                    selected = !draft.target.isSystem,
+                    onClick = {
+                        session.setOptimizationTarget(
+                            io.github.playertwo1.promptlens.core.OptimizationTarget.USER_PROMPT,
+                        )
+                    },
+                )
+                LensFilterChip(
+                    label = stringResource(R.string.editor_target_system),
+                    selected = draft.target.isSystem,
+                    onClick = {
+                        session.setOptimizationTarget(
+                            io.github.playertwo1.promptlens.core.OptimizationTarget.SYSTEM_PROMPT,
+                        )
+                    },
+                )
+            }
         }
         LensEditorField(
             state = fieldState,
@@ -368,16 +393,29 @@ fun EditorPanel(
                 onCancel = { scopePanelOpen = false },
             )
         }
-        val catalogState = skillHost?.skills?.catalog?.state?.collectAsStateWithLifecycle()?.value
-        val availableSkills = remember(catalogState) {
-            SkillDynamicPromptBuilder.allPromptSkills(catalogState?.imported.orEmpty())
+        if (!compact) {
+            val catalogState = skillHost?.skills?.catalog?.state?.collectAsStateWithLifecycle()?.value
+            val availableSkills = remember(catalogState) {
+                SkillDynamicPromptBuilder.allPromptSkills(catalogState?.imported.orEmpty())
+            }
+            EditorSkillSelector(
+                selection = draft.skillSelection,
+                availableSkills = availableSkills,
+                onSelect = session::setSkillSelection,
+            )
+            EditorSwarmSelector(selection = draft.swarmSelection, onSelect = session::setSwarmSelection)
+        } else {
+            val activeDirectivesCount =
+                (if (draft.skillSelection != SkillSelectionMode.Off) 1 else 0) +
+                    (if (draft.swarmSelection != io.github.playertwo1.promptlens.swarm.SwarmSelectionMode.Off) 1 else 0)
+            if (activeDirectivesCount > 0) {
+                LensFilterChip(
+                    label = stringResource(R.string.editor_active_directives_summary, activeDirectivesCount),
+                    selected = true,
+                    onClick = onOpenModes,
+                )
+            }
         }
-        EditorSkillSelector(
-            selection = draft.skillSelection,
-            availableSkills = availableSkills,
-            onSelect = session::setSkillSelection,
-        )
-        EditorSwarmSelector(selection = draft.swarmSelection, onSelect = session::setSwarmSelection)
         attachmentError?.let { LensNote(stringResource(it)) }
         if (state.undo != null && state.undo?.acceptedText == draft.text) {
             Row(
@@ -643,18 +681,35 @@ private fun EditorSkillSelector(
                         }
                     }
                 }
+                if (selection.skillIds.isEmpty()) {
+                    LensNote(stringResource(R.string.skills_dynamic_pick_one))
+                }
             }
         }
     }
 }
 
-/** Habilita Melhorar apenas com texto, sem variáveis pendentes, sem clarify aberto e sem execução ativa. */
+/** Habilita Melhorar apenas com texto, sem variáveis pendentes, sem clarify aberto, seleções combinadas válidas e sem execução ativa. */
 internal fun canImproveDraft(
     text: String,
     hasMissingVariables: Boolean,
     operation: ImproveState,
     hasPendingClarify: Boolean = false,
-): Boolean = text.isNotBlank() && !hasMissingVariables && !hasPendingClarify && operation !is ImproveState.Running
+    skillSelection: SkillSelectionMode = SkillSelectionMode.Off,
+    swarmSelection: io.github.playertwo1.promptlens.swarm.SwarmSelectionMode =
+        io.github.playertwo1.promptlens.swarm.SwarmSelectionMode.Off,
+): Boolean {
+    val emptyCombinedSkill = skillSelection is SkillSelectionMode.Combined && skillSelection.skillIds.isEmpty()
+    val emptyCombinedSwarm =
+        swarmSelection is io.github.playertwo1.promptlens.swarm.SwarmSelectionMode.Combined &&
+            swarmSelection.templateIds.isEmpty()
+    return text.isNotBlank() &&
+        !hasMissingVariables &&
+        !hasPendingClarify &&
+        !emptyCombinedSkill &&
+        !emptyCombinedSwarm &&
+        operation !is ImproveState.Running
+}
 
 /** Mensagem visível para cada motivo de recusa de anexo. */
 internal fun RejectReason.messageRes(): Int = when (this) {

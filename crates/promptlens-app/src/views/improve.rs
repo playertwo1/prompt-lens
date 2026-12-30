@@ -10,8 +10,9 @@ use crate::views::shared::{
     failure_view, fallback_log, format_ctx_budget_chars, level_summary, omitted_context_strip,
     origins_panel, origins_toggle_button, packed_context_preview_panel, paste_recovery_banner,
     pre_send_redactions_panel, progress_view, quick_pills, render_parsed_code_preview,
-    result_badge, result_card, secrets_banner, secrets_banner_for_ab, setup_card, streaming_badge,
-    structure_label, style_key, truncation_banner,
+    result_badge, result_card, secrets_banner, secrets_banner_for_ab, setup_card,
+    standalone_token_tree_panel, streaming_badge, structure_label, style_key,
+    token_budget_popover_panel, token_controls_strip, truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
@@ -669,6 +670,31 @@ fn context_checklist(
                         ),
                 ),
         )
+        .child(
+            div()
+                .px(px(10.))
+                .py(px(6.))
+                .border_b_1()
+                .border_color(p.border())
+                .child(token_controls_strip(
+                    this,
+                    ui,
+                    s,
+                    "workbench-ctx",
+                    has_payload,
+                    cx,
+                )),
+        )
+        .when(this.show_budget_popover, |d| {
+            d.child(
+                div()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(p.border())
+                    .child(token_budget_popover_panel(this, ui, s, "workbench-ctx", cx)),
+            )
+        })
         .when(this.filters_open && has_project, |d| {
             d.child(filter_drawer(this, ui, s, cx))
         })
@@ -702,6 +728,18 @@ fn context_checklist(
                         &resolved.origins,
                         180.0,
                     )),
+            )
+        })
+        .when(this.show_token_tree && has_payload, |d| {
+            d.children(
+                standalone_token_tree_panel(this, ui, s, "workbench-token-tree", cx).map(|tree| {
+                    div()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .border_b_1()
+                        .border_color(p.border())
+                        .child(tree)
+                }),
             )
         })
         .when(this.preview_context_payload && has_payload, |d| {
@@ -1506,7 +1544,7 @@ fn skills_mode_strip(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Prom
         (
             "improve-skill-off",
             "○",
-            SharedString::from("Off"),
+            ui.l.t("ui.skills_gen_mode_off"),
             SkillSelectionMode::Off,
         ),
         (
@@ -1629,7 +1667,7 @@ fn swarm_mode_strip(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Promp
         (
             "improve-swarm-off",
             "○",
-            SharedString::from("Off"),
+            l.t("ui.swarm_mode_off"),
             SwarmSelectionMode::Off,
         ),
         (
@@ -1692,7 +1730,15 @@ fn swarm_mode_strip(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Promp
                 this.st.update(cx, |s, cx| {
                     match &mut s.improve_swarm_mode {
                         SwarmSelectionMode::Manual(current) => *current = id,
-                        SwarmSelectionMode::Combined(ids) => crate::views::swarm::toggle(ids, id),
+                        SwarmSelectionMode::Combined(ids) => {
+                            if let Some(pos) = ids.iter().position(|x| *x == id) {
+                                if ids.len() > 1 {
+                                    ids.remove(pos);
+                                }
+                            } else {
+                                ids.push(id);
+                            }
+                        }
                         _ => {}
                     }
                     cx.notify();

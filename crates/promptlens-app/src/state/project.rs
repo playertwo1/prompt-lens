@@ -459,6 +459,19 @@ impl AppState {
         self.set_quick(QuickSel::CustomStyle(id), cx);
     }
 
+    pub fn set_optimization_target(
+        &mut self,
+        target: promptlens_core::prompts::OptimizationTarget,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.optimization_target == target {
+            return;
+        }
+        self.settings.optimization_target = target;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
     pub fn upsert_custom_style(&mut self, style: CustomStyle, cx: &mut Context<Self>) {
         if let Some(existing) = self
             .settings

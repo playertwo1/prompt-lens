@@ -576,6 +576,8 @@ impl PromptLens {
             quick_trigger: input(window, cx, &lang.t("ui.quick_trigger_placeholder")),
             quick_text: textarea(window, cx, "", (6, 12)),
             quick_folder: input(window, cx, &lang.t("ui.quick_folder_name")),
+            quick_include_apps: input(window, cx, &lang.t("ui.quick_include_apps_placeholder")),
+            quick_exclude_apps: input(window, cx, &lang.t("ui.quick_exclude_apps_placeholder")),
             prov_label: input(window, cx, &lang.t("ui.display_name_placeholder")),
             prov_key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("sk-…")),
             prov_model: input(window, cx, ""),
@@ -592,6 +594,7 @@ impl PromptLens {
             paste_ctrl_shift_apps: input(window, cx, &lang.t("ui.paste_custom_apps_placeholder")),
             trigger_blocked_apps: input(window, cx, &lang.t("ui.trigger_blocked_apps_placeholder")),
             timeout_secs: input(window, cx, "60"),
+            custom_token_budget: input(window, cx, &lang.t("ui.token_budget_custom_placeholder")),
             custom_style_name: input(window, cx, &lang.t("style.custom_name_placeholder")),
             custom_style_instructions: textarea(
                 window,
@@ -917,6 +920,10 @@ impl PromptLens {
                 &inp.paste_ctrl_shift_apps,
                 PromptLens::apply_paste_ctrl_shift_apps_input,
             ),
+            (
+                &inp.custom_token_budget,
+                PromptLens::apply_custom_token_budget_input,
+            ),
         ] {
             subs.push(cx.subscribe_in(
                 entity,
@@ -980,6 +987,9 @@ impl PromptLens {
             preview_context_payload: false,
             show_omitted_context: false,
             show_token_tree: false,
+            show_budget_popover: false,
+            active_directive_popover: None,
+            ab_origins_open: false,
             collapsed_token_dirs: std::collections::HashSet::new(),
             token_tree_min_tokens: 0,
             inspect_pre_send_secrets: false,
@@ -996,6 +1006,8 @@ impl PromptLens {
             show_prompt_preview: false,
             quick_edit: None,
             folder_edit: None,
+            quick_edit_initial_apps: (String::new(), String::new()),
+            folder_edit_initial_apps: (String::new(), String::new()),
             custom_style_edit: None,
             rules_scroll: ScrollHandle::new(),
             quick_scroll: ScrollHandle::new(),

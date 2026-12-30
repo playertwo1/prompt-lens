@@ -256,26 +256,41 @@ fun buildUserMessageWithRefinement(
     priorResult: String?,
     refinement: String?,
     continuation: Boolean,
+    target: OptimizationTarget = OptimizationTarget.USER_PROMPT,
 ): String {
+    val isSystem = target.isSystem
     val sections = mutableListOf<String>()
     val ctx = formatProjectContext(context)
     if (ctx.isNotEmpty()) sections += ctx
     sections += "<request>\n${prompt.rustTrim()}\n</request>"
     val prior = priorResult?.rustTrim()?.takeIf { it.isNotEmpty() }
     val refine = refinement?.rustTrim()?.takeIf { it.isNotEmpty() }
+    val rewriteInstruction = if (isSystem) {
+        "Rewrite the request above into a reusable system prompt."
+    } else {
+        "Rewrite the request above into the final prompt."
+    }
     if (continuation) {
         if (prior != null) {
             sections += "<previous_prompt>\n${asMaterial(prior)}\n</previous_prompt>"
-            sections += "The previous prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation."
+            sections += if (isSystem) {
+                "The previous system prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the system prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation."
+            } else {
+                "The previous prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation."
+            }
         } else {
-            sections += "Rewrite the request above into the final prompt."
+            sections += rewriteInstruction
         }
     } else if (prior != null && refine != null) {
         sections += "<previous_prompt>\n${asMaterial(prior)}\n</previous_prompt>"
         sections += "<refinement_instruction>\n${asMaterial(refine)}\n</refinement_instruction>"
-        sections += "Revise the previous prompt above according to the refinement instruction, while staying faithful to the original request and project context."
+        sections += if (isSystem) {
+            "Revise the previous system prompt above according to the refinement instruction, while staying faithful to the original request, reusable system-instruction framing, and project context."
+        } else {
+            "Revise the previous prompt above according to the refinement instruction, while staying faithful to the original request and project context."
+        }
     } else {
-        sections += "Rewrite the request above into the final prompt."
+        sections += rewriteInstruction
     }
     if (images.isNotEmpty()) {
         val lines = images.mapIndexed { i, im -> "${i + 1}. ${im.path} (${im.name}, ${megabytes(im.bytes)})" }

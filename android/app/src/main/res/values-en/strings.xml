@@ -34,7 +34,13 @@
     <string name="context_budget_percent">%1$d%%</string>
     <string name="context_budget_under_one">&lt;1%</string>
     <string name="context_budget_title">Context budget</string>
+    <string name="context_budget_default">Default</string>
+    <string name="context_budget_custom_label">Custom token budget</string>
+    <string name="context_budget_custom_placeholder">e.g. 16000</string>
+    <string name="context_budget_apply">Apply</string>
     <string name="context_encoding_title">BPE encoding</string>
+    <string name="context_encoding_o200k_label">GPT-4o / o-series</string>
+    <string name="context_encoding_cl100k_label">GPT-4 / Legacy</string>
     <string name="context_token_tree_title">Token tree</string>
     <string name="context_token_tree_empty">No files above the selected token threshold.</string>
     <string name="context_token_tree_all">All</string>
@@ -52,6 +58,9 @@
     <string name="editor_counter">%1$d / %2$s</string>
     <string name="editor_field_description">Prompt being edited</string>
     <string name="editor_placeholder">Write or paste your prompt…</string>
+    <string name="editor_target_user">User prompt</string>
+    <string name="editor_target_system">System prompt</string>
+    <string name="editor_active_directives_summary">Active directives (%1$d)</string>
     <string name="editor_title_short">Editor</string>
     <string name="failure_no_provider">Connect an account to improve. Your draft stays here.</string>
     <string name="failure_unexpected">Could not improve right now. Try again.</string>

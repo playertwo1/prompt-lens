@@ -266,6 +266,26 @@ pub fn context_strip(
                 ))
                 .child(secrets_chip),
         )
+        .child(token_controls_strip(
+            this,
+            ui,
+            s,
+            "floating-ctx",
+            has_payload,
+            cx,
+        ))
+        .when(this.show_budget_popover, |d| {
+            d.child(token_budget_popover_panel(this, ui, s, "floating-ctx", cx))
+        })
+        .when(this.show_token_tree && has_payload, |d| {
+            d.children(standalone_token_tree_panel(
+                this,
+                ui,
+                s,
+                "floating-token-tree",
+                cx,
+            ))
+        })
         .when(s.origins_preview_open, |d| {
             let prompt = this.composer_text(cx);
             let resolved = s.resolve_editor_instructions(&prompt);
@@ -1100,8 +1120,6 @@ pub fn packed_context_preview_panel(
     let format = s.context_export_format;
     let line_numbers = s.context_export_line_numbers;
     let compress_code = s.context_compress_code;
-    let encoding = s.token_encoding();
-    let show_tree = this.show_token_tree;
     let total_lines = cached.preview.total_lines;
     let token_est = format_compact_count(cached.tokens);
     let meta_key = match format {
@@ -1118,16 +1136,11 @@ pub fn packed_context_preview_panel(
     };
     let xml_id = format!("{id}-fmt-xml");
     let md_id = format!("{id}-fmt-md");
-    let o200k_id = format!("{id}-enc-o200k");
-    let cl100k_id = format!("{id}-enc-cl100k");
-    let tree_id = format!("{id}-token-tree");
     let lines_id = format!("{id}-line-numbers");
     let compress_id = format!("{id}-compress-code");
     let copy_id = format!("{id}-copy-xml");
     let is_xml = format == ContextFormat::Xml;
     let is_md = format == ContextFormat::Markdown;
-    let is_o200k = encoding == promptlens_core::tokens::TokenEncoding::O200kBase;
-    let is_cl100k = encoding == promptlens_core::tokens::TokenEncoding::Cl100kBase;
     div()
         .flex()
         .flex_col()
@@ -1228,111 +1241,6 @@ pub fn packed_context_preview_panel(
                         )
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .id(SharedString::from(o200k_id.clone()))
-                                        .px(px(6.))
-                                        .py(px(2.))
-                                        .rounded(px(RADIUS_SM))
-                                        .border_1()
-                                        .cursor_pointer()
-                                        .when(is_o200k, |d| {
-                                            d.border_color(p.primary()).bg(p.primary_tint())
-                                        })
-                                        .when(!is_o200k, |d| {
-                                            d.border_color(p.border_control())
-                                                .bg(p.surface())
-                                                .hover(move |s| s.bg(p.card()))
-                                        })
-                                        .focusable_ring(this.focus.get(o200k_id, cx), p)
-                                        .child(
-                                            ui.mono("o200k", TEXT_MICRO).text_color(if is_o200k {
-                                                p.primary()
-                                            } else {
-                                                p.text2()
-                                            }),
-                                        )
-                                        .on_activate(cx, |this, _window, cx| {
-                                            let prompt = this.composer_text(cx);
-                                            this.st.update(cx, |s, cx| {
-                                                s.set_token_encoding(
-                                                    promptlens_core::tokens::TokenEncoding::O200kBase,
-                                                    prompt,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(cl100k_id.clone()))
-                                        .px(px(6.))
-                                        .py(px(2.))
-                                        .rounded(px(RADIUS_SM))
-                                        .border_1()
-                                        .cursor_pointer()
-                                        .when(is_cl100k, |d| {
-                                            d.border_color(p.primary()).bg(p.primary_tint())
-                                        })
-                                        .when(!is_cl100k, |d| {
-                                            d.border_color(p.border_control())
-                                                .bg(p.surface())
-                                                .hover(move |s| s.bg(p.card()))
-                                        })
-                                        .focusable_ring(this.focus.get(cl100k_id, cx), p)
-                                        .child(
-                                            ui.mono("cl100k", TEXT_MICRO).text_color(
-                                                if is_cl100k {
-                                                    p.primary()
-                                                } else {
-                                                    p.text2()
-                                                },
-                                            ),
-                                        )
-                                        .on_activate(cx, |this, _window, cx| {
-                                            let prompt = this.composer_text(cx);
-                                            this.st.update(cx, |s, cx| {
-                                                s.set_token_encoding(
-                                                    promptlens_core::tokens::TokenEncoding::Cl100kBase,
-                                                    prompt,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(tree_id.clone()))
-                                .px(px(7.))
-                                .py(px(2.))
-                                .rounded(px(RADIUS_SM))
-                                .border_1()
-                                .cursor_pointer()
-                                .when(show_tree, |d| {
-                                    d.border_color(p.primary()).bg(p.primary_tint())
-                                })
-                                .when(!show_tree, |d| {
-                                    d.border_color(p.border_control())
-                                        .bg(p.surface())
-                                        .hover(move |s| s.bg(p.card()))
-                                })
-                                .focusable_ring(this.focus.get(tree_id, cx), p)
-                                .child(
-                                    ui.micro(ui.l.t("ui.token_tree_toggle")).text_color(
-                                        if show_tree { p.primary() } else { p.text2() },
-                                    ),
-                                )
-                                .on_activate(cx, |this, _window, cx| {
-                                    this.show_token_tree = !this.show_token_tree;
-                                    cx.notify();
-                                }),
-                        )
-                        .child(
-                            div()
                                 .id(SharedString::from(lines_id.clone()))
                                 .px(px(7.))
                                 .py(px(2.))
@@ -1412,17 +1320,392 @@ pub fn packed_context_preview_panel(
                         ),
                 ),
         )
-        .when(show_tree, |d| {
-            d.child(render_token_tree_panel(
-                this,
-                ui,
-                &cached.token_tree,
-                id,
-                cx,
-            ))
-        })
         .child(render_parsed_code_preview(ui, id, &cached.preview, max_h))
         .into_any_element()
+}
+
+impl PromptLens {
+    /// Aplica o limite personalizado de tokens digitado no popover de orçamento.
+    pub fn apply_custom_token_budget_input(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = self
+            .inp
+            .custom_token_budget
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let parsed = if raw.is_empty() {
+            None
+        } else {
+            raw.parse::<usize>().ok().filter(|&n| n > 0)
+        };
+        let prompt = self.composer_text(cx);
+        self.st.update(cx, |s, cx| {
+            s.set_custom_token_budget(parsed, prompt, cx);
+        });
+        cx.notify();
+    }
+}
+
+/// Barra de controles de tokenização, árvore de tokens e orçamento diretamente na faixa de contexto.
+pub fn token_controls_strip(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    prefix: &'static str,
+    has_payload: bool,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let encoding = s.token_encoding();
+    let is_o200k = encoding == promptlens_core::tokens::TokenEncoding::O200kBase;
+    let is_cl100k = encoding == promptlens_core::tokens::TokenEncoding::Cl100kBase;
+    let show_tree = this.show_token_tree;
+    let budget_open = this.show_budget_popover;
+    let used = s.context_tokens();
+    let budget = s.effective_context_budget();
+    let at_budget = used > 0 && used >= budget;
+    let has_custom_budget = s.custom_token_budget.is_some();
+
+    let o200k_id = format!("{prefix}-enc-o200k");
+    let cl100k_id = format!("{prefix}-enc-cl100k");
+    let tree_id = format!("{prefix}-token-tree");
+    let budget_id = format!("{prefix}-budget-pill");
+
+    let o200k_tip = ui.l.t("ui.tokenizer_o200k_tip");
+    let cl100k_tip = ui.l.t("ui.tokenizer_cl100k_tip");
+
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .id(SharedString::from(o200k_id.clone()))
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .cursor_pointer()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .when(is_o200k, |d| {
+                            d.border_color(p.primary()).bg(p.primary_tint())
+                        })
+                        .when(!is_o200k, |d| {
+                            d.border_color(p.border_control())
+                                .bg(p.surface())
+                                .hover(move |s| s.bg(p.hover()))
+                        })
+                        .focusable_ring(this.focus.get(o200k_id, cx), p)
+                        .tooltip(move |window, cx| ui.tooltip(o200k_tip.clone(), window, cx))
+                        .child(
+                            ui.micro(ui.l.t("ui.tokenizer_o200k_label"))
+                                .text_color(if is_o200k { p.primary() } else { p.text() }),
+                        )
+                        .child(ui.mono("o200k", TEXT_MICRO).text_color(if is_o200k {
+                            p.primary()
+                        } else {
+                            p.muted()
+                        }))
+                        .on_activate(cx, |this, _window, cx| {
+                            let prompt = this.composer_text(cx);
+                            this.st.update(cx, |s, cx| {
+                                s.set_token_encoding(
+                                    promptlens_core::tokens::TokenEncoding::O200kBase,
+                                    prompt,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(cl100k_id.clone()))
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(RADIUS_SM))
+                        .border_1()
+                        .cursor_pointer()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .when(is_cl100k, |d| {
+                            d.border_color(p.primary()).bg(p.primary_tint())
+                        })
+                        .when(!is_cl100k, |d| {
+                            d.border_color(p.border_control())
+                                .bg(p.surface())
+                                .hover(move |s| s.bg(p.hover()))
+                        })
+                        .focusable_ring(this.focus.get(cl100k_id, cx), p)
+                        .tooltip(move |window, cx| ui.tooltip(cl100k_tip.clone(), window, cx))
+                        .child(
+                            ui.micro(ui.l.t("ui.tokenizer_cl100k_label"))
+                                .text_color(if is_cl100k { p.primary() } else { p.text() }),
+                        )
+                        .child(ui.mono("cl100k", TEXT_MICRO).text_color(if is_cl100k {
+                            p.primary()
+                        } else {
+                            p.muted()
+                        }))
+                        .on_activate(cx, |this, _window, cx| {
+                            let prompt = this.composer_text(cx);
+                            this.st.update(cx, |s, cx| {
+                                s.set_token_encoding(
+                                    promptlens_core::tokens::TokenEncoding::Cl100kBase,
+                                    prompt,
+                                    cx,
+                                );
+                            });
+                        }),
+                ),
+        )
+        .when(has_payload, |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(tree_id.clone()))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(RADIUS_SM))
+                    .border_1()
+                    .cursor_pointer()
+                    .when(show_tree, |d| {
+                        d.border_color(p.primary()).bg(p.primary_tint())
+                    })
+                    .when(!show_tree, |d| {
+                        d.border_color(p.border_control())
+                            .bg(p.surface())
+                            .hover(move |s| s.bg(p.hover()))
+                    })
+                    .focusable_ring(this.focus.get(tree_id, cx), p)
+                    .child(
+                        ui.micro(ui.l.t("ui.token_tree_toggle"))
+                            .text_color(if show_tree { p.primary() } else { p.text() }),
+                    )
+                    .on_activate(cx, |this, _window, cx| {
+                        this.show_token_tree = !this.show_token_tree;
+                        cx.notify();
+                    }),
+            )
+        })
+        .child(
+            div()
+                .id(SharedString::from(budget_id.clone()))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(9999.))
+                .border_1()
+                .cursor_pointer()
+                .when(budget_open || has_custom_budget, |d| {
+                    d.border_color(p.primary()).bg(p.primary_tint())
+                })
+                .when(!budget_open && !has_custom_budget, |d| {
+                    d.border_color(p.border_control())
+                        .bg(if at_budget {
+                            p.warning_tint()
+                        } else {
+                            p.surface()
+                        })
+                        .hover(move |s| s.bg(p.hover()))
+                })
+                .focusable_ring(this.focus.get(budget_id, cx), p)
+                .child(
+                    ui.mono(
+                        format!("{} ▾", format_ctx_budget(ui.l, used, budget)),
+                        TEXT_MICRO,
+                    )
+                    .text_color(if at_budget {
+                        p.warning()
+                    } else if budget_open || has_custom_budget {
+                        p.primary()
+                    } else {
+                        p.text2()
+                    }),
+                )
+                .on_activate(cx, |this, window, cx| {
+                    this.show_budget_popover = !this.show_budget_popover;
+                    if this.show_budget_popover {
+                        let current = this
+                            .st
+                            .read(cx)
+                            .custom_token_budget
+                            .map(|n| n.to_string())
+                            .unwrap_or_default();
+                        this.inp
+                            .custom_token_budget
+                            .update(cx, |i, cx| i.set_value(current, window, cx));
+                    }
+                    cx.notify();
+                }),
+        )
+        .into_any_element()
+}
+
+/// Painel inline de configuração do limite personalizado de tokens (presets + entrada numérica).
+pub fn token_budget_popover_panel(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    prefix: &'static str,
+    cx: &Context<PromptLens>,
+) -> AnyElement {
+    let p = ui.p;
+    let current = s.custom_token_budget;
+    let reset_id = format!("{prefix}-budget-reset");
+    let default_id = format!("{prefix}-budget-default");
+    let apply_id = format!("{prefix}-budget-apply");
+    let presets: [(&'static str, usize); 4] = [
+        ("4k", 4_000),
+        ("8k", 8_000),
+        ("16k", 16_000),
+        ("32k", 32_000),
+    ];
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .p(px(10.))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(p.border_control())
+        .bg(p.card())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(ui.label(ui.l.t("ui.token_budget_title")))
+                .child(
+                    div()
+                        .id(SharedString::from(reset_id.clone()))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(RADIUS_SM))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.hover()))
+                        .focusable_ring(this.focus.get(reset_id, cx), p)
+                        .child(
+                            ui.micro(ui.l.t("ui.token_budget_reset"))
+                                .text_color(p.muted()),
+                        )
+                        .on_activate(cx, |this, window, cx| {
+                            let prompt = this.composer_text(cx);
+                            this.inp
+                                .custom_token_budget
+                                .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                            this.st
+                                .update(cx, |s, cx| s.set_custom_token_budget(None, prompt, cx));
+                            cx.notify();
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    ui.pill(
+                        SharedString::from(default_id.clone()),
+                        ui.l.t("ui.token_budget_default"),
+                        current.is_none(),
+                        this.focus.get(default_id, cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        let prompt = this.composer_text(cx);
+                        this.inp
+                            .custom_token_budget
+                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                        this.st
+                            .update(cx, |s, cx| s.set_custom_token_budget(None, prompt, cx));
+                        cx.notify();
+                    }),
+                )
+                .children(presets.into_iter().map(|(label, cap)| {
+                    let chip_id = format!("{prefix}-budget-{label}");
+                    ui.pill(
+                        SharedString::from(chip_id.clone()),
+                        label,
+                        current == Some(cap),
+                        this.focus.get(chip_id, cx),
+                    )
+                    .on_activate(cx, move |this, window, cx| {
+                        let prompt = this.composer_text(cx);
+                        this.inp
+                            .custom_token_budget
+                            .update(cx, |i, cx| i.set_value(cap.to_string(), window, cx));
+                        this.st
+                            .update(cx, |s, cx| s.set_custom_token_budget(Some(cap), prompt, cx));
+                        cx.notify();
+                    })
+                })),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    ui.micro(ui.l.t("ui.token_budget_custom"))
+                        .text_color(p.text2()),
+                )
+                .child(div().flex_1().font_family(ui.fonts.mono.clone()).child(
+                    crate::app::framed_input_state(
+                        ui,
+                        ui.l.t("ui.token_budget_custom"),
+                        &this.inp.custom_token_budget,
+                        false,
+                    ),
+                ))
+                .child(
+                    ui.btn_secondary(
+                        SharedString::from(apply_id.clone()),
+                        ui.l.t("ui.apply"),
+                        this.focus.get(apply_id, cx),
+                    )
+                    .on_activate(cx, |this, window, cx| {
+                        this.apply_custom_token_budget_input(window, cx);
+                    }),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Renderiza a árvore de tokens diretamente acima dos arquivos de contexto, sem depender da prévia
+/// bruta do payload (`preview_context_payload`).
+pub fn standalone_token_tree_panel(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    id: &'static str,
+    cx: &Context<PromptLens>,
+) -> Option<AnyElement> {
+    let cached = this.cached_packed_context_preview(s);
+    if cached.xml.is_empty() {
+        return None;
+    }
+    Some(render_token_tree_panel(
+        this,
+        ui,
+        &cached.token_tree,
+        id,
+        cx,
+    ))
 }
 
 fn filter_token_tree_node(

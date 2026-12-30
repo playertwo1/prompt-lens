@@ -219,26 +219,18 @@ class PayloadBuilder(
         val packed = packSources(redacted, encoding, budgetTokens)
         val style = draft.mode.style()
         val structure = draft.structureId?.let { findStructure(it, emptyList()) }
-        val proj = activeProject()
-        val effectiveProjectId = draft.projectId ?: proj?.id
-        val effectiveProjectName = when {
-            draft.projectId == null -> proj?.name
-            proj?.id == draft.projectId -> proj.name
-            else -> null
-        }
         val maskFn: (String) -> String = { text -> redactor.text(text).text }
-        // Pasta do projeto sem acesso: aparece como indisponível, fora dos ativos e do prompt.
-        val unavailableFiles =
-            if (proj != null && proj.id == effectiveProjectId && !proj.accessible) listOf("project-folder") else emptyList()
+        val projectCtx = resolveProjectContext(draft)
         val resolvedRules = InstructionResolver.resolveRules(
             rules = rules(),
-            projectId = effectiveProjectId,
-            projectName = effectiveProjectName,
-            unavailableFiles = unavailableFiles,
+            projectId = projectCtx.id,
+            projectName = projectCtx.name,
+            unavailableFiles = projectCtx.unavailableFiles,
             mask = maskFn,
         )
         val baseEnvelope = envelopeFor(
             text = redacted.draftReport.text,
+            target = draft.target,
             style = style,
             structure = structure,
             fitted = packed.fitted,
@@ -247,21 +239,26 @@ class PayloadBuilder(
             refinement = redacted.refinementReport?.text,
             forceNoBypass = draft.skillSelection != SkillSelectionMode.Off || draft.swarmSelection != SwarmSelectionMode.Off,
         )
-        val directives = when (val resolved = resolveDirectives(draft, baseEnvelope.activeCommand)) {
-            is DirectivesResolution.Ready -> resolved.directives
+        val resolvedDirectives = when (val resolved = resolveDirectives(draft, baseEnvelope.activeCommand)) {
+            is DirectivesResolution.Ready -> resolved
             is DirectivesResolution.Failed -> return PayloadResult.Blocked(resolved.reason)
         }
-        val harmony = if (directives.size > 1) HARMONY_DIRECTIVE else null
-        val mergedSystem = mergeSystemDirectives(baseEnvelope.system, directives + listOfNotNull(harmony))
+        val directiveContext = buildDirectiveOriginContext(resolvedDirectives)
         val envelope = Envelope(
-            system = mergedSystem,
+            system = mergeSystemDirectives(baseEnvelope.system, directiveContext.allDirectives),
             user = baseEnvelope.user,
             activeCommand = baseEnvelope.activeCommand,
             bypass = baseEnvelope.bypass,
         )
-        val safeProject = sanitizeProjectLabel(effectiveProjectName ?: effectiveProjectId, maskFn)
-        val origins = buildOrigins(draft, structure, envelope, resolvedRules.origins, safeProject)
-        val bytes = (envelope.system + envelope.user).toByteArray(Charsets.UTF_8).size
+        val safeProject = sanitizeProjectLabel(projectCtx.name ?: projectCtx.id, maskFn)
+        val origins = buildOrigins(
+            draft = draft,
+            structure = structure,
+            envelope = envelope,
+            ruleOrigins = resolvedRules.origins,
+            safeProject = safeProject,
+            directives = directiveContext,
+        )
         return PayloadResult.Ready(
             PreparedPayload(
                 draftId = draft.id,
@@ -280,12 +277,56 @@ class PayloadBuilder(
                 budgetTokens = budgetTokens,
                 tokenEncoding = encoding,
                 tokenTree = buildTokenTree(packed.fitted, encoding, 0),
-                bytes = bytes,
+                bytes = (envelope.system + envelope.user).toByteArray(Charsets.UTF_8).size,
                 origins = origins,
                 systemContext = resolvedRules.activeTexts +
                     structure?.sections.orEmpty() +
-                    directives,
+                    directiveContext.userDirectives,
             ),
+        )
+    }
+
+    private data class ProjectContext(
+        val id: String?,
+        val name: String?,
+        val unavailableFiles: List<String>,
+    )
+
+    private fun resolveProjectContext(draft: Draft): ProjectContext {
+        val proj = activeProject()
+        val effectiveProjectId = draft.projectId ?: proj?.id
+        val effectiveProjectName = when {
+            draft.projectId == null -> proj?.name
+            proj?.id == draft.projectId -> proj.name
+            else -> null
+        }
+        // Pasta do projeto sem acesso: aparece como indisponível, fora dos ativos e do prompt.
+        val unavailableFiles =
+            if (proj != null && proj.id == effectiveProjectId && !proj.accessible) listOf("project-folder") else emptyList()
+        return ProjectContext(effectiveProjectId, effectiveProjectName, unavailableFiles)
+    }
+
+    private data class DirectiveOriginContext(
+        val skillDirective: String?,
+        val swarmDirective: String?,
+        val harmonyDirective: String?,
+        val skillsCatalog: List<Skill>,
+    ) {
+        val userDirectives: List<String> = listOfNotNull(skillDirective, swarmDirective)
+        val allDirectives: List<String> = userDirectives + listOfNotNull(harmonyDirective)
+    }
+
+    private fun buildDirectiveOriginContext(resolved: DirectivesResolution.Ready): DirectiveOriginContext {
+        val harmony = if (resolved.skillDirective != null && resolved.swarmDirective != null) {
+            HARMONY_DIRECTIVE
+        } else {
+            null
+        }
+        return DirectiveOriginContext(
+            skillDirective = resolved.skillDirective,
+            swarmDirective = resolved.swarmDirective,
+            harmonyDirective = harmony,
+            skillsCatalog = availableSkills(),
         )
     }
 
@@ -295,6 +336,7 @@ class PayloadBuilder(
         envelope: Envelope,
         ruleOrigins: List<InstructionOrigin>,
         safeProject: String?,
+        directives: DirectiveOriginContext,
     ): List<InstructionOrigin> = buildList {
         add(
             InstructionOrigin(
@@ -318,7 +360,111 @@ class PayloadBuilder(
                 ),
             )
         }
+        appendSkillOrigins(draft.skillSelection, directives, safeProject)
+        appendSwarmOrigins(draft.swarmSelection, directives.swarmDirective, safeProject)
+        if (directives.harmonyDirective != null) {
+            add(
+                InstructionOrigin(
+                    id = "directive:harmony",
+                    kind = OriginKind.InstrucaoInterna,
+                    source = OriginSource.Embutida,
+                    revision = skillDigest(directives.harmonyDirective),
+                    project = safeProject,
+                    reason = OriginReason.PADRAO_EMBUTIDO,
+                ),
+            )
+        }
         addAll(ruleOrigins)
+    }
+
+    private fun MutableList<InstructionOrigin>.appendSkillOrigins(
+        skillMode: SkillSelectionMode,
+        directives: DirectiveOriginContext,
+        safeProject: String?,
+    ) {
+        when (skillMode) {
+            SkillSelectionMode.Off -> Unit
+            SkillSelectionMode.Auto -> {
+                val text = directives.skillDirective ?: return
+                add(
+                    InstructionOrigin(
+                        id = "skill:auto",
+                        kind = OriginKind.Skill,
+                        source = OriginSource.Embutida,
+                        revision = skillDigest(text),
+                        project = safeProject,
+                        reason = OriginReason.SKILL_ATIVA,
+                    ),
+                )
+            }
+            is SkillSelectionMode.Manual -> {
+                add(skillOriginEntry(skillMode.skillId, directives.skillsCatalog, safeProject))
+            }
+            is SkillSelectionMode.Combined -> {
+                skillMode.skillIds.distinct().forEach { id ->
+                    add(skillOriginEntry(id, directives.skillsCatalog, safeProject))
+                }
+            }
+        }
+    }
+
+    private fun MutableList<InstructionOrigin>.appendSwarmOrigins(
+        swarmMode: SwarmSelectionMode,
+        swarmDirective: String?,
+        safeProject: String?,
+    ) {
+        val text = swarmDirective ?: return
+        val rev = skillDigest(text)
+        when (swarmMode) {
+            SwarmSelectionMode.Off -> Unit
+            SwarmSelectionMode.Auto -> add(swarmOriginEntry("swarm:auto", rev, safeProject))
+            is SwarmSelectionMode.Manual -> add(swarmOriginEntry("swarm:${swarmMode.templateId.wireName}", rev, safeProject))
+            is SwarmSelectionMode.Combined -> {
+                swarmMode.templateIds.distinct().forEach { tid ->
+                    add(swarmOriginEntry("swarm:${tid.wireName}", rev, safeProject))
+                }
+            }
+        }
+    }
+
+    private fun swarmOriginEntry(id: String, revision: String, safeProject: String?) = InstructionOrigin(
+        id = id,
+        kind = OriginKind.InstrucaoInterna,
+        source = OriginSource.Embutida,
+        revision = revision,
+        project = safeProject,
+        reason = OriginReason.PADRAO_EMBUTIDO,
+    )
+
+    private fun skillOriginEntry(
+        skillId: String,
+        catalog: List<Skill>,
+        safeProject: String?,
+    ): InstructionOrigin {
+        val found = catalog.firstOrNull { it.id == skillId }
+        return if (found != null) {
+            val source = when (found.origin) {
+                io.github.playertwo1.promptlens.skills.SkillOrigin.BuiltIn -> OriginSource.Embutida
+                io.github.playertwo1.promptlens.skills.SkillOrigin.Imported -> OriginSource.Importada
+            }
+            InstructionOrigin(
+                id = "skill:${found.id}",
+                kind = OriginKind.Skill,
+                source = source,
+                revision = found.digest,
+                project = safeProject,
+                reason = OriginReason.SKILL_ATIVA,
+            )
+        } else {
+            InstructionOrigin(
+                id = "skill:$skillId",
+                kind = OriginKind.Skill,
+                source = OriginSource.Indisponivel,
+                revision = "",
+                project = safeProject,
+                reason = OriginReason.FONTE_INDISPONIVEL,
+            )
+        }
     }
 
     private class Envelope(
@@ -334,6 +480,7 @@ class PayloadBuilder(
      */
     private fun envelopeFor(
         text: String,
+        target: io.github.playertwo1.promptlens.core.OptimizationTarget,
         style: Style,
         structure: Structure?,
         fitted: List<Item>,
@@ -345,6 +492,7 @@ class PayloadBuilder(
         val input = buildEnhanceInput(
             EnhanceParams(
                 prompt = text,
+                target = target,
                 style = style,
                 structure = structure,
                 context = ContextBlock(items = fitted),
@@ -357,20 +505,39 @@ class PayloadBuilder(
             return Envelope(input.system, input.user, input.activeCommand, input.bypass)
         }
         val system = buildSystemPrompt(
-            SystemPromptInput(style = style, structure = structure, requestForLang = text, rules = activeRules),
+            SystemPromptInput(
+                target = target,
+                style = style,
+                structure = structure,
+                requestForLang = text,
+                rules = activeRules,
+            ),
         )
-        val user = buildUserMessageWithRefinement(fitted, text, emptyList(), emptyList(), priorResult, refinement, false)
+        val user = buildUserMessageWithRefinement(
+            fitted,
+            text,
+            emptyList(),
+            emptyList(),
+            priorResult,
+            refinement,
+            false,
+            target,
+        )
         return Envelope(system, user, null, null)
     }
 
     private sealed interface DirectivesResolution {
-        data class Ready(val directives: List<String>) : DirectivesResolution
+        data class Ready(
+            val skillDirective: String?,
+            val swarmDirective: String?,
+        ) : DirectivesResolution
+
         data class Failed(val reason: FailureReason) : DirectivesResolution
     }
 
     /** Diretivas ativas de Skills e de Enxame, nessa ordem. Qualquer uma indisponível bloqueia o envio. */
     private fun resolveDirectives(draft: Draft, activeCommand: String?): DirectivesResolution {
-        val directives = mutableListOf<String>()
+        var skillDirective: String? = null
         if (draft.skillSelection != SkillSelectionMode.Off) {
             val skillResult = try {
                 SkillDynamicPromptBuilder.resolveSystemDirective(
@@ -383,18 +550,19 @@ class PayloadBuilder(
             }
             when (skillResult) {
                 SkillDynamicPromptBuilder.SkillDirectiveResult.Off -> Unit
-                is SkillDynamicPromptBuilder.SkillDirectiveResult.Ready -> directives += skillResult.directive
+                is SkillDynamicPromptBuilder.SkillDirectiveResult.Ready -> skillDirective = skillResult.directive
                 is SkillDynamicPromptBuilder.SkillDirectiveResult.MissingSkills ->
                     return DirectivesResolution.Failed(FailureReason.SkillUnavailable)
             }
         }
+        var swarmDirective: String? = null
         when (val swarmResult = SwarmDynamicPromptBuilder.resolveSystemDirective(draft.swarmSelection, activeCommand)) {
             SwarmDynamicPromptBuilder.SwarmDirectiveResult.Off -> Unit
-            is SwarmDynamicPromptBuilder.SwarmDirectiveResult.Ready -> directives += swarmResult.directive
+            is SwarmDynamicPromptBuilder.SwarmDirectiveResult.Ready -> swarmDirective = swarmResult.directive
             SwarmDynamicPromptBuilder.SwarmDirectiveResult.EmptySelection ->
                 return DirectivesResolution.Failed(FailureReason.SwarmUnavailable)
         }
-        return DirectivesResolution.Ready(directives)
+        return DirectivesResolution.Ready(skillDirective, swarmDirective)
     }
 
     private fun mergeSystemDirectives(baseSystem: String, directives: List<String>): String {

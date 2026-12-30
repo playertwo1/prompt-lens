@@ -334,6 +334,33 @@ class PayloadBuilderTest {
         assertFalse(typed.system.contains("Comece o prompt com `/swarm`"))
     }
 
+    @Test
+    fun originsIncludeActiveSkillSwarmAndHarmonyDirectives() {
+        val payload = ready(
+            PayloadBuilder().build(
+                draft("migrar o banco").copy(
+                    skillSelection = SkillSelectionMode.Manual(BuiltInSkills.PLAN),
+                    swarmSelection = SwarmSelectionMode.Auto,
+                ),
+            ),
+        )
+        val skillOrigin = payload.origins.firstOrNull { it.id == "skill:${BuiltInSkills.PLAN}" }
+        assertTrue("expected skill origin", skillOrigin != null)
+        assertTrue(skillOrigin!!.revision.isNotEmpty())
+        assertEquals(io.github.playertwo1.promptlens.skills.OriginKind.Skill, skillOrigin.kind)
+
+        val swarmOrigin = payload.origins.firstOrNull { it.id == "swarm:auto" }
+        assertTrue("expected swarm origin", swarmOrigin != null)
+        assertTrue(swarmOrigin!!.revision.isNotEmpty())
+
+        val harmonyOrigin = payload.origins.firstOrNull { it.id == "directive:harmony" }
+        assertTrue("expected harmony origin", harmonyOrigin != null)
+        assertTrue(harmonyOrigin!!.revision.isNotEmpty())
+
+        val offPayload = ready(PayloadBuilder().build(draft("simples")))
+        assertFalse(offPayload.origins.any { it.id.startsWith("skill:") || it.id.startsWith("swarm:") || it.id == "directive:harmony" })
+    }
+
     private companion object {
         const val SWARM_MARK = "motor dinâmico de Enxame"
         const val HARMONY_MARK = "Skills e Enxame estão ativos juntos"
