@@ -17,6 +17,9 @@ pub const MAX_ROLLING_BUFFER_CHARS: usize = 64;
 /// Tempo de inatividade após o qual o buffer deslizante é limpo automaticamente.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// Janela máxima após uma expansão automática em que um único `Backspace` a desfaz.
+pub const DEFAULT_UNDO_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Evento de teclado já traduzido enviado ao buffer deslizante.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HookKeyInput {
@@ -166,6 +169,100 @@ pub struct TriggerExpansionMatch {
     pub trailing_delimiter: Option<char>,
     /// `true` quando o snippet tem campos de formulário ou `confirm_2_clicks` ativo.
     pub requires_overlay: bool,
+}
+
+/// Estado em memória para desfazer a expansão automática mais recente com um único `Backspace`.
+///
+/// Nunca expõe o texto original em `Debug` nem persiste conteúdo em disco.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PendingExpansionUndo {
+    pub window_id: isize,
+    original_text: String,
+    pub expanded_graphemes: usize,
+    pub cursor_rewind: usize,
+    pub expanded_at: Instant,
+}
+
+impl fmt::Debug for PendingExpansionUndo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingExpansionUndo")
+            .field("window_id", &self.window_id)
+            .field("original_text", &"<redacted>")
+            .field("expanded_graphemes", &self.expanded_graphemes)
+            .field("cursor_rewind", &self.cursor_rewind)
+            .finish()
+    }
+}
+
+impl PendingExpansionUndo {
+    /// Cria um registro de undo quando a expansão inseriu texto e o cursor não está no início
+    /// absoluto do trecho expandido (`before_cursor > 0`), evitando que o `Backspace` físico já
+    /// entregue ao app de destino apague conteúdo anterior ao snippet.
+    pub fn new(
+        window_id: isize,
+        original_text: String,
+        expanded_graphemes: usize,
+        cursor_rewind: usize,
+        expanded_at: Instant,
+    ) -> Option<Self> {
+        if original_text.is_empty()
+            || expanded_graphemes == 0
+            || expanded_graphemes <= cursor_rewind
+        {
+            return None;
+        }
+        Some(Self {
+            window_id,
+            original_text,
+            expanded_graphemes,
+            cursor_rewind,
+            expanded_at,
+        })
+    }
+
+    pub fn from_plan(
+        window_id: isize,
+        plan: &DirectExpansionPlan,
+        expanded_at: Instant,
+    ) -> Option<Self> {
+        Self::new(
+            window_id,
+            plan.original_text.clone(),
+            plan.expanded_graphemes,
+            plan.cursor_rewind,
+            expanded_at,
+        )
+    }
+
+    pub fn original_text(&self) -> &str {
+        &self.original_text
+    }
+
+    /// Retorna `true` quando o undo pertence à mesma janela em foco e ainda está dentro de `timeout`.
+    pub fn is_valid(&self, window_id: isize, now: Instant, timeout: Duration) -> bool {
+        self.window_id == window_id && now.saturating_duration_since(self.expanded_at) < timeout
+    }
+
+    /// Versão com [`DEFAULT_UNDO_TIMEOUT`].
+    pub fn is_valid_default(&self, window_id: isize, now: Instant) -> bool {
+        self.is_valid(window_id, now, DEFAULT_UNDO_TIMEOUT)
+    }
+
+    /// Quantidade de grafemas expandidos antes da posição atual do cursor.
+    pub fn before_cursor_graphemes(&self) -> usize {
+        self.expanded_graphemes.saturating_sub(self.cursor_rewind)
+    }
+
+    /// Quantidade de `VK_DELETE` necessários para remover a parte do snippet à direita do cursor.
+    pub fn forward_delete_count(&self) -> usize {
+        self.cursor_rewind.min(self.expanded_graphemes)
+    }
+
+    /// Quantidade de `VK_BACK` extras necessários para remover a parte à esquerda do cursor,
+    /// descontando 1 porque o `Backspace` físico do usuário já foi encaminhado ao app de destino.
+    pub fn backward_delete_count(&self) -> usize {
+        self.before_cursor_graphemes().saturating_sub(1)
+    }
 }
 
 /// Snapshot imutável dos gatilhos aplicáveis ao escopo ativo (global + projeto atual).
@@ -318,6 +415,8 @@ fn trailing_boundary_token(text: &str) -> Option<&str> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectExpansionPlan {
     pub text: String,
+    pub original_text: String,
+    pub expanded_graphemes: usize,
     pub backspace_count: usize,
     pub cursor_rewind: usize,
     pub mentions_clipboard: bool,
@@ -364,8 +463,15 @@ pub fn plan_direct_expansion_with_library(
             cursor_rewind = cursor_rewind.saturating_add(1);
         }
     }
+    let mut original_text = matched.trigger.clone();
+    if let Some(delim) = matched.trailing_delimiter {
+        original_text.push(delim);
+    }
+    let expanded_graphemes = clean.graphemes(true).count();
     DirectExpansionPlan {
         text: clean,
+        original_text,
+        expanded_graphemes,
         backspace_count: matched.backspace_count,
         cursor_rewind,
         mentions_clipboard: uses_clipboard,
@@ -592,5 +698,79 @@ mod tests {
         let snap = TriggerSnapshot::from_library(&[child, parent], None);
         let matched = snap.match_str(":deploy ").unwrap();
         assert!(matched.requires_overlay);
+    }
+
+    #[test]
+    fn pending_expansion_undo_validates_window_timeout_and_redacts_debug() {
+        let p = prompt("p1", ":secret", "Expanded text");
+        let snap = TriggerSnapshot::from_library(&[p], None);
+        let matched = snap.match_str(":secret").unwrap();
+        let plan = plan_direct_expansion(&matched, &Variables::default());
+        assert_eq!(plan.original_text, ":secret");
+        assert_eq!(
+            plan.expanded_graphemes,
+            "Expanded text".graphemes(true).count()
+        );
+
+        let t0 = Instant::now();
+        let undo = PendingExpansionUndo::from_plan(42, &plan, t0).expect("should record undo");
+        assert_eq!(undo.original_text(), ":secret");
+        assert_eq!(undo.forward_delete_count(), 0);
+        // 13 graphemes before cursor - 1 already deleted by user's physical Backspace = 12.
+        assert_eq!(undo.backward_delete_count(), 12);
+
+        // Same window within timeout is valid.
+        assert!(undo.is_valid(42, t0 + Duration::from_secs(2), Duration::from_secs(5)));
+        assert!(undo.is_valid_default(42, t0 + Duration::from_secs(2)));
+
+        // Different window is invalid.
+        assert!(!undo.is_valid(99, t0 + Duration::from_secs(1), Duration::from_secs(5)));
+
+        // At or past timeout is expired.
+        assert!(!undo.is_valid(42, t0 + Duration::from_secs(5), Duration::from_secs(5)));
+        assert!(!undo.is_valid(42, t0 + Duration::from_secs(6), Duration::from_secs(5)));
+
+        // Debug must redact original_text.
+        let debug = format!("{undo:?}");
+        assert!(
+            !debug.contains(":secret"),
+            "Debug must never expose original trigger text: {debug}"
+        );
+        assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn pending_expansion_undo_handles_cursor_rewind_and_start_of_snippet_guard() {
+        let p_mid = prompt("p1", ":note", "Hello {{cursor}}world");
+        let p_start = prompt("p2", ":start", "{{cursor}}prefix");
+        let p_empty = prompt("p3", ":empty", "");
+        let snap = TriggerSnapshot::from_library(&[p_mid, p_start, p_empty], None);
+        let t0 = Instant::now();
+
+        // Mid-snippet cursor with trailing delimiter: "Hello world " (12 graphemes),
+        // cursor after "Hello " (6 before cursor, 6 after cursor).
+        let matched = snap.match_str(":note ").unwrap();
+        let plan = plan_direct_expansion(&matched, &Variables::default());
+        assert_eq!(plan.original_text, ":note ");
+        assert_eq!(plan.expanded_graphemes, 12);
+        assert_eq!(plan.cursor_rewind, 6);
+        let undo = PendingExpansionUndo::from_plan(7, &plan, t0).expect("mid-cursor undo");
+        assert_eq!(undo.before_cursor_graphemes(), 6);
+        assert_eq!(undo.forward_delete_count(), 6);
+        assert_eq!(undo.backward_delete_count(), 5);
+
+        // Cursor at very start of snippet (before_cursor == 0): skip recording undo to avoid
+        // deleting text before the snippet.
+        let matched_start = snap.match_str(":start").unwrap();
+        let plan_start = plan_direct_expansion(&matched_start, &Variables::default());
+        assert_eq!(plan_start.expanded_graphemes, 6);
+        assert_eq!(plan_start.cursor_rewind, 6);
+        assert!(PendingExpansionUndo::from_plan(7, &plan_start, t0).is_none());
+
+        // Empty expansion produces no undo.
+        let matched_empty = snap.match_str(":empty").unwrap();
+        let plan_empty = plan_direct_expansion(&matched_empty, &Variables::default());
+        assert_eq!(plan_empty.expanded_graphemes, 0);
+        assert!(PendingExpansionUndo::from_plan(7, &plan_empty, t0).is_none());
     }
 }

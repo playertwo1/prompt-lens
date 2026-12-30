@@ -593,6 +593,7 @@ pub enum ExpanderSync {
         paste_ctrl_shift_apps: Vec<String>,
         preserve_clipboard: bool,
         trigger_blocked_apps: Vec<String>,
+        trigger_undo_backspace: bool,
     },
     QuickPrompts(Vec<promptlens_core::quick::QuickPrompt>),
     ProjectScope {
