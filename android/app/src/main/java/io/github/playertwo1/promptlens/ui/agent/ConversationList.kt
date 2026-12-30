@@ -59,7 +59,9 @@ import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
+import io.github.playertwo1.promptlens.ui.swarm.RunningSwarmCard
 import io.github.playertwo1.promptlens.ui.swarm.SwarmRunRow
+import io.github.playertwo1.promptlens.ui.swarm.ongoingRun
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -181,7 +183,15 @@ fun AgentesContent(
                 }
             }
         }
+        // O destaque é da lista sem recorte: com busca ou filtro ativos, a pessoa procura outra coisa.
+        val ongoing = remember(runs) { ongoingRun(runs.values) }
+            .takeIf { !showSwarms && !onlyFavorites && projectId == null && query.isBlank() }
         LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (ongoing != null) {
+                item(key = "ongoing-swarm") {
+                    RunningSwarmCard(ongoing, onClick = { swarm?.openRun(ongoing.id) }, modifier = Modifier.padding(top = 14.dp))
+                }
+            }
             when {
                 showSwarms -> {
                     if (unreadable > 0) {

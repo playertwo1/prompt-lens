@@ -7,4 +7,6 @@
     <string name="draft_lens_whole_hint">In black, what was already in your draft.</string>
     <string name="draft_lens_show_all">Show all</string>
     <string name="draft_lens_close">Back to lens</string>
+    <string name="approval_hold">Hold to approve</string>
+    <string name="swarm_art_new_words">Highlighted: words that were not in version %1$d.</string>
 </resources>

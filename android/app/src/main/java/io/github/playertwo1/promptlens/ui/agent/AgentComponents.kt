@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -38,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +72,7 @@ import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.components.LensWorkingIris
 import io.github.playertwo1.promptlens.ui.editor.clipFor
 import io.github.playertwo1.promptlens.ui.keyboardFillsWindow
 import io.github.playertwo1.promptlens.ui.screens.failureMessage
@@ -143,7 +146,14 @@ fun MessageBubble(
         }
         when (val state = message.state) {
             MessageState.Sending -> LensCaption(stringResource(R.string.conversa_state_sending))
-            MessageState.Streaming -> LensCaption(stringResource(R.string.conversa_state_streaming))
+            MessageState.Streaming -> Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // O texto ao lado já diz o estado.
+                Box(Modifier.clearAndSetSemantics {}) { LensWorkingIris(description = "", size = 28.dp) }
+                LensCaption(stringResource(R.string.conversa_state_streaming))
+            }
             MessageState.Cancelling -> LensCaption(stringResource(R.string.conversa_cancelling))
             MessageState.Completed -> if (answer.isNotEmpty()) {
                 var copied by remember(message.id, answer) { mutableStateOf(false) }

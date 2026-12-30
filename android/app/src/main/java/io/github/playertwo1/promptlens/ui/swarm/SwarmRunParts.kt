@@ -2,17 +2,11 @@ package io.github.playertwo1.promptlens.ui.swarm
 
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -28,17 +22,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,7 +59,6 @@ import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.components.plainMarkdown
 import io.github.playertwo1.promptlens.ui.components.previewLine
-import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
@@ -105,6 +91,8 @@ internal fun runState(run: SwarmRun): RunState = when {
     run.status == SwarmTaskStatus.Failed && run.finalSummary == null -> RunState.Failed
     else -> RunState.Partial
 }
+
+internal fun isOngoing(run: SwarmRun): Boolean = runState(run) == RunState.Running || runState(run) == RunState.Paused
 
 internal fun canResume(run: SwarmRun): Boolean = run.status == SwarmTaskStatus.Interrupted || run.status == SwarmTaskStatus.Cancelled
 
@@ -322,6 +310,12 @@ internal fun boostStages(run: SwarmRun): List<BoostStage> {
 
 internal fun boostFraction(run: SwarmRun, stages: List<BoostStage>): Float = if (run.outcome == SwarmOutcome.Complete) 1f else stages.count { it.state == StageState.Done } / stages.size.toFloat()
 
+/** Versões entregues de [artifactId], da primeira para a última. */
+internal fun artifactVersions(run: SwarmRun, artifactId: String): List<SwarmArtifact> = run.artifacts.filter { it.id == artifactId }.distinctBy { it.version }.sortedBy { it.version }
+
+/** Versão logo antes de [artifact], ou nula na primeira. */
+internal fun previousVersion(run: SwarmRun, artifact: SwarmArtifact): SwarmArtifact? = artifactVersions(run, artifact.id).lastOrNull { it.version < artifact.version }
+
 /** Resultado revisado: só o Teamwork que terminou com todos os marcos aprovados. */
 internal fun isRevised(run: SwarmRun): Boolean = run.plan.mode == SwarmMode.Teamwork && runState(run) == RunState.Complete
 
@@ -363,39 +357,39 @@ internal fun promptTitle(goal: String): String {
     return (if (line.lastOrNull()?.isHighSurrogate() == true) line.dropLast(1) else line).trimEnd()
 }
 
-private val RingSize = 84.dp
-private val RingStroke = 7.dp
+private val RingSize = 88.dp
 private const val PREVIEW_LINES = 8
 
+/** Avanço da execução. Enquanto ela corre (ou está pausada), os agentes aparecem em órbita. */
 @Composable
-private fun Progress(fraction: Float, title: String, subtitle: String) {
+private fun Progress(run: SwarmRun, fraction: Float, title: String, subtitle: String) {
     val colors = LensTheme.colors
-    val shown by animateFloatAsState(
-        targetValue = fraction.coerceIn(0f, 1f),
-        animationSpec = if (rememberSystemReduceMotion()) snap() else tween(),
-        label = "swarm_progress",
-    )
-    // O anel cresce com a fonte para o percentual não ser cortado.
-    val scale = LocalDensity.current.fontScale.coerceIn(1f, 2f)
-    val description = stringResource(R.string.swarm_run_progress, (fraction * 100).toInt())
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Box(
-            modifier = Modifier.size(RingSize * scale).clearAndSetSemantics { contentDescription = description },
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                val stroke = Stroke(width = RingStroke.toPx(), cap = StrokeCap.Round)
-                val inset = stroke.width / 2
-                val arc = Size(size.width - stroke.width, size.height - stroke.width)
-                drawArc(colors.divider, 0f, 360f, false, Offset(inset, inset), arc, style = stroke)
-                drawArc(colors.accent, -90f, 360f * shown, false, Offset(inset, inset), arc, style = stroke)
-            }
-            Text(text = "${(fraction * 100).toInt()}%", style = LensTheme.type.appName, color = colors.text)
+    if (isOngoing(run)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+            SwarmOrbit(run, fraction)
+            Spacer(Modifier.height(Gap))
+            Text(text = title, style = LensTheme.type.appName, color = colors.text)
+            LensCaption(subtitle)
+            SwarmStepBars(run, Modifier.padding(top = Gap))
         }
+        return
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        SwarmProgressIris(fraction, RingSize)
         Column(Modifier.weight(1f)) {
             Text(text = title, style = LensTheme.type.appName, color = colors.text)
             LensCaption(subtitle)
         }
+    }
+}
+
+@Composable
+private fun workingAgents(run: SwarmRun): String {
+    val working = run.tasks.values.count { it.status == SwarmTaskStatus.Running }
+    return if (working > 0) {
+        pluralStringResource(R.plurals.swarm_agents_working, working, working)
+    } else {
+        stringResource(R.string.swarm_run_agents_idle)
     }
 }
 
@@ -478,15 +472,11 @@ private fun TaskRow(run: SwarmRun, spec: SwarmTaskSpec, onOpen: (ArtifactRef) ->
 internal fun ParallelBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
     val deliveries = countedTasks(run)
     val done = deliveries.count { taskStatus(run, it.id) == SwarmTaskStatus.Completed }
-    val working = run.tasks.values.count { it.status == SwarmTaskStatus.Running }
     Progress(
+        run = run,
         fraction = if (deliveries.isEmpty()) 0f else done / deliveries.size.toFloat(),
         title = pluralStringResource(R.plurals.swarm_tasks_done, deliveries.size, done, deliveries.size),
-        subtitle = if (working > 0) {
-            pluralStringResource(R.plurals.swarm_agents_working, working, working)
-        } else {
-            stringResource(R.string.swarm_run_agents_idle)
-        },
+        subtitle = workingAgents(run),
     )
     Column {
         // Integrador e verificador entram na lista quando começam.
@@ -519,6 +509,7 @@ internal fun BoostBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
     val stages = boostStages(run)
     val active = stages.firstOrNull { it.state == StageState.Active }
     Progress(
+        run = run,
         fraction = boostFraction(run, stages),
         title = stringResource(R.string.swarm_run_round, run.iterationsUsed.coerceAtLeast(1), run.plan.budget.maxIterations),
         subtitle = if (active != null) {
@@ -571,6 +562,15 @@ internal fun TeamworkBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
     val list = milestones(run)
     if (list.isEmpty()) return
     val index = currentMilestone(run)
+    if (isOngoing(run)) {
+        val approved = approvedMilestones(run)
+        Progress(
+            run = run,
+            fraction = approved / list.size.toFloat(),
+            title = pluralStringResource(R.plurals.swarm_milestones_approved, approved, approved),
+            subtitle = workingAgents(run),
+        )
+    }
     Column {
         list.take(index).forEach { TaskRow(run, it, onOpen) }
         val executor = list[index]
@@ -639,6 +639,7 @@ internal fun RevisedBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
     val approved = approvedMilestones(run)
     val version = deliveredVersion(run)
     Progress(
+        run = run,
         fraction = 1f,
         title = pluralStringResource(R.plurals.swarm_milestones_approved, approved, approved),
         subtitle = stringResource(R.string.swarm_run_version_reviewed, version),
@@ -701,6 +702,16 @@ internal fun RevisedBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
 @Composable
 internal fun DebateBody(run: SwarmRun, isPrivate: Boolean, actions: SwarmRunActions, onOpen: (ArtifactRef) -> Unit) {
     val debaters = run.plan.tasks.filter { it.role.produces }
+    if (isOngoing(run)) {
+        val total = run.plan.tasks.size
+        val done = run.plan.tasks.count { taskStatus(run, it.id) == SwarmTaskStatus.Completed }
+        Progress(
+            run = run,
+            fraction = if (total == 0) 0f else done / total.toFloat(),
+            title = pluralStringResource(R.plurals.swarm_tasks_done, total, done, total),
+            subtitle = workingAgents(run),
+        )
+    }
     LensSectionTitle(stringResource(R.string.swarm_run_proposals))
     debaters.forEach { spec ->
         // A crítica do mesmo autor usa outro id, então aqui fica sempre a proposta.

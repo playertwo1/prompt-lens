@@ -2,9 +2,7 @@
 <SmellBaseline>
   <ManuallySuppressedIssues/>
   <CurrentIssues>
-    <ID>ComplexCondition:AgentScreens.kt$!showAutonomy &amp;&amp; !showSwitch &amp;&amp; !sectionEditorOpen &amp;&amp; (!showSkills || retired) &amp;&amp; !interviewOpen &amp;&amp; activePreview == null</ID>
     <ID>ComplexCondition:AgentScreens.kt$!showSwitch &amp;&amp; ((restored &amp;&amp; account == null) || retired || refusedForModel)</ID>
-    <ID>ComplexCondition:AgentScreens.kt$(!interviewOpen &amp;&amp; !cramped) || showAutonomy || showSwitch</ID>
     <ID>ComplexCondition:AutonomyMatrixTest.kt$AutonomyMatrixTest$!available || kind == ActionKind.Unknown || (!inScope &amp;&amp; kind != ActionKind.ExpandScope)</ID>
     <ID>ComplexCondition:GitHubApiClient.kt$OkHttpGitHubApiClient$configuredApi != null &amp;&amp; parsed.scheme.equals(configuredApi.scheme, ignoreCase = true) &amp;&amp; parsed.host.equals(configuredApi.host, ignoreCase = true) &amp;&amp; parsed.port == configuredApi.port</ID>
     <ID>ComplexCondition:GitHubProjectCache.kt$GitHubProjectCache$parent != null &amp;&amp; !(parent.isDirectory || parent.mkdirs() || parent.isDirectory)</ID>

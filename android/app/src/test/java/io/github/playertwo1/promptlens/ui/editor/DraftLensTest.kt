@@ -31,4 +31,12 @@ class DraftLensTest {
         assertEquals(Offset(360f, 520f), lensCenter(Offset(900f, 900f), bounds, 80f))
         assertEquals(Offset(200f, 50f), lensCenter(Offset(200f, 10f), IntSize(400, 100), 80f))
     }
+
+    @Test
+    fun newRangesMarkOnlyWordsMissingFromThePreviousText() {
+        val text = "Corrija o envio e registre a causa"
+        val ranges = newRanges(text, draftWords("Corrija o envio e a causa"))
+        assertEquals(listOf("registre"), ranges.map { text.substring(it) })
+        assertEquals(emptyList<IntRange>(), newRanges(text, draftWords(text)))
+    }
 }

@@ -7,4 +7,6 @@
     <string name="draft_lens_whole_hint">Em preto, o que já estava no seu rascunho.</string>
     <string name="draft_lens_show_all">Ver tudo</string>
     <string name="draft_lens_close">Voltar à lente</string>
+    <string name="approval_hold">Segure para aprovar</string>
+    <string name="swarm_art_new_words">Em destaque, as palavras que não estavam na versão %1$d.</string>
 </resources>

@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -22,9 +24,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -34,9 +38,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.swarm.ArtifactRef
+import io.github.playertwo1.promptlens.swarm.SwarmArtifact
 import io.github.playertwo1.promptlens.swarm.SwarmMode
 import io.github.playertwo1.promptlens.swarm.SwarmRun
 import io.github.playertwo1.promptlens.swarm.SwarmTaskStatus
@@ -44,9 +50,11 @@ import io.github.playertwo1.promptlens.swarm.Verdict
 import io.github.playertwo1.promptlens.swarm.VerdictParser
 import io.github.playertwo1.promptlens.swarm.canAddRound
 import io.github.playertwo1.promptlens.ui.agent.ChevronIcon
+import io.github.playertwo1.promptlens.ui.components.InlineMarks
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
+import io.github.playertwo1.promptlens.ui.components.LensFilterChip
 import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensMarkdown
 import io.github.playertwo1.promptlens.ui.components.LensNote
@@ -55,8 +63,12 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensSubHeader
 import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.components.LocalInlineMarks
 import io.github.playertwo1.promptlens.ui.components.announces
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
+import io.github.playertwo1.promptlens.ui.editor.draftWords
+import io.github.playertwo1.promptlens.ui.editor.newRanges
+import io.github.playertwo1.promptlens.ui.theme.LensBrand
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 /** Ações da pessoa sobre uma execução. */
@@ -200,8 +212,18 @@ fun SwarmArtifactContent(
                     )
                 }
             }
+            val previous = if (verdict == null) previousVersion(run, artifact) else null
+            if (previous != null) VersionSwitch(run, artifact, onOpenArtifact)
             if (!text.isNullOrBlank()) {
-                SelectionContainer { LensMarkdown(text) }
+                val marks = remember(previous, colors) {
+                    previous?.let { old ->
+                        val words = draftWords(old.content)
+                        InlineMarks(SpanStyle(background = LensBrand.Orange.copy(alpha = NEW_TEXT_ALPHA))) { newRanges(it, words) }
+                    }
+                }
+                CompositionLocalProvider(LocalInlineMarks provides marks) {
+                    SelectionContainer { LensMarkdown(text) }
+                }
             }
             if (artifact.inputRefs.isNotEmpty()) {
                 LensSectionTitle(stringResource(R.string.swarm_art_inputs))
@@ -248,6 +270,27 @@ fun SwarmArtifactContent(
             }
             if (verdict == null && artifact.content.isNotBlank()) UseButtons(readable, R.string.swarm_run_insert, onInsert, onContinue, save)
         }
+    }
+}
+
+private const val NEW_TEXT_ALPHA = 0.3f
+
+/** Todas as versões desta entrega, com o aviso do que o destaque quer dizer. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VersionSwitch(run: SwarmRun, artifact: SwarmArtifact, onOpen: (ArtifactRef) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            artifactVersions(run, artifact.id).forEach { version ->
+                val current = version.version == artifact.version
+                LensFilterChip(
+                    label = stringResource(R.string.swarm_art_version, version.version),
+                    selected = current,
+                    onClick = { if (!current) onOpen(version.ref()) },
+                )
+            }
+        }
+        previousVersion(run, artifact)?.let { LensCaption(stringResource(R.string.swarm_art_new_words, it.version)) }
     }
 }
 

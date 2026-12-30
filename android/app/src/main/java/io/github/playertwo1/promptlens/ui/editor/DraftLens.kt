@@ -58,7 +58,13 @@ private const val MIN_WORD = 4
 internal fun draftWords(draft: String): Set<String> = WORD.findAll(draft).map { it.value.lowercase() }.toSet()
 
 /** Trechos de [text] feitos só de palavras que já estavam no rascunho. */
-internal fun keptRanges(text: String, words: Set<String>): List<IntRange> {
+internal fun keptRanges(text: String, words: Set<String>): List<IntRange> = wordRuns(text) { it in words }
+
+/** Trechos de [text] feitos só de palavras que não estavam em [words]. */
+internal fun newRanges(text: String, words: Set<String>): List<IntRange> = wordRuns(text) { it !in words }
+
+/** Sequências de palavras aceitas por [matches]; as que só têm palavras curtas ficam de fora. */
+private fun wordRuns(text: String, matches: (String) -> Boolean): List<IntRange> {
     val ranges = mutableListOf<IntRange>()
     var run: IntRange? = null
     var strong = false
@@ -69,7 +75,7 @@ internal fun keptRanges(text: String, words: Set<String>): List<IntRange> {
     }
     WORD.findAll(text).forEach { match ->
         val word = match.value.lowercase()
-        if (word in words) {
+        if (matches(word)) {
             run = (run?.first ?: match.range.first)..match.range.last
             strong = strong || word.length >= MIN_WORD
         } else {
