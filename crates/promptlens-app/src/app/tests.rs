@@ -1880,6 +1880,8 @@ fn quick_and_folder_edit_dirty_checks() {
         title: "Review".into(),
         trigger: ":rev".into(),
         text: "Review {{file}}".into(),
+        include_apps: "code.exe".into(),
+        exclude_apps: String::new(),
         folder_id: Some("f1".into()),
         slot: Some(1),
         icon: "★".into(),
@@ -1903,32 +1905,52 @@ fn quick_and_folder_edit_dirty_checks() {
         selected_revision: None,
         initial: quick_initial,
     };
-    assert!(!quick.is_dirty("Review", ":rev", "Review {{file}}"));
-    assert!(quick.is_dirty("Review PR", ":rev", "Review {{file}}"));
-    assert!(quick.is_dirty("Review", ":review", "Review {{file}}"));
-    assert!(quick.is_dirty("Review", ":rev", "Review {{file}} carefully"));
+    assert!(!quick.is_dirty("Review", ":rev", "Review {{file}}", "code.exe", ""));
+    assert!(quick.is_dirty("Review PR", ":rev", "Review {{file}}", "code.exe", ""));
+    assert!(quick.is_dirty("Review", ":review", "Review {{file}}", "code.exe", ""));
+    assert!(quick.is_dirty(
+        "Review",
+        ":rev",
+        "Review {{file}} carefully",
+        "code.exe",
+        ""
+    ));
+    assert!(quick.is_dirty(
+        "Review",
+        ":rev",
+        "Review {{file}}",
+        "code.exe, windowsterminal.exe",
+        ""
+    ));
+    assert!(quick.is_dirty(
+        "Review",
+        ":rev",
+        "Review {{file}}",
+        "code.exe",
+        "chrome.exe"
+    ));
     quick.folder_id = None;
-    assert!(quick.is_dirty("Review", ":rev", "Review {{file}}"));
+    assert!(quick.is_dirty("Review", ":rev", "Review {{file}}", "code.exe", ""));
     quick.folder_id = Some("f1".into());
     quick.slot = Some(2);
-    assert!(quick.is_dirty("Review", ":rev", "Review {{file}}"));
+    assert!(quick.is_dirty("Review", ":rev", "Review {{file}}", "code.exe", ""));
     quick.slot = Some(1);
     quick.icon = "⚡".into();
-    assert!(quick.is_dirty("Review", ":rev", "Review {{file}}"));
+    assert!(quick.is_dirty("Review", ":rev", "Review {{file}}", "code.exe", ""));
     quick.icon = "★".into();
     quick.color = "green".into();
-    assert!(quick.is_dirty("Review", ":rev", "Review {{file}}"));
+    assert!(quick.is_dirty("Review", ":rev", "Review {{file}}", "code.exe", ""));
     quick.color = "blue".into();
     quick.project_only = true;
-    assert!(quick.is_dirty("Review", ":rev", "Review {{file}}"));
+    assert!(quick.is_dirty("Review", ":rev", "Review {{file}}", "code.exe", ""));
     quick.project_only = false;
     quick.confirm_2_clicks = true;
-    assert!(quick.is_dirty("Review", ":rev", "Review {{file}}"));
+    assert!(quick.is_dirty("Review", ":rev", "Review {{file}}", "code.exe", ""));
     quick.confirm_2_clicks = false;
     quick.send = true;
-    assert!(quick.is_dirty("Review", ":rev", "Review {{file}}"));
+    assert!(quick.is_dirty("Review", ":rev", "Review {{file}}", "code.exe", ""));
     quick.send = false;
-    assert!(!quick.is_dirty("Review", ":rev", "Review {{file}}"));
+    assert!(!quick.is_dirty("Review", ":rev", "Review {{file}}", "code.exe", ""));
 
     assert!(should_dismiss_inline_trigger_on_escape(false, false, true));
     assert!(!should_dismiss_inline_trigger_on_escape(true, false, true));
@@ -1961,6 +1983,8 @@ fn quick_and_folder_edit_dirty_checks() {
 
     let folder_initial = FolderEditSnapshot {
         name: "Daily".into(),
+        include_apps: String::new(),
+        exclude_apps: "chrome.exe".into(),
         icon: "▣".into(),
         color: String::new(),
         project_only: false,
@@ -1973,18 +1997,20 @@ fn quick_and_folder_edit_dirty_checks() {
         error: None,
         initial: folder_initial,
     };
-    assert!(!folder.is_dirty("Daily"));
-    assert!(folder.is_dirty("Daily Ops"));
+    assert!(!folder.is_dirty("Daily", "", "chrome.exe"));
+    assert!(folder.is_dirty("Daily Ops", "", "chrome.exe"));
+    assert!(folder.is_dirty("Daily", "code.exe", "chrome.exe"));
+    assert!(folder.is_dirty("Daily", "", "chrome.exe, msedge.exe"));
     folder.icon = "★".into();
-    assert!(folder.is_dirty("Daily"));
+    assert!(folder.is_dirty("Daily", "", "chrome.exe"));
     folder.icon = "▣".into();
     folder.color = "amber".into();
-    assert!(folder.is_dirty("Daily"));
+    assert!(folder.is_dirty("Daily", "", "chrome.exe"));
     folder.color = String::new();
     folder.project_only = true;
-    assert!(folder.is_dirty("Daily"));
+    assert!(folder.is_dirty("Daily", "", "chrome.exe"));
     folder.project_only = false;
-    assert!(!folder.is_dirty("Daily"));
+    assert!(!folder.is_dirty("Daily", "", "chrome.exe"));
 }
 
 #[test]
@@ -3102,6 +3128,8 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         title: "Review".into(),
         trigger: ":rev".into(),
         text: "Review {{file}}".into(),
+        include_apps: String::new(),
+        exclude_apps: String::new(),
         folder_id: Some("f1".into()),
         slot: Some(1),
         icon: "★".into(),
@@ -3151,6 +3179,8 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
     // FolderEdit
     let folder_snapshot = FolderEditSnapshot {
         name: "Daily".into(),
+        include_apps: String::new(),
+        exclude_apps: String::new(),
         icon: "▣".into(),
         color: String::new(),
         project_only: false,
@@ -3228,6 +3258,8 @@ fn invalidate_folder_edit_clears_matching_quick_edit_folder_id_without_closing_e
                 title: "Review".into(),
                 trigger: ":rev".into(),
                 text: "Review {{file}}".into(),
+                include_apps: String::new(),
+                exclude_apps: String::new(),
                 folder_id: initial_folder_id.map(str::to_string),
                 slot: None,
                 icon: "★".into(),
@@ -3278,7 +3310,7 @@ fn invalidate_folder_edit_clears_matching_quick_edit_folder_id_without_closing_e
         .expect("quick_edit should remain open when its folder is deleted");
     assert_eq!(edit.folder_id, None);
     assert_eq!(edit.initial.folder_id, None);
-    assert!(!edit.is_dirty("Review", ":rev", "Review {{file}}"));
+    assert!(!edit.is_dirty("Review", ":rev", "Review {{file}}", "", ""));
 
     // Deleting the folder referenced by a new Quick Prompt draft (id: None) also clears folder_id.
     let mut new_quick = Some(make_quick(None, Some("f1"), Some("f1")));
@@ -3305,7 +3337,7 @@ fn invalidate_folder_edit_clears_matching_quick_edit_folder_id_without_closing_e
     let reassigned_ref = reassigned.as_ref().expect("quick_edit should stay open");
     assert_eq!(reassigned_ref.folder_id, None);
     assert_eq!(reassigned_ref.initial.folder_id.as_deref(), Some("f2"));
-    assert!(reassigned_ref.is_dirty("Review", ":rev", "Review {{file}}"));
+    assert!(reassigned_ref.is_dirty("Review", ":rev", "Review {{file}}", "", ""));
 
     // Deleting f1 while both folder_edit(f1) and quick_edit(folder=f1) are open clears both.
     let mut open_folder = Some(FolderEdit {
@@ -3316,6 +3348,8 @@ fn invalidate_folder_edit_clears_matching_quick_edit_folder_id_without_closing_e
         error: None,
         initial: FolderEditSnapshot {
             name: "Daily".into(),
+            include_apps: String::new(),
+            exclude_apps: String::new(),
             icon: "▣".into(),
             color: String::new(),
             project_only: false,
@@ -3749,48 +3783,103 @@ fn provider_model_picker_cache_reduces_repeated_frame_work_for_500_models() {
 #[test]
 fn edit_quick_prefill_body_initializes_clean_snapshot_and_tracks_edits() {
     let prefill = "Review the diff and list any edge cases.".to_string();
-    let (title, trigger, text, mut edit) =
-        crate::views::quick::build_quick_edit_state(None, None, Some(prefill.clone()));
-    assert!(title.is_empty());
-    assert!(trigger.is_empty());
-    assert_eq!(text, prefill);
-    assert_eq!(edit.id, None);
-    assert_eq!(edit.folder_id, None);
-    assert_eq!(edit.initial.text, prefill);
+    let mut init = crate::views::quick::build_quick_edit_state(None, None, Some(prefill.clone()));
+    assert!(init.title.is_empty());
+    assert!(init.trigger.is_empty());
+    assert_eq!(init.text, prefill);
+    assert!(init.include_apps.is_empty());
+    assert!(init.exclude_apps.is_empty());
+    assert_eq!(init.edit.id, None);
+    assert_eq!(init.edit.folder_id, None);
+    assert_eq!(init.edit.initial.text, prefill);
     assert!(
-        !edit.is_dirty(&title, &trigger, &text),
+        !init.edit.is_dirty(
+            &init.title,
+            &init.trigger,
+            &init.text,
+            &init.include_apps,
+            &init.exclude_apps,
+        ),
         "untouched prefilled quick prompt should start clean so Cancel closes in one click"
     );
 
-    assert!(edit.is_dirty("Diff review", &trigger, &text));
-    assert!(edit.is_dirty(&title, ":diff", &text));
-    assert!(edit.is_dirty(&title, &trigger, "Edited prefill body"));
-    edit.folder_id = Some("f1".into());
-    assert!(edit.is_dirty(&title, &trigger, &text));
-    edit.folder_id = None;
-    assert!(!edit.is_dirty(&title, &trigger, &text));
+    assert!(init.edit.is_dirty(
+        "Diff review",
+        &init.trigger,
+        &init.text,
+        &init.include_apps,
+        &init.exclude_apps,
+    ));
+    assert!(init.edit.is_dirty(
+        &init.title,
+        ":diff",
+        &init.text,
+        &init.include_apps,
+        &init.exclude_apps,
+    ));
+    assert!(init.edit.is_dirty(
+        &init.title,
+        &init.trigger,
+        "Edited prefill body",
+        &init.include_apps,
+        &init.exclude_apps,
+    ));
+    assert!(init.edit.is_dirty(
+        &init.title,
+        &init.trigger,
+        &init.text,
+        "code.exe",
+        &init.exclude_apps,
+    ));
+    init.edit.folder_id = Some("f1".into());
+    assert!(init.edit.is_dirty(
+        &init.title,
+        &init.trigger,
+        &init.text,
+        &init.include_apps,
+        &init.exclude_apps,
+    ));
+    init.edit.folder_id = None;
+    assert!(!init.edit.is_dirty(
+        &init.title,
+        &init.trigger,
+        &init.text,
+        &init.include_apps,
+        &init.exclude_apps,
+    ));
 
-    let (empty_title, empty_trigger, empty_text, empty_edit) =
-        crate::views::quick::build_quick_edit_state(None, Some("f1".into()), None);
-    assert!(empty_title.is_empty());
-    assert!(empty_trigger.is_empty());
-    assert!(empty_text.is_empty());
-    assert_eq!(empty_edit.folder_id.as_deref(), Some("f1"));
-    assert_eq!(empty_edit.initial.text, "");
-    assert!(!empty_edit.is_dirty(&empty_title, &empty_trigger, &empty_text));
+    let empty = crate::views::quick::build_quick_edit_state(None, Some("f1".into()), None);
+    assert!(empty.title.is_empty());
+    assert!(empty.trigger.is_empty());
+    assert!(empty.text.is_empty());
+    assert_eq!(empty.edit.folder_id.as_deref(), Some("f1"));
+    assert_eq!(empty.edit.initial.text, "");
+    assert!(!empty.edit.is_dirty(
+        &empty.title,
+        &empty.trigger,
+        &empty.text,
+        &empty.include_apps,
+        &empty.exclude_apps,
+    ));
 
     let existing = QuickPrompt::new("q1", "Fix", "Original body", 1);
-    let (ex_title, ex_trigger, ex_text, ex_edit) = crate::views::quick::build_quick_edit_state(
+    let ex = crate::views::quick::build_quick_edit_state(
         Some(&existing),
         None,
         Some("Ignored prefill".into()),
     );
-    assert_eq!(ex_edit.id.as_deref(), Some("q1"));
-    assert_eq!(ex_title, "Fix");
-    assert_eq!(ex_trigger, "");
-    assert_eq!(ex_text, "Original body");
-    assert_eq!(ex_edit.initial.text, "Original body");
-    assert!(!ex_edit.is_dirty(&ex_title, &ex_trigger, &ex_text));
+    assert_eq!(ex.edit.id.as_deref(), Some("q1"));
+    assert_eq!(ex.title, "Fix");
+    assert_eq!(ex.trigger, "");
+    assert_eq!(ex.text, "Original body");
+    assert_eq!(ex.edit.initial.text, "Original body");
+    assert!(!ex.edit.is_dirty(
+        &ex.title,
+        &ex.trigger,
+        &ex.text,
+        &ex.include_apps,
+        &ex.exclude_apps,
+    ));
 }
 
 #[test]
