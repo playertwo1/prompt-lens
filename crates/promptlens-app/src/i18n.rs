@@ -2037,6 +2037,17 @@ const TABLE: &[Entry] = &[
         ":review (opcional)",
         ":review (optional)",
     ),
+    ("ui.quick_include_apps_label", "Só nos apps", "Only in apps"),
+    (
+        "ui.quick_exclude_apps_label",
+        "Excluir nos apps",
+        "Exclude in apps",
+    ),
+    (
+        "ui.quick_app_filter_placeholder",
+        "windowsterminal.exe, code.exe (opcional)",
+        "windowsterminal.exe, code.exe (optional)",
+    ),
     (
         "ui.err_quick_trigger_whitespace",
         "O gatilho não pode conter espaços.",

@@ -22,14 +22,16 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
-    DeliveryMode, QuickFolder, QuickImportWarningKind, QuickPrompt, QuickRun, QuickScopeFilter,
-    SLOT_COUNT, append_to_draft, has_missing_starters, inline_prompt_snippets,
+    AppFilter, DeliveryMode, QuickFolder, QuickImportWarningKind, QuickPrompt, QuickRun,
+    QuickScopeFilter, SLOT_COUNT, app_filters_conflict, append_to_draft,
+    effective_app_filter_for_prompt, has_missing_starters, inline_prompt_snippets,
     lookup_snippet_in_prompts, replace_trigger_token, run_quick_with_library, sanitize_trigger,
     visible_folders, visible_prompts,
 };
 use promptlens_core::variables::{
     Variables, cursor_rewind_steps, expand, extract_cursor, mentions_clipboard_with_snippets,
 };
+use promptlens_platform::traits::{format_paste_override_apps, parse_paste_override_apps};
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -574,20 +576,33 @@ pub fn form_overlay(
     )
 }
 
+pub(crate) struct QuickEditInit {
+    pub title: String,
+    pub trigger: String,
+    pub text: String,
+    pub include_apps: String,
+    pub exclude_apps: String,
+    pub edit: QuickEdit,
+}
+
 pub(crate) fn build_quick_edit_state(
     prompt: Option<&QuickPrompt>,
     folder_id: Option<String>,
     prefill_body: Option<String>,
-) -> (String, String, String, QuickEdit) {
+) -> QuickEditInit {
     match prompt {
         Some(p) => {
             let project_only = !p.scope.is_global();
             let send = p.delivery_mode == DeliveryMode::Send;
             let trigger = p.trigger.clone().unwrap_or_default();
+            let include_apps = format_paste_override_apps(&p.app_filter.include_apps);
+            let exclude_apps = format_paste_override_apps(&p.app_filter.exclude_apps);
             let initial = QuickEditSnapshot {
                 title: p.title.clone(),
                 trigger: trigger.clone(),
                 text: p.text.clone(),
+                include_apps: include_apps.clone(),
+                exclude_apps: exclude_apps.clone(),
                 folder_id: p.folder_id.clone(),
                 slot: p.pin_slot,
                 icon: p.icon.clone(),
@@ -596,11 +611,13 @@ pub(crate) fn build_quick_edit_state(
                 confirm_2_clicks: p.confirm_2_clicks,
                 send,
             };
-            (
-                p.title.clone(),
+            QuickEditInit {
+                title: p.title.clone(),
                 trigger,
-                p.text.clone(),
-                QuickEdit {
+                text: p.text.clone(),
+                include_apps,
+                exclude_apps,
+                edit: QuickEdit {
                     id: Some(p.id.clone()),
                     folder_id: p.folder_id.clone(),
                     slot: p.pin_slot,
@@ -615,7 +632,7 @@ pub(crate) fn build_quick_edit_state(
                     selected_revision: None,
                     initial,
                 },
-            )
+            }
         }
         None => {
             let text = prefill_body.unwrap_or_default();
@@ -623,6 +640,8 @@ pub(crate) fn build_quick_edit_state(
                 title: String::new(),
                 trigger: String::new(),
                 text: text.clone(),
+                include_apps: String::new(),
+                exclude_apps: String::new(),
                 folder_id: folder_id.clone(),
                 slot: None,
                 icon: String::new(),
@@ -631,11 +650,13 @@ pub(crate) fn build_quick_edit_state(
                 confirm_2_clicks: false,
                 send: false,
             };
-            (
-                String::new(),
-                String::new(),
+            QuickEditInit {
+                title: String::new(),
+                trigger: String::new(),
                 text,
-                QuickEdit {
+                include_apps: String::new(),
+                exclude_apps: String::new(),
+                edit: QuickEdit {
                     id: None,
                     folder_id,
                     slot: None,
@@ -650,7 +671,7 @@ pub(crate) fn build_quick_edit_state(
                     selected_revision: None,
                     initial,
                 },
-            )
+            }
         }
     }
 }
@@ -1270,18 +1291,24 @@ impl PromptLens {
         ) {
             return false;
         }
-        let (title, trigger, text, edit) = build_quick_edit_state(prompt, folder_id, prefill_body);
+        let init = build_quick_edit_state(prompt, folder_id, prefill_body);
         self.folder_edit = None;
-        self.quick_edit = Some(edit);
+        self.quick_edit = Some(init.edit);
         self.inp
             .quick_title
-            .update(cx, |i, cx| i.set_value(title, window, cx));
+            .update(cx, |i, cx| i.set_value(init.title, window, cx));
         self.inp
             .quick_trigger
-            .update(cx, |i, cx| i.set_value(trigger, window, cx));
+            .update(cx, |i, cx| i.set_value(init.trigger, window, cx));
         self.inp
             .quick_text
-            .update(cx, |i, cx| i.set_value(text, window, cx));
+            .update(cx, |i, cx| i.set_value(init.text, window, cx));
+        self.inp
+            .quick_include_apps
+            .update(cx, |i, cx| i.set_value(init.include_apps, window, cx));
+        self.inp
+            .quick_exclude_apps
+            .update(cx, |i, cx| i.set_value(init.exclude_apps, window, cx));
         self.inp.quick_title.update(cx, |i, cx| i.focus(window, cx));
         self.quick_scroll.set_offset(Point::default());
         cx.notify();
@@ -1306,6 +1333,10 @@ impl PromptLens {
         let title = self.inp.quick_title.read(cx).value().trim().to_string();
         let raw_trigger = self.inp.quick_trigger.read(cx).value().trim().to_string();
         let text = self.inp.quick_text.read(cx).value().to_string();
+        let app_filter = AppFilter::new(
+            parse_paste_override_apps(&self.inp.quick_include_apps.read(cx).value()),
+            parse_paste_override_apps(&self.inp.quick_exclude_apps.read(cx).value()),
+        );
         if text.trim().is_empty() {
             if let Some(edit) = &mut self.quick_edit {
                 edit.error = Some("ui.err_quick_text_required");
@@ -1327,21 +1358,38 @@ impl PromptLens {
                 cx.notify();
                 return;
             };
-            let (edit_id, scope) = {
+            let (edit_id, edit_folder_id, scope) = {
                 let edit = self.quick_edit.as_ref().unwrap();
                 (
                     edit.id.clone(),
+                    edit.folder_id.clone(),
                     self.st.read(cx).quick_scope(edit.project_only),
                 )
             };
             let clean_lower = clean_trigger.to_lowercase();
-            let duplicate = self.st.read(cx).quick_lib.prompts.iter().any(|p| {
-                edit_id.as_deref() != Some(p.id.as_str())
-                    && p.scope == scope
-                    && p.trigger
-                        .as_deref()
-                        .is_some_and(|t| t.to_lowercase() == clean_lower)
-            });
+            let duplicate = {
+                let st = self.st.read(cx);
+                let candidate_filter = effective_app_filter_for_prompt(
+                    &st.quick_lib.folders,
+                    edit_folder_id.as_deref(),
+                    &app_filter,
+                );
+                st.quick_lib.prompts.iter().any(|p| {
+                    edit_id.as_deref() != Some(p.id.as_str())
+                        && p.scope == scope
+                        && p.trigger
+                            .as_deref()
+                            .is_some_and(|t| t.to_lowercase() == clean_lower)
+                        && app_filters_conflict(
+                            &candidate_filter,
+                            &effective_app_filter_for_prompt(
+                                &st.quick_lib.folders,
+                                p.folder_id.as_deref(),
+                                &p.app_filter,
+                            ),
+                        )
+                })
+            };
             if duplicate {
                 if let Some(edit) = &mut self.quick_edit {
                     edit.trigger_error = Some("ui.err_quick_trigger_duplicate");
@@ -1365,6 +1413,7 @@ impl PromptLens {
         prompt.icon = edit.icon;
         prompt.color = edit.color;
         prompt.scope = scope;
+        prompt.app_filter = app_filter;
         prompt.confirm_2_clicks = edit.confirm_2_clicks;
         prompt.delivery_mode = if edit.send {
             DeliveryMode::Send
@@ -1436,17 +1485,23 @@ impl PromptLens {
         ) {
             return;
         }
-        let (name, edit) = match folder {
+        let (name, include_apps, exclude_apps, edit) = match folder {
             Some(f) => {
                 let project_only = !f.scope.is_global();
+                let include_apps = format_paste_override_apps(&f.app_filter.include_apps);
+                let exclude_apps = format_paste_override_apps(&f.app_filter.exclude_apps);
                 let initial = FolderEditSnapshot {
                     name: f.name.clone(),
+                    include_apps: include_apps.clone(),
+                    exclude_apps: exclude_apps.clone(),
                     icon: f.icon.clone(),
                     color: f.color.clone(),
                     project_only,
                 };
                 (
                     f.name.clone(),
+                    include_apps,
+                    exclude_apps,
                     FolderEdit {
                         id: Some(f.id.clone()),
                         icon: f.icon.clone(),
@@ -1460,11 +1515,15 @@ impl PromptLens {
             None => {
                 let initial = FolderEditSnapshot {
                     name: String::new(),
+                    include_apps: String::new(),
+                    exclude_apps: String::new(),
                     icon: String::new(),
                     color: String::new(),
                     project_only: false,
                 };
                 (
+                    String::new(),
+                    String::new(),
                     String::new(),
                     FolderEdit {
                         id: None,
@@ -1482,6 +1541,12 @@ impl PromptLens {
         self.inp
             .quick_folder
             .update(cx, |i, cx| i.set_value(name, window, cx));
+        self.inp
+            .quick_folder_include_apps
+            .update(cx, |i, cx| i.set_value(include_apps, window, cx));
+        self.inp
+            .quick_folder_exclude_apps
+            .update(cx, |i, cx| i.set_value(exclude_apps, window, cx));
         self.inp
             .quick_folder
             .update(cx, |i, cx| i.focus(window, cx));
@@ -1505,6 +1570,10 @@ impl PromptLens {
             return;
         }
         let name = self.inp.quick_folder.read(cx).value().trim().to_string();
+        let app_filter = AppFilter::new(
+            parse_paste_override_apps(&self.inp.quick_folder_include_apps.read(cx).value()),
+            parse_paste_override_apps(&self.inp.quick_folder_exclude_apps.read(cx).value()),
+        );
         if name.is_empty() {
             if let Some(edit) = &mut self.folder_edit {
                 edit.error = Some("ui.err_folder_name_required");
@@ -1534,6 +1603,7 @@ impl PromptLens {
         folder.icon = edit.icon;
         folder.color = edit.color;
         folder.scope = scope;
+        folder.app_filter = app_filter;
         self.st.update(cx, |s, cx| s.save_quick_folder(folder, cx));
         self.refocus(window, cx);
         cx.notify();
@@ -1888,6 +1958,56 @@ fn pick_row<T: IntoElement>(ui: &Ui, label: &'static str, chips: Vec<T>) -> AnyE
                 .items_center()
                 .gap(px(6.))
                 .children(chips),
+        )
+        .into_any_element()
+}
+
+fn app_filter_inputs(
+    ui: &Ui,
+    include_input: &gpui::Entity<InputState>,
+    exclude_input: &gpui::Entity<InputState>,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(160.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(ui.field_label(ui.l.t("ui.quick_include_apps_label")))
+                .child(
+                    div()
+                        .font_family(ui.fonts.mono.clone())
+                        .child(framed_input_state(
+                            ui,
+                            ui.l.t("ui.quick_include_apps_label"),
+                            include_input,
+                            false,
+                        )),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(160.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(ui.field_label(ui.l.t("ui.quick_exclude_apps_label")))
+                .child(
+                    div()
+                        .font_family(ui.fonts.mono.clone())
+                        .child(framed_input_state(
+                            ui,
+                            ui.l.t("ui.quick_exclude_apps_label"),
+                            exclude_input,
+                            false,
+                        )),
+                ),
         )
         .into_any_element()
 }
@@ -2247,6 +2367,11 @@ fn quick_editor(
         )
         .when_some(edit.error, |d, key| d.child(ui.field_error(ui.l.t(key))))
         .child(pick_row(ui, "ui.quick_folder_label", folder_chips))
+        .child(app_filter_inputs(
+            ui,
+            &this.inp.quick_include_apps,
+            &this.inp.quick_exclude_apps,
+        ))
         .child(pick_row(ui, "ui.quick_slot_label", slot_chips))
         .child(pick_row(ui, "ui.quick_icon_label", icon_chips))
         .child(pick_row(ui, "ui.quick_color_label", color_chips))
@@ -2370,6 +2495,11 @@ fn folder_editor(
             edit.error.is_some(),
         ))
         .when_some(edit.error, |d, key| d.child(ui.field_error(ui.l.t(key))))
+        .child(app_filter_inputs(
+            ui,
+            &this.inp.quick_folder_include_apps,
+            &this.inp.quick_folder_exclude_apps,
+        ))
         .child(pick_row(ui, "ui.quick_icon_label", icon_chips))
         .child(
             div().flex().items_center().gap(px(8.)).child(
