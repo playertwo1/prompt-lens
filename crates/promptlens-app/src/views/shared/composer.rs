@@ -592,7 +592,7 @@ pub fn quick_pills(
         .rounded(px(RADIUS_SM))
         .border_1()
         .border_color(ui.p.border())
-        .bg(ui.p.bg())
+        .bg(ui.p.surface())
         .child(
             ui.pill(
                 "opt-target-user",

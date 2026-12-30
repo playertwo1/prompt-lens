@@ -659,7 +659,7 @@ impl AppState {
             project_name,
             project_accessible: self.project_accessible,
             mode_id,
-            target: self.optimization_target,
+            target: self.settings.optimization_target,
             style,
             structure: structure.as_ref(),
             agent: self.settings.agent.as_deref(),

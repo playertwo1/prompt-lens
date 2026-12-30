@@ -963,6 +963,7 @@ mod tests {
             prepared: None,
             context_block: None,
             assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+            origins: vec![],
         };
 
         // Diverged composer ab_mode (Style/Structure) during an active Models comparison

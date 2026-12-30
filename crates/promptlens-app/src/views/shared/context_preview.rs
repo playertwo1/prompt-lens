@@ -1409,7 +1409,10 @@ pub fn token_controls_strip(
                                 .hover(move |s| s.bg(p.hover()))
                         })
                         .focusable_ring(this.focus.get(o200k_id, cx), p)
-                        .tooltip(move |window, cx| ui.tooltip(o200k_tip.clone(), window, cx))
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(o200k_tip.clone())
+                                .build(window, cx)
+                        })
                         .child(
                             ui.micro(ui.l.t("ui.tokenizer_o200k_label"))
                                 .text_color(if is_o200k { p.primary() } else { p.text() }),
@@ -1450,7 +1453,10 @@ pub fn token_controls_strip(
                                 .hover(move |s| s.bg(p.hover()))
                         })
                         .focusable_ring(this.focus.get(cl100k_id, cx), p)
-                        .tooltip(move |window, cx| ui.tooltip(cl100k_tip.clone(), window, cx))
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(cl100k_tip.clone())
+                                .build(window, cx)
+                        })
                         .child(
                             ui.micro(ui.l.t("ui.tokenizer_cl100k_label"))
                                 .text_color(if is_cl100k { p.primary() } else { p.text() }),

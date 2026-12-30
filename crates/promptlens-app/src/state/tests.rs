@@ -4687,6 +4687,7 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
                 prepared: None,
                 context_block: None,
                 assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+                origins: vec![],
             });
             s
         });
@@ -4864,6 +4865,7 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
         prepared: None,
         context_block: None,
         assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+        origins: vec![],
     };
     assert!(ab.is_busy());
     ab.slot_mut(AbSlotId::A).cancel.cancel();
@@ -5050,6 +5052,7 @@ fn adopt_ab_slot_state_is_idempotent_and_avoids_duplicate_undo() {
         prepared: None,
         context_block: None,
         assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+        origins: vec![],
     });
 
     // First adoption of Slot A succeeds and records one undo entry.
@@ -5122,6 +5125,7 @@ fn is_enhance_or_ab_busy_covers_single_and_ab_flows() {
         prepared: None,
         context_block: None,
         assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+        origins: vec![],
     });
     assert!(state.is_enhance_or_ab_busy());
 
@@ -5347,6 +5351,7 @@ fn retry_ab_slot_preserves_slot_quick_for_adopt_ab_slot_state() {
                 prepared: Some(prepared_for_test.clone()),
                 context_block: Some(ContextBlock::default()),
                 assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+                origins: vec![],
             });
             s
         });
@@ -5469,6 +5474,7 @@ fn retry_ab_slot_persists_composer_models_only_in_models_mode_and_preserves_vari
             prepared: None,
             context_block: None,
             assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+            origins: vec![],
         };
 
     // Style mode: retrying a failed slot with a new model does NOT overwrite composer picks,
@@ -6609,6 +6615,7 @@ fn ab_compare_evaluates_deterministic_output_assertions_on_slot_completion() {
                         max_latency_ms: Some(500),
                         ..Default::default()
                     },
+                    origins: vec![],
                 });
                 s
             })
