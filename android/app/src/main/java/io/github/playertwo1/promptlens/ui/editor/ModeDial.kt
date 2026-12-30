@@ -262,7 +262,9 @@ private fun Dial(
                         }
                         if (turning == null) {
                             val up = currentEvent.changes.firstOrNull { it.id == down.id }
-                            val tapped = up != null && !up.pressed && !up.isConsumed &&
+                            val tapped = up != null &&
+                                !up.pressed &&
+                                !up.isConsumed &&
                                 (up.position - down.position).getDistance() < viewConfiguration.touchSlop
                             if (tapped) {
                                 // Topo = -90 graus na tela; o nome tocado vem para baixo do ponteiro.
