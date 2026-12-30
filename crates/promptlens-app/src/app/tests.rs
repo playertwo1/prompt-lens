@@ -2847,6 +2847,74 @@ fn cached_diff_retains_alternating_ab_pairs_and_bounds_capacity_to_four() {
 }
 
 #[test]
+fn cached_line_diff_reuses_rc_matches_uncached_and_evicts_lru_entries() {
+    let cache: LineDiffCache = RefCell::new(VecDeque::with_capacity(LINE_DIFF_CACHE_CAPACITY));
+    let calls = Cell::new(0usize);
+    let compute = |before: &str, after: &str| {
+        calls.set(calls.get() + 1);
+        line_diff(before, after)
+    };
+
+    let before = "line 1\nline 2\nline 3";
+    let after_a = "line 1\nline 2 updated\nline 3";
+    let after_b = "line 1\nline 2\nline 3\nline 4";
+
+    // First lookup computes once and matches uncached line_diff byte for byte.
+    let a1 = cached_line_diff_with(&cache, before, after_a, compute);
+    assert_eq!(calls.get(), 1);
+    assert_eq!(*a1, line_diff(before, after_a));
+
+    // Repeated lookup with identical inputs reuses the exact Rc without recomputing.
+    let a2 = cached_line_diff_with(&cache, before, after_a, compute);
+    assert!(Rc::ptr_eq(&a1, &a2));
+    assert_eq!(calls.get(), 1);
+
+    // Changing either input misses the cache and computes immediately.
+    let b1 = cached_line_diff_with(&cache, before, after_b, compute);
+    assert_eq!(calls.get(), 2);
+    assert!(!Rc::ptr_eq(&a1, &b1));
+    assert_eq!(*b1, line_diff(before, after_b));
+
+    let before_changed = cached_line_diff_with(&cache, "other\nline 2", after_a, compute);
+    assert_eq!(calls.get(), 3);
+    assert!(!Rc::ptr_eq(&a1, &before_changed));
+
+    // Fill cache to capacity (8 entries) while keeping A hot via LRU touch.
+    for i in 0..(LINE_DIFF_CACHE_CAPACITY - 3) {
+        let variant = format!("variant {i}");
+        let _ = cached_line_diff_with(&cache, before, &variant, compute);
+    }
+    assert_eq!(cache.borrow().len(), LINE_DIFF_CACHE_CAPACITY);
+    let calls_before_touch = calls.get();
+
+    // Touching A promotes it to most-recently-used without recomputation.
+    assert!(Rc::ptr_eq(
+        &a1,
+        &cached_line_diff_with(&cache, before, after_a, compute)
+    ));
+    assert_eq!(calls.get(), calls_before_touch);
+
+    // Inserting one more entry evicts the least-recently-used entry (after_b), while A stays resident.
+    let overflow = cached_line_diff_with(&cache, before, "overflow variant", compute);
+    assert_eq!(cache.borrow().len(), LINE_DIFF_CACHE_CAPACITY);
+    assert_eq!(calls.get(), calls_before_touch + 1);
+    assert!(Rc::ptr_eq(
+        &a1,
+        &cached_line_diff_with(&cache, before, after_a, compute)
+    ));
+    assert!(Rc::ptr_eq(
+        &overflow,
+        &cached_line_diff_with(&cache, before, "overflow variant", compute)
+    ));
+    assert_eq!(calls.get(), calls_before_touch + 1);
+
+    // Looking up evicted after_b recomputes and returns a fresh Rc.
+    let b2 = cached_line_diff_with(&cache, before, after_b, compute);
+    assert!(!Rc::ptr_eq(&b1, &b2));
+    assert_eq!(calls.get(), calls_before_touch + 2);
+}
+
+#[test]
 fn inline_triggers_are_gated_in_mini_mode_and_when_overlays_are_open() {
     // Collapsed Mini Mode never allows invisible inline trigger matching or confirmation.
     assert!(!inline_triggers_allowed(Mode::Mini, true, false, false));

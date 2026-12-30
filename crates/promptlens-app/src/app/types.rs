@@ -1022,6 +1022,7 @@ impl PromptLens {
             result_list_sync: Cell::new(None),
             followup_has_text: false,
             diff_cache: RefCell::new(VecDeque::with_capacity(DIFF_CACHE_CAPACITY)),
+            line_diff_cache: RefCell::new(VecDeque::with_capacity(LINE_DIFF_CACHE_CAPACITY)),
             packed_preview_cache: RefCell::new(None),
             item_preview_cache: RefCell::new(None),
             model_picker_cache: RefCell::new(None),

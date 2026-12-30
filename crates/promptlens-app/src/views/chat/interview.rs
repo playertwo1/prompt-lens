@@ -1718,12 +1718,7 @@ fn proposal(
     };
     if tab != ProposalTab::Original && current.trim() != original.trim() {
         let mut diff = area::panel(ui).child(ui.label(ui.l.t("ui.chat_changes")));
-        let diff_lines = this
-            .areas
-            .chat
-            .proposal_diff
-            .borrow_mut()
-            .get_or_compute(&original, &current);
+        let diff_lines = this.cached_line_diff(&original, &current);
         for line in diff_lines.iter() {
             let (mark, color) = match line.kind {
                 DiffKind::Same => continue,
@@ -2079,12 +2074,7 @@ fn quality_review_card(
                         .text_color(p.muted()),
                 );
             let mut diff_box = area::panel(ui);
-            let diff_lines = this
-                .areas
-                .chat
-                .finding_diff
-                .borrow_mut()
-                .get_or_compute(&interview.goal, edited.as_ref());
+            let diff_lines = this.cached_line_diff(&interview.goal, edited.as_ref());
             for line in diff_lines.iter() {
                 let (mark, color) = match line.kind {
                     DiffKind::Same => (" ", p.muted()),
@@ -2123,7 +2113,6 @@ fn quality_review_card(
                                         state.fix_finding(catalog, &fid_fix, &updated, None)
                                     });
                                     this.areas.chat.fixing_finding = None;
-                                    this.areas.chat.finding_diff.borrow_mut().clear();
                                     cx.notify();
                                 }
                             })
@@ -2137,7 +2126,6 @@ fn quality_review_card(
                         )
                         .on_activate(cx, |this, _, cx| {
                             this.areas.chat.fixing_finding = None;
-                            this.areas.chat.finding_diff.borrow_mut().clear();
                             cx.notify();
                         }),
                     ),
