@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -56,6 +55,7 @@ import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
+import io.github.playertwo1.promptlens.ui.components.LensTextField
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.components.plainMarkdown
 import io.github.playertwo1.promptlens.ui.components.previewLine
@@ -765,14 +765,11 @@ internal fun DebateBody(run: SwarmRun, isPrivate: Boolean, actions: SwarmRunActi
             style = LensTheme.type.action,
             color = LensTheme.colors.text,
         )
-        OutlinedTextField(
+        LensTextField(
             value = answer,
             onValueChange = { answer = it },
-            label = { Text(stringResource(R.string.swarm_run_answer_label)) },
-            textStyle = LensTheme.type.body.copy(color = LensTheme.colors.text),
-            shape = LensTheme.shapes.control,
+            label = stringResource(R.string.swarm_run_answer_label),
             minLines = 2,
-            modifier = Modifier.fillMaxWidth(),
         )
         LensPrimaryButton(
             text = stringResource(R.string.swarm_run_answer_send),

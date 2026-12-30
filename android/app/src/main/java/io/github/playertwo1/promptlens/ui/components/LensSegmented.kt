@@ -32,12 +32,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.playertwo1.promptlens.R
@@ -59,12 +61,15 @@ fun LensSegmented(
     enabled: Boolean = true,
     @DrawableRes icons: List<Int?> = emptyList(),
     wrap: Boolean = false,
+    optionTags: List<String> = emptyList(),
+    /** Largura mínima por opção para dividir a linha; rótulos curtos podem usar menos. */
+    minSegment: Dp = MinEqualSegment,
 ) {
     val colors = LensTheme.colors
     val shape = LensTheme.shapes.control
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val largeFont = LocalConfiguration.current.fontScale >= LARGE_FONT_SCALE
-        val fitsEqually = !largeFont && !wrap && (maxWidth - 8.dp - 4.dp * (options.size - 1)) / options.size >= MinEqualSegment
+        val fitsEqually = !largeFont && !wrap && (maxWidth - 8.dp - 4.dp * (options.size - 1)) / options.size >= minSegment
         val scrollState = rememberScrollState()
         val wrapped = largeFont || wrap
         Column(
@@ -92,7 +97,7 @@ fun LensSegmented(
                                 selected = index == selectedIndex,
                                 enabled = enabled,
                                 wrap = true,
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                modifier = Modifier.weight(1f).fillMaxHeight().optionTag(optionTags, index),
                                 onClick = { onSelect(index) },
                             )
                         }
@@ -111,7 +116,7 @@ fun LensSegmented(
                             selected = index == selectedIndex,
                             enabled = enabled,
                             wrap = false,
-                            modifier = if (fitsEqually) Modifier.weight(1f) else Modifier.widthIn(min = FixedSegment),
+                            modifier = (if (fitsEqually) Modifier.weight(1f) else Modifier.widthIn(min = FixedSegment)).optionTag(optionTags, index),
                             onClick = { onSelect(index) },
                         )
                     }
@@ -120,6 +125,8 @@ fun LensSegmented(
         }
     }
 }
+
+private fun Modifier.optionTag(tags: List<String>, index: Int): Modifier = tags.getOrNull(index)?.let { testTag(it) } ?: this
 
 @Composable
 private fun Segment(

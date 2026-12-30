@@ -51,8 +51,8 @@ fun LensEditorField(
     minHeight: androidx.compose.ui.unit.Dp = 120.dp,
     counter: String? = null,
     chips: (@Composable RowScope.() -> Unit)? = null,
-    footer: @Composable RowScope.() -> Unit = {},
-    trailing: @Composable RowScope.() -> Unit = {},
+    footer: (@Composable RowScope.() -> Unit)? = null,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
     fieldDescription: String = placeholder,
     framed: Boolean = true,
 ) {
@@ -122,14 +122,16 @@ fun LensEditorField(
             color = if (framed || !focused) colors.divider else colors.accent,
             thickness = 1.dp,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            footer()
-            Spacer(Modifier.weight(1f))
-            trailing()
+        if (footer != null || trailing != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                footer?.invoke(this)
+                Spacer(Modifier.weight(1f))
+                trailing?.invoke(this)
+            }
         }
     }
 }

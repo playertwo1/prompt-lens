@@ -18,9 +18,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -72,17 +74,34 @@ internal fun DrawScope.drawIris(radius: Float, hole: Float, rotation: Float, pat
     irisBlades(radius, hole, rotation).forEachIndexed { index, blade -> drawBlade(index, blade, radius, path) }
 }
 
+/** Íris com uma cor por lâmina ([colorOf]) e uma fresta de [gap] px entre elas, para cada lâmina contar sozinha. */
+internal fun DrawScope.drawIris(radius: Float, hole: Float, rotation: Float, path: Path, gap: Float, colorOf: (Int) -> Color) {
+    irisBlades(radius - gap, hole, rotation).forEachIndexed { index, blade ->
+        // Afasta a lâmina do centro na direção do próprio meio.
+        val middle = (blade.inner + blade.innerNext + blade.outer + blade.outerNext) / 4f
+        val shift = middle / middle.getDistance() * gap
+        translate(shift.x, shift.y) {
+            bladePath(blade, radius - gap, path)
+            drawPath(path, colorOf(index))
+        }
+    }
+}
+
 private fun DrawScope.drawBlade(index: Int, blade: IrisBlade, radius: Float, path: Path) {
+    bladePath(blade, radius, path)
+    val color = LensBrand.Blades[index % LensBrand.Blades.size]
+    drawPath(path, color)
+    // O contorno na mesma cor fecha a fresta que a suavização deixa entre lâminas vizinhas.
+    drawPath(path, color, style = Stroke(width = 1f))
+}
+
+private fun DrawScope.bladePath(blade: IrisBlade, radius: Float, path: Path) {
     path.rewind()
     path.moveTo(center.x + blade.inner.x, center.y + blade.inner.y)
     path.lineTo(center.x + blade.innerNext.x, center.y + blade.innerNext.y)
     path.lineTo(center.x + blade.outerNext.x, center.y + blade.outerNext.y)
     path.arcTo(Rect(center, radius), blade.outerNext.angleDegrees(), -BLADE_SWEEP, forceMoveTo = false)
     path.close()
-    val color = LensBrand.Blades[index % LensBrand.Blades.size]
-    drawPath(path, color)
-    // O contorno na mesma cor fecha a fresta que a suavização deixa entre lâminas vizinhas.
-    drawPath(path, color, style = Stroke(width = 1f))
 }
 
 /** Quanto uma lâmina saiu do lugar: deslocamento em partes do raio e giro em graus. */

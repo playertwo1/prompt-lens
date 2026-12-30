@@ -71,10 +71,12 @@ import io.github.playertwo1.promptlens.agent.catalog.CatalogCapableAdapter
 import io.github.playertwo1.promptlens.agent.codex.CodexAdapter
 import io.github.playertwo1.promptlens.agent.gemini.GeminiApiAdapter
 import io.github.playertwo1.promptlens.agent.history.HistoryStatus
+import io.github.playertwo1.promptlens.ui.components.IrisMark
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
 import io.github.playertwo1.promptlens.ui.components.LensListRow
+import io.github.playertwo1.promptlens.ui.components.LensMarkIris
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensProgress
@@ -83,7 +85,7 @@ import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.components.announces
-import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
+import io.github.playertwo1.promptlens.ui.components.lights
 import io.github.playertwo1.promptlens.ui.keyboardFillsWindow
 import io.github.playertwo1.promptlens.ui.project.RowArrow
 import io.github.playertwo1.promptlens.ui.skills.ActiveSkillBar
@@ -490,14 +492,14 @@ fun ContasContent(
         LensCaption(stringResource(R.string.contas_loading))
     }
     unavailable.forEach { provider ->
-        LensSectionTitle(text = provider.displayName)
         LensListRow(
             headline = provider.displayName,
             supporting = stringResource(R.string.contas_unavailable_label, provider.reason),
             leading = { LensTile(icon = R.drawable.ic_lock) },
+            horizontalPadding = 0.dp,
         )
     }
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(24.dp))
     FunctionChoiceSection(useCases = useCases)
     Spacer(Modifier.height(10.dp))
     LensCaption(stringResource(R.string.contas_note))
@@ -556,16 +558,19 @@ private fun ProviderSection(
     val title = if (isCodex) stringResource(R.string.contas_codex_label) else adapter.displayName
     val waiting = loginState is LoginState.Waiting && loginState.providerId == adapter.providerId
     val failed = (loginState as? LoginState.Failed)?.takeIf { it.providerId == adapter.providerId }
-    LensSectionTitle(text = title)
-    if (isCodex && accounts.isEmpty()) {
-        LensCaption(stringResource(R.string.contas_codex_intro))
-    }
     if (accounts.isEmpty()) {
         LensListRow(
             headline = title,
             supporting = stringResource(R.string.contas_status_disconnected),
-            leading = { LensTile(icon = R.drawable.ic_user) },
+            leading = { AccountIris(IrisMark.Closed) },
+            horizontalPadding = 0.dp,
             trailing = if (loginBusy || enteringKey) null else ({ SmallAction(stringResource(R.string.contas_connect), subject = title) { connect(null) } }),
+        )
+        if (isCodex) LensCaption(stringResource(R.string.contas_codex_intro), modifier = Modifier.padding(start = AccountIndent, bottom = 8.dp))
+    } else {
+        LensSectionTitle(
+            text = title,
+            action = if (loginBusy || enteringKey) null else ({ SmallAction(stringResource(R.string.contas_add_account), subject = title) { connect(null) } }),
         )
     }
     if (enteringKey) {
@@ -598,7 +603,7 @@ private fun ProviderSection(
     }
     if (waiting) {
         LensNote(text = stringResource(R.string.contas_login_waiting))
-        Row(modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)) {
+        Row(modifier = Modifier.padding(bottom = 8.dp)) {
             SmallAction(stringResource(R.string.contas_login_cancel), onClick = onCancelLogin)
         }
     }
@@ -621,14 +626,24 @@ private fun ProviderSection(
                 account.detail,
                 stringResource(R.string.contas_capabilities, capabilities),
             ).joinToString("\n"),
-            leading = { LensTile(icon = R.drawable.ic_user) },
+            leading = {
+                AccountIris(
+                    when {
+                        isPaused -> IrisMark.Some
+                        account.status == AccountStatus.Ready -> IrisMark.All
+                        else -> IrisMark.One
+                    },
+                )
+            },
+            horizontalPadding = 0.dp,
             trailing = if (catalogCapable) ({ RowArrow() }) else null,
             onClick = if (catalogCapable) ({ onOpenCatalog(account.ref) }) else null,
         )
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
+            // O texto da ação tem 8 dp de folga própria: assim ele alinha com o nome da conta.
+            modifier = Modifier.padding(start = AccountIndent - 8.dp),
         ) {
             if (account.status == AccountStatus.ReauthRequired && !loginBusy) {
                 SmallAction(stringResource(R.string.contas_connect), subject = account.displayName) { connect(account.ref) }
@@ -639,12 +654,16 @@ private fun ProviderSection(
             ) { onTogglePause(account) }
             SmallAction(stringResource(R.string.contas_disconnect), subject = account.displayName) { onDisconnect(account) }
         }
-        LensRowDivider()
-    }
-    if (accounts.isNotEmpty() && !loginBusy && !enteringKey) {
-        SmallAction(stringResource(R.string.contas_add_account), subject = title) { connect(null) }
     }
 }
+
+/** Situação da conta em lâminas: todas acesas quando pronta, metade pausada, uma pedindo atenção, nenhuma sem conta. */
+@Composable
+private fun AccountIris(mark: IrisMark) {
+    LensMarkIris(size = 42.dp, hole = if (mark == IrisMark.Closed) 0f else 0.4f, isLit = mark::lights)
+}
+
+private val AccountIndent = 54.dp
 
 /**
  * Retorna a nova escolha ao tocar em uma conta, ou `null` quando a conta já está selecionada
@@ -692,6 +711,7 @@ private fun FunctionChoiceSection(useCases: AgentUseCases) {
             headline = account.displayName,
             supporting = if (selected) stringResource(R.string.contas_status_ready) else null,
             leading = { LensTile(icon = R.drawable.ic_user) },
+            horizontalPadding = 0.dp,
             trailing = { if (selected) CheckIcon() },
             onClick = { selectAccountChoice(choice, account.ref)?.let(save) },
         )
@@ -723,6 +743,7 @@ private fun FunctionChoiceSection(useCases: AgentUseCases) {
                 LensListRow(
                     headline = model.name,
                     supporting = model.id,
+                    horizontalPadding = 0.dp,
                     trailing = { if (selected) CheckIcon() },
                     onClick = { save(FunctionChoice(saved, model.id)) },
                 )

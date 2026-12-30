@@ -3,10 +3,11 @@ package io.github.playertwo1.promptlens.ui.swarm
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -18,19 +19,25 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.core.SwarmTemplateId
 import io.github.playertwo1.promptlens.editor.FailureReason
 import io.github.playertwo1.promptlens.swarm.SwarmEnhanceResult
 import io.github.playertwo1.promptlens.swarm.SwarmSelectionMode
+import io.github.playertwo1.promptlens.ui.components.IrisMark
+import io.github.playertwo1.promptlens.ui.components.IrisOption
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
-import io.github.playertwo1.promptlens.ui.components.LensFilterChip
+import io.github.playertwo1.promptlens.ui.components.LensIrisSelector
+import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensMotion
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
+import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.editor.improveFailureMessage
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
@@ -134,36 +141,40 @@ class SwarmDynamicState(
     }
 }
 
-/** Chips dos 7 modelos oficiais, usados nesta tela e no Melhorar. */
-@OptIn(ExperimentalLayoutApi::class)
+/** Lista dos 7 modelos oficiais, usada nesta tela e no Melhorar. */
 @Composable
-internal fun SwarmTemplateChips(
+internal fun SwarmTemplateList(
     selected: List<SwarmTemplateId>,
     onClick: (SwarmTemplateId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    FlowRow(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
+    val colors = LensTheme.colors
+    Column(modifier = modifier.fillMaxWidth()) {
         SwarmTemplateId.entries.forEach { id ->
             key(id) {
-                LensFilterChip(
-                    label = stringResource(id.titleRes),
-                    selected = id in selected,
-                    onClick = { onClick(id) },
-                    modifier = Modifier.testTag("swarm_pick_${id.wireName}"),
+                val active = id in selected
+                LensListRow(
+                    headline = stringResource(id.titleRes),
+                    leading = { LensTile(id.iconRes, tint = if (active) colors.accent else colors.textSecondary) },
+                    trailing = if (active) ({ SelectedMark() }) else null,
+                    modifier = Modifier
+                        .testTag("swarm_pick_${id.wireName}")
+                        .selectable(selected = active, role = Role.Button, onClick = { onClick(id) }),
+                    horizontalPadding = 0.dp,
                 )
             }
         }
     }
 }
 
+@Composable
+private fun SelectedMark() {
+    Icon(painter = painterResource(R.drawable.ic_check), contentDescription = null, tint = LensTheme.colors.accent, modifier = Modifier.size(20.dp))
+}
+
 /** Marca ou desmarca [id], mantendo a ordem de escolha. */
 internal fun List<SwarmTemplateId>.toggled(id: SwarmTemplateId): List<SwarmTemplateId> = if (id in this) this - id else this + id
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SwarmModeSelector(
     state: SwarmDynamicState,
@@ -179,32 +190,35 @@ internal fun SwarmModeSelector(
             .animateContentSize(animationSpec = contentSpec),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            SwarmModeKind.entries.forEach { kind ->
-                key(kind) {
-                    LensFilterChip(
-                        label = stringResource(
-                            when (kind) {
-                                SwarmModeKind.Manual -> R.string.skills_mode_manual
-                                SwarmModeKind.Combined -> R.string.skills_mode_combined
-                                SwarmModeKind.Auto -> R.string.skills_mode_auto
-                            },
-                        ),
-                        selected = state.kind == kind,
-                        onClick = {
-                            // O Combinado parte do modelo já escolhido.
-                            if (kind == SwarmModeKind.Combined && state.combined.isEmpty()) state.combined = listOf(template)
-                            state.kind = kind
+        LensIrisSelector(
+            SwarmModeKind.entries.map { kind ->
+                IrisOption(
+                    label = stringResource(
+                        when (kind) {
+                            SwarmModeKind.Manual -> R.string.skills_mode_manual
+                            SwarmModeKind.Combined -> R.string.skills_mode_combined
+                            SwarmModeKind.Auto -> R.string.skills_mode_auto
                         },
-                        modifier = Modifier.testTag("swarm_kind_${kind.name.lowercase()}"),
-                    )
-                }
-            }
-        }
+                    ),
+                    mark = when (kind) {
+                        SwarmModeKind.Manual -> IrisMark.One
+                        SwarmModeKind.Combined -> IrisMark.Some
+                        SwarmModeKind.Auto -> IrisMark.All
+                    },
+                    selected = state.kind == kind,
+                    testTag = "swarm_kind_${kind.name.lowercase()}",
+                    onClick = {
+                        // O Combinado parte do modelo já escolhido.
+                        if (kind == SwarmModeKind.Combined && state.combined.isEmpty()) state.combined = listOf(template)
+                        state.kind = kind
+                    },
+                )
+            },
+        )
         when (state.kind) {
-            SwarmModeKind.Manual -> SwarmTemplateChips(selected = listOf(template), onClick = onTemplate)
+            SwarmModeKind.Manual -> SwarmTemplateList(selected = listOf(template), onClick = onTemplate)
             SwarmModeKind.Combined -> {
-                SwarmTemplateChips(selected = state.combined, onClick = { state.combined = state.combined.toggled(it) })
+                SwarmTemplateList(selected = state.combined, onClick = { state.combined = state.combined.toggled(it) })
                 if (state.combined.isEmpty()) LensCaption(stringResource(R.string.swarm_unavailable))
             }
             SwarmModeKind.Auto -> LensCaption(stringResource(R.string.swarm_dynamic_auto_hint))

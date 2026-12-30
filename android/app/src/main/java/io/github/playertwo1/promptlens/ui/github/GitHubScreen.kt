@@ -1,17 +1,14 @@
 package io.github.playertwo1.promptlens.ui.github
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -21,16 +18,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.BuildConfig
@@ -46,12 +40,14 @@ import io.github.playertwo1.promptlens.ui.components.GitHubDeviceCodeCard
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
+import io.github.playertwo1.promptlens.ui.components.LensExpandTitle
 import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
+import io.github.playertwo1.promptlens.ui.components.LensTextField
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.components.LineField
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
@@ -137,15 +133,11 @@ fun GitHubPanel(
                     onClick = { onStartDeviceFlow?.invoke() },
                     enabled = !isBusy,
                 )
-                TextButton(
-                    onClick = { showPatFallback = !showPatFallback },
-                    enabled = !isBusy,
-                ) {
-                    Text(
-                        text = stringResource(R.string.github_use_pat_fallback),
-                        color = colors.accent,
-                    )
-                }
+                LensExpandTitle(
+                    text = stringResource(R.string.github_use_pat_fallback),
+                    expanded = showPatFallback,
+                    onToggle = { if (!isBusy) showPatFallback = !showPatFallback },
+                )
                 if (showPatFallback) {
                     PatTokenInput(
                         tokenInput = tokenInput,
@@ -334,20 +326,18 @@ fun GitHubPanel(
                         style = LensTheme.type.body,
                         color = colors.text,
                     )
-                    OutlinedTextField(
+                    LensTextField(
                         value = prTitleInput,
                         onValueChange = { prTitleInput = it },
-                        label = { Text(stringResource(R.string.github_pr_create_title)) },
+                        label = stringResource(R.string.github_pr_create_title),
                         singleLine = true,
                         enabled = !isBusy,
-                        modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    LensTextField(
                         value = prBodyInput,
                         onValueChange = { prBodyInput = it },
-                        label = { Text(stringResource(R.string.github_pr_body_label)) },
+                        label = stringResource(R.string.github_pr_body_label),
                         enabled = !isBusy,
-                        modifier = Modifier.fillMaxWidth(),
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -459,12 +449,6 @@ internal fun GitHubAuthGuideSection(
     val colors = LensTheme.colors
     var expanded by rememberSaveable { mutableStateOf(false) }
     var linkErrorRes by remember { mutableStateOf<Int?>(null) }
-    val actionLabel = stringResource(
-        if (expanded) R.string.github_guide_hide else R.string.github_guide_show,
-    )
-    val expandedStateLabel = stringResource(
-        if (expanded) R.string.state_expanded else R.string.state_collapsed,
-    )
     val openValidatedLink: (String) -> Unit = { url ->
         if (!LoginFlow.isAllowedLoginUrl(url)) {
             linkErrorRes = R.string.github_guide_link_invalid
@@ -474,66 +458,44 @@ internal fun GitHubAuthGuideSection(
         }
     }
 
-    LensCard {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-                    .clickable(role = Role.Button, onClickLabel = actionLabel) { expanded = !expanded }
-                    .semantics {
-                        stateDescription = expandedStateLabel
-                    },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = stringResource(R.string.github_guide_title),
-                    style = LensTheme.type.action,
-                    color = colors.text,
-                    modifier = Modifier
-                        .weight(1f)
-                        .semantics { heading() },
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LensExpandTitle(
+            text = stringResource(R.string.github_guide_title),
+            expanded = expanded,
+            onToggle = { expanded = !expanded },
+        )
+        AnimatedVisibility(visible = expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                GuideStepBlock(
+                    title = stringResource(R.string.github_guide_pat_title),
+                    steps = stringResource(R.string.github_guide_pat_steps),
+                    linkLabel = stringResource(R.string.github_guide_pat_link),
+                    url = GitHubAuthLinks.FINE_GRAINED_PAT_URL,
+                    enabled = enabled,
+                    onOpenLink = openValidatedLink,
                 )
-                Text(
-                    text = actionLabel,
-                    style = LensTheme.type.action,
-                    color = colors.accent,
+                GuideStepBlock(
+                    title = stringResource(R.string.github_guide_oauth_title),
+                    steps = stringResource(R.string.github_guide_oauth_steps),
+                    linkLabel = stringResource(R.string.github_guide_oauth_link),
+                    url = GitHubAuthLinks.OAUTH_APP_URL,
+                    enabled = enabled,
+                    onOpenLink = openValidatedLink,
                 )
-            }
-            AnimatedVisibility(visible = expanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    GuideStepBlock(
-                        title = stringResource(R.string.github_guide_pat_title),
-                        steps = stringResource(R.string.github_guide_pat_steps),
-                        linkLabel = stringResource(R.string.github_guide_pat_link),
-                        url = GitHubAuthLinks.FINE_GRAINED_PAT_URL,
-                        enabled = enabled,
-                        onOpenLink = openValidatedLink,
+                if (linkErrorRes != null) {
+                    LensNote(
+                        text = stringResource(linkErrorRes ?: R.string.failure_browser),
+                        borderColor = colors.error,
                     )
-                    GuideStepBlock(
-                        title = stringResource(R.string.github_guide_oauth_title),
-                        steps = stringResource(R.string.github_guide_oauth_steps),
-                        linkLabel = stringResource(R.string.github_guide_oauth_link),
-                        url = GitHubAuthLinks.OAUTH_APP_URL,
+                }
+                if (onSaveOAuthClientId != null) {
+                    OAuthClientIdEditor(
+                        savedClientId = customOAuthClientId,
+                        hasBuildDefaultClientId = hasBuildDefaultClientId,
                         enabled = enabled,
-                        onOpenLink = openValidatedLink,
+                        onSave = onSaveOAuthClientId,
+                        onClear = onClearOAuthClientId,
                     )
-                    if (linkErrorRes != null) {
-                        LensNote(
-                            text = stringResource(linkErrorRes ?: R.string.failure_browser),
-                            borderColor = colors.error,
-                        )
-                    }
-                    if (onSaveOAuthClientId != null) {
-                        OAuthClientIdEditor(
-                            savedClientId = customOAuthClientId,
-                            hasBuildDefaultClientId = hasBuildDefaultClientId,
-                            enabled = enabled,
-                            onSave = onSaveOAuthClientId,
-                            onClear = onClearOAuthClientId,
-                        )
-                    }
                 }
             }
         }
@@ -603,20 +565,19 @@ private fun OAuthClientIdEditor(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
+        LensTextField(
             value = draft,
             onValueChange = {
                 draft = it
                 isError = false
                 feedbackRes = null
             },
-            label = { Text(stringResource(R.string.github_client_id_label)) },
+            label = stringResource(R.string.github_client_id_label),
             singleLine = true,
             enabled = enabled,
-            isError = isError,
+            errorText = if (isError) stringResource(R.string.github_client_id_invalid) else null,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { submitSave() }),
-            modifier = Modifier.fillMaxWidth(),
         )
         LensCaption(
             text = when {

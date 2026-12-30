@@ -13,12 +13,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,8 +31,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -43,10 +38,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
@@ -77,19 +70,23 @@ import io.github.playertwo1.promptlens.skills.Skill
 import io.github.playertwo1.promptlens.skills.SkillDynamicPromptBuilder
 import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import io.github.playertwo1.promptlens.swarm.SwarmSelectionMode
+import io.github.playertwo1.promptlens.ui.components.IrisMark
+import io.github.playertwo1.promptlens.ui.components.IrisOption
 import io.github.playertwo1.promptlens.ui.components.LensCaption
-import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
 import io.github.playertwo1.promptlens.ui.components.LensEditorField
 import io.github.playertwo1.promptlens.ui.components.LensFilterChip
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
+import io.github.playertwo1.promptlens.ui.components.LensIrisSelector
 import io.github.playertwo1.promptlens.ui.components.LensMotion
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
+import io.github.playertwo1.promptlens.ui.components.LensSectionAction
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import io.github.playertwo1.promptlens.ui.skills.skillName
+import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import io.github.playertwo1.promptlens.ui.swarm.titleRes
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.launch
@@ -116,6 +113,7 @@ fun EditorPanel(
     connectFirst: Boolean = true,
 ) {
     val skillHost = LocalSkillHost.current
+    val swarmHost = LocalSwarmHost.current
     val state by session.state.collectAsStateWithLifecycle()
     val source by session.sourceFlow.collectAsStateWithLifecycle()
     val draft = state.draft
@@ -223,6 +221,41 @@ fun EditorPanel(
         )
     }
 
+    val canScope = draft.text.isNotBlank() && state.operation !is ImproveState.Running
+    val scopeActionCd = stringResource(R.string.scope_action_cd)
+    val scopeStateCd = stringResource(
+        if (scopePanelOpen) R.string.state_expanded else R.string.state_collapsed,
+    )
+    val scopeButton: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(LensTheme.shapes.control)
+                .clickable(
+                    enabled = canScope,
+                    role = Role.Button,
+                    onClick = { scopePanelOpen = !scopePanelOpen },
+                )
+                .semantics {
+                    contentDescription = scopeActionCd
+                    stateDescription = scopeStateCd
+                }
+                .padding(horizontal = 8.dp)
+                .testTag("scope_open_btn"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stringResource(R.string.scope_action),
+                style = LensTheme.type.caption,
+                color = when {
+                    !canScope -> LensTheme.colors.control
+                    scopePanelOpen -> LensTheme.colors.accent
+                    else -> LensTheme.colors.textSecondary
+                },
+            )
+        }
+    }
+
     Column(
         modifier = modifier.animateContentSize(animationSpec = contentSpec),
         verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
@@ -299,6 +332,7 @@ fun EditorPanel(
                 )
             },
             trailing = {
+                scopeButton()
                 Box(
                     modifier = Modifier
                         .defaultMinSize(minHeight = 48.dp)
@@ -326,44 +360,6 @@ fun EditorPanel(
             structureId = draft.structureId,
         )?.let { line ->
             LensCaption(line)
-        }
-        val canScope = draft.text.isNotBlank() && state.operation !is ImproveState.Running
-        val scopeActionCd = stringResource(R.string.scope_action_cd)
-        val scopeStateCd = stringResource(
-            if (scopePanelOpen) R.string.state_expanded else R.string.state_collapsed,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    .clip(LensTheme.shapes.control)
-                    .clickable(
-                        enabled = canScope,
-                        role = Role.Button,
-                        onClick = { scopePanelOpen = !scopePanelOpen },
-                    )
-                    .semantics {
-                        contentDescription = scopeActionCd
-                        stateDescription = scopeStateCd
-                    }
-                    .padding(horizontal = 12.dp)
-                    .testTag("scope_open_btn"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(R.string.scope_action),
-                    style = LensTheme.type.caption,
-                    color = when {
-                        !canScope -> LensTheme.colors.control
-                        scopePanelOpen -> LensTheme.colors.accent
-                        else -> LensTheme.colors.textSecondary
-                    },
-                )
-            }
         }
         if (scopePanelOpen && canScope) {
             ScopePreviewPanel(
@@ -489,12 +485,26 @@ fun EditorPanel(
         }
         if (!compact) {
             targetSelector()
-            EditorSkillSelector(
-                selection = draft.skillSelection,
-                availableSkills = availableSkills,
-                onSelect = session::setSkillSelection,
-            )
-            EditorSwarmSelector(selection = draft.swarmSelection, onSelect = session::setSwarmSelection)
+            // Os atalhos levam o rascunho junto; sem texto, o Início já mostra as opções de começo.
+            val written = draft.text.isNotBlank()
+            Column {
+                LensSectionAction(
+                    title = stringResource(R.string.skills_dynamic_label),
+                    action = stringResource(R.string.shortcut_skills),
+                    onAction = skillHost?.openCatalog?.takeIf { written },
+                )
+                EditorSkillSelector(
+                    selection = draft.skillSelection,
+                    availableSkills = availableSkills,
+                    onSelect = session::setSkillSelection,
+                )
+                LensSectionAction(
+                    title = stringResource(R.string.swarm_dynamic_label),
+                    action = stringResource(R.string.shortcut_swarm),
+                    onAction = swarmHost?.openFromEditor?.takeIf { written },
+                )
+                EditorSwarmSelector(selection = draft.swarmSelection, onSelect = session::setSwarmSelection)
+            }
         }
     }
 }
@@ -516,79 +526,6 @@ internal val StringListSaver = listSaver<List<String>, String>(
 )
 
 @Composable
-private fun ClarifyPanel(
-    questions: List<ClarifyQuestion>,
-    answers: List<String>,
-    onAnswerChange: (Int, String) -> Unit,
-    onSubmit: () -> Unit,
-    onSkip: () -> Unit,
-) {
-    val focusRequesters = remember(questions.size) { List(questions.size) { FocusRequester() } }
-    LaunchedEffect(questions) {
-        focusRequesters.firstOrNull()?.requestFocus()
-    }
-    LensCard(modifier = Modifier.fillMaxWidth().testTag("clarify_panel")) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = stringResource(R.string.clarify_title),
-                style = LensTheme.type.action,
-                color = LensTheme.colors.text,
-                modifier = Modifier
-                    .semantics { heading() }
-                    .testTag("clarify_title"),
-            )
-            questions.forEachIndexed { index, question ->
-                val isLast = index == questions.lastIndex
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    LensCaption(question.prompt)
-                    OutlinedTextField(
-                        value = answers.getOrElse(index) { "" },
-                        onValueChange = { onAnswerChange(index, it) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequesters[index])
-                            .semantics { contentDescription = question.prompt }
-                            .testTag("clarify_answer_$index"),
-                        placeholder = { Text(stringResource(R.string.clarify_answer_ph)) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            imeAction = if (isLast) ImeAction.Done else ImeAction.Next,
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onNext = { focusRequesters.getOrNull(index + 1)?.requestFocus() },
-                            onDone = { onSubmit() },
-                        ),
-                        textStyle = LensTheme.type.body,
-                    )
-                }
-            }
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                LensPrimaryButton(
-                    text = stringResource(R.string.clarify_submit),
-                    onClick = onSubmit,
-                    modifier = Modifier.testTag("clarify_submit"),
-                    fillMaxWidth = false,
-                )
-                TextButton(
-                    onClick = onSkip,
-                    modifier = Modifier.testTag("clarify_skip"),
-                ) {
-                    Text(
-                        text = stringResource(R.string.clarify_skip),
-                        style = LensTheme.type.caption,
-                        color = LensTheme.colors.accent,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun EditorSkillSelector(
     selection: SkillSelectionMode,
     availableSkills: List<Skill>,
@@ -598,44 +535,50 @@ private fun EditorSkillSelector(
     val contentSpec = remember(reduceMotion) { LensMotion.contentSizeSpec(reduceMotion) }
     Column(
         modifier = Modifier.animateContentSize(animationSpec = contentSpec),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        LensCaption(stringResource(R.string.skills_dynamic_label))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            LensFilterChip(
-                label = stringResource(R.string.skills_mode_off),
-                selected = selection is SkillSelectionMode.Off,
-                onClick = { onSelect(SkillSelectionMode.Off) },
-            )
-            LensFilterChip(
-                label = stringResource(R.string.skills_mode_manual),
-                selected = selection is SkillSelectionMode.Manual,
-                onClick = {
-                    val defaultId = availableSkills.firstOrNull { it.id == BuiltInSkills.REVIEW }?.id
-                        ?: availableSkills.firstOrNull()?.id
-                        ?: BuiltInSkills.REVIEW
-                    onSelect(SkillSelectionMode.Manual(defaultId))
-                },
-            )
-            LensFilterChip(
-                label = stringResource(R.string.skills_mode_combined),
-                selected = selection is SkillSelectionMode.Combined,
-                onClick = {
-                    val defaults = listOfNotNull(
-                        availableSkills.firstOrNull { it.id == BuiltInSkills.REVIEW }?.id,
-                    )
-                    onSelect(SkillSelectionMode.Combined(defaults))
-                },
-            )
-            LensFilterChip(
-                label = stringResource(R.string.skills_mode_auto),
-                selected = selection is SkillSelectionMode.Auto,
-                onClick = { onSelect(SkillSelectionMode.Auto) },
-            )
-        }
+        LensIrisSelector(
+            options = listOf(
+                IrisOption(
+                    label = stringResource(R.string.skills_mode_off),
+                    mark = IrisMark.Closed,
+                    selected = selection is SkillSelectionMode.Off,
+                    testTag = "editor_skill_off",
+                    onClick = { onSelect(SkillSelectionMode.Off) },
+                ),
+                IrisOption(
+                    label = stringResource(R.string.skills_mode_manual),
+                    mark = IrisMark.One,
+                    selected = selection is SkillSelectionMode.Manual,
+                    testTag = "editor_skill_manual",
+                    onClick = {
+                        val defaultId = availableSkills.firstOrNull { it.id == BuiltInSkills.REVIEW }?.id
+                            ?: availableSkills.firstOrNull()?.id
+                            ?: BuiltInSkills.REVIEW
+                        onSelect(SkillSelectionMode.Manual(defaultId))
+                    },
+                ),
+                IrisOption(
+                    label = stringResource(R.string.skills_mode_combined),
+                    mark = IrisMark.Some,
+                    selected = selection is SkillSelectionMode.Combined,
+                    testTag = "editor_skill_combined",
+                    onClick = {
+                        val defaults = listOfNotNull(
+                            availableSkills.firstOrNull { it.id == BuiltInSkills.REVIEW }?.id,
+                        )
+                        onSelect(SkillSelectionMode.Combined(defaults))
+                    },
+                ),
+                IrisOption(
+                    label = stringResource(R.string.skills_mode_auto),
+                    mark = IrisMark.All,
+                    selected = selection is SkillSelectionMode.Auto,
+                    testTag = "editor_skill_auto",
+                    onClick = { onSelect(SkillSelectionMode.Auto) },
+                ),
+            ),
+        )
         when (selection) {
             SkillSelectionMode.Off -> Unit
             SkillSelectionMode.Auto -> LensCaption(stringResource(R.string.skills_dynamic_auto_hint))

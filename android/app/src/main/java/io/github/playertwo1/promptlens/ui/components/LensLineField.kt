@@ -3,14 +3,11 @@ package io.github.playertwo1.promptlens.ui.components
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,13 +55,12 @@ fun LineField(
         }
     }
 
-    OutlinedTextField(
+    LensTextField(
         value = value,
         onValueChange = onChange,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier,
         enabled = enabled,
-        placeholder = { Text(label, style = LensTheme.type.body, color = colors.textSecondary) },
-        textStyle = LensTheme.type.body,
+        label = label,
         singleLine = true,
         visualTransformation = if (secret && !visible) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(
@@ -97,14 +93,6 @@ fun LineField(
         } else {
             null
         },
-        shape = LensTheme.shapes.control,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = colors.text,
-            unfocusedTextColor = colors.text,
-            focusedBorderColor = colors.accent,
-            unfocusedBorderColor = colors.divider,
-            cursorColor = colors.accent,
-        ),
     )
 }
 
