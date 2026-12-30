@@ -536,6 +536,7 @@ impl PromptLens {
             project_filter: input(window, cx, &lang.t("ui.projects_search")),
             pin_file_query: input(window, cx, &lang.t("ui.pin_file_placeholder")),
             exclude_glob: input(window, cx, &lang.t("ui.exclude_glob_placeholder")),
+            custom_token_budget: input(window, cx, &lang.t("ui.token_budget_placeholder")),
             quick_search: input(window, cx, &lang.t("ui.quick_search_placeholder")),
             quick_library_search: input(window, cx, &lang.t("ui.quick_search_placeholder")),
             history_search: input(window, cx, &lang.t("ui.search_history")),
@@ -931,6 +932,10 @@ impl PromptLens {
                 &inp.paste_ctrl_shift_apps,
                 PromptLens::apply_paste_ctrl_shift_apps_input,
             ),
+            (
+                &inp.custom_token_budget,
+                PromptLens::apply_custom_token_budget_input,
+            ),
         ] {
             subs.push(cx.subscribe_in(
                 entity,
@@ -994,6 +999,7 @@ impl PromptLens {
             preview_context_payload: false,
             show_omitted_context: false,
             show_token_tree: false,
+            show_budget_popover: false,
             collapsed_token_dirs: std::collections::HashSet::new(),
             token_tree_min_tokens: 0,
             inspect_pre_send_secrets: false,

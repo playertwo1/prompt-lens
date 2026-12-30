@@ -150,6 +150,32 @@ impl PromptLens {
         )
     }
 
+    /// Aplica ou limpa o orçamento personalizado de tokens e sincroniza o campo numérico.
+    pub fn set_custom_token_budget(
+        &mut self,
+        budget: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let normalized = crate::state::normalize_custom_token_budget(budget);
+        let value_text = normalized.map(|v| v.to_string()).unwrap_or_default();
+        self.inp
+            .custom_token_budget
+            .update(cx, |i, cx| i.set_value(value_text, window, cx));
+        let prompt = self.composer_text(cx);
+        self.st.update(cx, |s, cx| {
+            s.set_custom_token_budget(normalized, prompt, cx)
+        });
+        cx.notify();
+    }
+
+    /// Lê e aplica o valor digitado no campo de orçamento personalizado de tokens.
+    pub fn apply_custom_token_budget_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.inp.custom_token_budget.read(cx).value().to_string();
+        let parsed = crate::state::parse_custom_token_budget_input(&raw);
+        self.set_custom_token_budget(parsed, window, cx);
+    }
+
     /// Valida e salva o valor digitado no campo de timeout das Configurações.
     pub fn apply_timeout_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.inp.timeout_secs.read(cx).value().to_string();

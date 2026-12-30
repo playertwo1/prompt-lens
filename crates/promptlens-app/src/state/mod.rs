@@ -12,6 +12,7 @@ mod attachments;
 mod background;
 mod bootstrap;
 mod context_preview;
+pub use context_preview::{normalize_custom_token_budget, parse_custom_token_budget_input};
 mod enhance;
 pub use enhance::Fidelity;
 #[cfg(test)]
