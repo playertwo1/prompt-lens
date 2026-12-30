@@ -536,6 +536,7 @@ impl PromptLens {
             project_filter: input(window, cx, &lang.t("ui.projects_search")),
             pin_file_query: input(window, cx, &lang.t("ui.pin_file_placeholder")),
             exclude_glob: input(window, cx, &lang.t("ui.exclude_glob_placeholder")),
+            custom_token_budget: input(window, cx, &lang.t("ui.token_budget_placeholder")),
             quick_search: input(window, cx, &lang.t("ui.quick_search_placeholder")),
             quick_library_search: input(window, cx, &lang.t("ui.quick_search_placeholder")),
             history_search: input(window, cx, &lang.t("ui.search_history")),
@@ -604,7 +605,6 @@ impl PromptLens {
             paste_ctrl_shift_apps: input(window, cx, &lang.t("ui.paste_custom_apps_placeholder")),
             trigger_blocked_apps: input(window, cx, &lang.t("ui.trigger_blocked_apps_placeholder")),
             timeout_secs: input(window, cx, "60"),
-            custom_token_budget: input(window, cx, &lang.t("ui.token_budget_custom_placeholder")),
             custom_style_name: input(window, cx, &lang.t("style.custom_name_placeholder")),
             custom_style_instructions: textarea(
                 window,

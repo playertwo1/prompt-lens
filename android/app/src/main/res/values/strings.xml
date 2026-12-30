@@ -35,9 +35,10 @@
     <string name="context_budget_under_one">&lt;1%</string>
     <string name="context_budget_title">Orçamento de contexto</string>
     <string name="context_budget_default">Padrão</string>
-    <string name="context_budget_custom_label">Limite personalizado de tokens</string>
-    <string name="context_budget_custom_placeholder">ex.: 16000</string>
+    <string name="context_budget_custom_label">Tokens personalizados</string>
+    <string name="context_budget_custom_placeholder">Ex.: 16000</string>
     <string name="context_budget_apply">Aplicar</string>
+    <string name="context_budget_reset">Redefinir</string>
     <string name="context_encoding_title">Codificação BPE</string>
     <string name="context_encoding_o200k_label">GPT-4o / série o</string>
     <string name="context_encoding_cl100k_label">GPT-4 / Legado</string>

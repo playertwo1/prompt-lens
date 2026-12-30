@@ -691,31 +691,80 @@ impl AppState {
     }
 }
 
-pub(crate) fn normalize_custom_token_budget(budget: Option<usize>) -> Option<usize> {
-    budget.filter(|&b| b > 0)
+/// Normaliza o orçamento personalizado de tokens: valores `<= 0` voltam para `None` (padrão do nível).
+pub fn normalize_custom_token_budget(budget: Option<usize>) -> Option<usize> {
+    budget.filter(|&value| value > 0)
+}
+
+/// Faz o parse do campo numérico de orçamento personalizado; vazio, zero, negativo ou inválido vira `None`.
+pub fn parse_custom_token_budget_input(raw: &str) -> Option<usize> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed: isize = trimmed.parse().ok()?;
+    (parsed > 0).then_some(parsed as usize)
 }
 
 #[cfg(test)]
-mod custom_budget_tests {
+mod tests {
     use super::*;
+    use gpui::AppContext as _;
 
     #[test]
-    fn normalize_custom_token_budget_rejects_zero_and_preserves_positive() {
-        assert_eq!(normalize_custom_token_budget(None), None);
-        assert_eq!(normalize_custom_token_budget(Some(0)), None);
-        assert_eq!(normalize_custom_token_budget(Some(4_000)), Some(4_000));
-        assert_eq!(normalize_custom_token_budget(Some(16_000)), Some(16_000));
+    fn effective_context_budget_prefers_custom_budget_over_level_default() {
+        let mut state = AppState::new();
+        state.level = Level::Standard;
+        assert_eq!(state.effective_context_budget(), Level::Standard.budget());
+
+        state.custom_token_budget = Some(16_000);
+        assert_eq!(state.effective_context_budget(), 16_000);
+
+        state.custom_token_budget = None;
+        assert_eq!(state.effective_context_budget(), Level::Standard.budget());
     }
 
     #[test]
-    fn effective_context_budget_uses_custom_override_or_falls_back_to_level() {
-        let mut s = AppState::new();
-        assert_eq!(s.effective_context_budget(), s.level.budget());
+    fn custom_token_budget_normalization_rejects_zero_and_negative_inputs() {
+        assert_eq!(normalize_custom_token_budget(Some(8_000)), Some(8_000));
+        assert_eq!(normalize_custom_token_budget(Some(0)), None);
+        assert_eq!(normalize_custom_token_budget(None), None);
 
-        s.custom_token_budget = normalize_custom_token_budget(Some(16_000));
-        assert_eq!(s.effective_context_budget(), 16_000);
+        assert_eq!(parse_custom_token_budget_input("16000"), Some(16_000));
+        assert_eq!(parse_custom_token_budget_input("  4000  "), Some(4_000));
+        assert_eq!(parse_custom_token_budget_input("0"), None);
+        assert_eq!(parse_custom_token_budget_input("-500"), None);
+        assert_eq!(parse_custom_token_budget_input(""), None);
+        assert_eq!(parse_custom_token_budget_input("abc"), None);
+    }
 
-        s.custom_token_budget = normalize_custom_token_budget(Some(0));
-        assert_eq!(s.effective_context_budget(), s.level.budget());
+    #[test]
+    fn set_custom_token_budget_updates_state_and_resets_non_positive_values() {
+        super::super::tests::run_headless_gpui_test(|mut cx| async move {
+            let entity = cx.new(|_| AppState::new());
+            cx.update(|cx| {
+                entity.update(cx, |state, cx| {
+                    state.level = Level::Basic;
+                    assert_eq!(state.effective_context_budget(), Level::Basic.budget());
+
+                    state.set_custom_token_budget(Some(12_000), "prompt".into(), cx);
+                    assert_eq!(state.custom_token_budget, Some(12_000));
+                    assert_eq!(state.effective_context_budget(), 12_000);
+                    assert_eq!(
+                        state.context_request("prompt").options.custom_token_budget,
+                        Some(12_000)
+                    );
+
+                    // Zero resets to None (level default).
+                    state.set_custom_token_budget(Some(0), "prompt".into(), cx);
+                    assert_eq!(state.custom_token_budget, None);
+                    assert_eq!(state.effective_context_budget(), Level::Basic.budget());
+                    assert_eq!(
+                        state.context_request("prompt").options.custom_token_budget,
+                        None
+                    );
+                });
+            });
+        });
     }
 }

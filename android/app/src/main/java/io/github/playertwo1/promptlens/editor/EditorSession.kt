@@ -99,10 +99,8 @@ class EditorSession(
 
     val customTokenBudget: StateFlow<Int?> get() = customTokenBudgetFlow
 
-    fun setCustomTokenBudget(budget: Int?) {
-        val normalized = budget?.takeIf { it > 0 }
-        onCustomTokenBudgetChange(normalized)
-    }
+    /** Define um teto personalizado de tokens; valores `<= 0` ou `null` voltam ao padrão do nível. */
+    fun setCustomTokenBudget(budget: Int?) = onCustomTokenBudgetChange(budget?.takeIf { it > 0 })
 
     val source: ResultSource get() = improver.source
 

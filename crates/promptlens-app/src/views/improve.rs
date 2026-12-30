@@ -11,8 +11,9 @@ use crate::views::shared::{
     origins_panel, origins_toggle_button, packed_context_preview_panel, paste_recovery_banner,
     pre_send_redactions_panel, progress_view, quick_pills, render_parsed_code_preview,
     result_badge, result_card, secrets_banner, secrets_banner_for_ab, setup_card,
-    standalone_token_tree_panel, streaming_badge, structure_label, style_key,
-    token_budget_popover_panel, token_controls_strip, truncation_banner,
+    should_show_token_tree, streaming_badge, structure_label, style_key, token_budget_pill,
+    token_budget_popover_panel, token_tree_panel_for_state, token_tree_toggle_button,
+    tokenizer_selector, truncation_banner,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
@@ -645,45 +646,24 @@ fn context_checklist(
                                     }),
                             )
                         })
-                        .child(
-                            div()
-                                .px(px(8.))
-                                .py(px(2.))
-                                .rounded(px(9999.))
-                                .bg(if used > 0 && used >= budget {
-                                    p.warning_tint()
-                                } else {
-                                    p.hover()
-                                })
-                                .child(
-                                    ui.micro(format_ctx_budget_chars(
-                                        ui.l, used, budget, used_chars,
-                                    ))
-                                    .text_color(
-                                        if used > 0 && used >= budget {
-                                            p.warning()
-                                        } else {
-                                            p.text2()
-                                        },
-                                    ),
-                                ),
-                        ),
+                        .child(tokenizer_selector(this, ui, s, "workbench-ctx", cx))
+                        .when(has_payload, |d| {
+                            d.child(token_tree_toggle_button(
+                                this,
+                                ui,
+                                "workbench-token-tree-btn",
+                                cx,
+                            ))
+                        })
+                        .child(token_budget_pill(
+                            this,
+                            ui,
+                            "workbench-budget-btn",
+                            format_ctx_budget_chars(ui.l, used, budget, used_chars),
+                            used > 0 && used >= budget,
+                            cx,
+                        )),
                 ),
-        )
-        .child(
-            div()
-                .px(px(10.))
-                .py(px(6.))
-                .border_b_1()
-                .border_color(p.border())
-                .child(token_controls_strip(
-                    this,
-                    ui,
-                    s,
-                    "workbench-ctx",
-                    has_payload,
-                    cx,
-                )),
         )
         .when(this.show_budget_popover, |d| {
             d.child(
@@ -692,9 +672,28 @@ fn context_checklist(
                     .py(px(8.))
                     .border_b_1()
                     .border_color(p.border())
-                    .child(token_budget_popover_panel(this, ui, s, "workbench-ctx", cx)),
+                    .child(token_budget_popover_panel(this, ui, s, "workbench", cx)),
             )
         })
+        .when(
+            should_show_token_tree(this.show_token_tree, has_payload),
+            |d| {
+                d.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .border_b_1()
+                        .border_color(p.border())
+                        .child(token_tree_panel_for_state(
+                            this,
+                            ui,
+                            s,
+                            "workbench-token-tree",
+                            cx,
+                        )),
+                )
+            },
+        )
         .when(this.filters_open && has_project, |d| {
             d.child(filter_drawer(this, ui, s, cx))
         })
@@ -728,18 +727,6 @@ fn context_checklist(
                         &resolved.origins,
                         180.0,
                     )),
-            )
-        })
-        .when(this.show_token_tree && has_payload, |d| {
-            d.children(
-                standalone_token_tree_panel(this, ui, s, "workbench-token-tree", cx).map(|tree| {
-                    div()
-                        .px(px(10.))
-                        .py(px(8.))
-                        .border_b_1()
-                        .border_color(p.border())
-                        .child(tree)
-                }),
             )
         })
         .when(this.preview_context_payload && has_payload, |d| {

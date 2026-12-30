@@ -634,6 +634,9 @@ impl PromptLens {
         self.inp.exclude_glob.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.exclude_glob_placeholder"), window, cx)
         });
+        self.inp.custom_token_budget.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.token_budget_placeholder"), window, cx)
+        });
         self.inp.quick_search.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_search_placeholder"), window, cx)
         });
@@ -714,9 +717,6 @@ impl PromptLens {
         });
         self.inp.quick_folder_exclude_apps.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_app_filter_placeholder"), window, cx)
-        });
-        self.inp.custom_token_budget.update(cx, |i, cx| {
-            i.set_placeholder(l.t("ui.token_budget_custom_placeholder"), window, cx)
         });
         self.inp.prov_label.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.display_name_placeholder"), window, cx)

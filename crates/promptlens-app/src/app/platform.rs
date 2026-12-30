@@ -294,6 +294,7 @@ pub struct Inputs {
     pub project_filter: Entity<InputState>,
     pub pin_file_query: Entity<InputState>,
     pub exclude_glob: Entity<InputState>,
+    pub custom_token_budget: Entity<InputState>,
     pub quick_search: Entity<InputState>,
     pub quick_library_search: Entity<InputState>,
     pub history_search: Entity<InputState>,
@@ -340,7 +341,6 @@ pub struct Inputs {
     pub paste_ctrl_shift_apps: Entity<InputState>,
     pub trigger_blocked_apps: Entity<InputState>,
     pub timeout_secs: Entity<InputState>,
-    pub custom_token_budget: Entity<InputState>,
     pub custom_style_name: Entity<InputState>,
     pub custom_style_instructions: Entity<TextareaState>,
 }
