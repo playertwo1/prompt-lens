@@ -3,6 +3,7 @@ package io.github.playertwo1.promptlens.core
 /** Tudo o que define uma chamada de "melhorar". */
 data class EnhanceParams(
     val prompt: String,
+    val target: OptimizationTarget = OptimizationTarget.USER_PROMPT,
     val style: Style = Style.BALANCED,
     val structure: Structure? = null,
     val agent: String? = null,
@@ -61,6 +62,7 @@ fun buildEnhanceInput(p: EnhanceParams): EnhanceInput {
     val request = lead?.rest ?: trimmed
     val system = buildSystemPrompt(
         SystemPromptInput(
+            target = p.target,
             style = p.style,
             structure = p.structure,
             agent = p.agent,
@@ -80,6 +82,7 @@ fun buildEnhanceInput(p: EnhanceParams): EnhanceInput {
         p.priorResult,
         p.refinement,
         isContinuing,
+        p.target,
     )
     return EnhanceInput(
         system = system,

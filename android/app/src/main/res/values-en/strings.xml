@@ -34,7 +34,14 @@
     <string name="context_budget_percent">%1$d%%</string>
     <string name="context_budget_under_one">&lt;1%</string>
     <string name="context_budget_title">Context budget</string>
+    <string name="context_budget_default">Default</string>
+    <string name="context_budget_custom_label">Custom tokens</string>
+    <string name="context_budget_custom_placeholder">e.g. 16000</string>
+    <string name="context_budget_apply">Apply</string>
+    <string name="context_budget_reset">Reset</string>
     <string name="context_encoding_title">BPE encoding</string>
+    <string name="context_encoding_o200k_label">GPT-4o / o-series</string>
+    <string name="context_encoding_cl100k_label">GPT-4 / Legacy</string>
     <string name="context_token_tree_title">Token tree</string>
     <string name="context_token_tree_empty">No files above the selected token threshold.</string>
     <string name="context_token_tree_all">All</string>
@@ -849,4 +856,9 @@
     <string name="fresh_reader_hint">Only the final prompt was sent (no original request or history). Uses 1 call and never modifies the prompt.</string>
     <string name="state_expanded">Expanded</string>
     <string name="state_collapsed">Collapsed</string>
+    <string name="target_mode_title">Prompt target</string>
+    <string name="target_user_prompt">User prompt</string>
+    <string name="target_system_prompt">System prompt</string>
+    <string name="target_user_prompt_desc">One-off task or request prompt</string>
+    <string name="target_system_prompt_desc">Reusable assistant persona, rules, and boundaries</string>
 </resources>

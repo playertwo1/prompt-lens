@@ -663,6 +663,7 @@ pub fn resolve_editor(input: &EditorResolutionInput<'_>) -> ResolvedEditor {
         .flatten();
 
     let system = build_system_prompt(&SystemPromptInput {
+        target: crate::prompts::OptimizationTarget::UserPrompt,
         style: input.style,
         structure: input.structure,
         agent: input.agent,

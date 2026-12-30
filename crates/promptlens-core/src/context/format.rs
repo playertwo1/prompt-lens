@@ -347,6 +347,34 @@ pub fn build_user_message_with_refinement(
     refinement: Option<&str>,
     continuation: bool,
 ) -> String {
+    build_user_message_for_target(
+        context,
+        prompt,
+        images,
+        other_files,
+        prior_result,
+        refinement,
+        continuation,
+        crate::prompts::OptimizationTarget::UserPrompt,
+    )
+}
+
+/// Mensagem final do usuário com suporte a alvo de otimização (`UserPrompt` ou `SystemPrompt`),
+/// refinamento iterativo (`<previous_prompt>` e `<refinement_instruction>`) e continuação.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Espelha a assinatura pública de build_user_message_with_refinement adicionando apenas o alvo de otimização."
+)]
+pub fn build_user_message_for_target(
+    context: &[Item],
+    prompt: &str,
+    images: &[AttachedImage],
+    other_files: &[String],
+    prior_result: Option<&str>,
+    refinement: Option<&str>,
+    continuation: bool,
+    target: crate::prompts::OptimizationTarget,
+) -> String {
     let mut sections: Vec<String> = Vec::new();
     let ctx = format_project_context(context);
     if !ctx.is_empty() {
@@ -355,18 +383,27 @@ pub fn build_user_message_with_refinement(
     sections.push(format!("<request>\n{}\n</request>", prompt.trim()));
     let prior = prior_result.map(str::trim).filter(|s| !s.is_empty());
     let refine = refinement.map(str::trim).filter(|s| !s.is_empty());
+    let (rewrite_instruction, refine_instruction, continue_instruction) = match target {
+        crate::prompts::OptimizationTarget::UserPrompt => (
+            "Rewrite the request above into the final prompt.",
+            "Revise the previous prompt above according to the refinement instruction, while staying faithful to the original request and project context.",
+            "The previous prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation.",
+        ),
+        crate::prompts::OptimizationTarget::SystemPrompt => (
+            "Rewrite the request above into the final reusable system prompt.",
+            "Revise the previous system prompt above according to the refinement instruction, while staying faithful to the original intent and project context.",
+            "The previous system prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the system prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation.",
+        ),
+    };
     if continuation {
         if let Some(prior) = prior {
             sections.push(format!(
                 "<previous_prompt>\n{}\n</previous_prompt>",
                 as_material(prior)
             ));
-            sections.push(
-                "The previous prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the prompt. Do not repeat any text already present in <previous_prompt>, and do not add any preamble or explanation."
-                    .to_string(),
-            );
+            sections.push(continue_instruction.to_string());
         } else {
-            sections.push("Rewrite the request above into the final prompt.".to_string());
+            sections.push(rewrite_instruction.to_string());
         }
     } else if let (Some(prior), Some(refine)) = (prior, refine) {
         sections.push(format!(
@@ -377,12 +414,9 @@ pub fn build_user_message_with_refinement(
             "<refinement_instruction>\n{}\n</refinement_instruction>",
             as_material(refine)
         ));
-        sections.push(
-            "Revise the previous prompt above according to the refinement instruction, while staying faithful to the original request and project context."
-                .to_string(),
-        );
+        sections.push(refine_instruction.to_string());
     } else {
-        sections.push("Rewrite the request above into the final prompt.".to_string());
+        sections.push(rewrite_instruction.to_string());
     }
     if !images.is_empty() {
         let lines: Vec<String> = images

@@ -56,6 +56,7 @@ import io.github.playertwo1.promptlens.agent.recognizeSddCommand
 import io.github.playertwo1.promptlens.agent.sddMissingInputs
 import io.github.playertwo1.promptlens.core.ClarifyKind
 import io.github.playertwo1.promptlens.core.ClarifyQuestion
+import io.github.playertwo1.promptlens.core.OptimizationTarget
 import io.github.playertwo1.promptlens.core.applyClarifyAnswers
 import io.github.playertwo1.promptlens.core.clarifyQuestions
 import io.github.playertwo1.promptlens.editor.AttachOutcome
@@ -177,6 +178,12 @@ fun EditorPanel(
         listOf(modeAuto, modeBugFix, modeSpec, modeRefactor)
     }
     val modes = EditorMode.entries
+    val targetUserLabel = stringResource(R.string.target_user_prompt)
+    val targetSystemLabel = stringResource(R.string.target_system_prompt)
+    val targetLabels = remember(targetUserLabel, targetSystemLabel) {
+        listOf(targetUserLabel, targetSystemLabel)
+    }
+    val targets = OptimizationTarget.entries
     val presentation = mapEditorAccountPresentation(
         source = source,
         connectFirst = connectFirst,
@@ -217,6 +224,12 @@ fun EditorPanel(
                 icons = MODE_ICONS,
             )
         }
+        LensSegmented(
+            options = targetLabels,
+            selectedIndex = targets.indexOf(draft.target),
+            onSelect = { session.setOptimizationTarget(targets[it]) },
+            modifier = Modifier.testTag("optimization_target_toggle"),
+        )
         LensEditorField(
             state = fieldState,
             placeholder = stringResource(R.string.editor_placeholder),

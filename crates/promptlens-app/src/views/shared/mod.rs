@@ -40,7 +40,7 @@ use gpui_component::input::Textarea;
 use promptlens_core::context::{ContextFormat, Level};
 #[cfg(test)]
 use promptlens_core::fallback::ErrorClass;
-use promptlens_core::prompts::Style;
+use promptlens_core::prompts::{OptimizationTarget, Style};
 use promptlens_core::quick::{
     DeliveryMode, QuickPromptMatch, QuickScopeFilter, match_inline_triggers_at,
 };

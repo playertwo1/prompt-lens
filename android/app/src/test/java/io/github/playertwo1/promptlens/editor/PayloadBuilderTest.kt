@@ -1,5 +1,6 @@
 package io.github.playertwo1.promptlens.editor
 
+import io.github.playertwo1.promptlens.core.OptimizationTarget
 import io.github.playertwo1.promptlens.core.SwarmTemplateId
 import io.github.playertwo1.promptlens.skills.BuiltInSkills
 import io.github.playertwo1.promptlens.skills.OriginKind
@@ -388,6 +389,17 @@ class PayloadBuilderTest {
         )
         assertTrue(onlyAutoSkill.origins.any { it.id == "skill:auto" && it.revision.isNotEmpty() })
         assertFalse(onlyAutoSkill.origins.any { it.id == "directives:harmony" })
+    }
+
+    @Test
+    fun systemPromptTargetUsesSystemMetaPromptAndFraming() {
+        val payload = ready(
+            PayloadBuilder().build(
+                draft("Create a code reviewer assistant").copy(target = OptimizationTarget.SYSTEM_PROMPT),
+            ),
+        )
+        assertTrue(payload.system.contains("reusable system prompts"))
+        assertTrue(payload.user.contains("Rewrite the request above into the final reusable system prompt."))
     }
 
     private companion object {

@@ -66,6 +66,218 @@ pub enum DeliveryMode {
     Send,
 }
 
+/// Filtro opcional de executáveis (nomes-base normalizados, ex.: `code.exe`,
+/// `windowsterminal.exe`) para restringir ou excluir a expansão de gatilhos em apps específicos.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppFilter {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include_apps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_apps: Vec<String>,
+}
+
+/// Extrai o nome-base normalizado (minúsculo) de um executável, removendo espaços, aspas e
+/// diretórios opcionais (`\` ou `/`).
+pub fn normalize_app_basename(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let basename = trimmed.rsplit(['\\', '/']).next()?.trim();
+    (!basename.is_empty()).then(|| basename.to_ascii_lowercase())
+}
+
+/// Analisa uma lista digitada pelo usuário (separada por vírgula, ponto e vírgula ou quebra de
+/// linha) em nomes-base normalizados, sem vazios nem duplicatas (case-insensitive).
+pub fn parse_app_filter_list(raw: &str) -> Vec<String> {
+    let mut apps: Vec<String> = Vec::new();
+    for entry in raw.split([',', ';', '\n', '\r']) {
+        let Some(name) = normalize_app_basename(entry) else {
+            continue;
+        };
+        if !apps
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&name))
+        {
+            apps.push(name);
+        }
+    }
+    apps
+}
+
+/// Formata uma lista de executáveis normalizados para exibição em campos de texto.
+pub fn format_app_filter_list(apps: &[String]) -> String {
+    apps.iter()
+        .filter_map(|raw| normalize_app_basename(raw))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn sanitize_app_list(apps: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in apps {
+        let Some(name) = normalize_app_basename(raw) else {
+            continue;
+        };
+        if !out
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&name))
+        {
+            out.push(name);
+        }
+    }
+    out
+}
+
+impl AppFilter {
+    pub fn new(include_apps: Vec<String>, exclude_apps: Vec<String>) -> Self {
+        Self {
+            include_apps: sanitize_app_list(&include_apps),
+            exclude_apps: sanitize_app_list(&exclude_apps),
+        }
+    }
+
+    pub fn from_raw(include_raw: &str, exclude_raw: &str) -> Self {
+        Self {
+            include_apps: parse_app_filter_list(include_raw),
+            exclude_apps: parse_app_filter_list(exclude_raw),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.include_apps.is_empty() && self.exclude_apps.is_empty()
+    }
+
+    pub fn has_allowlist(&self) -> bool {
+        !self.include_apps.is_empty()
+    }
+
+    pub fn sanitized(&self) -> Self {
+        Self {
+            include_apps: sanitize_app_list(&self.include_apps),
+            exclude_apps: sanitize_app_list(&self.exclude_apps),
+        }
+    }
+
+    /// Avalia se o executável alvo satisfaz este filtro (comparação case-insensitive por
+    /// nome-base). Exclusões sempre bloqueiam; quando `include_apps` não está vazio, o executável
+    /// alvo precisa estar presente na lista.
+    pub fn matches_exe(&self, target_exe: Option<&str>) -> bool {
+        if self.is_empty() {
+            return true;
+        }
+        let target = target_exe.and_then(normalize_app_basename);
+        if !self.exclude_apps.is_empty()
+            && let Some(ref exe) = target
+            && self.exclude_apps.iter().any(|app| {
+                normalize_app_basename(app).is_some_and(|norm| norm.eq_ignore_ascii_case(exe))
+            })
+        {
+            return false;
+        }
+        if !self.include_apps.is_empty() {
+            return target.is_some_and(|exe| {
+                self.include_apps.iter().any(|app| {
+                    normalize_app_basename(app).is_some_and(|norm| norm.eq_ignore_ascii_case(&exe))
+                })
+            });
+        }
+        true
+    }
+}
+
+/// Calcula o filtro efetivo de aplicativos de um snippet combinando o filtro da pasta pai (se
+/// houver) com o filtro do próprio snippet:
+/// - Quando o filtro do snippet está vazio, herda integralmente o filtro da pasta.
+/// - Quando o filtro do snippet define `include_apps`, ele restringe ou substitui a lista de
+///   apps permitidos da pasta (e prevalece sobre exclusões da pasta para esses apps explícitos).
+/// - Exclusões da pasta são mantidas e combinadas com eventuais `exclude_apps` do snippet.
+pub fn effective_app_filter(
+    folder_filter: Option<&AppFilter>,
+    prompt_filter: &AppFilter,
+) -> AppFilter {
+    let prompt = prompt_filter.sanitized();
+    let folder = folder_filter.map(AppFilter::sanitized).unwrap_or_default();
+    if prompt.is_empty() {
+        return folder;
+    }
+    if folder.is_empty() {
+        return prompt;
+    }
+    let include_apps = if prompt.include_apps.is_empty() {
+        folder.include_apps
+    } else {
+        prompt.include_apps.clone()
+    };
+    let mut exclude_apps: Vec<String> = folder
+        .exclude_apps
+        .into_iter()
+        .filter(|app| {
+            !prompt
+                .include_apps
+                .iter()
+                .any(|inc| inc.eq_ignore_ascii_case(app))
+        })
+        .collect();
+    for app in prompt.exclude_apps {
+        if !exclude_apps
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&app))
+        {
+            exclude_apps.push(app);
+        }
+    }
+    AppFilter {
+        include_apps,
+        exclude_apps,
+    }
+}
+
+/// Resolve o filtro efetivo de aplicativos de um snippet a partir da lista de pastas da biblioteca.
+pub fn effective_app_filter_for_prompt(
+    folders: &[QuickFolder],
+    folder_id: Option<&str>,
+    prompt_filter: &AppFilter,
+) -> AppFilter {
+    let folder_filter =
+        folder_id.and_then(|id| folders.iter().find(|f| f.id == id).map(|f| &f.app_filter));
+    effective_app_filter(folder_filter, prompt_filter)
+}
+
+/// Indica se dois filtros efetivos de aplicativos conflitam para o mesmo gatilho no mesmo escopo.
+///
+/// Retorna `false` (sem conflito) quando:
+/// - Um filtro tem allowlist (`include_apps`) e o outro é fallback (especificidade distinta); ou
+/// - Ambos têm allowlist e seus conjuntos efetivos de aplicativos permitidos são disjuntos.
+pub fn app_filters_conflict(a: &AppFilter, b: &AppFilter) -> bool {
+    let a = a.sanitized();
+    let b = b.sanitized();
+    match (a.has_allowlist(), b.has_allowlist()) {
+        (true, false) | (false, true) => false,
+        (false, false) => true,
+        (true, true) => {
+            let effective_a: Vec<&str> = a
+                .include_apps
+                .iter()
+                .map(String::as_str)
+                .filter(|app| !a.exclude_apps.iter().any(|ex| ex.eq_ignore_ascii_case(app)))
+                .collect();
+            let effective_b: Vec<&str> = b
+                .include_apps
+                .iter()
+                .map(String::as_str)
+                .filter(|app| !b.exclude_apps.iter().any(|ex| ex.eq_ignore_ascii_case(app)))
+                .collect();
+            effective_a.iter().any(|app_a| {
+                effective_b
+                    .iter()
+                    .any(|app_b| app_a.eq_ignore_ascii_case(app_b))
+            })
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickFolder {
@@ -77,6 +289,8 @@ pub struct QuickFolder {
     pub color: String,
     #[serde(default)]
     pub scope: QuickScope,
+    #[serde(default, skip_serializing_if = "AppFilter::is_empty")]
+    pub app_filter: AppFilter,
     #[serde(default)]
     pub collapsed: bool,
     #[serde(default)]
@@ -108,6 +322,8 @@ pub struct QuickPrompt {
     pub color: String,
     #[serde(default)]
     pub scope: QuickScope,
+    #[serde(default, skip_serializing_if = "AppFilter::is_empty")]
+    pub app_filter: AppFilter,
     /// Slot fixo `1..=8` (`Ctrl+1..8`), ou `None`.
     #[serde(default)]
     pub pin_slot: Option<u8>,
@@ -141,6 +357,7 @@ impl QuickPrompt {
             icon: String::new(),
             color: String::new(),
             scope: QuickScope::Global,
+            app_filter: AppFilter::default(),
             pin_slot: None,
             trigger: None,
             confirm_2_clicks: false,
@@ -159,6 +376,7 @@ impl QuickFolder {
             icon: String::new(),
             color: String::new(),
             scope: QuickScope::Global,
+            app_filter: AppFilter::default(),
             collapsed: false,
             updated_at: now,
         }
@@ -315,16 +533,21 @@ fn sanitize_library_with_trigger_warnings(
         f.icon = clip(&f.icon, 8);
         f.color = clip(&f.color, 16);
         f.scope = clean_scope(f.scope);
+        f.app_filter = f.app_filter.sanitized();
         folders.push(f);
         if folders.len() >= MAX_QUICK_FOLDERS {
             break;
         }
     }
     let folder_ids: HashSet<&str> = folders.iter().map(|f| f.id.as_str()).collect();
+    let folder_filters: HashMap<&str, &AppFilter> = folders
+        .iter()
+        .map(|f| (f.id.as_str(), &f.app_filter))
+        .collect();
 
     let mut seen = HashSet::new();
     let mut taken: HashSet<(QuickScope, u8)> = HashSet::new();
-    let mut taken_triggers: HashSet<(QuickScope, String)> = HashSet::new();
+    let mut taken_triggers: HashMap<(QuickScope, String), Vec<AppFilter>> = HashMap::new();
     let mut prompts = Vec::new();
     let mut dropped_triggers = 0usize;
     let mut warnings = Vec::new();
@@ -338,6 +561,7 @@ fn sanitize_library_with_trigger_warnings(
         p.icon = clip(&p.icon, 8);
         p.color = clip(&p.color, 16);
         p.scope = clean_scope(p.scope);
+        p.app_filter = p.app_filter.sanitized();
         p.folder_id = p.folder_id.filter(|id| folder_ids.contains(id.as_str()));
         p.pin_slot = p.pin_slot.filter(|s| (1..=SLOT_COUNT as u8).contains(s));
         if let Some(slot) = p.pin_slot
@@ -345,25 +569,36 @@ fn sanitize_library_with_trigger_warnings(
         {
             p.pin_slot = None;
         }
+        let effective_filter = effective_app_filter(
+            p.folder_id
+                .as_deref()
+                .and_then(|id| folder_filters.get(id).copied()),
+            &p.app_filter,
+        );
         let raw_trigger = p.trigger.take();
         if let Some(raw_trig) = raw_trigger {
             let trimmed = raw_trig.trim();
             if !trimmed.is_empty() {
                 match sanitize_trigger(trimmed) {
-                    Some(valid)
-                        if taken_triggers.insert((p.scope.clone(), valid.to_lowercase())) =>
-                    {
-                        p.trigger = Some(valid);
-                    }
-                    Some(duplicate) => {
-                        dropped_triggers += 1;
-                        warnings.push(QuickImportWarning {
-                            snippet_id: p.id.clone(),
-                            snippet_title: p.title.clone(),
-                            kind: QuickImportWarningKind::DuplicateTriggerInFile {
-                                trigger: duplicate,
-                            },
-                        });
+                    Some(valid) => {
+                        let key = (p.scope.clone(), valid.to_lowercase());
+                        let existing_filters = taken_triggers.entry(key).or_default();
+                        if existing_filters
+                            .iter()
+                            .any(|existing| app_filters_conflict(existing, &effective_filter))
+                        {
+                            dropped_triggers += 1;
+                            warnings.push(QuickImportWarning {
+                                snippet_id: p.id.clone(),
+                                snippet_title: p.title.clone(),
+                                kind: QuickImportWarningKind::DuplicateTriggerInFile {
+                                    trigger: valid,
+                                },
+                            });
+                        } else {
+                            existing_filters.push(effective_filter);
+                            p.trigger = Some(valid);
+                        }
                     }
                     None => {
                         dropped_triggers += 1;
@@ -4856,5 +5091,107 @@ matches:
         assert_eq!(exported.exported, 0);
         assert_eq!(exported.skipped_secrets, 1);
         assert!(exported.content.is_empty());
+    }
+
+    #[test]
+    fn app_filter_serde_is_backward_compatible_and_omits_empty() {
+        let legacy_json = r#"{
+            "folders": [{ "id": "f1", "name": "Dev" }],
+            "prompts": [{ "id": "p1", "title": "Commit", "text": "git commit", "trigger": ":gc" }]
+        }"#;
+        let lib: QuickLibrary = serde_json::from_str(legacy_json).unwrap();
+        assert!(lib.folders[0].app_filter.is_empty());
+        assert!(lib.prompts[0].app_filter.is_empty());
+
+        let reserialized = serde_json::to_string(&lib).unwrap();
+        assert!(!reserialized.contains("appFilter"));
+
+        let mut scoped = lib.clone();
+        scoped.folders[0].app_filter =
+            AppFilter::from_raw(r#""C:\Tools\Code.exe", windowsterminal.exe"#, "");
+        scoped.prompts[0].app_filter = AppFilter::from_raw("", "Chrome.exe; msedge.exe");
+        let json = serde_json::to_string(&scoped).unwrap();
+        assert!(json.contains("\"appFilter\""));
+        assert!(json.contains("\"includeApps\""));
+        assert!(json.contains("\"excludeApps\""));
+        let decoded: QuickLibrary = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            decoded.folders[0].app_filter.include_apps,
+            vec!["code.exe", "windowsterminal.exe"]
+        );
+        assert_eq!(
+            decoded.prompts[0].app_filter.exclude_apps,
+            vec!["chrome.exe", "msedge.exe"]
+        );
+    }
+
+    #[test]
+    fn effective_app_filter_inherits_narrows_and_overrides_folder() {
+        let folder_inc = AppFilter::new(
+            vec!["windowsterminal.exe".into(), "code.exe".into()],
+            Vec::new(),
+        );
+        let folder_exc = AppFilter::new(Vec::new(), vec!["chrome.exe".into(), "msedge.exe".into()]);
+
+        // Empty prompt filter inherits folder filter verbatim.
+        assert_eq!(
+            effective_app_filter(Some(&folder_inc), &AppFilter::default()),
+            folder_inc
+        );
+
+        // Prompt exclusion narrows folder allowlist.
+        let narrowed = effective_app_filter(
+            Some(&folder_inc),
+            &AppFilter::new(Vec::new(), vec!["code.exe".into()]),
+        );
+        assert!(narrowed.matches_exe(Some("windowsterminal.exe")));
+        assert!(!narrowed.matches_exe(Some("code.exe")));
+
+        // Prompt allowlist overrides folder allowlist.
+        let overridden = effective_app_filter(
+            Some(&folder_inc),
+            &AppFilter::new(vec!["outlook.exe".into()], Vec::new()),
+        );
+        assert!(overridden.matches_exe(Some("outlook.exe")));
+        assert!(!overridden.matches_exe(Some("code.exe")));
+
+        // Prompt allowlist overrides folder exclusion for the explicitly allowed app.
+        let override_excl = effective_app_filter(
+            Some(&folder_exc),
+            &AppFilter::new(vec!["chrome.exe".into()], Vec::new()),
+        );
+        assert!(override_excl.matches_exe(Some("chrome.exe")));
+        assert!(!override_excl.matches_exe(Some("msedge.exe")));
+    }
+
+    #[test]
+    fn sanitize_library_allows_non_overlapping_and_fallback_duplicate_triggers() {
+        let mut fallback = QuickPrompt::new("p-fb", "Fallback", "Regards", 1);
+        fallback.trigger = Some(":sig".into());
+
+        let mut outlook = QuickPrompt::new("p-out", "Outlook", "Formal", 2);
+        outlook.trigger = Some(":sig".into());
+        outlook.app_filter = AppFilter::new(vec!["outlook.exe".into()], Vec::new());
+
+        let mut slack = QuickPrompt::new("p-slk", "Slack", "Thanks!", 3);
+        slack.trigger = Some(":sig".into());
+        slack.app_filter = AppFilter::new(vec!["slack.exe".into()], Vec::new());
+
+        let mut overlap = QuickPrompt::new("p-dup", "Outlook 2", "Duplicate", 4);
+        overlap.trigger = Some(":sig".into());
+        overlap.app_filter =
+            AppFilter::new(vec!["OUTLOOK.EXE".into(), "teams.exe".into()], Vec::new());
+
+        let clean = sanitize_library(QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![fallback, outlook, slack, overlap],
+        });
+        assert_eq!(clean.prompts[0].trigger.as_deref(), Some(":sig"));
+        assert_eq!(clean.prompts[1].trigger.as_deref(), Some(":sig"));
+        assert_eq!(clean.prompts[2].trigger.as_deref(), Some(":sig"));
+        assert_eq!(
+            clean.prompts[3].trigger, None,
+            "overlapping allowlist in same scope must still drop duplicate trigger"
+        );
     }
 }

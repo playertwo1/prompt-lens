@@ -549,6 +549,12 @@ const TABLE: &[Entry] = &[
     ),
     ("ui.ctx_item_tokens", "~{tokens}t", "~{tokens}t"),
     // --- modos rápidos e skills ---
+    ("ui.target_user_prompt", "Prompt de usuário", "User prompt"),
+    (
+        "ui.target_system_prompt",
+        "Prompt de sistema",
+        "System prompt",
+    ),
     ("ui.mode_auto", "Auto", "Auto"),
     ("ui.mode_bugfix", "Bug Fix", "Bug Fix"),
     ("ui.mode_sdd", "Feature Spec (SDD)", "Feature Spec (SDD)"),
@@ -710,6 +716,33 @@ const TABLE: &[Entry] = &[
         "Compress code",
     ),
     ("ui.token_tree_toggle", "Árvore de tokens", "Token tree"),
+    (
+        "ui.tokenizer_o200k_label",
+        "GPT-4o / série o",
+        "GPT-4o / o-series",
+    ),
+    (
+        "ui.tokenizer_cl100k_label",
+        "GPT-4 / Legado",
+        "GPT-4 / Legacy",
+    ),
+    (
+        "ui.token_budget_title",
+        "Orçamento de tokens",
+        "Token budget",
+    ),
+    ("ui.token_budget_reset", "Redefinir", "Reset"),
+    (
+        "ui.token_budget_level_default",
+        "Padrão do nível",
+        "Level default",
+    ),
+    (
+        "ui.token_budget_custom_label",
+        "Tokens personalizados",
+        "Custom tokens",
+    ),
+    ("ui.token_budget_placeholder", "Ex.: 16000", "e.g. 16000"),
     (
         "ui.token_tree_empty",
         "Nenhum arquivo acima do limite de tokens selecionado.",
@@ -2026,6 +2059,17 @@ const TABLE: &[Entry] = &[
         "ui.quick_trigger_placeholder",
         ":review (opcional)",
         ":review (optional)",
+    ),
+    ("ui.quick_include_apps_label", "Só nos apps", "Only in apps"),
+    (
+        "ui.quick_exclude_apps_label",
+        "Excluir nos apps",
+        "Exclude in apps",
+    ),
+    (
+        "ui.quick_app_filter_placeholder",
+        "windowsterminal.exe, code.exe (opcional)",
+        "windowsterminal.exe, code.exe (optional)",
     ),
     (
         "ui.err_quick_trigger_whitespace",

@@ -6,7 +6,7 @@
 //! - Nunca grava, registra ou envia teclas digitadas; todo estado do buffer vive só em RAM.
 
 use crate::app::{CLIPBOARD_RESTORE_DELAY, ExpanderSync, refresh_tray_expander_labels};
-use promptlens_core::quick::{QuickLibrary, QuickPrompt};
+use promptlens_core::quick::QuickLibrary;
 use promptlens_core::trigger_expander::{
     HookKeyInput, TriggerExpansionMatch, TriggerRollingBuffer, TriggerSnapshot,
     plan_direct_expansion_with_library,
@@ -38,7 +38,7 @@ struct SharedExpanderState {
     paste_ctrl_shift_apps: Vec<String>,
     preserve_clipboard: bool,
     trigger_blocked_apps: Vec<String>,
-    prompts: Vec<QuickPrompt>,
+    library: QuickLibrary,
     project_key: Option<String>,
     snapshot: TriggerSnapshot,
     live_vars: Variables,
@@ -46,7 +46,24 @@ struct SharedExpanderState {
 
 impl SharedExpanderState {
     fn rebuild_snapshot(&mut self) {
-        self.snapshot = TriggerSnapshot::from_library(&self.prompts, self.project_key.as_deref());
+        self.snapshot = TriggerSnapshot::from_library_with_folders(
+            &self.library.folders,
+            &self.library.prompts,
+            self.project_key.as_deref(),
+        );
+    }
+
+    fn match_buffer_for_target(
+        &self,
+        buffer: &TriggerRollingBuffer,
+        target_exe: Option<&str>,
+    ) -> Option<TriggerExpansionMatch> {
+        // Bloqueio global de segurança (gerenciadores de senha + lista do usuário) sempre tem
+        // precedência sobre qualquer filtro de pasta ou snippet.
+        if is_trigger_app_blocked(target_exe, &self.trigger_blocked_apps) {
+            return None;
+        }
+        self.snapshot.match_buffer(buffer, target_exe)
     }
 }
 
@@ -85,18 +102,22 @@ impl SystemTriggerExpander {
         paste_ctrl_shift_apps: Vec<String>,
         preserve_clipboard: bool,
         trigger_blocked_apps: Vec<String>,
-        prompts: Vec<QuickPrompt>,
+        library: QuickLibrary,
         project_key: Option<String>,
         live_vars: Variables,
         on_overlay: impl Fn(ExternalTriggerOverlay) + Send + Sync + 'static,
     ) -> Self {
-        let snapshot = TriggerSnapshot::from_library(&prompts, project_key.as_deref());
+        let snapshot = TriggerSnapshot::from_library_with_folders(
+            &library.folders,
+            &library.prompts,
+            project_key.as_deref(),
+        );
         let shared = Arc::new(RwLock::new(SharedExpanderState {
             paste_shortcut,
             paste_ctrl_shift_apps,
             preserve_clipboard,
             trigger_blocked_apps,
-            prompts,
+            library,
             project_key,
             snapshot,
             live_vars,
@@ -146,9 +167,9 @@ impl SystemTriggerExpander {
                     should_reconcile = true;
                 }
             }
-            ExpanderSync::QuickPrompts(prompts) => {
+            ExpanderSync::QuickLibrary(library) => {
                 if let Ok(mut state) = self.shared.write() {
-                    state.prompts = prompts;
+                    state.library = library;
                     state.rebuild_snapshot();
                 }
             }
@@ -223,10 +244,12 @@ fn run_consumer_loop(
     on_overlay: Arc<dyn Fn(ExternalTriggerOverlay) + Send + Sync + 'static>,
 ) {
     let mut buffer = TriggerRollingBuffer::default();
+    let mut cached_exe: Option<(isize, Option<String>)> = None;
     while let Ok(raw_event) = rx.recv() {
         let Some(translated) = translate_raw_key_event(raw_event) else {
-            // Foco no próprio PromptLens ou janela inválida: limpa o buffer.
+            // Foco no próprio PromptLens ou janela inválida: limpa o buffer e o cache de alvo.
             buffer.clear();
+            cached_exe = None;
             continue;
         };
 
@@ -258,38 +281,51 @@ fn run_consumer_loop(
             continue;
         }
 
-        let matched = shared
-            .read()
-            .ok()
-            .and_then(|state| state.snapshot.match_buffer(&buffer));
-        let Some(matched) = matched else {
+        // Resolve e faz cache do nome do executável por HWND em foco para evitar consultas Win32
+        // repetidas a cada tecla digitada.
+        let target_exe: Option<String> = match &cached_exe {
+            Some((cached_hwnd, exe)) if *cached_hwnd == window_id => exe.clone(),
+            _ => {
+                let exe = translated.target.target_executable_name();
+                cached_exe = Some((window_id, exe.clone()));
+                exe
+            }
+        };
+
+        let matched_state = {
+            let Ok(state) = shared.read() else {
+                continue;
+            };
+            state
+                .match_buffer_for_target(&buffer, target_exe.as_deref())
+                .map(|matched| {
+                    (
+                        matched,
+                        PastePolicy::from_pref(&state.paste_shortcut),
+                        state.paste_ctrl_shift_apps.clone(),
+                        state.preserve_clipboard,
+                        state.live_vars.clone(),
+                        state.library.clone(),
+                    )
+                })
+        };
+        let Some((
+            matched,
+            paste_policy,
+            paste_ctrl_shift_apps,
+            preserve_clipboard,
+            live_vars,
+            library,
+        )) = matched_state
+        else {
             continue;
         };
 
         // Limpa o buffer imediatamente ao casar o gatilho.
         buffer.clear();
 
-        // Verifica segurança do alvo (UIPI + blocklist) antes de qualquer injeção.
+        // Verifica UIPI antes de qualquer injeção.
         if translated.target.is_target_elevated() {
-            continue;
-        }
-        let target_exe = translated.target.target_executable_name();
-        let (paste_policy, paste_ctrl_shift_apps, preserve_clipboard, live_vars, prompts, blocked) = {
-            let Ok(state) = shared.read() else {
-                continue;
-            };
-            let blocked =
-                is_trigger_app_blocked(target_exe.as_deref(), &state.trigger_blocked_apps);
-            (
-                PastePolicy::from_pref(&state.paste_shortcut),
-                state.paste_ctrl_shift_apps.clone(),
-                state.preserve_clipboard,
-                state.live_vars.clone(),
-                state.prompts.clone(),
-                blocked,
-            )
-        };
-        if blocked {
             continue;
         }
 
@@ -308,7 +344,7 @@ fn run_consumer_loop(
                 translated.target,
                 target_exe.as_deref(),
                 &matched,
-                &prompts,
+                &library,
                 paste_policy,
                 &paste_ctrl_shift_apps,
                 preserve_clipboard,
@@ -333,7 +369,7 @@ fn execute_direct_expansion(
     target: WindowsPasteBack,
     target_exe: Option<&str>,
     matched: &TriggerExpansionMatch,
-    prompts: &[QuickPrompt],
+    library: &QuickLibrary,
     paste_policy: PastePolicy,
     paste_ctrl_shift_apps: &[String],
     preserve_clipboard: bool,
@@ -352,10 +388,6 @@ fn execute_direct_expansion(
         None
     };
 
-    let library = QuickLibrary {
-        folders: Vec::new(),
-        prompts: prompts.to_vec(),
-    };
     let lookup = |wanted: &str| -> Option<&str> {
         let wanted = wanted.trim();
         library
@@ -374,7 +406,7 @@ fn execute_direct_expansion(
         live_vars.clipboard = read_clipboard_text();
     }
 
-    let plan = plan_direct_expansion_with_library(matched, &library, &live_vars);
+    let plan = plan_direct_expansion_with_library(matched, library, &live_vars);
 
     if copy_to_clipboard(0, &plan.text).is_err() {
         return;
@@ -402,7 +434,7 @@ fn execute_direct_expansion(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use promptlens_core::quick::{QuickPrompt, QuickScope};
+    use promptlens_core::quick::{AppFilter, QuickFolder, QuickPrompt, QuickScope};
 
     #[test]
     fn disabled_expander_stays_unhooked_and_ignores_pause_toggle() {
@@ -412,7 +444,7 @@ mod tests {
             Vec::new(),
             true,
             Vec::new(),
-            Vec::new(),
+            QuickLibrary::default(),
             None,
             Variables::default(),
             |_| {},
@@ -426,16 +458,70 @@ mod tests {
         assert!(!expander.is_paused());
         assert!(expander.active.is_none());
 
-        // Sincronizar prompts e escopo de projeto reconstrói o snapshot em memória.
+        // Sincronizar pastas + prompts e escopo de projeto reconstrói o snapshot em memória.
+        let mut folder = QuickFolder::new("f-term", "Terminal", 1);
+        folder.app_filter = AppFilter::new(vec!["windowsterminal.exe".into()], Vec::new());
+
         let mut prompt = QuickPrompt::new("p1", "Saudação", "Olá {{workspace}}", 1);
+        prompt.folder_id = Some("f-term".into());
         prompt.trigger = Some(";ola".into());
         prompt.scope = QuickScope::Project("proj-a".into());
-        expander.apply_sync(ExpanderSync::QuickPrompts(vec![prompt]));
-        assert!(expander.shared.read().unwrap().snapshot.is_empty());
+
+        let mut blocked_snippet = QuickPrompt::new("p2", "Password", "should never expand", 1);
+        blocked_snippet.trigger = Some(";pw".into());
+        blocked_snippet.app_filter = AppFilter::new(vec!["1password.exe".into()], Vec::new());
+
+        expander.apply_sync(ExpanderSync::QuickLibrary(QuickLibrary {
+            folders: vec![folder],
+            prompts: vec![prompt, blocked_snippet],
+        }));
+        // `;pw` está presente no escopo global, mas `;ola` só no projeto `proj-a`.
+        let mut buf = TriggerRollingBuffer::default();
+        let now = Instant::now();
+        for ch in ";ola".chars() {
+            buf.push(1, HookKeyInput::Char(ch), now);
+        }
+        assert!(
+            expander
+                .shared
+                .read()
+                .unwrap()
+                .match_buffer_for_target(&buf, Some("windowsterminal.exe"))
+                .is_none()
+        );
 
         expander.apply_sync(ExpanderSync::ProjectScope {
             project_key: Some("proj-a".into()),
         });
-        assert!(!expander.shared.read().unwrap().snapshot.is_empty());
+        assert!(
+            expander
+                .shared
+                .read()
+                .unwrap()
+                .match_buffer_for_target(&buf, Some("windowsterminal.exe"))
+                .is_some()
+        );
+        assert!(
+            expander
+                .shared
+                .read()
+                .unwrap()
+                .match_buffer_for_target(&buf, Some("chrome.exe"))
+                .is_none()
+        );
+
+        // Global security blocklist (`BUILTIN_TRIGGER_BLOCKED_APPS`) always beats allowlists.
+        let mut pw_buf = TriggerRollingBuffer::default();
+        for ch in ";pw".chars() {
+            pw_buf.push(2, HookKeyInput::Char(ch), now);
+        }
+        assert!(
+            expander
+                .shared
+                .read()
+                .unwrap()
+                .match_buffer_for_target(&pw_buf, Some("1password.exe"))
+                .is_none()
+        );
     }
 }

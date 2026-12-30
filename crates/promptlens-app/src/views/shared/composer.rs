@@ -577,6 +577,48 @@ pub fn inline_trigger_popover(
     Some(popover.into_any_element())
 }
 
+pub fn optimization_target_toggle(
+    this: &PromptLens,
+    ui: &Ui,
+    s: &AppState,
+    cx: &Context<PromptLens>,
+) -> impl IntoElement {
+    let p = ui.p;
+    div()
+        .id("optimization-target-toggle")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .p(px(2.))
+        .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(p.border())
+        .bg(p.card())
+        .children(
+            OptimizationTarget::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(i, target)| {
+                    let active = s.settings.optimization_target == target;
+                    let key = match target {
+                        OptimizationTarget::UserPrompt => "ui.target_user_prompt",
+                        OptimizationTarget::SystemPrompt => "ui.target_system_prompt",
+                    };
+                    ui.pill(
+                        ("target-mode", i),
+                        ui.l.t(key),
+                        active,
+                        this.focus.get(format!("target-mode:{i}"), cx),
+                    )
+                    .on_activate(cx, move |this, _window, cx| {
+                        this.st
+                            .update(cx, |s, cx| s.set_optimization_target(target, cx));
+                    })
+                }),
+        )
+}
+
 pub fn quick_pills(
     this: &PromptLens,
     ui: &Ui,

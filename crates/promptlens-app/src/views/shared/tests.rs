@@ -1128,3 +1128,50 @@ fn s15_origins_view_model_localizes_all_kinds_and_never_exposes_paths_secrets_or
         }
     }
 }
+
+#[test]
+fn tokenizer_labels_map_to_plain_model_names_and_keep_wire_hints() {
+    use promptlens_core::tokens::TokenEncoding;
+
+    assert_eq!(
+        tokenizer_label_key(TokenEncoding::O200kBase),
+        "ui.tokenizer_o200k_label"
+    );
+    assert_eq!(
+        tokenizer_label_key(TokenEncoding::Cl100kBase),
+        "ui.tokenizer_cl100k_label"
+    );
+    assert_eq!(tokenizer_wire_hint(TokenEncoding::O200kBase), "o200k_base");
+    assert_eq!(
+        tokenizer_wire_hint(TokenEncoding::Cl100kBase),
+        "cl100k_base"
+    );
+
+    let en = L(Lang::En);
+    assert_eq!(
+        en.t(tokenizer_label_key(TokenEncoding::O200kBase)),
+        "GPT-4o / o-series"
+    );
+    assert_eq!(
+        en.t(tokenizer_label_key(TokenEncoding::Cl100kBase)),
+        "GPT-4 / Legacy"
+    );
+
+    let pt = L(Lang::PtBr);
+    assert_eq!(
+        pt.t(tokenizer_label_key(TokenEncoding::O200kBase)),
+        "GPT-4o / série o"
+    );
+    assert_eq!(
+        pt.t(tokenizer_label_key(TokenEncoding::Cl100kBase)),
+        "GPT-4 / Legado"
+    );
+}
+
+#[test]
+fn token_tree_visibility_requires_both_toggle_and_payload() {
+    assert!(!should_show_token_tree(false, false));
+    assert!(!should_show_token_tree(false, true));
+    assert!(!should_show_token_tree(true, false));
+    assert!(should_show_token_tree(true, true));
+}

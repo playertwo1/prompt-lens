@@ -536,6 +536,7 @@ impl PromptLens {
             project_filter: input(window, cx, &lang.t("ui.projects_search")),
             pin_file_query: input(window, cx, &lang.t("ui.pin_file_placeholder")),
             exclude_glob: input(window, cx, &lang.t("ui.exclude_glob_placeholder")),
+            custom_token_budget: input(window, cx, &lang.t("ui.token_budget_placeholder")),
             quick_search: input(window, cx, &lang.t("ui.quick_search_placeholder")),
             quick_library_search: input(window, cx, &lang.t("ui.quick_search_placeholder")),
             history_search: input(window, cx, &lang.t("ui.search_history")),
@@ -575,7 +576,19 @@ impl PromptLens {
             quick_title: input(window, cx, &lang.t("ui.quick_title_label")),
             quick_trigger: input(window, cx, &lang.t("ui.quick_trigger_placeholder")),
             quick_text: textarea(window, cx, "", (6, 12)),
+            quick_include_apps: input(window, cx, &lang.t("ui.quick_app_filter_placeholder")),
+            quick_exclude_apps: input(window, cx, &lang.t("ui.quick_app_filter_placeholder")),
             quick_folder: input(window, cx, &lang.t("ui.quick_folder_name")),
+            quick_folder_include_apps: input(
+                window,
+                cx,
+                &lang.t("ui.quick_app_filter_placeholder"),
+            ),
+            quick_folder_exclude_apps: input(
+                window,
+                cx,
+                &lang.t("ui.quick_app_filter_placeholder"),
+            ),
             prov_label: input(window, cx, &lang.t("ui.display_name_placeholder")),
             prov_key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("sk-…")),
             prov_model: input(window, cx, ""),
@@ -866,6 +879,8 @@ impl PromptLens {
             ("eval_case_out_max_chars", &inp.eval_case_out_max_chars),
             ("eval_case_out_max_latency", &inp.eval_case_out_max_latency),
             ("quick_trigger", &inp.quick_trigger),
+            ("quick_include_apps", &inp.quick_include_apps),
+            ("quick_exclude_apps", &inp.quick_exclude_apps),
             ("quick_folder", &inp.quick_folder),
             ("prov_url", &inp.prov_url),
             ("prov_key", &inp.prov_key),
@@ -916,6 +931,10 @@ impl PromptLens {
             (
                 &inp.paste_ctrl_shift_apps,
                 PromptLens::apply_paste_ctrl_shift_apps_input,
+            ),
+            (
+                &inp.custom_token_budget,
+                PromptLens::apply_custom_token_budget_input,
             ),
         ] {
             subs.push(cx.subscribe_in(
@@ -981,6 +1000,7 @@ impl PromptLens {
             preview_context_payload: false,
             show_omitted_context: false,
             show_token_tree: false,
+            show_budget_popover: false,
             collapsed_token_dirs: std::collections::HashSet::new(),
             token_tree_min_tokens: 0,
             inspect_pre_send_secrets: false,
@@ -1023,6 +1043,7 @@ impl PromptLens {
             result_list_sync: Cell::new(None),
             followup_has_text: false,
             diff_cache: RefCell::new(VecDeque::with_capacity(DIFF_CACHE_CAPACITY)),
+            line_diff_cache: RefCell::new(VecDeque::with_capacity(LINE_DIFF_CACHE_CAPACITY)),
             packed_preview_cache: RefCell::new(None),
             item_preview_cache: RefCell::new(None),
             model_picker_cache: RefCell::new(None),
