@@ -34,7 +34,14 @@
     <string name="context_budget_percent">%1$d%%</string>
     <string name="context_budget_under_one">&lt;1%</string>
     <string name="context_budget_title">Orçamento de contexto</string>
+    <string name="context_budget_default">Padrão</string>
+    <string name="context_budget_custom_label">Tokens personalizados</string>
+    <string name="context_budget_custom_placeholder">Ex.: 16000</string>
+    <string name="context_budget_apply">Aplicar</string>
+    <string name="context_budget_reset">Redefinir</string>
     <string name="context_encoding_title">Codificação BPE</string>
+    <string name="context_encoding_o200k_label">GPT-4o / série o</string>
+    <string name="context_encoding_cl100k_label">GPT-4 / Legado</string>
     <string name="context_token_tree_title">Árvore de tokens</string>
     <string name="context_token_tree_empty">Nenhum arquivo acima do limite de tokens selecionado.</string>
     <string name="context_token_tree_all">Todos</string>
@@ -847,4 +854,9 @@
     <string name="fresh_reader_hint">Só o prompt final foi enviado (sem pedido original nem histórico). Gasta 1 chamada e não altera o prompt.</string>
     <string name="state_expanded">Expandido</string>
     <string name="state_collapsed">Recolhido</string>
+    <string name="target_mode_title">Alvo do prompt</string>
+    <string name="target_user_prompt">Prompt de usuário</string>
+    <string name="target_system_prompt">System prompt</string>
+    <string name="target_user_prompt_desc">Instrução pontual para uma tarefa ou conversa</string>
+    <string name="target_system_prompt_desc">Instruções reutilizáveis de papel, regras e limites do assistente</string>
 </resources>

@@ -205,6 +205,7 @@ class AppGraph(
         choiceFlow = agentPreferences.improve,
         pausedFlow = agentPreferences.paused,
     )
+    private val customTokenBudget = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
     val editor: EditorSession = EditorSession(
         scope = appScope,
         improver = improver,
@@ -212,11 +213,16 @@ class AppGraph(
             rules = { library.state.value.rules },
             activeProject = { projects.state.value.activeProject?.let { OriginProject(it.id, it.name, it.accessible) } },
             tokenEncoding = { settings.tokenEncoding.value },
+            customTokenBudget = { customTokenBudget.value },
             availableSkills = { SkillDynamicPromptBuilder.allPromptSkills(skillCatalog.state.value.imported) },
         ),
         sourceGate = sourceGate,
         tokenEncodingFlow = settings.tokenEncoding,
         onTokenEncodingChange = settings::setTokenEncoding,
+        customTokenBudgetFlow = customTokenBudget,
+        onCustomTokenBudgetChange = { budget -> customTokenBudget.value = budget?.takeIf { it > 0 } },
+        initialTarget = settings.optimizationTarget.value,
+        onTargetChange = settings::setOptimizationTarget,
     )
     val skillPromptEnhancer: SkillPromptEnhancer = SkillPromptEnhancer(
         catalog = skillCatalog,
