@@ -1964,6 +1964,16 @@ const TABLE: &[Entry] = &[
         "Opt-in (off by default). Expands Quick Prompt triggers in external apps without logging keystrokes, and can be paused from the tray.",
     ),
     (
+        "ui.trigger_undo_backspace",
+        "Desfazer expansão com Backspace",
+        "Undo expansion with Backspace",
+    ),
+    (
+        "ui.trigger_undo_backspace_hint",
+        "Pressionar Backspace logo após expandir um gatilho restaura o texto original digitado.",
+        "Pressing Backspace right after a trigger expands restores the original typed trigger.",
+    ),
+    (
         "ui.trigger_blocked_apps",
         "Apps bloqueados para expansão automática",
         "Blocked apps for auto-expansion",
@@ -1987,16 +1997,6 @@ const TABLE: &[Entry] = &[
         "ui.trigger_blocked_apps_saved",
         "Lista de apps bloqueados salva.",
         "Blocked apps list saved.",
-    ),
-    (
-        "ui.trigger_undo_backspace",
-        "Desfazer expansão com Backspace",
-        "Undo expansion with Backspace",
-    ),
-    (
-        "ui.trigger_undo_backspace_hint",
-        "Pressionar Backspace logo após expandir reverte o texto inserido para o gatilho original.",
-        "Pressing Backspace right after expansion reverts the inserted text back to the original trigger.",
     ),
     (
         "ui.external_terminal",

@@ -164,7 +164,7 @@ pub struct Prefs {
     /// Executáveis extras (nome-base, ex.: `myvault.exe`) onde a expansão automática é bloqueada.
     #[serde(default)]
     pub trigger_blocked_apps: Vec<String>,
-    /// Reverte a última expansão direta com um único `Backspace` logo após expandir.
+    /// Permite desfazer a expansão automática mais recente com um único `Backspace`.
     #[serde(default = "default_true")]
     pub trigger_undo_backspace: bool,
     pub hotkey: String,
@@ -389,6 +389,17 @@ mod tests {
         assert!(partial.online_models);
         let disabled: Prefs = serde_json::from_str(r#"{"onlineModels":false}"#).unwrap();
         assert!(!disabled.online_models);
+    }
+
+    #[test]
+    fn trigger_undo_backspace_defaults_true_and_respects_explicit_false() {
+        assert!(Prefs::default().trigger_undo_backspace);
+        let partial: Prefs = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert!(partial.trigger_undo_backspace);
+        let disabled: Prefs = serde_json::from_str(r#"{"triggerUndoBackspace":false}"#).unwrap();
+        assert!(!disabled.trigger_undo_backspace);
+        let text = serde_json::to_string(&disabled).unwrap();
+        assert!(text.contains("\"triggerUndoBackspace\":false"));
     }
 
     #[test]

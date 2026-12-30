@@ -98,9 +98,10 @@ use windows::{
                 SIZE_MINIMIZED, SPI_GETWORKAREA, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE,
                 SWP_NOSENDCHANGING, SetForegroundWindow, SetWindowPos, SetWindowsHookExW,
                 ShowWindow, ShowWindowAsync, SystemParametersInfoW, TranslateMessage,
-                UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOW_EX_STYLE, WINDOW_STYLE,
-                WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_NCDESTROY, WM_QUIT,
-                WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+                UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_EX_STYLE, WINDOW_STYLE,
+                WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+                WM_MBUTTONDOWN, WM_NCDESTROY, WM_QUIT, WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN,
+                WM_SYSKEYUP, WM_XBUTTONDOWN,
             },
         },
     },
@@ -508,7 +509,8 @@ impl WindowsPasteBack {
     }
 
     /// Apaga `count` caracteres à frente do cursor na janela de destino enviando pares de
-    /// `VK_DELETE` estendidos via `SendInput`. Respeita UIPI e verifica o foco antes de cada lote.
+    /// `VK_DELETE` estendidos via `SendInput`. Respeita UIPI e verifica o foco antes de cada
+    /// lote. Nunca envia `Enter`.
     pub fn erase_forward_chars(&self, count: usize) -> Result<(), PasteError> {
         if count == 0 {
             return Ok(());
@@ -523,7 +525,7 @@ impl WindowsPasteBack {
                 return Err(PasteError::FocusLostBeforePaste);
             }
             let batch = remaining.min(CURSOR_REWIND_BATCH_STEPS);
-            let inputs = delete_forward_inputs(batch);
+            let inputs = forward_delete_inputs(batch);
             let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
             if sent != inputs.len() as u32 {
                 return Err(PasteError::SendInputIncomplete {
@@ -1757,7 +1759,7 @@ fn backspace_inputs(steps: usize) -> Vec<INPUT> {
     inputs
 }
 
-fn delete_forward_inputs(steps: usize) -> Vec<INPUT> {
+fn forward_delete_inputs(steps: usize) -> Vec<INPUT> {
     let mut inputs = Vec::with_capacity(steps.saturating_mul(2));
     for _ in 0..steps {
         inputs.push(extended_key(VK_DELETE, false));
@@ -1887,6 +1889,43 @@ unsafe extern "system" fn low_level_keyboard_proc(
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// Cliques observados enquanto o hook está ativo; só a contagem é guardada, nunca a posição.
+static POINTER_PRESS_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static POINTER_HOOK_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn is_pointer_press_message(msg: u32) -> bool {
+    matches!(
+        msg,
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+    )
+}
+
+unsafe extern "system" fn low_level_mouse_proc(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code == HC_ACTION as i32 && is_pointer_press_message(wparam.0 as u32) {
+        POINTER_PRESS_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Retorna `true` quando a tecla `Backspace` não está pressionada.
+pub fn backspace_released() -> bool {
+    !is_key_down_async(VK_BACK)
+}
+
+/// Contador de cliques do mouse, usado para saber se o cursor de texto pode ter mudado de lugar.
+///
+/// Retorna `None` quando o hook de mouse não está ativo e, portanto, cliques passariam despercebidos.
+pub fn pointer_press_epoch() -> Option<u64> {
+    POINTER_HOOK_ACTIVE
+        .load(std::sync::atomic::Ordering::SeqCst)
+        .then(|| POINTER_PRESS_EPOCH.load(std::sync::atomic::Ordering::SeqCst))
+}
+
 /// Gerencia uma thread dedicada com loop de mensagens Win32 para instalar e remover
 /// `WH_KEYBOARD_LL` sob demanda (nunca instala o hook quando desativado ou pausado).
 pub struct WindowsKeyboardHook {
@@ -1927,15 +1966,19 @@ impl WindowsKeyboardHook {
                     SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), None, 0)
                 };
                 let hook: HHOOK = match hook {
-                    Ok(h) => {
-                        let _ = ready_tx.send(Ok(thread_id));
-                        h
-                    }
+                    Ok(h) => h,
                     Err(err) => {
                         let _ = ready_tx.send(Err(err.to_string()));
                         return;
                     }
                 };
+                // Sem o hook de mouse a expansão continua funcionando, mas o undo fica indisponível.
+                let mouse_hook =
+                    unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), None, 0) }
+                        .ok();
+                POINTER_HOOK_ACTIVE
+                    .store(mouse_hook.is_some(), std::sync::atomic::Ordering::SeqCst);
+                let _ = ready_tx.send(Ok(thread_id));
                 loop {
                     let status = unsafe { GetMessageW(&mut msg, None, 0, 0) };
                     if status.0 <= 0 {
@@ -1945,6 +1988,10 @@ impl WindowsKeyboardHook {
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
+                }
+                POINTER_HOOK_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+                if let Some(mouse_hook) = mouse_hook {
+                    let _ = unsafe { UnhookWindowsHookEx(mouse_hook) };
                 }
                 let _ = unsafe { UnhookWindowsHookEx(hook) };
             })
@@ -3125,10 +3172,30 @@ mod tests {
     }
 
     #[test]
-    fn delete_forward_inputs_emits_extended_vk_delete_down_up_pairs() {
-        let inputs = delete_forward_inputs(2);
-        assert_eq!(inputs.len(), 4);
+    fn pointer_press_messages_cover_every_button_and_ignore_movement() {
+        for msg in [
+            WM_LBUTTONDOWN,
+            WM_RBUTTONDOWN,
+            WM_MBUTTONDOWN,
+            WM_XBUTTONDOWN,
+        ] {
+            assert!(is_pointer_press_message(msg));
+        }
+        // WM_MOUSEMOVE, WM_LBUTTONUP e WM_MOUSEWHEEL não movem o cursor de texto.
+        for msg in [0x0200, 0x0202, 0x020A] {
+            assert!(!is_pointer_press_message(msg));
+        }
+    }
+
+    #[test]
+    fn forward_delete_inputs_emits_extended_vk_delete_pairs_without_enter() {
+        assert!(forward_delete_inputs(0).is_empty());
+
+        let inputs = forward_delete_inputs(3);
+        assert_eq!(inputs.len(), 6);
         for pair in inputs.as_chunks::<2>().0 {
+            assert_eq!(pair[0].r#type, INPUT_KEYBOARD);
+            assert_eq!(pair[1].r#type, INPUT_KEYBOARD);
             let down = unsafe { pair[0].Anonymous.ki };
             let up = unsafe { pair[1].Anonymous.ki };
             assert_eq!(down.wVk, VK_DELETE);
