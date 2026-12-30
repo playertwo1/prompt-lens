@@ -142,9 +142,12 @@ class LensFlowTest {
             rule.activity.resources.configuration.locales[0].toLanguageTag(),
         )
         assertEquals(3, questions.size)
-        questions.forEach {
-            rule.onNode(hasContentDescription(it.prompt) and hasSetTextAction()).assertExists()
+        // Uma pergunta por vez: a seta leva à próxima e a de voltar, à primeira.
+        questions.forEachIndexed { index, question ->
+            rule.onNode(hasContentDescription(question.prompt) and hasSetTextAction()).assertExists()
+            if (index < questions.lastIndex) rule.onNode(hasTestTag("clarify_next")).performScrollTo().performClick()
         }
+        repeat(questions.lastIndex) { rule.onNode(hasTestTag("clarify_previous")).performScrollTo().performClick() }
         rule.onNode(hasContentDescription(questions.first().prompt) and hasSetTextAction())
             .performScrollTo().performTextInput("tela de relatórios")
         rule.onNode(hasText(str(R.string.clarify_submit)) and hasClickAction()).performScrollTo().performClick()

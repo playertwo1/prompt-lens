@@ -18,8 +18,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,6 +53,7 @@ import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
+import io.github.playertwo1.promptlens.ui.components.LensTextField
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
@@ -289,13 +288,12 @@ fun AgentesContent(
 private fun SearchField(value: String, onValueChange: (String) -> Unit) {
     val colors = LensTheme.colors
     val label = stringResource(R.string.agents_search_hint)
-    OutlinedTextField(
+    LensTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+        modifier = Modifier.semantics { contentDescription = label },
         singleLine = true,
-        shape = LensTheme.shapes.control,
-        placeholder = { Text(text = label, style = LensTheme.type.body) },
+        placeholder = label,
         leadingIcon = {
             Icon(painter = painterResource(R.drawable.ic_search), contentDescription = null, tint = colors.textSecondary)
         },
@@ -311,15 +309,7 @@ private fun SearchField(value: String, onValueChange: (String) -> Unit) {
                 )
             }
         },
-        textStyle = LensTheme.type.body.copy(color = colors.text),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = colors.accent,
-            unfocusedBorderColor = colors.divider,
-            focusedContainerColor = colors.surface,
-            unfocusedContainerColor = colors.surface,
-            cursorColor = colors.accent,
-        ),
     )
 }
 

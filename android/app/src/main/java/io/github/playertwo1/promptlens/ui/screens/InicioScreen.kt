@@ -2,18 +2,14 @@ package io.github.playertwo1.promptlens.ui.screens
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -34,7 +29,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -67,7 +61,6 @@ import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.editor.ReceivedTextContent
 import io.github.playertwo1.promptlens.ui.editor.ResultContent
 import io.github.playertwo1.promptlens.ui.editor.improveFailureMessage
-import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import io.github.playertwo1.promptlens.ui.swarm.LocalSwarmHost
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlin.math.min
@@ -121,8 +114,8 @@ fun InicioScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
                         .imePadding()
+                        .verticalScroll(rememberScrollState())
                         .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
                 ) {
                     InicioEditorColumn(
@@ -162,8 +155,8 @@ fun InicioScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
                     .imePadding()
+                    .verticalScroll(rememberScrollState())
                     .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
             ) {
                 InicioEditorColumn(
@@ -255,8 +248,6 @@ private fun InicioEditorColumn(
     )
     if (firstAccess) {
         FirstAccessRows(onOpenProjects = onOpenProjects, onOpenBalloon = onOpenBalloon)
-    } else {
-        ShortcutsRow()
     }
 }
 
@@ -354,41 +345,6 @@ private fun ActionRow(icon: Int, title: String, supporting: String, onClick: () 
             Text(text = title, style = LensTheme.type.action, color = colors.text)
             LensCaption(supporting)
         }
-    }
-}
-
-/** Atalhos para o que já funciona; some quando a tela não tem os hosts de skills e enxame. */
-@Composable
-private fun ShortcutsRow() {
-    val skills = LocalSkillHost.current?.openCatalog
-    val swarm = LocalSwarmHost.current?.openFromEditor
-    if (skills == null && swarm == null) return
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
-    ) {
-        skills?.let { ShortcutButton(stringResource(R.string.shortcut_skills), R.drawable.ic_bolt, it) }
-        swarm?.let { ShortcutButton(stringResource(R.string.shortcut_swarm), R.drawable.ic_grid, it) }
-    }
-}
-
-@Composable
-private fun RowScope.ShortcutButton(label: String, icon: Int, onClick: () -> Unit) {
-    val colors = LensTheme.colors
-    Row(
-        modifier = Modifier
-            .weight(1f)
-            .heightIn(min = 49.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.surface)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Icon(painter = painterResource(icon), contentDescription = null, tint = colors.text, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(text = label, style = LensTheme.type.caption, color = colors.text)
     }
 }
 
