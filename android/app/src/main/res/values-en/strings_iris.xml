@@ -23,4 +23,12 @@
     <string name="settings_reduce_motion_device">Already on in the device settings</string>
     <string name="bubble_first_title">The lens over other apps</string>
     <string name="bubble_gestures">Tap to open. Hold for shortcuts. Drag it anywhere: it sticks to the edge of the screen.</string>
+    <string name="failure_title_offline">No connection</string>
+    <string name="failure_title_limit">Usage limit reached</string>
+    <string name="failure_title_no_account">An account is needed</string>
+    <string name="failure_title_account">Check your account</string>
+    <string name="failure_title_not_sent">Sending stopped</string>
+    <string name="failure_title_generic">The improvement stopped</string>
+    <string name="failure_detail_offline">Try again when the network is back. Your draft is still here.</string>
+    <string name="failure_detail_limit">Try again later or use another account. Your draft is still here.</string>
 </resources>

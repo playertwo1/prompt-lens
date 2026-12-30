@@ -60,7 +60,7 @@ import io.github.playertwo1.promptlens.ui.components.LensWorkingIris
 import io.github.playertwo1.promptlens.ui.components.drawIris
 import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.editor.EditorPanel
-import io.github.playertwo1.promptlens.ui.editor.ImproveErrorBanner
+import io.github.playertwo1.promptlens.ui.editor.ImproveFailure
 import io.github.playertwo1.promptlens.ui.editor.LensContextStrip
 import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
@@ -221,10 +221,13 @@ private fun InicioEditorColumn(
         return
     }
     val firstAccess = draftText.isBlank()
-    if (welcome) WelcomeIris()
-    LensScreenTitle(
-        text = stringResource(if (firstAccess) R.string.inicio_first_title else R.string.inicio_title),
-    )
+    // A falha traz a própria íris e o próprio título.
+    if (operation !is ImproveState.Failed) {
+        if (welcome) WelcomeIris()
+        LensScreenTitle(
+            text = stringResource(if (firstAccess) R.string.inicio_first_title else R.string.inicio_title),
+        )
+    }
     when (notice) {
         EditorNotice.StaleResultDiscarded -> LensNote(stringResource(R.string.notice_stale_result))
         EditorNotice.AttachmentsLost -> LensNote(stringResource(R.string.notice_attachments_lost))
@@ -232,12 +235,12 @@ private fun InicioEditorColumn(
     }
     // Falha e resultado pronto vêm antes do campo: abaixo do disco ficariam fora da vista.
     if (operation is ImproveState.Failed) {
-        ImproveErrorBanner(
+        ImproveFailure(
             reason = operation.reason,
             onOpenAccounts = onOpenAccounts,
             onRetry = session::improve,
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(20.dp))
     }
     if (showResultLink && operation is ImproveState.Done) {
         ResultReadyRow(onClick = onOpenResult)

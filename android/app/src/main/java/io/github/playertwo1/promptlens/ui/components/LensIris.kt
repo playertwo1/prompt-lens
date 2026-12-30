@@ -1,5 +1,6 @@
 package io.github.playertwo1.promptlens.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -10,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -19,7 +21,9 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -65,20 +69,55 @@ internal fun Offset.angleDegrees(): Float = atan2(y, x) * 180f / PI.toFloat()
 
 /** Desenha a íris centrada na área de desenho. [path] é reaproveitado entre quadros. */
 internal fun DrawScope.drawIris(radius: Float, hole: Float, rotation: Float, path: Path) {
-    val rim = Rect(center, radius)
-    irisBlades(radius, hole, rotation).forEachIndexed { index, blade ->
-        path.rewind()
-        path.moveTo(center.x + blade.inner.x, center.y + blade.inner.y)
-        path.lineTo(center.x + blade.innerNext.x, center.y + blade.innerNext.y)
-        path.lineTo(center.x + blade.outerNext.x, center.y + blade.outerNext.y)
-        path.arcTo(rim, blade.outerNext.angleDegrees(), -BLADE_SWEEP, forceMoveTo = false)
-        path.close()
-        val color = LensBrand.Blades[index % LensBrand.Blades.size]
-        drawPath(path, color)
-        // O contorno na mesma cor fecha a fresta que a suavização deixa entre lâminas vizinhas.
-        drawPath(path, color, style = Stroke(width = 1f))
+    irisBlades(radius, hole, rotation).forEachIndexed { index, blade -> drawBlade(index, blade, radius, path) }
+}
+
+private fun DrawScope.drawBlade(index: Int, blade: IrisBlade, radius: Float, path: Path) {
+    path.rewind()
+    path.moveTo(center.x + blade.inner.x, center.y + blade.inner.y)
+    path.lineTo(center.x + blade.innerNext.x, center.y + blade.innerNext.y)
+    path.lineTo(center.x + blade.outerNext.x, center.y + blade.outerNext.y)
+    path.arcTo(Rect(center, radius), blade.outerNext.angleDegrees(), -BLADE_SWEEP, forceMoveTo = false)
+    path.close()
+    val color = LensBrand.Blades[index % LensBrand.Blades.size]
+    drawPath(path, color)
+    // O contorno na mesma cor fecha a fresta que a suavização deixa entre lâminas vizinhas.
+    drawPath(path, color, style = Stroke(width = 1f))
+}
+
+/** Quanto uma lâmina saiu do lugar: deslocamento em partes do raio e giro em graus. */
+internal data class BladeSlip(val x: Float, val y: Float, val degrees: Float)
+
+/** Lâminas soltas da íris quebrada, com [progress] de 0 (inteira) a 1 (solta). As outras não se movem. */
+internal fun bladeSlip(index: Int, progress: Float): BladeSlip = when (index) {
+    2 -> BladeSlip(0.16f * progress, 0.2f * progress, 14f * progress)
+    4 -> BladeSlip(-0.06f * progress, 0.04f * progress, -4f * progress)
+    else -> BladeSlip(0f, 0f, 0f)
+}
+
+/** Íris com duas lâminas soltas: elas caem do lugar quando a falha aparece. É só desenho; o texto ao lado explica. */
+@Composable
+internal fun LensBrokenIris(size: Dp, modifier: Modifier = Modifier) {
+    val spec = LensMotion.dialSpec(rememberSystemReduceMotion())
+    val fall = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { fall.animateTo(1f, spec) }
+    val path = remember { Path() }
+    Canvas(modifier.size(size).clearAndSetSemantics {}) {
+        // Folga para a lâmina solta não sair da área do desenho.
+        val radius = this.size.minDimension / 2 * BROKEN_FIT
+        irisBlades(radius, radius * BROKEN_HOLE, BROKEN_TURN).forEachIndexed { index, blade ->
+            val slip = bladeSlip(index, fall.value)
+            withTransform({
+                translate(slip.x * radius, slip.y * radius)
+                rotate(slip.degrees, center)
+            }) { drawBlade(index, blade, radius, path) }
+        }
     }
 }
+
+private const val BROKEN_FIT = 0.86f
+private const val BROKEN_HOLE = 0.47f
+private const val BROKEN_TURN = 14f
 
 /** Íris girando e respirando enquanto a melhoria roda. Com movimento reduzido, fica parada e meio fechada. */
 @Composable

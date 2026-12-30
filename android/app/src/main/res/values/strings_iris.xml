@@ -23,4 +23,12 @@
     <string name="settings_reduce_motion_device">Já ligado nas configurações do aparelho</string>
     <string name="bubble_first_title">A lente sobre outros apps</string>
     <string name="bubble_gestures">Toque para abrir. Segure para ver os atalhos. Arraste para onde quiser: ele gruda na borda da tela.</string>
+    <string name="failure_title_offline">Sem conexão</string>
+    <string name="failure_title_limit">Limite de uso atingido</string>
+    <string name="failure_title_no_account">Falta uma conta</string>
+    <string name="failure_title_account">Confira a sua conta</string>
+    <string name="failure_title_not_sent">Envio interrompido</string>
+    <string name="failure_title_generic">A melhoria parou</string>
+    <string name="failure_detail_offline">Tente de novo quando a rede voltar. Seu rascunho continua aqui.</string>
+    <string name="failure_detail_limit">Tente de novo mais tarde ou use outra conta. Seu rascunho continua aqui.</string>
 </resources>
