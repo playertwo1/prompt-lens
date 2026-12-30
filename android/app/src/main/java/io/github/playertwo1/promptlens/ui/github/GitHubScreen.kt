@@ -463,6 +463,7 @@ internal fun GitHubAuthGuideSection(
             text = stringResource(R.string.github_guide_title),
             expanded = expanded,
             onToggle = { expanded = !expanded },
+            actionLabel = stringResource(if (expanded) R.string.github_guide_hide else R.string.github_guide_show),
         )
         AnimatedVisibility(visible = expanded) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
