@@ -22,9 +22,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
@@ -86,9 +89,11 @@ internal fun keptRanges(text: String, words: Set<String>): List<IntRange> {
 internal fun DraftLens(draft: String, result: String) {
     val reduceMotion = rememberSystemReduceMotion()
     val density = LocalDensity.current
-    val lens = with(density) { 80.dp.toPx() }
     var whole by rememberSaveable { mutableStateOf(false) }
     var bounds by remember { mutableStateOf(IntSize.Zero) }
+    val widest = with(density) { 80.dp.toPx() }
+    // Resultado curto: a lente encolhe para não cobrir o que está em volta do texto.
+    val lens = if (bounds.height == 0) widest else minOf(widest, bounds.height / 2f)
     var position by remember(result) { mutableStateOf(with(density) { Offset(150.dp.toPx(), 150.dp.toPx()) }) }
     var entered by remember { mutableStateOf(reduceMotion) }
     LaunchedEffect(Unit) { entered = true }
@@ -150,6 +155,7 @@ internal fun DraftLens(draft: String, result: String) {
             LensColorsOverride(lensInk()) {
                 CompositionLocalProvider(LocalInlineMarks provides marks) {
                     val circle = remember { Path() }
+                    val page = remember { Path() }
                     Box(
                         modifier = Modifier
                             .matchParentSize()
@@ -158,6 +164,15 @@ internal fun DraftLens(draft: String, result: String) {
                                 val middle = lensCenter(position, bounds, lens)
                                 circle.rewind()
                                 circle.addOval(Rect(middle, radius.coerceAtLeast(0f)))
+                                if (whole) {
+                                    // Aberta, a lente fica na área do texto e não cobre os controles em volta.
+                                    val side = 12.dp.toPx()
+                                    page.rewind()
+                                    page.addRoundRect(
+                                        RoundRect(Rect(-side, 0f, size.width + side, size.height), CornerRadius(20.dp.toPx())),
+                                    )
+                                    circle.op(circle, page, PathOperation.Intersect)
+                                }
                                 clipPath(circle) {
                                     drawRect(LensBrand.Orange, topLeft = Offset(-size.width, -size.height), size = size * 3f)
                                     this@drawWithContent.drawContent()

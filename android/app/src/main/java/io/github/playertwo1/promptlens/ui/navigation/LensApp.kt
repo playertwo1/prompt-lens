@@ -47,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -769,7 +770,9 @@ private fun LensBottomBar(current: LensDestination, onSelect: (LensDestination) 
         Row(verticalAlignment = Alignment.CenterVertically) {
             LensDestination.entries.forEach { dest ->
                 val selected = dest == current
-                val tint = if (selected) LensBrand.Ink else colors.textSecondary
+                // A cor acompanha o indicador, não a seleção: o rótulo só escurece quando o laranja chega nele.
+                val covered by remember(dest) { derivedStateOf { abs(position.value - dest.ordinal) < 0.5f } }
+                val tint = if (covered) LensBrand.Ink else colors.textSecondary
                 Column(
                     modifier = Modifier
                         .weight(1f)

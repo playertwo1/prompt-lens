@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
@@ -87,6 +88,9 @@ private const val OPEN_HOLE = 62f / 168f
 private const val IDLE_HOLE = 54f / 168f
 private const val PRESSED_HOLE = 40f / 168f
 private const val START_HOLE = 8f / 168f
+
+/** Largura do texto do botão, em fração do anel: cabe no furo da íris com folga. */
+private const val LABEL_WIDTH = 96f / 336f
 private val MaxDial = 336.dp
 
 /** Posição (sem módulo) que está sob o ponteiro quando o anel girou [angle] graus. */
@@ -317,7 +321,7 @@ private fun Dial(
                 ),
                 softWrap = false,
                 autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 18.sp),
-                modifier = Modifier.padding(6.dp).clearAndSetSemantics { text = AnnotatedString(actionLabel) },
+                modifier = Modifier.widthIn(max = size * LABEL_WIDTH).clearAndSetSemantics { text = AnnotatedString(actionLabel) },
             )
         }
     }
