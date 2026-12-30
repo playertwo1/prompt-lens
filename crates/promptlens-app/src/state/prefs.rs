@@ -53,6 +53,7 @@ impl AppState {
             paste_ctrl_shift_apps: self.prefs.paste_ctrl_shift_apps.clone(),
             preserve_clipboard: self.prefs.preserve_clipboard,
             trigger_blocked_apps: self.prefs.trigger_blocked_apps.clone(),
+            trigger_undo_backspace: self.prefs.trigger_undo_backspace,
         });
     }
 

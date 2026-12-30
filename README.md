@@ -91,6 +91,7 @@ O **PromptLens** transforma ideias curtas em prompts estruturados com contexto r
 
 - **Modo System prompt** (Windows e Android): otimiza prompts de sistema, Skills e arquivos de regras, além do modo padrão de prompt de usuário.
 - **Gatilhos por aplicativo** (Windows): snippets e pastas aceitam listas de executáveis permitidos ou excluídos.
+- **Desfazer expansão** (Windows): um Backspace logo após expandir um gatilho restaura o que foi digitado; um clique do mouse cancela essa opção. Pode ser desligado nas configurações.
 - **Tokens** (Windows e Android): tokenizadores identificados por família de modelo e orçamento personalizado de contexto.
 - **Skills e Enxame:** proteção contra sobrescrita de rascunho, cancelamento da geração, seletores mais robustos, resumo das diretivas ativas no balão Android e na comparação A/B do Windows.
 - **Desempenho** (Windows): cache das diferenças de linha e das prévias de escopo.

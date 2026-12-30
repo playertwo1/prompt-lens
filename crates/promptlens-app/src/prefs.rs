@@ -164,6 +164,9 @@ pub struct Prefs {
     /// Executáveis extras (nome-base, ex.: `myvault.exe`) onde a expansão automática é bloqueada.
     #[serde(default)]
     pub trigger_blocked_apps: Vec<String>,
+    /// Permite desfazer a expansão automática mais recente com um único `Backspace`.
+    #[serde(default = "default_true")]
+    pub trigger_undo_backspace: bool,
     pub hotkey: String,
     pub capture_selection: bool,
     #[serde(default = "default_true")]
@@ -225,6 +228,7 @@ impl Default for Prefs {
             paste_ctrl_shift_apps: Vec::new(),
             system_trigger_expansion: false,
             trigger_blocked_apps: Vec::new(),
+            trigger_undo_backspace: true,
             hotkey: "Ctrl+Shift+Space".into(),
             capture_selection: false,
             preserve_clipboard: true,
@@ -303,10 +307,12 @@ mod tests {
         assert!(prefs.paste_ctrl_shift_apps.is_empty());
         assert!(!prefs.system_trigger_expansion);
         assert!(prefs.trigger_blocked_apps.is_empty());
+        assert!(prefs.trigger_undo_backspace);
         prefs.paste_shortcut = "ctrl-shift-v".into();
         prefs.paste_ctrl_shift_apps = vec!["myterm.exe".into()];
         prefs.system_trigger_expansion = true;
         prefs.trigger_blocked_apps = vec!["myvault.exe".into()];
+        prefs.trigger_undo_backspace = false;
         prefs.cli_template = "aider --message {{prompt}}".into();
         assert!(
             prefs.cli_template.contains("{{prompt}}") && Prefs::default().cli_template.is_empty()
@@ -320,6 +326,7 @@ mod tests {
         assert!(partial.paste_ctrl_shift_apps.is_empty());
         assert!(!partial.system_trigger_expansion);
         assert!(partial.trigger_blocked_apps.is_empty());
+        assert!(partial.trigger_undo_backspace);
         assert!(partial.mask_secrets);
         assert!(partial.preserve_clipboard);
         assert!(partial.online_models);
@@ -382,6 +389,17 @@ mod tests {
         assert!(partial.online_models);
         let disabled: Prefs = serde_json::from_str(r#"{"onlineModels":false}"#).unwrap();
         assert!(!disabled.online_models);
+    }
+
+    #[test]
+    fn trigger_undo_backspace_defaults_true_and_respects_explicit_false() {
+        assert!(Prefs::default().trigger_undo_backspace);
+        let partial: Prefs = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert!(partial.trigger_undo_backspace);
+        let disabled: Prefs = serde_json::from_str(r#"{"triggerUndoBackspace":false}"#).unwrap();
+        assert!(!disabled.trigger_undo_backspace);
+        let text = serde_json::to_string(&disabled).unwrap();
+        assert!(text.contains("\"triggerUndoBackspace\":false"));
     }
 
     #[test]

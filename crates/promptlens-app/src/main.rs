@@ -374,6 +374,7 @@ async fn desktop(
         initial_prefs.paste_ctrl_shift_apps.clone(),
         initial_prefs.preserve_clipboard,
         initial_prefs.trigger_blocked_apps.clone(),
+        initial_prefs.trigger_undo_backspace,
         initial_quick_lib,
         initial_project_key,
         initial_live_vars,
