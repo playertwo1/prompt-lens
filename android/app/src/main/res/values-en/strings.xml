@@ -805,6 +805,8 @@
     <string name="github_projects_entry">GitHub repositories</string>
     <string name="github_projects_entry_supporting">Connect account, pick a repository, and publish Pull Requests</string>
     <string name="github_guide_title">How to get GitHub access</string>
+    <string name="github_guide_show">Show guide</string>
+    <string name="github_guide_hide">Hide guide</string>
     <string name="github_guide_pat_title">1. Personal access token (Fine-grained PAT)</string>
     <string name="github_guide_pat_steps">1. Choose an expiration (e.g., 30 or 90 days).\n2. Under Repository access, select Only select repositories.\n3. Under Repository permissions, set Contents to Read-only (or Read and write to publish).\n4. Generate the token and paste it in the field above.</string>
     <string name="github_guide_pat_link">Create Fine-grained PAT on GitHub</string>

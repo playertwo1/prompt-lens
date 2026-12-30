@@ -380,6 +380,8 @@
     <string name="github_projects_entry">Repositórios GitHub</string>
     <string name="github_projects_entry_supporting">Conectar conta, escolher repositório e publicar Pull Requests</string>
     <string name="github_guide_title">Como conseguir acesso ao GitHub</string>
+    <string name="github_guide_show">Mostrar guia</string>
+    <string name="github_guide_hide">Ocultar guia</string>
     <string name="github_guide_pat_title">1. Token pessoal (Fine-grained PAT)</string>
     <string name="github_guide_pat_steps">1. Escolha uma validade (ex.: 30 ou 90 dias).\n2. Em Repository access, marque Only select repositories.\n3. Em Repository permissions, defina Contents como Read-only (ou Read and write para publicar).\n4. Gere o token e cole no campo acima.</string>
     <string name="github_guide_pat_link">Criar Fine-grained PAT no GitHub</string>

@@ -70,14 +70,21 @@ fun LensSectionTitle(text: String, modifier: Modifier = Modifier, action: (@Comp
 
 /** Título de seção que abre e fecha o conteúdo abaixo; [detail] fica à direita, antes da seta. */
 @Composable
-fun LensExpandTitle(text: String, expanded: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier, detail: String? = null) {
+fun LensExpandTitle(
+    text: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    detail: String? = null,
+    actionLabel: String? = null,
+) {
     val turn by animateFloatAsState(if (expanded) EXPANDED_TURN else 0f, LensMotion.irisSpec(rememberSystemReduceMotion()), label = "expand_title_turn")
     val state = stringResource(if (expanded) R.string.state_expanded else R.string.state_collapsed)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
-            .clickable(role = Role.Button, onClick = onToggle)
+            .clickable(role = Role.Button, onClickLabel = actionLabel, onClick = onToggle)
             .semantics {
                 stateDescription = state
                 heading()
