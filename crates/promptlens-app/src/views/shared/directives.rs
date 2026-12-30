@@ -75,17 +75,28 @@ pub fn swarm_directive_badge_label(l: L, s: &AppState) -> Option<String> {
     Some(l.f("ui.directive_badge_swarm", &[("value", &value)]))
 }
 
-fn directive_chip(
-    this: &PromptLens,
-    ui: &Ui,
+struct DirectiveChipSpec {
     body_id: &'static str,
     dismiss_id: &'static str,
     label: String,
     compact: bool,
     pop: Pop,
+}
+
+fn directive_chip(
+    this: &PromptLens,
+    ui: &Ui,
+    spec: DirectiveChipSpec,
     on_dismiss: impl Fn(&mut PromptLens, &mut Window, &mut Context<PromptLens>) + 'static,
     cx: &Context<PromptLens>,
 ) -> AnyElement {
+    let DirectiveChipSpec {
+        body_id,
+        dismiss_id,
+        label,
+        compact,
+        pop,
+    } = spec;
     let p = ui.p;
     let inspect_tip = ui.l.f("ui.directive_inspect_tip", &[("label", &label)]);
     let dismiss_tip = ui.l.f("ui.directive_dismiss_tip", &[("label", &label)]);
@@ -181,19 +192,21 @@ pub fn active_directive_badges(
         row = row.child(directive_chip(
             this,
             ui,
-            if compact {
-                "mini-directive-skill"
-            } else {
-                "floating-directive-skill"
+            DirectiveChipSpec {
+                body_id: if compact {
+                    "mini-directive-skill"
+                } else {
+                    "floating-directive-skill"
+                },
+                dismiss_id: if compact {
+                    "mini-directive-skill-dismiss"
+                } else {
+                    "floating-directive-skill-dismiss"
+                },
+                label,
+                compact,
+                pop: Pop::DirectiveSkill,
             },
-            if compact {
-                "mini-directive-skill-dismiss"
-            } else {
-                "floating-directive-skill-dismiss"
-            },
-            label,
-            compact,
-            Pop::DirectiveSkill,
             |this, _window, cx| {
                 let prompt = this.composer_text(cx);
                 this.st
@@ -207,19 +220,21 @@ pub fn active_directive_badges(
         row = row.child(directive_chip(
             this,
             ui,
-            if compact {
-                "mini-directive-swarm"
-            } else {
-                "floating-directive-swarm"
+            DirectiveChipSpec {
+                body_id: if compact {
+                    "mini-directive-swarm"
+                } else {
+                    "floating-directive-swarm"
+                },
+                dismiss_id: if compact {
+                    "mini-directive-swarm-dismiss"
+                } else {
+                    "floating-directive-swarm-dismiss"
+                },
+                label,
+                compact,
+                pop: Pop::DirectiveSwarm,
             },
-            if compact {
-                "mini-directive-swarm-dismiss"
-            } else {
-                "floating-directive-swarm-dismiss"
-            },
-            label,
-            compact,
-            Pop::DirectiveSwarm,
             |this, _window, cx| {
                 let prompt = this.composer_text(cx);
                 this.st
