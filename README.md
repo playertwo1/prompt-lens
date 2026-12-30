@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/playertwo1/prompt-lens/releases/tag/windows-v0.4.7"><img src="https://img.shields.io/badge/Windows-0.4.7-FB923C?style=for-the-badge" alt="Baixar para Windows, versão 0.4.7"></a>
-  <a href="https://github.com/playertwo1/prompt-lens/releases/tag/android-v0.4.8"><img src="https://img.shields.io/badge/Android-0.4.8-FB923C?style=for-the-badge" alt="Baixar para Android, versão 0.4.8"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/tag/android-v0.4.9"><img src="https://img.shields.io/badge/Android-0.4.9-FB923C?style=for-the-badge" alt="Baixar para Android, versão 0.4.9"></a>
   <a href="https://github.com/playertwo1/prompt-lens/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/playertwo1/prompt-lens/ci.yml?branch=main&style=for-the-badge&label=CI" alt="Estado do CI na branch main"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/Licen%C3%A7a-MIT-475569?style=for-the-badge" alt="Licença MIT"></a>
 </p>
@@ -24,7 +24,7 @@ O PromptLens pega um pedido como *"Corrija o erro de login"* e devolve um prompt
 - [Android](#android): [instalar](#instalar-no-android) · [usar](#usar-no-android) · [balão flutuante](#balão-flutuante)
 - [Skills e Enxame](#skills-e-enxame)
 - [Contexto e privacidade](#contexto-e-privacidade)
-- [Novidades da 0.4.8](#novidades-da-048)
+- [Novidades da 0.4.9](#novidades-da-049)
 - [Como funciona](#como-funciona)
 - [Compilar e contribuir](#compilar-e-contribuir)
 
@@ -99,7 +99,7 @@ O instalador copia o app para `%LOCALAPPDATA%\PromptLens` e cria atalhos no Menu
 
 Precisa de Android 8.0 ou mais novo.
 
-1. No celular, abra a [versão 0.4.8](https://github.com/playertwo1/prompt-lens/releases/tag/android-v0.4.8) e baixe `PromptLens-v0.4.8-android.apk`.
+1. No celular, abra a [versão 0.4.9](https://github.com/playertwo1/prompt-lens/releases/tag/android-v0.4.9) e baixe `PromptLens-v0.4.9-android.apk`.
 2. Abra o arquivo e permita a instalação por essa fonte quando o Android perguntar.
 
 ### Usar no Android
@@ -166,9 +166,14 @@ O nível define quanto do projeto pode ir junto com o pedido:
 
 Para ligar o GitHub ou servidores MCP, siga o [manual passo a passo para iniciantes](docs/MANUAL-MCP-E-GITHUB.md).
 
-## Novidades da 0.4.8
+## Novidades da 0.4.9
 
-> A 0.4.8 já saiu para Android. No Windows, a última versão publicada é a 0.4.7; os itens de Windows abaixo estão na branch `main` e chegam na próxima versão. As imagens do Windows neste README são da `main`.
+> A 0.4.9 é só para Android. No Windows, a última versão publicada é a 0.4.7; os itens de Windows abaixo estão na branch `main` e chegam na próxima versão. As imagens do Windows neste README são da `main`.
+
+- **Visual novo em mais telas** (Android): Início, Contas e modelos, GitHub, Regras, Skills, Contexto, Projetos, Escopo, Refinar e Enxame seguem o mesmo estilo do resto do app.
+- **Perguntas antes de melhorar** (Android): cartão redesenhado, com opções maiores e mais fáceis de tocar.
+
+Também chegaram desde a 0.4.7:
 
 - **Prompt de sistema** (Windows e Android): melhora prompts de sistema, Skills e arquivos de regras.
 - **Contagem de tokens** (Windows e Android): por família de modelo, com orçamento de contexto personalizado.
