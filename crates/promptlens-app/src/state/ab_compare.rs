@@ -208,6 +208,8 @@ pub struct AbCompareState {
     pub prepared: Option<Arc<PreparedAbJob>>,
     pub context_block: Option<ContextBlock>,
     pub assertions: OutputAssertions,
+    pub skill_label: Option<String>,
+    pub swarm_label: Option<String>,
 }
 
 impl AbCompareState {
@@ -417,6 +419,79 @@ impl AppState {
         }
     }
 
+    /// Rótulo compacto da diretiva de Skills ativa para exibir na barra superior do A/B.
+    pub fn active_skill_directive_label(&self) -> Option<String> {
+        use promptlens_core::skills::enhance::SkillSelectionMode;
+
+        let detail = match &self.improve_skill_mode {
+            SkillSelectionMode::Off => return None,
+            SkillSelectionMode::Auto => tx(self.lang, "ui.skills_gen_mode_auto").to_string(),
+            SkillSelectionMode::Manual(id) => self.resolve_skill_title(id),
+            SkillSelectionMode::Combined(ids) => {
+                if ids.is_empty() {
+                    return None;
+                }
+                ids.iter()
+                    .map(|id| self.resolve_skill_title(id))
+                    .collect::<Vec<_>>()
+                    .join(" + ")
+            }
+        };
+        Some(format!(
+            "{} {detail}",
+            tx(self.lang, "ui.skills_improve_label")
+        ))
+    }
+
+    fn resolve_skill_title(&self, id: &str) -> String {
+        use promptlens_core::skills::catalog::built_in;
+
+        let lang = self.lang;
+        self.agents
+            .as_ref()
+            .and_then(|hub| {
+                hub.catalog(|c| {
+                    built_in()
+                        .iter()
+                        .chain(c.imported().iter())
+                        .find(|sk| sk.id == id)
+                        .map(|sk| sk.title(lang).to_string())
+                })
+            })
+            .or_else(|| {
+                built_in()
+                    .iter()
+                    .find(|sk| sk.id == id)
+                    .map(|sk| sk.title(lang).to_string())
+            })
+            .unwrap_or_else(|| id.to_string())
+    }
+
+    /// Rótulo compacto da diretiva de Enxame ativa para exibir na barra superior do A/B.
+    pub fn active_swarm_directive_label(&self) -> Option<String> {
+        use crate::views::swarm::template_title_key;
+        use promptlens_core::swarm::SwarmSelectionMode;
+
+        let detail = match &self.improve_swarm_mode {
+            SwarmSelectionMode::Off => return None,
+            SwarmSelectionMode::Auto => tx(self.lang, "ui.swarm_mode_auto").to_string(),
+            SwarmSelectionMode::Manual(id) => tx(self.lang, template_title_key(*id)).to_string(),
+            SwarmSelectionMode::Combined(ids) => {
+                if ids.is_empty() {
+                    return None;
+                }
+                ids.iter()
+                    .map(|id| tx(self.lang, template_title_key(*id)))
+                    .collect::<Vec<_>>()
+                    .join(" + ")
+            }
+        };
+        Some(format!(
+            "{} {detail}",
+            tx(self.lang, "ui.swarm_improve_label")
+        ))
+    }
+
     /// Inicia comparação A/B paralela: coleta contexto e mascara segredos uma única vez,
     /// depois dispara Slot A e Slot B em paralelo no runtime Tokio compartilhado.
     pub fn start_ab_compare(&mut self, prompt: String, cx: &mut Context<Self>) {
@@ -559,6 +634,9 @@ impl AppState {
             .find(|p| p.id == model_b)
             .map_or_else(|| model_b.clone(), |p| p.label.clone());
 
+        let skill_label = self.active_skill_directive_label();
+        let swarm_label = self.active_swarm_directive_label();
+
         self.enhance_gen = self.enhance_gen.wrapping_add(1);
         let generation = self.enhance_gen;
         let gather_cancel = CancellationToken::new();
@@ -597,6 +675,8 @@ impl AppState {
             prepared: None,
             context_block: None,
             assertions: self.ab_assertions.clone().sanitize(),
+            skill_label,
+            swarm_label,
         });
 
         let live_vars_gen = self.live_vars_gen;
@@ -688,6 +768,7 @@ impl AppState {
                     style: style_b,
                     structure: structure_b,
                 },
+                target: settings.optimization_target,
                 agent: settings.agent.clone(),
                 output_language: settings.output_language.clone(),
                 custom_instructions,

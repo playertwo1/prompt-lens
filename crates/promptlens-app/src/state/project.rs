@@ -423,6 +423,15 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn set_optimization_target(&mut self, target: OptimizationTarget, cx: &mut Context<Self>) {
+        if self.settings.optimization_target == target {
+            return;
+        }
+        self.settings.optimization_target = target;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
     pub fn set_quick(&mut self, quick: QuickSel, cx: &mut Context<Self>) {
         self.quick = quick;
         match &self.quick {

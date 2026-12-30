@@ -19,10 +19,52 @@ pub use language::{detect_language, language_name, plainly_not_english, prose_wo
 
 use crate::rules::Structure;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
 /// Prompt base do sistema, idêntico ao do fork.
 pub const BASE: &str = include_str!("base.txt");
+
+/// Meta-prompt base dedicado à otimização de system prompts reutilizáveis, Skills e arquivos de regras.
+pub const SYSTEM_BASE: &str = include_str!("system_base.txt");
+
+/// Alvo ortogonal da otimização: prompt de usuário (padrão) ou system prompt reutilizável.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptimizationTarget {
+    #[default]
+    UserPrompt,
+    SystemPrompt,
+}
+
+impl OptimizationTarget {
+    pub const ALL: [OptimizationTarget; 2] = [
+        OptimizationTarget::UserPrompt,
+        OptimizationTarget::SystemPrompt,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OptimizationTarget::UserPrompt => "user_prompt",
+            OptimizationTarget::SystemPrompt => "system_prompt",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<OptimizationTarget> {
+        match id.trim() {
+            "user_prompt" => Some(OptimizationTarget::UserPrompt),
+            "system_prompt" => Some(OptimizationTarget::SystemPrompt),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OptimizationTarget::UserPrompt => "User prompt",
+            OptimizationTarget::SystemPrompt => "System prompt",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Style {
@@ -96,34 +138,70 @@ impl Style {
 
     /// `STYLE_RULES`.
     pub fn rule(self) -> &'static str {
-        match self {
-            Style::Balanced => {
-                "Shape: a one-line goal, then short sections only where useful: Context, Requirements, Constraints, Done when. Keep it compact; small requests stay small."
-            }
-            Style::Concise => {
-                "Shape: a tight, unambiguous prompt of at most four lines, each a single sentence of at most about 25 words (about 500 characters in all). The first line is the task; the lines after it say only what the agent could not work out from the project itself. Fix grammar and vagueness; remove filler. No sections or headings; add one open question only if it blocks the task. The last line names the one command that checks the change and asks for its output, in one sentence. Brevity wins here: apply the other rules in as few words as possible, and leave out reasons, assumptions, anything the project's rule files already say, files and search hints the agent can find itself, things to leave alone that the request did not mention, and the \"Larger tasks\" additions."
-            }
-            Style::Detailed => {
-                "Shape: a full spec with sections: Goal, Background, Requirements (numbered), Constraints / non-goals, Edge cases, Acceptance criteria, Deliverables. Be thorough but do not pad."
-            }
-            Style::Bugfix => {
-                "Shape: a bug-fix brief: Symptom (actual vs expected), Reproduction steps (if known), Suspected area (only if given), Investigation steps (find the root cause before changing code), Fix requirements (minimal change, no unrelated refactors; other problems found on the way are reported, not fixed), Verification (add or update a regression test, run the relevant tests)."
-            }
-            Style::Feature => {
-                "Shape: a feature brief: Goal and user value, Behaviour / requirements, UI or API surface (if relevant), Constraints (match existing patterns, no new dependencies unless needed), Tests to add, Done when."
-            }
-            Style::Refactor => {
-                "Shape: a refactor brief: Target code, Motivation, Desired structure, Scope (inside the target code the agent may merge repeated code and reshape it as it sees fit; code outside it stays as it is), Hard constraint that behaviour must not change, Steps in small safe increments, Verification (existing tests pass; add tests first if coverage is missing)."
-            }
-            Style::Review => {
-                "Shape: a code-review request: What to review (diff, branch or files), Focus areas (correctness, edge cases, security, performance, readability, tests), Output format (findings grouped by severity with file:line and a suggested fix). Tell the agent not to modify code unless asked."
-            }
-            Style::Plan => {
-                "Shape: ask the agent to plan before coding: first explore the relevant code and write a short step-by-step plan with risks and open questions, then wait for confirmation (or proceed if the plan is low-risk, say which). Include the goal and requirements."
-            }
-            Style::Custom => {
-                "Follow the custom instructions below for the shape and content of the prompt."
-            }
+        self.rule_for(OptimizationTarget::UserPrompt)
+    }
+
+    /// Regra de forma adaptada ao alvo de otimização (`UserPrompt` ou `SystemPrompt`).
+    pub fn rule_for(self, target: OptimizationTarget) -> &'static str {
+        match target {
+            OptimizationTarget::UserPrompt => match self {
+                Style::Balanced => {
+                    "Shape: a one-line goal, then short sections only where useful: Context, Requirements, Constraints, Done when. Keep it compact; small requests stay small."
+                }
+                Style::Concise => {
+                    "Shape: a tight, unambiguous prompt of at most four lines, each a single sentence of at most about 25 words (about 500 characters in all). The first line is the task; the lines after it say only what the agent could not work out from the project itself. Fix grammar and vagueness; remove filler. No sections or headings; add one open question only if it blocks the task. The last line names the one command that checks the change and asks for its output, in one sentence. Brevity wins here: apply the other rules in as few words as possible, and leave out reasons, assumptions, anything the project's rule files already say, files and search hints the agent can find itself, things to leave alone that the request did not mention, and the \"Larger tasks\" additions."
+                }
+                Style::Detailed => {
+                    "Shape: a full spec with sections: Goal, Background, Requirements (numbered), Constraints / non-goals, Edge cases, Acceptance criteria, Deliverables. Be thorough but do not pad."
+                }
+                Style::Bugfix => {
+                    "Shape: a bug-fix brief: Symptom (actual vs expected), Reproduction steps (if known), Suspected area (only if given), Investigation steps (find the root cause before changing code), Fix requirements (minimal change, no unrelated refactors; other problems found on the way are reported, not fixed), Verification (add or update a regression test, run the relevant tests)."
+                }
+                Style::Feature => {
+                    "Shape: a feature brief: Goal and user value, Behaviour / requirements, UI or API surface (if relevant), Constraints (match existing patterns, no new dependencies unless needed), Tests to add, Done when."
+                }
+                Style::Refactor => {
+                    "Shape: a refactor brief: Target code, Motivation, Desired structure, Scope (inside the target code the agent may merge repeated code and reshape it as it sees fit; code outside it stays as it is), Hard constraint that behaviour must not change, Steps in small safe increments, Verification (existing tests pass; add tests first if coverage is missing)."
+                }
+                Style::Review => {
+                    "Shape: a code-review request: What to review (diff, branch or files), Focus areas (correctness, edge cases, security, performance, readability, tests), Output format (findings grouped by severity with file:line and a suggested fix). Tell the agent not to modify code unless asked."
+                }
+                Style::Plan => {
+                    "Shape: ask the agent to plan before coding: first explore the relevant code and write a short step-by-step plan with risks and open questions, then wait for confirmation (or proceed if the plan is low-risk, say which). Include the goal and requirements."
+                }
+                Style::Custom => {
+                    "Follow the custom instructions below for the shape and content of the prompt."
+                }
+            },
+            OptimizationTarget::SystemPrompt => match self {
+                Style::Balanced => {
+                    "Shape: a compact, reusable system prompt with short sections only where useful: Role, Principles, Workflow & constraints, Output format, Escalation & boundaries. Keep it clear and concise; small personas or rule sets stay compact."
+                }
+                Style::Concise => {
+                    "Shape: a tight, unambiguous reusable system prompt of at most four short lines or bullets (about 500 characters in all), with no headings. State the role, essential behavioral rules, output expectations, and hard refusal or escalation boundaries in as few words as possible; remove filler and leave out background or rationale."
+                }
+                Style::Detailed => {
+                    "Shape: a comprehensive reusable system prompt with sections: Role & scope, Core principles, Operating workflow, Constraints & non-goals, Output format, Edge cases & failure handling, Escalation & refusal boundaries. Be thorough and concrete without padding."
+                }
+                Style::Bugfix => {
+                    "Shape: a reusable debugging-specialist system prompt covering Role, Diagnostic workflow (reproduce and isolate root cause before proposing edits), Fix constraints (minimal scoped changes, preserve existing behavior), Verification expectations, and Escalation boundaries."
+                }
+                Style::Feature => {
+                    "Shape: a reusable feature-engineering system prompt covering Role, Design & architecture principles, Implementation constraints (follow existing conventions, avoid unnecessary dependencies), Output & testing expectations, and Clarification boundaries."
+                }
+                Style::Refactor => {
+                    "Shape: a reusable refactoring-specialist system prompt covering Role, Behavior-preservation invariants, Incremental refactoring workflow, Scope boundaries, Verification expectations, and Escalation rules."
+                }
+                Style::Review => {
+                    "Shape: a reusable code-review specialist system prompt covering Role, Review criteria (correctness, edge cases, security, performance, maintainability, tests), Output format (severity-grouped findings with file:line and concrete fixes), and Read-only / non-editing boundaries."
+                }
+                Style::Plan => {
+                    "Shape: a reusable planning-specialist system prompt covering Role, Exploration-first workflow, Plan structure (steps, interfaces, risks, open questions), Confirmation gates before execution, and Boundaries."
+                }
+                Style::Custom => {
+                    "Follow the custom instructions below for the shape and content of the system prompt."
+                }
+            },
         }
     }
 }
@@ -461,6 +539,7 @@ pub fn structure_shape(sections: &[String]) -> String {
 /// Entrada de [`build_system_prompt`].
 #[derive(Debug, Clone)]
 pub struct SystemPromptInput<'a> {
+    pub target: OptimizationTarget,
     pub style: Style,
     pub structure: Option<&'a Structure>,
     pub agent: Option<&'a str>,
@@ -481,6 +560,7 @@ pub struct SystemPromptInput<'a> {
 impl Default for SystemPromptInput<'_> {
     fn default() -> Self {
         Self {
+            target: OptimizationTarget::UserPrompt,
             style: Style::Balanced,
             structure: None,
             agent: None,
@@ -549,26 +629,38 @@ fn language_rule(language: &str, request_for_lang: &str) -> String {
 
 /// `buildSystemPrompt`: junta as partes não vazias com uma linha em branco, na ordem do fork.
 pub fn build_system_prompt(input: &SystemPromptInput<'_>) -> String {
-    let mut parts: Vec<String> = vec![BASE.to_string()];
+    let base = match input.target {
+        OptimizationTarget::UserPrompt => BASE,
+        OptimizationTarget::SystemPrompt => SYSTEM_BASE,
+    };
+    let mut parts: Vec<String> = vec![base.to_string()];
     match input
         .structure
         .filter(|s| s.sections.iter().any(|x| !x.trim().is_empty()))
     {
         Some(s) => parts.push(structure_shape(&s.sections)),
-        None => parts.push(input.style.rule().to_string()),
+        None => parts.push(input.style.rule_for(input.target).to_string()),
     }
-    if let Some(hint) = input.agent.and_then(agent_hint) {
+    let include_coding_task_hints =
+        input.target == OptimizationTarget::UserPrompt || input.active_command.is_some();
+    if include_coding_task_hints && let Some(hint) = input.agent.and_then(agent_hint) {
         parts.push(hint.to_string());
     }
     if let Some(cmd) = input.active_command {
         parts.push(command_guidance(cmd));
-    } else if input.has_skills_catalog {
+    } else if input.target == OptimizationTarget::UserPrompt && input.has_skills_catalog {
         parts.push(SKILLS_CATALOG_GUIDANCE.to_string());
     }
     if let Some(hint) = swarm_command_guidance(input.active_command) {
         parts.push(hint.to_string());
     }
-    if let Some(hint) = sdd_phase_hint(input.active_command, input.structure.map(|s| s.id.as_str()))
+    let sdd_structure_id = if input.target == OptimizationTarget::UserPrompt {
+        input.structure.map(|s| s.id.as_str())
+    } else {
+        None
+    };
+    if include_coding_task_hints
+        && let Some(hint) = sdd_phase_hint(input.active_command, sdd_structure_id)
     {
         parts.push(hint.to_string());
     }
@@ -944,6 +1036,71 @@ mod tests {
         );
         let unknown = language_rule("auto", "café résumé naïve façade");
         assert!(unknown.contains("translate each of them"), "{unknown}");
+    }
+
+    #[test]
+    fn system_base_and_optimization_target_invariants() {
+        assert!(
+            SYSTEM_BASE
+                .starts_with("You are a prompt engineer specializing in reusable system prompts")
+        );
+        assert!(SYSTEM_BASE.contains("escalation or refusal boundaries"));
+        assert!(SYSTEM_BASE.contains("never include one-shot task-completion clauses"));
+        assert!(!SYSTEM_BASE.contains("Complete every part of this task before you end your turn"));
+        assert!(!SYSTEM_BASE.contains('\r'));
+        assert_eq!(
+            OptimizationTarget::default(),
+            OptimizationTarget::UserPrompt
+        );
+        for target in OptimizationTarget::ALL {
+            assert_eq!(OptimizationTarget::parse(target.as_str()), Some(target));
+            assert!(!target.label().is_empty());
+        }
+        assert_eq!(OptimizationTarget::parse("unknown"), None);
+    }
+
+    #[test]
+    fn system_prompt_mode_adapts_styles_and_omits_coding_task_hints() {
+        for style in Style::ALL {
+            let user_rule = style.rule_for(OptimizationTarget::UserPrompt);
+            let sys_rule = style.rule_for(OptimizationTarget::SystemPrompt);
+            assert_eq!(user_rule, style.rule());
+            assert!(!sys_rule.is_empty());
+            assert_ne!(user_rule, sys_rule);
+        }
+
+        let spec = find_structure("spec", &[]).unwrap();
+        let sys_default = build_system_prompt(&SystemPromptInput {
+            target: OptimizationTarget::SystemPrompt,
+            style: Style::Balanced,
+            agent: Some("codex"),
+            has_skills_catalog: true,
+            structure: Some(&spec),
+            request_for_lang: "You are a concise SQL assistant.",
+            ..Default::default()
+        });
+        assert!(sys_default.starts_with(SYSTEM_BASE));
+        assert!(!sys_default.starts_with(BASE));
+        assert!(sys_default.contains("Shape: write the prompt under exactly these headings"));
+        assert!(!sys_default.contains("Target is OpenAI Codex CLI"));
+        assert!(!sys_default.contains("The project context lists installed skills"));
+        assert!(!sys_default.contains("This prompt is for a specification phase"));
+
+        let sys_with_cmd = build_system_prompt(&SystemPromptInput {
+            target: OptimizationTarget::SystemPrompt,
+            style: Style::Concise,
+            agent: Some("codex"),
+            active_command: Some("/speckit.specify"),
+            request_for_lang: "assistant rules",
+            ..Default::default()
+        });
+        assert!(sys_with_cmd.starts_with(SYSTEM_BASE));
+        assert!(sys_with_cmd.contains("Target is OpenAI Codex CLI"));
+        assert!(sys_with_cmd.contains("This prompt is for a specification phase"));
+        assert!(
+            sys_with_cmd
+                .contains("The prompt invokes the agent command or skill `/speckit.specify`")
+        );
     }
 
     #[test]

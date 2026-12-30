@@ -867,6 +867,7 @@ pub(crate) fn assemble_eval_prompt(
     };
 
     let system = build_system_prompt(&SystemPromptInput {
+        target: crate::prompts::OptimizationTarget::UserPrompt,
         style: ctx.style,
         structure: Some(structure),
         agent: ctx.agent.as_deref(),

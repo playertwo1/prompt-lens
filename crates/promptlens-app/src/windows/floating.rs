@@ -9,10 +9,11 @@ use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, TEXT_MICRO, TITLEBAR_HEIGHT};
 use crate::views::shared::{
     brand, composer_card, context_strip, delivery_bar, drag_region, dropped_attachments_banner,
-    expand_button, failure_view, fallback_log, level_pill, model_indicator, overlay,
-    paste_recovery_banner, progress_view, project_pill, quick_pills, quick_prompts_trigger,
-    result_badge, result_body_card, result_header, secrets_banner, settings_button, setup_card,
-    shortcut_hint, streaming_badge, truncation_banner, window_controls,
+    expand_button, failure_view, fallback_log, level_pill, model_indicator,
+    optimization_target_toggle, overlay, paste_recovery_banner, progress_view, project_pill,
+    quick_pills, quick_prompts_trigger, result_badge, result_body_card, result_header,
+    secrets_banner, settings_button, setup_card, shortcut_hint, streaming_badge, truncation_banner,
+    window_controls,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
@@ -210,7 +211,15 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                         .items_center()
                         .justify_between()
                         .gap(px(8.))
-                        .child(quick_pills(this, ui, s, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(optimization_target_toggle(this, ui, s, cx))
+                                .child(quick_pills(this, ui, s, cx)),
+                        )
                         .child(
                             div()
                                 .flex()

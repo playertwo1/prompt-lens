@@ -1,5 +1,6 @@
 package io.github.playertwo1.promptlens.editor
 
+import io.github.playertwo1.promptlens.core.OptimizationTarget
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import kotlinx.coroutines.CompletableDeferred
@@ -718,5 +719,30 @@ class EditorSessionTest {
         session.runFreshReader()
         advanceUntilIdle()
         assertEquals(FreshReaderError.Unexpected, session.state.value.freshReader.error)
+    }
+
+    @Test
+    fun optimizationTargetPersistsThroughCallbackAndSnapshot() = runTest {
+        val improver = ScriptedImprover()
+        var persisted: OptimizationTarget? = null
+        val session = EditorSession(
+            scope = this,
+            improver = improver,
+            payloadDispatcher = StandardTestDispatcher(testScheduler),
+            initialTarget = OptimizationTarget.USER_PROMPT,
+            onTargetChange = { persisted = it },
+        )
+        assertEquals(OptimizationTarget.USER_PROMPT, session.state.value.draft.target)
+
+        session.setOptimizationTarget(OptimizationTarget.SYSTEM_PROMPT)
+        assertEquals(OptimizationTarget.SYSTEM_PROMPT, session.state.value.draft.target)
+        assertEquals(OptimizationTarget.SYSTEM_PROMPT, persisted)
+
+        val snap = session.snapshot()
+        assertEquals(OptimizationTarget.SYSTEM_PROMPT, snap.target)
+
+        val restored = session(improver)
+        restored.restore(snap)
+        assertEquals(OptimizationTarget.SYSTEM_PROMPT, restored.state.value.draft.target)
     }
 }

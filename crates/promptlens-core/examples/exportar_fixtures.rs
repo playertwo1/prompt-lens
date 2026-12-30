@@ -25,8 +25,9 @@ use promptlens_core::prompts::command::{
     clean_output, is_bare_command, split_lead_command, stitch_continuation,
 };
 use promptlens_core::prompts::{
-    BASE, EnhanceParams, Style, SystemPromptInput, build_enhance_input, build_system_prompt,
-    detect_language, finish_continuation_output, finish_output, language_name, plainly_not_english,
+    BASE, EnhanceParams, OptimizationTarget, SYSTEM_BASE, Style, SystemPromptInput,
+    build_enhance_input, build_system_prompt, detect_language, finish_continuation_output,
+    finish_output, language_name, plainly_not_english,
 };
 use promptlens_core::quick::{
     DeliveryMode, MAX_QUICK_FOLDERS, MAX_QUICK_NAME_CHARS, MAX_QUICK_PROMPTS, MAX_QUICK_TEXT_CHARS,
@@ -188,14 +189,18 @@ fn contexto_exemplo() -> ContextBlock {
     }
 }
 
-/// Sufixo do sistema: `system` = BASE + "\n\n" + sufixo (conferido aqui, falha se mudar).
-fn sufixo_sistema(sistema: &str) -> &str {
+/// Sufixo do sistema: `system` = base(alvo) + "\n\n" + sufixo (conferido aqui, falha se mudar).
+fn sufixo_sistema(sistema: &str, alvo: OptimizationTarget) -> &str {
+    let base = match alvo {
+        OptimizationTarget::UserPrompt => BASE,
+        OptimizationTarget::SystemPrompt => SYSTEM_BASE,
+    };
     let resto = sistema
-        .strip_prefix(BASE)
-        .expect("o sistema começa com BASE");
+        .strip_prefix(base)
+        .expect("o sistema começa com a base do alvo");
     resto
         .strip_prefix("\n\n")
-        .expect("BASE é seguido de linha em branco")
+        .expect("a base é seguida de linha em branco")
 }
 
 // ---------------------------------------------------------------------------
@@ -237,14 +242,16 @@ fn texto_de(chave: &str) -> &'static str {
 
 fn caso_prompt(id: &str, rotulo: &str, modo: &str, p: &EnhanceParams<'_>) -> Value {
     let entrada = build_enhance_input(p);
-    let sufixo = (entrada.bypass.is_none()).then(|| sufixo_sistema(&entrada.system));
+    let sufixo = (entrada.bypass.is_none()).then(|| sufixo_sistema(&entrada.system, p.target));
     json!({
         "id": id,
         "rotulo_ui": rotulo,
         "modo": modo,
+        "alvo": p.target.as_str(),
         "texto": p.prompt,
         "estilo": p.style.as_str(),
         "estrutura": p.structure.as_ref().map(|s| s.id.clone()),
+        "estrutura_secoes": p.structure.as_ref().filter(|s| find_structure(&s.id, &[]).is_none()).map(|s| s.sections.clone()),
         "idioma_saida": p.output_language,
         "agente": p.agent,
         "instrucoes_personalizadas": p.custom_instructions,
@@ -336,6 +343,79 @@ fn prompts_json() -> Value {
     p = EnhanceParams::new("analise o anexo", &ctx_vazio);
     p.other_files = &outros[..];
     casos.push(caso_prompt("arquivo-anexado", "Auto", "auto", &p));
+
+    // Casos de modo System prompt: padrão, Concise, estrutura personalizada, refinamento, continuação.
+    p = EnhanceParams::new(
+        "Act as a Rust reviewer who flags panics and unsafe blocks.",
+        &ctx_rico,
+    );
+    p.target = OptimizationTarget::SystemPrompt;
+    p.agent = Some("codex");
+    p.output_language = "en";
+    p.rules = aplicaveis.clone();
+    casos.push(caso_prompt(
+        "system-padrao",
+        "System",
+        "system-balanced",
+        &p,
+    ));
+
+    p = EnhanceParams::new("Short support bot persona.", &ctx_vazio);
+    p.target = OptimizationTarget::SystemPrompt;
+    p.style = Style::Concise;
+    p.output_language = "en";
+    casos.push(caso_prompt(
+        "system-conciso",
+        "System",
+        "system-concise",
+        &p,
+    ));
+
+    p = EnhanceParams::new("Support bot for billing inquiries.", &ctx_vazio);
+    p.target = OptimizationTarget::SystemPrompt;
+    p.style = Style::Concise;
+    p.structure = Some(Structure {
+        id: "skill-doc".into(),
+        label: "Skill Doc".into(),
+        sections: vec![
+            "Persona".into(),
+            "Hard boundaries".into(),
+            "Response schema".into(),
+        ],
+    });
+    p.output_language = "en";
+    casos.push(caso_prompt(
+        "system-estrutura-custom",
+        "System",
+        "system-structure",
+        &p,
+    ));
+
+    let anterior_sys = "## Role\nYou are a billing support assistant.";
+    p = EnhanceParams::new("Support bot for billing inquiries.", &ctx_vazio);
+    p.target = OptimizationTarget::SystemPrompt;
+    p.prior_result = Some(anterior_sys);
+    p.refinement = Some("Add a stricter refusal boundary for refunds over $500.");
+    p.output_language = "en";
+    casos.push(caso_prompt(
+        "system-refinamento",
+        "System",
+        "system-refine",
+        &p,
+    ));
+
+    let parcial_sys = "## Role\nYou are a billing support assistant.\n\n## Boundaries";
+    p = EnhanceParams::new("Support bot for billing inquiries.", &ctx_vazio);
+    p.target = OptimizationTarget::SystemPrompt;
+    p.prior_result = Some(parcial_sys);
+    p.continuation = true;
+    p.output_language = "en";
+    casos.push(caso_prompt(
+        "system-continuacao",
+        "System",
+        "system-continue",
+        &p,
+    ));
 
     // Montagem direta do sistema com regras e instrução personalizada.
     let sistema = build_system_prompt(&SystemPromptInput {
@@ -496,6 +576,7 @@ fn prompts_json() -> Value {
 
     json!({
         "base": BASE,
+        "system_base": SYSTEM_BASE,
         "casos": casos,
         "trecho_regras_do_sistema": trecho_regras,
         "idiomas_detectados": idiomas,

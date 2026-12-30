@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.playertwo1.promptlens.core.OptimizationTarget
 import io.github.playertwo1.promptlens.editor.Attachment
 import io.github.playertwo1.promptlens.editor.DEFAULT_CONTEXT_LEVEL
 import io.github.playertwo1.promptlens.editor.DraftSnapshot
@@ -95,6 +96,7 @@ class MainActivity : ComponentActivity() {
         outState.putString(KEY_MODE, snapshot.mode.name)
         outState.putInt(KEY_LEVEL, snapshot.level)
         outState.putString(KEY_STRUCTURE, snapshot.structureId)
+        outState.putString(KEY_TARGET, snapshot.target.id)
         outState.putInt(KEY_ATTACHMENT_COUNT, snapshot.attachments.size)
     }
 
@@ -108,8 +110,17 @@ class MainActivity : ComponentActivity() {
             ?: EditorMode.Auto
         val level = saved.getInt(KEY_LEVEL, DEFAULT_CONTEXT_LEVEL)
         val structureId = saved.getString(KEY_STRUCTURE)
+        val target = OptimizationTarget.fromWireName(saved.getString(KEY_TARGET))
         graph.editor.restore(
-            DraftSnapshot(saved.getString(KEY_TEXT).orEmpty(), mode, level, null, emptyList<Attachment>(), structureId),
+            DraftSnapshot(
+                text = saved.getString(KEY_TEXT).orEmpty(),
+                mode = mode,
+                level = level,
+                projectId = null,
+                attachments = emptyList<Attachment>(),
+                structureId = structureId,
+                target = target,
+            ),
         )
         if (saved.getInt(KEY_ATTACHMENT_COUNT, 0) > 0 && graph.editor.snapshot().attachments.isEmpty()) {
             graph.editor.announce(EditorNotice.AttachmentsLost)
@@ -125,6 +136,7 @@ class MainActivity : ComponentActivity() {
         const val KEY_MODE = "draft.mode"
         const val KEY_LEVEL = "draft.level"
         const val KEY_STRUCTURE = "draft.structure"
+        const val KEY_TARGET = "draft.target"
         const val KEY_ATTACHMENT_COUNT = "draft.attachmentCount"
     }
 }

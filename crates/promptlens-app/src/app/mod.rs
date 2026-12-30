@@ -336,6 +336,7 @@ pub struct PromptLens {
     pub preview_context_payload: bool,
     pub show_omitted_context: bool,
     pub show_token_tree: bool,
+    pub show_budget_popover: bool,
     pub collapsed_token_dirs: std::collections::HashSet<String>,
     pub token_tree_min_tokens: usize,
     pub inspect_pre_send_secrets: bool,
@@ -630,6 +631,9 @@ impl PromptLens {
         });
         self.inp.exclude_glob.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.exclude_glob_placeholder"), window, cx)
+        });
+        self.inp.custom_token_budget.update(cx, |i, cx| {
+            i.set_placeholder(l.t("ui.token_budget_placeholder"), window, cx)
         });
         self.inp.quick_search.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_search_placeholder"), window, cx)

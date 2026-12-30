@@ -4,7 +4,9 @@ import io.github.playertwo1.promptlens.core.BASE_PROMPT
 import io.github.playertwo1.promptlens.core.Capability
 import io.github.playertwo1.promptlens.core.ContextBlock
 import io.github.playertwo1.promptlens.core.EnhanceParams
+import io.github.playertwo1.promptlens.core.OptimizationTarget
 import io.github.playertwo1.promptlens.core.Rule
+import io.github.playertwo1.promptlens.core.SYSTEM_BASE_PROMPT
 import io.github.playertwo1.promptlens.core.Structure
 import io.github.playertwo1.promptlens.core.Style
 import io.github.playertwo1.promptlens.core.SystemPromptInput
@@ -56,9 +58,11 @@ internal object PromptsFixture {
 
     /** Contexto do exportador escolhido pelo caso (ver `caso_prompt` / `prompts_json`). */
     private fun contextoDoCaso(id: String, saida: String): ContextBlock = when (id) {
-        "comando-conhecido", "bypass-so-comando" -> contextoRico()
+        "comando-conhecido", "bypass-so-comando", "system-padrao" -> contextoRico()
         "catalogo-skills-sem-comando" -> contextoSkills()
-        "refinamento", "continuacao", "arquivo-anexado" -> ContextBlock()
+        "refinamento", "continuacao", "arquivo-anexado",
+        "system-conciso", "system-estrutura-custom", "system-refinamento", "system-continuacao",
+        -> ContextBlock()
         else -> if (saida == "en") contextoRico() else ContextBlock()
     }
 
@@ -67,6 +71,9 @@ internal object PromptsFixture {
 
         ctx.covers("base")
         ctx.case("base") { same("BASE", root.str("base"), BASE_PROMPT) }
+
+        ctx.covers("system_base")
+        ctx.case("system_base") { same("SYSTEM_BASE", root.str("system_base"), SYSTEM_BASE_PROMPT) }
 
         ctx.covers("casos")
         for (element in root.arr("casos")) {
@@ -173,10 +180,23 @@ internal object PromptsFixture {
     /** Reconstrói os parâmetros do exportador a partir dos campos do caso e confere cada saída. */
     private fun checkCaso(c: JsonObject, id: String) {
         val saida = c.str("idioma_saida")
+        val target = OptimizationTarget.parse(c.strOrNull("alvo")) ?: OptimizationTarget.USER_PROMPT
         val ctxBlock = contextoDoCaso(id, saida)
-        val structure: Structure? = c.strOrNull("estrutura")?.let { findStructure(it, emptyList()) }
+        val structureId = c.strOrNull("estrutura")
+        val structure: Structure? = structureId?.let { sid ->
+            findStructure(sid, emptyList()) ?: c["estrutura_secoes"]
+                ?.let { el -> if (el is kotlinx.serialization.json.JsonArray) el else null }
+                ?.let { arr ->
+                    Structure(
+                        id = sid,
+                        label = sid,
+                        sections = arr.map { it.jsonPrimitive.content },
+                    )
+                }
+        }
         val params = EnhanceParams(
             prompt = c.str("texto"),
+            target = target,
             style = Style.parse(c.str("estilo")) ?: error("estilo desconhecido"),
             structure = structure,
             agent = c.strOrNull("agente"),
@@ -199,7 +219,11 @@ internal object PromptsFixture {
         if (sufixo == null) {
             same("bypass presente quando nao ha sistema", true, input.bypass != null)
         } else {
-            same("system = BASE + sufixo", BASE_PROMPT + "\n\n" + sufixo, input.system)
+            val expectedBase = when (target) {
+                OptimizationTarget.USER_PROMPT -> BASE_PROMPT
+                OptimizationTarget.SYSTEM_PROMPT -> SYSTEM_BASE_PROMPT
+            }
+            same("system = base + sufixo", expectedBase + "\n\n" + sufixo, input.system)
         }
         same("user", c.str("user"), input.user)
     }

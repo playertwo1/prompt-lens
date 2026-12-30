@@ -294,6 +294,7 @@ pub struct Inputs {
     pub project_filter: Entity<InputState>,
     pub pin_file_query: Entity<InputState>,
     pub exclude_glob: Entity<InputState>,
+    pub custom_token_budget: Entity<InputState>,
     pub quick_search: Entity<InputState>,
     pub quick_library_search: Entity<InputState>,
     pub history_search: Entity<InputState>,

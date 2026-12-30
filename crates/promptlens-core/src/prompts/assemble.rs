@@ -4,14 +4,15 @@ use super::command::{
     LeadCommand, clean_continuation_suffix, clean_output, has_lead_command, is_bare_command,
     restore_lead_command, split_lead_command, stitch_continuation, strip_lead_command, strip_think,
 };
-use super::{Style, SystemPromptInput, build_system_prompt};
-use crate::context::{AttachedImage, ContextBlock, build_user_message_with_refinement};
+use super::{OptimizationTarget, Style, SystemPromptInput, build_system_prompt};
+use crate::context::{AttachedImage, ContextBlock, build_user_message_for_target};
 use crate::rules::Structure;
 
 /// Tudo o que define uma chamada de "melhorar".
 #[derive(Debug, Clone)]
 pub struct EnhanceParams<'a> {
     pub prompt: &'a str,
+    pub target: OptimizationTarget,
     pub style: Style,
     pub structure: Option<Structure>,
     pub agent: Option<&'a str>,
@@ -41,6 +42,7 @@ impl<'a> EnhanceParams<'a> {
     pub fn new(prompt: &'a str, context: &'a ContextBlock) -> Self {
         Self {
             prompt,
+            target: OptimizationTarget::UserPrompt,
             style: Style::Balanced,
             structure: None,
             agent: None,
@@ -105,6 +107,7 @@ pub fn build_enhance_input(p: &EnhanceParams<'_>) -> EnhanceInput {
     };
     let has_skills_catalog = p.context.items.iter().any(|i| i.kind == "skills");
     let system = build_system_prompt(&SystemPromptInput {
+        target: p.target,
         style: p.style,
         structure: p.structure.as_ref(),
         agent: p.agent,
@@ -117,7 +120,7 @@ pub fn build_enhance_input(p: &EnhanceParams<'_>) -> EnhanceInput {
         skill_directive: p.skill_directive,
         swarm_directive: p.swarm_directive,
     });
-    let user = build_user_message_with_refinement(
+    let user = build_user_message_for_target(
         &p.context.items,
         &request,
         p.images,
@@ -125,6 +128,7 @@ pub fn build_enhance_input(p: &EnhanceParams<'_>) -> EnhanceInput {
         p.prior_result,
         p.refinement,
         is_continuing,
+        p.target,
     );
     EnhanceInput {
         system,
@@ -462,5 +466,93 @@ mod tests {
         let with_command = system("/tdd fix login", None, Some(&swarm));
         assert!(with_command.contains("already starts with `/tdd`"));
         assert!(!only_swarm.contains("already starts with"));
+    }
+
+    #[test]
+    fn system_prompt_mode_builds_with_system_base_styles_structure_refinement_and_continuation() {
+        let ctx = block();
+
+        // Default style (Balanced) in SystemPrompt mode
+        let mut p = EnhanceParams::new("Act as a Rust reviewer who flags panics.", &ctx);
+        p.target = OptimizationTarget::SystemPrompt;
+        p.agent = Some("codex");
+        let balanced = build_enhance_input(&p);
+        assert!(balanced.system.starts_with(super::super::SYSTEM_BASE));
+        assert!(!balanced.system.starts_with(super::super::BASE));
+        assert!(balanced.system.contains("reusable system prompt"));
+        assert!(!balanced.system.contains("Target is OpenAI Codex CLI"));
+        assert!(
+            balanced
+                .user
+                .contains("Rewrite the request above into the final reusable system prompt.")
+        );
+
+        // Concise style in SystemPrompt mode
+        let mut concise_p = EnhanceParams::new("Short support bot persona.", &ctx);
+        concise_p.target = OptimizationTarget::SystemPrompt;
+        concise_p.style = Style::Concise;
+        let concise = build_enhance_input(&concise_p);
+        assert!(concise.system.starts_with(super::super::SYSTEM_BASE));
+        assert!(
+            concise
+                .system
+                .contains("at most four short lines or bullets")
+        );
+
+        // Custom Structure overrides style shape in SystemPrompt mode
+        let custom_structure = Structure {
+            id: "skill-doc".into(),
+            label: "Skill Doc".into(),
+            sections: vec![
+                "Persona".into(),
+                "Hard boundaries".into(),
+                "Response schema".into(),
+            ],
+        };
+        let mut struct_p = EnhanceParams::new("Support bot for billing.", &ctx);
+        struct_p.target = OptimizationTarget::SystemPrompt;
+        struct_p.style = Style::Concise;
+        struct_p.structure = Some(custom_structure);
+        let structured = build_enhance_input(&struct_p);
+        assert!(structured.system.starts_with(super::super::SYSTEM_BASE));
+        assert!(
+            structured
+                .system
+                .contains("1. Persona\n2. Hard boundaries\n3. Response schema")
+        );
+        assert!(
+            !structured
+                .system
+                .contains("at most four short lines or bullets")
+        );
+
+        // Iterative refinement in SystemPrompt mode
+        let mut refine_p = EnhanceParams::new("Support bot for billing.", &ctx);
+        refine_p.target = OptimizationTarget::SystemPrompt;
+        refine_p.prior_result = Some("## Role\nYou are a billing support assistant.");
+        refine_p.refinement = Some("Add a stricter refusal boundary for refunds over $500.");
+        let refined = build_enhance_input(&refine_p);
+        assert!(refined.system.starts_with(super::super::SYSTEM_BASE));
+        assert!(refined.user.contains("<previous_prompt>"));
+        assert!(refined.user.contains("<refinement_instruction>"));
+        assert!(refined.user.contains(
+            "Revise the previous system prompt above according to the refinement instruction, while staying faithful to the original intent and project context."
+        ));
+
+        // Truncation continuation in SystemPrompt mode
+        let mut cont_p = EnhanceParams::new("Support bot for billing.", &ctx);
+        cont_p.target = OptimizationTarget::SystemPrompt;
+        cont_p.prior_result =
+            Some("## Role\nYou are a billing support assistant.\n\n## Boundaries");
+        cont_p.continuation = true;
+        let continued = build_enhance_input(&cont_p);
+        assert!(continued.system.starts_with(super::super::SYSTEM_BASE));
+        assert_eq!(
+            continued.continuation_prefix.as_deref(),
+            Some("## Role\nYou are a billing support assistant.\n\n## Boundaries")
+        );
+        assert!(continued.user.contains(
+            "The previous system prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the system prompt."
+        ));
     }
 }
