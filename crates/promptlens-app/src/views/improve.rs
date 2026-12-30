@@ -1644,6 +1644,20 @@ fn skills_mode_strip(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Prom
     div().flex().flex_col().gap(px(6.)).child(row).child(picker)
 }
 
+/// Alterna um modelo de Enxame no modo Combinado sem permitir esvaziar a seleção.
+pub(crate) fn toggle_combined_swarm(
+    ids: &mut Vec<promptlens_core::swarm::SwarmTemplateId>,
+    id: promptlens_core::swarm::SwarmTemplateId,
+) {
+    if let Some(pos) = ids.iter().position(|item| *item == id) {
+        if ids.len() > 1 {
+            ids.remove(pos);
+        }
+    } else {
+        ids.push(id);
+    }
+}
+
 /// Seleção rápida do Enxame no Melhorar, independente da faixa de Skills.
 fn swarm_mode_strip(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> Div {
     use crate::views::swarm::{template_glyph, template_title_key};
@@ -1725,15 +1739,7 @@ fn swarm_mode_strip(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<Promp
                 this.st.update(cx, |s, cx| {
                     match &mut s.improve_swarm_mode {
                         SwarmSelectionMode::Manual(current) => *current = id,
-                        SwarmSelectionMode::Combined(ids) => {
-                            if let Some(pos) = ids.iter().position(|x| *x == id) {
-                                if ids.len() > 1 {
-                                    ids.remove(pos);
-                                }
-                            } else {
-                                ids.push(id);
-                            }
-                        }
+                        SwarmSelectionMode::Combined(ids) => toggle_combined_swarm(ids, id),
                         _ => {}
                     }
                     cx.notify();
@@ -2350,6 +2356,8 @@ mod tests {
             context_block: None,
             assertions: promptlens_core::eval_structure::OutputAssertions::default(),
             origins: vec![],
+            skill_label: None,
+            swarm_label: None,
         };
 
         let done_slot = || AbSlotPhase::Done {
@@ -2397,5 +2405,40 @@ mod tests {
             StackedPhaseKind::from_state(&Phase::Idle, false, Some(&ab_done)),
             StackedPhaseKind::Result
         );
+    }
+
+    #[test]
+    fn mode_strips_off_labels_are_localized() {
+        use crate::i18n::{L, Lang};
+
+        let pt = L(Lang::PtBr);
+        assert_eq!(pt.t("ui.skills_gen_mode_off").as_ref(), "Desligado");
+        assert_eq!(pt.t("ui.swarm_mode_off").as_ref(), "Desligado");
+
+        let en = L(Lang::En);
+        assert_eq!(en.t("ui.skills_gen_mode_off").as_ref(), "Off");
+        assert_eq!(en.t("ui.swarm_mode_off").as_ref(), "Off");
+    }
+
+    #[test]
+    fn toggle_combined_swarm_keeps_last_selected_template() {
+        use super::toggle_combined_swarm;
+        use promptlens_core::swarm::SwarmTemplateId::{Boost, SwarmParallelImpl, Teamwork};
+
+        let mut ids = vec![SwarmParallelImpl];
+        toggle_combined_swarm(&mut ids, SwarmParallelImpl);
+        assert_eq!(ids, vec![SwarmParallelImpl]);
+
+        toggle_combined_swarm(&mut ids, Boost);
+        assert_eq!(ids, vec![SwarmParallelImpl, Boost]);
+
+        toggle_combined_swarm(&mut ids, SwarmParallelImpl);
+        assert_eq!(ids, vec![Boost]);
+
+        toggle_combined_swarm(&mut ids, Boost);
+        assert_eq!(ids, vec![Boost]);
+
+        toggle_combined_swarm(&mut ids, Teamwork);
+        assert_eq!(ids, vec![Boost, Teamwork]);
     }
 }

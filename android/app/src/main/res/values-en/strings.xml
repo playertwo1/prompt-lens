@@ -59,7 +59,6 @@
     <string name="editor_counter">%1$d / %2$s</string>
     <string name="editor_field_description">Prompt being edited</string>
     <string name="editor_placeholder">Write or paste your prompt…</string>
-    <string name="editor_active_directives_summary">Active directives (%1$d)</string>
     <string name="editor_title_short">Editor</string>
     <string name="failure_no_provider">Connect an account to improve. Your draft stays here.</string>
     <string name="failure_unexpected">Could not improve right now. Try again.</string>

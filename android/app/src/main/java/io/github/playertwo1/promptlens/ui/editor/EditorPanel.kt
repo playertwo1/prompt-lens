@@ -76,6 +76,7 @@ import io.github.playertwo1.promptlens.skills.BuiltInSkills
 import io.github.playertwo1.promptlens.skills.Skill
 import io.github.playertwo1.promptlens.skills.SkillDynamicPromptBuilder
 import io.github.playertwo1.promptlens.skills.SkillSelectionMode
+import io.github.playertwo1.promptlens.swarm.SwarmSelectionMode
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
@@ -89,6 +90,7 @@ import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.skills.LocalSkillHost
 import io.github.playertwo1.promptlens.ui.skills.skillName
+import io.github.playertwo1.promptlens.ui.swarm.titleRes
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
@@ -383,11 +385,11 @@ fun EditorPanel(
                 onCancel = { scopePanelOpen = false },
             )
         }
+        val catalogState = skillHost?.skills?.catalog?.state?.collectAsStateWithLifecycle()?.value
+        val availableSkills = remember(catalogState) {
+            SkillDynamicPromptBuilder.allPromptSkills(catalogState?.imported.orEmpty())
+        }
         if (!compact) {
-            val catalogState = skillHost?.skills?.catalog?.state?.collectAsStateWithLifecycle()?.value
-            val availableSkills = remember(catalogState) {
-                SkillDynamicPromptBuilder.allPromptSkills(catalogState?.imported.orEmpty())
-            }
             EditorSkillSelector(
                 selection = draft.skillSelection,
                 availableSkills = availableSkills,
@@ -395,16 +397,12 @@ fun EditorPanel(
             )
             EditorSwarmSelector(selection = draft.swarmSelection, onSelect = session::setSwarmSelection)
         } else {
-            val activeDirectivesCount =
-                (if (draft.skillSelection != SkillSelectionMode.Off) 1 else 0) +
-                    (if (draft.swarmSelection != io.github.playertwo1.promptlens.swarm.SwarmSelectionMode.Off) 1 else 0)
-            if (activeDirectivesCount > 0) {
-                LensFilterChip(
-                    label = stringResource(R.string.editor_active_directives_summary, activeDirectivesCount),
-                    selected = true,
-                    onClick = onOpenModes,
-                )
-            }
+            CompactActiveDirectivesChip(
+                skillSelection = draft.skillSelection,
+                swarmSelection = draft.swarmSelection,
+                availableSkills = availableSkills,
+                onOpenModes = onOpenModes,
+            )
         }
         attachmentError?.let { LensNote(stringResource(it)) }
         if (state.undo != null && state.undo?.acceptedText == draft.text) {
@@ -672,32 +670,120 @@ private fun EditorSkillSelector(
                     }
                 }
                 if (selection.skillIds.isEmpty()) {
-                    LensNote(stringResource(R.string.skills_dynamic_pick_one))
+                    LensCaption(stringResource(R.string.skills_dynamic_pick_one))
                 }
             }
         }
     }
 }
 
-/** Habilita Melhorar apenas com texto, sem variáveis pendentes, sem clarify aberto, seleções combinadas válidas e sem execução ativa. */
+@Composable
+private fun CompactActiveDirectivesChip(
+    skillSelection: SkillSelectionMode,
+    swarmSelection: SwarmSelectionMode,
+    availableSkills: List<Skill>,
+    onOpenModes: () -> Unit,
+) {
+    val skillsById = remember(availableSkills) { availableSkills.associateBy { it.id } }
+    val skillsLabel = stringResource(R.string.skills_dynamic_label)
+    val swarmLabel = stringResource(R.string.swarm_dynamic_label)
+    val autoLabel = stringResource(R.string.skills_mode_auto)
+    val combinedLabel = stringResource(R.string.skills_mode_combined)
+    val skillNames = when (skillSelection) {
+        is SkillSelectionMode.Manual -> mapOf(
+            skillSelection.skillId to (skillsById[skillSelection.skillId]?.let { skillName(it) } ?: skillSelection.skillId),
+        )
+        is SkillSelectionMode.Combined -> skillSelection.skillIds.associateWith { id ->
+            skillsById[id]?.let { skillName(it) } ?: id
+        }
+        SkillSelectionMode.Off, SkillSelectionMode.Auto -> emptyMap()
+    }
+    val swarmNames = when (swarmSelection) {
+        is SwarmSelectionMode.Manual -> mapOf(swarmSelection.templateId to stringResource(swarmSelection.templateId.titleRes))
+        is SwarmSelectionMode.Combined -> swarmSelection.templateIds.associateWith { stringResource(it.titleRes) }
+        SwarmSelectionMode.Off, SwarmSelectionMode.Auto -> emptyMap()
+    }
+    val summary = formatCompactDirectivesSummary(
+        skillSelection = skillSelection,
+        swarmSelection = swarmSelection,
+        labels = CompactDirectivesLabels(
+            skills = skillsLabel,
+            swarm = swarmLabel,
+            auto = autoLabel,
+            combined = combinedLabel,
+        ),
+        resolveSkillName = { skillNames[it] ?: it },
+        resolveSwarmName = { swarmNames[it] ?: it.wireName },
+    ) ?: return
+    LensFilterChip(
+        label = summary,
+        selected = true,
+        onClick = onOpenModes,
+        modifier = Modifier.testTag("compact_directives_summary"),
+    )
+}
+
+internal data class CompactDirectivesLabels(
+    val skills: String,
+    val swarm: String,
+    val auto: String,
+    val combined: String,
+)
+
+/** Formata o chip compacto de diretivas ativas para o balão flutuante; retorna null se ambos estiverem Off. */
+internal fun formatCompactDirectivesSummary(
+    skillSelection: SkillSelectionMode,
+    swarmSelection: SwarmSelectionMode,
+    labels: CompactDirectivesLabels,
+    resolveSkillName: (String) -> String,
+    resolveSwarmName: (io.github.playertwo1.promptlens.core.SwarmTemplateId) -> String,
+): String? {
+    val skillPart = when (skillSelection) {
+        SkillSelectionMode.Off -> null
+        SkillSelectionMode.Auto -> "${labels.skills}: ${labels.auto}"
+        is SkillSelectionMode.Manual -> "${labels.skills}: ${resolveSkillName(skillSelection.skillId)}"
+        is SkillSelectionMode.Combined -> {
+            val detail = if (skillSelection.skillIds.isEmpty()) {
+                labels.combined
+            } else {
+                skillSelection.skillIds.joinToString(" + ", transform = resolveSkillName)
+            }
+            "${labels.skills}: $detail"
+        }
+    }
+    val swarmPart = when (swarmSelection) {
+        SwarmSelectionMode.Off -> null
+        SwarmSelectionMode.Auto -> "${labels.swarm}: ${labels.auto}"
+        is SwarmSelectionMode.Manual -> "${labels.swarm}: ${resolveSwarmName(swarmSelection.templateId)}"
+        is SwarmSelectionMode.Combined -> {
+            val detail = if (swarmSelection.templateIds.isEmpty()) {
+                labels.combined
+            } else {
+                swarmSelection.templateIds.joinToString(" + ", transform = resolveSwarmName)
+            }
+            "${labels.swarm}: $detail"
+        }
+    }
+    val parts = listOfNotNull(skillPart, swarmPart)
+    return if (parts.isEmpty()) null else parts.joinToString(" · ")
+}
+
+/** Habilita Melhorar apenas com texto, seleções combinadas válidas, sem variáveis pendentes, sem clarify aberto e sem execução ativa. */
 internal fun canImproveDraft(
     text: String,
     hasMissingVariables: Boolean,
     operation: ImproveState,
     hasPendingClarify: Boolean = false,
     skillSelection: SkillSelectionMode = SkillSelectionMode.Off,
-    swarmSelection: io.github.playertwo1.promptlens.swarm.SwarmSelectionMode =
-        io.github.playertwo1.promptlens.swarm.SwarmSelectionMode.Off,
+    swarmSelection: SwarmSelectionMode = SwarmSelectionMode.Off,
 ): Boolean {
-    val emptyCombinedSkill = skillSelection is SkillSelectionMode.Combined && skillSelection.skillIds.isEmpty()
-    val emptyCombinedSwarm =
-        swarmSelection is io.github.playertwo1.promptlens.swarm.SwarmSelectionMode.Combined &&
-            swarmSelection.templateIds.isEmpty()
+    val hasEmptyCombinedSkill = skillSelection is SkillSelectionMode.Combined && skillSelection.skillIds.isEmpty()
+    val hasEmptyCombinedSwarm = swarmSelection is SwarmSelectionMode.Combined && swarmSelection.templateIds.isEmpty()
     return text.isNotBlank() &&
         !hasMissingVariables &&
         !hasPendingClarify &&
-        !emptyCombinedSkill &&
-        !emptyCombinedSwarm &&
+        !hasEmptyCombinedSkill &&
+        !hasEmptyCombinedSwarm &&
         operation !is ImproveState.Running
 }
 

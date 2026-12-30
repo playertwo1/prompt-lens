@@ -561,6 +561,11 @@ pub(crate) fn ab_panel(
             })
     };
 
+    let directive_badges: Vec<&str> = [ab.skill_label.as_deref(), ab.swarm_label.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+
     let top_bar = div()
         .flex()
         .flex_wrap()
@@ -599,6 +604,25 @@ pub(crate) fn ab_panel(
                     AbDiffMode::CrossAB,
                 )),
         )
+        .when(!directive_badges.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(directive_badges.into_iter().map(|label| {
+                        div()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(RADIUS_MD))
+                            .border_1()
+                            .border_color(p.primary())
+                            .bg(p.primary_tint())
+                            .child(ui.micro(label.to_string()).text_color(p.primary()))
+                    })),
+            )
+        })
         .child(
             div()
                 .flex()

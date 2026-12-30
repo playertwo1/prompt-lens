@@ -964,6 +964,8 @@ mod tests {
             context_block: None,
             assertions: promptlens_core::eval_structure::OutputAssertions::default(),
             origins: vec![],
+            skill_label: None,
+            swarm_label: None,
         };
 
         // Diverged composer ab_mode (Style/Structure) during an active Models comparison

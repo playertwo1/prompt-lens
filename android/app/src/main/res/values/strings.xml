@@ -59,7 +59,6 @@
     <string name="editor_counter">%1$d / %2$s</string>
     <string name="editor_field_description">Prompt em edição</string>
     <string name="editor_placeholder">Escreva ou cole seu prompt…</string>
-    <string name="editor_active_directives_summary">Diretivas ativas (%1$d)</string>
     <string name="editor_title_short">Editor</string>
     <string name="failure_no_provider">Conecte uma conta para melhorar. Seu rascunho continua aqui.</string>
     <string name="failure_unexpected">Não foi possível melhorar agora. Tente de novo.</string>
