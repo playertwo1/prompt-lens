@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.editor
 
 import io.github.playertwo1.promptlens.core.FidelityReport
+import io.github.playertwo1.promptlens.core.OptimizationTarget
 import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import io.github.playertwo1.promptlens.swarm.SwarmSelectionMode
 import kotlinx.coroutines.flow.Flow
@@ -45,6 +46,8 @@ data class Draft(
     val skillSelection: SkillSelectionMode = SkillSelectionMode.Off,
     /** Estratégia dinâmica de Enxame aplicada ao envio, sozinha ou junto com Skills (começa desligada). */
     val swarmSelection: SwarmSelectionMode = SwarmSelectionMode.Off,
+    /** Alvo da otimização: prompt de usuário (padrão) ou system prompt reutilizável. */
+    val target: OptimizationTarget = OptimizationTarget.USER_PROMPT,
 )
 
 /** Origem do texto melhorado. [Synthetic] é a saída simulada de debug e deve ser rotulada na UI. */
@@ -163,6 +166,7 @@ data class DraftSnapshot(
     val projectId: String?,
     val attachments: List<Attachment>,
     val structureId: String? = null,
+    val target: OptimizationTarget = OptimizationTarget.USER_PROMPT,
 )
 
 /**

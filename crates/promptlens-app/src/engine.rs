@@ -17,7 +17,9 @@ use promptlens_core::presets::{
     EnvKeyFallback, Profile, ProviderKind, candidates, effective_base_url, effective_model,
     env_profiles, resolve_key,
 };
-use promptlens_core::prompts::{EnhanceInput, EnhanceParams, Style, build_enhance_input};
+use promptlens_core::prompts::{
+    EnhanceInput, EnhanceParams, OptimizationTarget, Style, build_enhance_input,
+};
 use promptlens_core::providers::{ApiConfig, ImageData, ModelInfo, fetch_models, is_local_url};
 use promptlens_core::rules::Structure;
 use promptlens_platform::traits::SecretStore;
@@ -38,6 +40,7 @@ pub struct RunJob {
     pub refinement: Option<String>,
     pub continuation: bool,
     pub context: ContextBlock,
+    pub target: OptimizationTarget,
     pub style: Style,
     pub structure: Option<Structure>,
     pub agent: Option<String>,
@@ -1300,6 +1303,7 @@ pub async fn run_job(
     } = stage;
 
     let mut params = EnhanceParams::new(&prepared.prompt, &job.context);
+    params.target = job.target;
     params.style = job.style;
     params.structure = prepared.structure.clone();
     params.agent = job.agent.as_deref();
@@ -1448,6 +1452,7 @@ pub struct AbRunJob {
     pub context: ContextBlock,
     pub slot_a: AbSlotSpec,
     pub slot_b: AbSlotSpec,
+    pub target: OptimizationTarget,
     pub agent: Option<String>,
     pub output_language: String,
     pub custom_instructions: String,
@@ -1467,6 +1472,7 @@ pub struct AbRunJob {
 /// quando a lista de imagens efetivas muda (ex.: upgrade de `None` para `Data`/`File` ou downgrade).
 struct PreparedAbInputTemplate {
     context: ContextBlock,
+    target: OptimizationTarget,
     agent: Option<String>,
     output_language: String,
     custom_instructions: String,
@@ -1493,6 +1499,7 @@ impl PreparedAbInputTemplate {
             (self.slot_a_style, self.slot_a_structure.clone())
         };
         let mut params = EnhanceParams::new(sent_prompt, &self.context);
+        params.target = self.target;
         params.style = style;
         params.structure = structure;
         params.agent = self.agent.as_deref();
@@ -1618,6 +1625,7 @@ pub async fn prepare_ab_job(
 
     let input_template = PreparedAbInputTemplate {
         context: job.context,
+        target: job.target,
         agent: job.agent,
         output_language: job.output_language,
         custom_instructions: prepared.custom_instructions,
@@ -2552,6 +2560,7 @@ mod tests {
             refinement: None,
             continuation: false,
             context: ContextBlock::default(),
+            target: OptimizationTarget::UserPrompt,
             style: Style::Balanced,
             structure: None,
             agent: None,
@@ -3284,6 +3293,7 @@ mod tests {
                 style: Style::Balanced,
                 structure: None,
             },
+            target: OptimizationTarget::UserPrompt,
             agent: None,
             output_language: "auto".into(),
             custom_instructions: String::new(),
@@ -3357,6 +3367,7 @@ mod tests {
                 style: Style::Detailed,
                 structure: Some(struct_b),
             },
+            target: OptimizationTarget::UserPrompt,
             agent: None,
             output_language: "en".into(),
             custom_instructions: String::new(),
@@ -3641,6 +3652,7 @@ mod tests {
                 style: Style::Balanced,
                 structure: None,
             },
+            target: OptimizationTarget::UserPrompt,
             agent: None,
             output_language: "en".into(),
             custom_instructions: String::new(),

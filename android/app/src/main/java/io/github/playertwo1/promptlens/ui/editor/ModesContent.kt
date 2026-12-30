@@ -12,6 +12,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.core.OptimizationTarget
 import io.github.playertwo1.promptlens.core.Structure
 import io.github.playertwo1.promptlens.core.builtInStructures
 import io.github.playertwo1.promptlens.editor.EditorMode
@@ -27,6 +28,7 @@ import io.github.playertwo1.promptlens.ui.theme.LensTheme
 fun ModesContent(session: EditorSession) {
     val state by session.state.collectAsStateWithLifecycle()
     val selected = state.draft.mode
+    val selectedTarget = state.draft.target
     val selectedStructure = state.draft.structureId
     val colors = LensTheme.colors
 
@@ -57,6 +59,36 @@ fun ModesContent(session: EditorSession) {
             },
             onClick = { session.setMode(mode) },
             // Ícones alinhados à margem da tela, como na referência V2 (tela 04).
+            horizontalPadding = 0.dp,
+        )
+    }
+
+    LensSectionTitle(text = stringResource(R.string.target_mode_title))
+    OptimizationTarget.entries.forEachIndexed { index, target ->
+        if (index > 0) LensRowDivider()
+        val isSelected = target == selectedTarget
+        LensListRow(
+            headline = stringResource(target.titleRes()),
+            supporting = stringResource(target.descriptionRes()),
+            leading = { LensTile(icon = target.iconRes(), tint = colors.text) },
+            trailing = {
+                if (isSelected) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_check),
+                        contentDescription = stringResource(R.string.modes_selected_cd),
+                        tint = colors.success,
+                        modifier = Modifier.size(18.dp),
+                    )
+                } else {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_arrow_right),
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            },
+            onClick = { session.setOptimizationTarget(target) },
             horizontalPadding = 0.dp,
         )
     }
@@ -140,4 +172,19 @@ internal fun EditorMode.iconRes(): Int = when (this) {
     EditorMode.BugFix -> R.drawable.ic_code
     EditorMode.FeatureSpec -> R.drawable.ic_file
     EditorMode.Refactor -> R.drawable.ic_branch
+}
+
+internal fun OptimizationTarget.titleRes(): Int = when (this) {
+    OptimizationTarget.USER_PROMPT -> R.string.target_user_prompt
+    OptimizationTarget.SYSTEM_PROMPT -> R.string.target_system_prompt
+}
+
+internal fun OptimizationTarget.descriptionRes(): Int = when (this) {
+    OptimizationTarget.USER_PROMPT -> R.string.target_user_prompt_desc
+    OptimizationTarget.SYSTEM_PROMPT -> R.string.target_system_prompt_desc
+}
+
+internal fun OptimizationTarget.iconRes(): Int = when (this) {
+    OptimizationTarget.USER_PROMPT -> R.drawable.ic_spark
+    OptimizationTarget.SYSTEM_PROMPT -> R.drawable.ic_code
 }

@@ -854,4 +854,9 @@
     <string name="fresh_reader_hint">Só o prompt final foi enviado (sem pedido original nem histórico). Gasta 1 chamada e não altera o prompt.</string>
     <string name="state_expanded">Expandido</string>
     <string name="state_collapsed">Recolhido</string>
+    <string name="target_mode_title">Alvo do prompt</string>
+    <string name="target_user_prompt">Prompt de usuário</string>
+    <string name="target_system_prompt">System prompt</string>
+    <string name="target_user_prompt_desc">Instrução pontual para uma tarefa ou conversa</string>
+    <string name="target_system_prompt_desc">Instruções reutilizáveis de papel, regras e limites do assistente</string>
 </resources>

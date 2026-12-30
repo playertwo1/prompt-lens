@@ -5286,6 +5286,7 @@ fn retry_ab_slot_preserves_slot_quick_for_adopt_ab_slot_state() {
                     style: Style::Detailed,
                     structure: None,
                 },
+                target: promptlens_core::prompts::OptimizationTarget::UserPrompt,
                 agent: None,
                 output_language: "en".into(),
                 custom_instructions: String::new(),

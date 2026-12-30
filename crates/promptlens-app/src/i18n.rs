@@ -549,6 +549,12 @@ const TABLE: &[Entry] = &[
     ),
     ("ui.ctx_item_tokens", "~{tokens}t", "~{tokens}t"),
     // --- modos rápidos e skills ---
+    ("ui.target_user_prompt", "Prompt de usuário", "User prompt"),
+    (
+        "ui.target_system_prompt",
+        "Prompt de sistema",
+        "System prompt",
+    ),
     ("ui.mode_auto", "Auto", "Auto"),
     ("ui.mode_bugfix", "Bug Fix", "Bug Fix"),
     ("ui.mode_sdd", "Feature Spec (SDD)", "Feature Spec (SDD)"),
