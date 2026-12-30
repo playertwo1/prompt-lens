@@ -49,6 +49,7 @@ pub const TABLE: &[super::Entry] = &[
     ("ui.skills_remove_note", "Ao remover, a skill sai deste computador. As conversas que a usaram continuam aqui.", "Removing takes the skill off this computer. Conversations that used it stay here."),
     ("ui.skills_gen_title", "Gerar prompt com Skills", "Generate prompt with Skills"),
     ("ui.skills_gen_subtitle", "Combina o seu pedido com uma ou mais skills usando a IA configurada.", "Combines your request with one or more skills using your configured AI."),
+    ("ui.skills_gen_mode_off", "Desligado", "Off"),
     ("ui.skills_gen_mode_manual", "Manual", "Manual"),
     ("ui.skills_gen_mode_combined", "Combinado", "Combined"),
     ("ui.skills_gen_mode_auto", "Automático", "Auto"),

@@ -999,6 +999,7 @@ pub const TABLE: &[super::Entry] = &[
         "A IA monta a equipe e a coordenação para o seu pedido. O prompt sai pronto para colar no Antigravity; nenhum agente é iniciado aqui.",
         "AI builds the team and coordination for your request. The prompt is ready to paste into Antigravity; no agent is started here.",
     ),
+    ("ui.swarm_mode_off", "Desligado", "Off"),
     ("ui.swarm_mode_manual", "Manual", "Manual"),
     ("ui.swarm_mode_combined", "Combinado", "Combined"),
     ("ui.swarm_mode_auto", "Automático", "Auto"),

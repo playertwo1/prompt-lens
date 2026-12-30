@@ -8,20 +8,23 @@
 use crate::app::{CLIPBOARD_RESTORE_DELAY, ExpanderSync, refresh_tray_expander_labels};
 use promptlens_core::quick::QuickLibrary;
 use promptlens_core::trigger_expander::{
-    HookKeyInput, TriggerExpansionMatch, TriggerRollingBuffer, TriggerSnapshot,
-    plan_direct_expansion_with_library,
+    HookKeyInput, PendingExpansionUndo, TriggerExpansionMatch, TriggerRollingBuffer,
+    TriggerSnapshot, plan_direct_expansion_with_library,
 };
 use promptlens_core::variables::{Variables, mentions_clipboard_with_snippets};
 use promptlens_platform::traits::{PastePolicy, is_trigger_app_blocked, resolve_paste_mode_with};
 use promptlens_platform::windows::{
-    SnapshotCapture, TranslatedKeyKind, WindowsKeyboardHook, WindowsPasteBack,
+    SnapshotCapture, TranslatedKeyKind, WindowsKeyboardHook, WindowsPasteBack, backspace_released,
     capture_clipboard_snapshot, clipboard_sequence_number, copy_to_clipboard, paste_keys_released,
-    read_clipboard_text, restore_clipboard_snapshot_if_unchanged, translate_raw_key_event,
+    pointer_press_epoch, read_clipboard_text, restore_clipboard_snapshot_if_unchanged,
+    translate_raw_key_event,
 };
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 const MODIFIER_RELEASE_WAIT: Duration = Duration::from_millis(150);
+/// Abaixo do menor atraso de repetição do Windows (250 ms): um toque normal termina antes disso.
+const BACKSPACE_RELEASE_WAIT: Duration = Duration::from_millis(200);
 const MODIFIER_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Pedido enviado ao loop GPUI quando um gatilho externo exige formulário ou confirmação.
@@ -38,6 +41,7 @@ struct SharedExpanderState {
     paste_ctrl_shift_apps: Vec<String>,
     preserve_clipboard: bool,
     trigger_blocked_apps: Vec<String>,
+    trigger_undo_backspace: bool,
     library: QuickLibrary,
     project_key: Option<String>,
     snapshot: TriggerSnapshot,
@@ -102,6 +106,7 @@ impl SystemTriggerExpander {
         paste_ctrl_shift_apps: Vec<String>,
         preserve_clipboard: bool,
         trigger_blocked_apps: Vec<String>,
+        trigger_undo_backspace: bool,
         library: QuickLibrary,
         project_key: Option<String>,
         live_vars: Variables,
@@ -117,6 +122,7 @@ impl SystemTriggerExpander {
             paste_ctrl_shift_apps,
             preserve_clipboard,
             trigger_blocked_apps,
+            trigger_undo_backspace,
             library,
             project_key,
             snapshot,
@@ -152,12 +158,14 @@ impl SystemTriggerExpander {
                 paste_ctrl_shift_apps,
                 preserve_clipboard,
                 trigger_blocked_apps,
+                trigger_undo_backspace,
             } => {
                 if let Ok(mut state) = self.shared.write() {
                     state.paste_shortcut = paste_shortcut;
                     state.paste_ctrl_shift_apps = paste_ctrl_shift_apps;
                     state.preserve_clipboard = preserve_clipboard;
                     state.trigger_blocked_apps = trigger_blocked_apps;
+                    state.trigger_undo_backspace = trigger_undo_backspace;
                 }
                 if self.enabled != enabled {
                     self.enabled = enabled;
@@ -244,19 +252,28 @@ fn run_consumer_loop(
     on_overlay: Arc<dyn Fn(ExternalTriggerOverlay) + Send + Sync + 'static>,
 ) {
     let mut buffer = TriggerRollingBuffer::default();
+    let mut pending_undo: Option<PendingExpansionUndo> = None;
     let mut cached_exe: Option<(isize, Option<String>)> = None;
     while let Ok(raw_event) = rx.recv() {
         let Some(translated) = translate_raw_key_event(raw_event) else {
-            // Foco no próprio PromptLens ou janela inválida: limpa o buffer e o cache de alvo.
+            // Foco no próprio PromptLens ou janela inválida: limpa o buffer, o cache de alvo e qualquer undo pendente.
             buffer.clear();
+            pending_undo = None;
             cached_exe = None;
             continue;
         };
 
         let window_id = translated.target.previous().0 as isize;
         let now = Instant::now();
+        if pending_undo
+            .as_ref()
+            .is_some_and(|undo| undo.window_id != window_id)
+        {
+            pending_undo = None;
+        }
         let pushed_char = match translated.kind {
             TranslatedKeyKind::Text(text) => {
+                pending_undo = None;
                 let mut any = false;
                 for ch in text.chars() {
                     buffer.push(window_id, HookKeyInput::Char(ch), now);
@@ -265,10 +282,59 @@ fn run_consumer_loop(
                 any
             }
             TranslatedKeyKind::Backspace => {
+                if let Some(undo) = pending_undo.take() {
+                    let undo_enabled = shared
+                        .read()
+                        .ok()
+                        .is_some_and(|state| state.trigger_undo_backspace);
+                    if undo_enabled && undo.is_valid_default(window_id, pointer_press_epoch(), now)
+                    {
+                        buffer.clear();
+                        if !translated.target.is_target_elevated() {
+                            let target_exe = translated.target.target_executable_name();
+                            let settings = shared.read().ok().map(|state| {
+                                let blocked = is_trigger_app_blocked(
+                                    target_exe.as_deref(),
+                                    &state.trigger_blocked_apps,
+                                );
+                                (
+                                    PastePolicy::from_pref(&state.paste_shortcut),
+                                    state.paste_ctrl_shift_apps.clone(),
+                                    state.preserve_clipboard,
+                                    blocked,
+                                )
+                            });
+                            if let Some((
+                                paste_policy,
+                                paste_ctrl_shift_apps,
+                                preserve_clipboard,
+                                blocked,
+                            )) = settings
+                                && !blocked
+                            {
+                                // Backspace segurado apaga repetidamente no app: não é um pedido de undo.
+                                if !wait_for_backspace_release() {
+                                    continue;
+                                }
+                                wait_briefly_for_modifiers();
+                                execute_expansion_undo(
+                                    translated.target,
+                                    target_exe.as_deref(),
+                                    &undo,
+                                    paste_policy,
+                                    &paste_ctrl_shift_apps,
+                                    preserve_clipboard,
+                                );
+                            }
+                        }
+                        continue;
+                    }
+                }
                 buffer.push(window_id, HookKeyInput::Backspace, now);
                 false
             }
             TranslatedKeyKind::Clear => {
+                pending_undo = None;
                 buffer.push(window_id, HookKeyInput::Clear, now);
                 false
             }
@@ -340,7 +406,7 @@ fn run_consumer_loop(
                 });
             }
         } else {
-            execute_direct_expansion(
+            pending_undo = execute_direct_expansion(
                 translated.target,
                 target_exe.as_deref(),
                 &matched,
@@ -352,6 +418,17 @@ fn run_consumer_loop(
             );
         }
     }
+}
+
+fn wait_for_backspace_release() -> bool {
+    let deadline = Instant::now() + BACKSPACE_RELEASE_WAIT;
+    while !backspace_released() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(MODIFIER_POLL_INTERVAL);
+    }
+    true
 }
 
 fn wait_briefly_for_modifiers() {
@@ -374,10 +451,11 @@ fn execute_direct_expansion(
     paste_ctrl_shift_apps: &[String],
     preserve_clipboard: bool,
     mut live_vars: Variables,
-) {
+) -> Option<PendingExpansionUndo> {
     if target.validate_target().is_err() || target.is_target_elevated() || !target.is_foreground() {
-        return;
+        return None;
     }
+    let pointer_epoch = pointer_press_epoch();
 
     let snapshot = if preserve_clipboard {
         match capture_clipboard_snapshot() {
@@ -409,11 +487,89 @@ fn execute_direct_expansion(
     let plan = plan_direct_expansion_with_library(matched, library, &live_vars);
 
     if copy_to_clipboard(0, &plan.text).is_err() {
-        return;
+        return None;
     }
     let expected_sequence = clipboard_sequence_number();
 
     if target.erase_typed_chars(plan.backspace_count).is_err() {
+        if let Some(snap) = snapshot {
+            let _ = restore_clipboard_snapshot_if_unchanged(0, &snap, expected_sequence);
+        }
+        return None;
+    }
+
+    let mode = resolve_paste_mode_with(paste_policy, paste_ctrl_shift_apps, || {
+        target_exe.map(str::to_string)
+    });
+    let pasted = target
+        .paste_clipboard_with_rewind(mode, plan.cursor_rewind)
+        .is_ok();
+
+    if let Some(snap) = snapshot {
+        std::thread::sleep(CLIPBOARD_RESTORE_DELAY);
+        let _ = restore_clipboard_snapshot_if_unchanged(0, &snap, expected_sequence);
+    }
+
+    if pasted {
+        PendingExpansionUndo::from_plan(
+            target.previous().0 as isize,
+            pointer_epoch?,
+            &plan,
+            Instant::now(),
+        )
+    } else {
+        None
+    }
+}
+
+fn execute_expansion_undo(
+    target: WindowsPasteBack,
+    target_exe: Option<&str>,
+    undo: &PendingExpansionUndo,
+    paste_policy: PastePolicy,
+    paste_ctrl_shift_apps: &[String],
+    preserve_clipboard: bool,
+) {
+    if target.validate_target().is_err() || target.is_target_elevated() || !target.is_foreground() {
+        return;
+    }
+
+    let snapshot = if preserve_clipboard {
+        match capture_clipboard_snapshot() {
+            SnapshotCapture::Captured(snap) if !snap.is_empty() => Some(snap),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    if copy_to_clipboard(0, undo.original_text()).is_err() {
+        return;
+    }
+    let expected_sequence = clipboard_sequence_number();
+
+    // Um clique durante a preparação também pode ter movido o cursor: não apaga nada.
+    if !undo.cursor_untouched(pointer_press_epoch()) {
+        if let Some(snap) = snapshot {
+            let _ = restore_clipboard_snapshot_if_unchanged(0, &snap, expected_sequence);
+        }
+        return;
+    }
+
+    if target
+        .erase_forward_chars(undo.forward_delete_count())
+        .is_err()
+    {
+        if let Some(snap) = snapshot {
+            let _ = restore_clipboard_snapshot_if_unchanged(0, &snap, expected_sequence);
+        }
+        return;
+    }
+
+    if target
+        .erase_typed_chars(undo.backward_delete_count())
+        .is_err()
+    {
         if let Some(snap) = snapshot {
             let _ = restore_clipboard_snapshot_if_unchanged(0, &snap, expected_sequence);
         }
@@ -423,7 +579,7 @@ fn execute_direct_expansion(
     let mode = resolve_paste_mode_with(paste_policy, paste_ctrl_shift_apps, || {
         target_exe.map(str::to_string)
     });
-    let _ = target.paste_clipboard_with_rewind(mode, plan.cursor_rewind);
+    let _ = target.paste_clipboard_with(mode);
 
     if let Some(snap) = snapshot {
         std::thread::sleep(CLIPBOARD_RESTORE_DELAY);
@@ -444,6 +600,7 @@ mod tests {
             Vec::new(),
             true,
             Vec::new(),
+            true,
             QuickLibrary::default(),
             None,
             Variables::default(),
@@ -452,6 +609,17 @@ mod tests {
         assert!(!expander.is_enabled());
         assert!(!expander.is_paused());
         assert!(expander.active.is_none());
+        assert!(expander.shared.read().unwrap().trigger_undo_backspace);
+
+        expander.apply_sync(ExpanderSync::Prefs {
+            enabled: false,
+            paste_shortcut: "auto".into(),
+            paste_ctrl_shift_apps: Vec::new(),
+            preserve_clipboard: true,
+            trigger_blocked_apps: Vec::new(),
+            trigger_undo_backspace: false,
+        });
+        assert!(!expander.shared.read().unwrap().trigger_undo_backspace);
 
         // Pausar quando desativado não altera estado nem instala hook.
         expander.toggle_pause();

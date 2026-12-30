@@ -87,6 +87,15 @@ O **PromptLens** transforma ideias curtas em prompts estruturados com contexto r
 | **Provedores de IA** | Claude Code CLI, Codex CLI, Agy CLI, APIs e LM Studio | **Codex OAuth (ChatGPT)** validado em aparelho real *(Claude/Antigravity OAuth bloqueados conforme termos oficiais)* |
 | **Projetos, GitHub e Enxame** | Quick Prompts (8 slots), regras e estruturas | Edição com diff/backup (`A8a`), tarefas locais em sandbox (`A8c`), GitHub completo (`A8b/A8d–A8g`), Skills/MCP (`A4f–A4k`) e Enxame (`A8h–A8k`) |
 
+### Novidades da 0.4.8
+
+- **Modo System prompt** (Windows e Android): otimiza prompts de sistema, Skills e arquivos de regras, além do modo padrão de prompt de usuário.
+- **Gatilhos por aplicativo** (Windows): snippets e pastas aceitam listas de executáveis permitidos ou excluídos.
+- **Desfazer expansão** (Windows): um Backspace logo após expandir um gatilho restaura o que foi digitado; um clique do mouse cancela essa opção. Pode ser desligado nas configurações.
+- **Tokens** (Windows e Android): tokenizadores identificados por família de modelo e orçamento personalizado de contexto.
+- **Skills e Enxame:** proteção contra sobrescrita de rascunho, cancelamento da geração, seletores mais robustos, resumo das diretivas ativas no balão Android e na comparação A/B do Windows.
+- **Desempenho** (Windows): cache das diferenças de linha e das prévias de escopo.
+
 ---
 
 ## Galeria Visual — Windows e Android V2
