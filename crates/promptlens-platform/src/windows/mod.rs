@@ -98,9 +98,10 @@ use windows::{
                 SIZE_MINIMIZED, SPI_GETWORKAREA, SW_RESTORE, SW_SHOWNORMAL, SWP_NOACTIVATE,
                 SWP_NOSENDCHANGING, SetForegroundWindow, SetWindowPos, SetWindowsHookExW,
                 ShowWindow, ShowWindowAsync, SystemParametersInfoW, TranslateMessage,
-                UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOW_EX_STYLE, WINDOW_STYLE,
-                WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_NCDESTROY, WM_QUIT,
-                WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP,
+                UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_EX_STYLE, WINDOW_STYLE,
+                WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+                WM_MBUTTONDOWN, WM_NCDESTROY, WM_QUIT, WM_RBUTTONDOWN, WM_SIZE, WM_SYSKEYDOWN,
+                WM_SYSKEYUP, WM_XBUTTONDOWN,
             },
         },
     },
@@ -1888,6 +1889,43 @@ unsafe extern "system" fn low_level_keyboard_proc(
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// Cliques observados enquanto o hook está ativo; só a contagem é guardada, nunca a posição.
+static POINTER_PRESS_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static POINTER_HOOK_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn is_pointer_press_message(msg: u32) -> bool {
+    matches!(
+        msg,
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+    )
+}
+
+unsafe extern "system" fn low_level_mouse_proc(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code == HC_ACTION as i32 && is_pointer_press_message(wparam.0 as u32) {
+        POINTER_PRESS_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Retorna `true` quando a tecla `Backspace` não está pressionada.
+pub fn backspace_released() -> bool {
+    !is_key_down_async(VK_BACK)
+}
+
+/// Contador de cliques do mouse, usado para saber se o cursor de texto pode ter mudado de lugar.
+///
+/// Retorna `None` quando o hook de mouse não está ativo e, portanto, cliques passariam despercebidos.
+pub fn pointer_press_epoch() -> Option<u64> {
+    POINTER_HOOK_ACTIVE
+        .load(std::sync::atomic::Ordering::SeqCst)
+        .then(|| POINTER_PRESS_EPOCH.load(std::sync::atomic::Ordering::SeqCst))
+}
+
 /// Gerencia uma thread dedicada com loop de mensagens Win32 para instalar e remover
 /// `WH_KEYBOARD_LL` sob demanda (nunca instala o hook quando desativado ou pausado).
 pub struct WindowsKeyboardHook {
@@ -1928,15 +1966,19 @@ impl WindowsKeyboardHook {
                     SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), None, 0)
                 };
                 let hook: HHOOK = match hook {
-                    Ok(h) => {
-                        let _ = ready_tx.send(Ok(thread_id));
-                        h
-                    }
+                    Ok(h) => h,
                     Err(err) => {
                         let _ = ready_tx.send(Err(err.to_string()));
                         return;
                     }
                 };
+                // Sem o hook de mouse a expansão continua funcionando, mas o undo fica indisponível.
+                let mouse_hook =
+                    unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), None, 0) }
+                        .ok();
+                POINTER_HOOK_ACTIVE
+                    .store(mouse_hook.is_some(), std::sync::atomic::Ordering::SeqCst);
+                let _ = ready_tx.send(Ok(thread_id));
                 loop {
                     let status = unsafe { GetMessageW(&mut msg, None, 0, 0) };
                     if status.0 <= 0 {
@@ -1946,6 +1988,10 @@ impl WindowsKeyboardHook {
                         let _ = TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
+                }
+                POINTER_HOOK_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+                if let Some(mouse_hook) = mouse_hook {
+                    let _ = unsafe { UnhookWindowsHookEx(mouse_hook) };
                 }
                 let _ = unsafe { UnhookWindowsHookEx(hook) };
             })
@@ -3122,6 +3168,22 @@ mod tests {
             assert_eq!(down.dwFlags, Default::default());
             assert_eq!(up.wVk, VK_BACK);
             assert_eq!(up.dwFlags, KEYEVENTF_KEYUP);
+        }
+    }
+
+    #[test]
+    fn pointer_press_messages_cover_every_button_and_ignore_movement() {
+        for msg in [
+            WM_LBUTTONDOWN,
+            WM_RBUTTONDOWN,
+            WM_MBUTTONDOWN,
+            WM_XBUTTONDOWN,
+        ] {
+            assert!(is_pointer_press_message(msg));
+        }
+        // WM_MOUSEMOVE, WM_LBUTTONUP e WM_MOUSEWHEEL não movem o cursor de texto.
+        for msg in [0x0200, 0x0202, 0x020A] {
+            assert!(!is_pointer_press_message(msg));
         }
     }
 

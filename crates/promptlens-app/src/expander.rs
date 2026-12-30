@@ -14,14 +14,17 @@ use promptlens_core::trigger_expander::{
 use promptlens_core::variables::{Variables, mentions_clipboard_with_snippets};
 use promptlens_platform::traits::{PastePolicy, is_trigger_app_blocked, resolve_paste_mode_with};
 use promptlens_platform::windows::{
-    SnapshotCapture, TranslatedKeyKind, WindowsKeyboardHook, WindowsPasteBack,
+    SnapshotCapture, TranslatedKeyKind, WindowsKeyboardHook, WindowsPasteBack, backspace_released,
     capture_clipboard_snapshot, clipboard_sequence_number, copy_to_clipboard, paste_keys_released,
-    read_clipboard_text, restore_clipboard_snapshot_if_unchanged, translate_raw_key_event,
+    pointer_press_epoch, read_clipboard_text, restore_clipboard_snapshot_if_unchanged,
+    translate_raw_key_event,
 };
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 const MODIFIER_RELEASE_WAIT: Duration = Duration::from_millis(150);
+/// Abaixo do menor atraso de repetição do Windows (250 ms): um toque normal termina antes disso.
+const BACKSPACE_RELEASE_WAIT: Duration = Duration::from_millis(200);
 const MODIFIER_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Pedido enviado ao loop GPUI quando um gatilho externo exige formulário ou confirmação.
@@ -284,7 +287,8 @@ fn run_consumer_loop(
                         .read()
                         .ok()
                         .is_some_and(|state| state.trigger_undo_backspace);
-                    if undo_enabled && undo.is_valid_default(window_id, now) {
+                    if undo_enabled && undo.is_valid_default(window_id, pointer_press_epoch(), now)
+                    {
                         buffer.clear();
                         if !translated.target.is_target_elevated() {
                             let target_exe = translated.target.target_executable_name();
@@ -308,6 +312,10 @@ fn run_consumer_loop(
                             )) = settings
                                 && !blocked
                             {
+                                // Backspace segurado apaga repetidamente no app: não é um pedido de undo.
+                                if !wait_for_backspace_release() {
+                                    continue;
+                                }
                                 wait_briefly_for_modifiers();
                                 execute_expansion_undo(
                                     translated.target,
@@ -412,6 +420,17 @@ fn run_consumer_loop(
     }
 }
 
+fn wait_for_backspace_release() -> bool {
+    let deadline = Instant::now() + BACKSPACE_RELEASE_WAIT;
+    while !backspace_released() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(MODIFIER_POLL_INTERVAL);
+    }
+    true
+}
+
 fn wait_briefly_for_modifiers() {
     let deadline = Instant::now() + MODIFIER_RELEASE_WAIT;
     while !paste_keys_released() && Instant::now() < deadline {
@@ -436,6 +455,7 @@ fn execute_direct_expansion(
     if target.validate_target().is_err() || target.is_target_elevated() || !target.is_foreground() {
         return None;
     }
+    let pointer_epoch = pointer_press_epoch();
 
     let snapshot = if preserve_clipboard {
         match capture_clipboard_snapshot() {
@@ -491,7 +511,12 @@ fn execute_direct_expansion(
     }
 
     if pasted {
-        PendingExpansionUndo::from_plan(target.previous().0 as isize, &plan, Instant::now())
+        PendingExpansionUndo::from_plan(
+            target.previous().0 as isize,
+            pointer_epoch?,
+            &plan,
+            Instant::now(),
+        )
     } else {
         None
     }
@@ -522,6 +547,14 @@ fn execute_expansion_undo(
         return;
     }
     let expected_sequence = clipboard_sequence_number();
+
+    // Um clique durante a preparação também pode ter movido o cursor: não apaga nada.
+    if !undo.cursor_untouched(pointer_press_epoch()) {
+        if let Some(snap) = snapshot {
+            let _ = restore_clipboard_snapshot_if_unchanged(0, &snap, expected_sequence);
+        }
+        return;
+    }
 
     if target
         .erase_forward_chars(undo.forward_delete_count())

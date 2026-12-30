@@ -181,6 +181,8 @@ pub struct TriggerExpansionMatch {
 #[derive(Clone, PartialEq, Eq)]
 pub struct PendingExpansionUndo {
     pub window_id: isize,
+    /// Contagem de cliques no momento da expansão; um clique depois dela pode mover o cursor.
+    pointer_epoch: u64,
     original_text: String,
     pub expanded_graphemes: usize,
     pub cursor_rewind: usize,
@@ -204,6 +206,7 @@ impl PendingExpansionUndo {
     /// entregue ao app de destino apague conteúdo anterior ao snippet.
     pub fn new(
         window_id: isize,
+        pointer_epoch: u64,
         original_text: String,
         expanded_graphemes: usize,
         cursor_rewind: usize,
@@ -217,6 +220,7 @@ impl PendingExpansionUndo {
         }
         Some(Self {
             window_id,
+            pointer_epoch,
             original_text,
             expanded_graphemes,
             cursor_rewind,
@@ -226,11 +230,13 @@ impl PendingExpansionUndo {
 
     pub fn from_plan(
         window_id: isize,
+        pointer_epoch: u64,
         plan: &DirectExpansionPlan,
         expanded_at: Instant,
     ) -> Option<Self> {
         Self::new(
             window_id,
+            pointer_epoch,
             plan.original_text.clone(),
             plan.expanded_graphemes,
             plan.cursor_rewind,
@@ -242,14 +248,34 @@ impl PendingExpansionUndo {
         &self.original_text
     }
 
-    /// Retorna `true` quando o undo pertence à mesma janela em foco e ainda está dentro de `timeout`.
-    pub fn is_valid(&self, window_id: isize, now: Instant, timeout: Duration) -> bool {
-        self.window_id == window_id && now.saturating_duration_since(self.expanded_at) < timeout
+    /// Retorna `true` quando não houve clique desde a expansão. `None` indica que os cliques não
+    /// estão sendo observados, caso em que o undo nunca é seguro.
+    pub fn cursor_untouched(&self, pointer_epoch: Option<u64>) -> bool {
+        pointer_epoch == Some(self.pointer_epoch)
+    }
+
+    /// Retorna `true` quando o undo pertence à mesma janela em foco, não houve clique desde a
+    /// expansão e ainda está dentro de `timeout`.
+    pub fn is_valid(
+        &self,
+        window_id: isize,
+        pointer_epoch: Option<u64>,
+        now: Instant,
+        timeout: Duration,
+    ) -> bool {
+        self.window_id == window_id
+            && self.cursor_untouched(pointer_epoch)
+            && now.saturating_duration_since(self.expanded_at) < timeout
     }
 
     /// Versão com [`DEFAULT_UNDO_TIMEOUT`].
-    pub fn is_valid_default(&self, window_id: isize, now: Instant) -> bool {
-        self.is_valid(window_id, now, DEFAULT_UNDO_TIMEOUT)
+    pub fn is_valid_default(
+        &self,
+        window_id: isize,
+        pointer_epoch: Option<u64>,
+        now: Instant,
+    ) -> bool {
+        self.is_valid(window_id, pointer_epoch, now, DEFAULT_UNDO_TIMEOUT)
     }
 
     /// Quantidade de grafemas expandidos antes da posição atual do cursor.
@@ -751,22 +777,47 @@ mod tests {
         );
 
         let t0 = Instant::now();
-        let undo = PendingExpansionUndo::from_plan(42, &plan, t0).expect("should record undo");
+        let undo = PendingExpansionUndo::from_plan(42, 3, &plan, t0).expect("should record undo");
         assert_eq!(undo.original_text(), ":secret");
         assert_eq!(undo.forward_delete_count(), 0);
         // 13 graphemes before cursor - 1 already deleted by user's physical Backspace = 12.
         assert_eq!(undo.backward_delete_count(), 12);
 
         // Same window within timeout is valid.
-        assert!(undo.is_valid(42, t0 + Duration::from_secs(2), Duration::from_secs(5)));
-        assert!(undo.is_valid_default(42, t0 + Duration::from_secs(2)));
+        assert!(undo.is_valid(
+            42,
+            Some(3),
+            t0 + Duration::from_secs(2),
+            Duration::from_secs(5)
+        ));
+        assert!(undo.is_valid_default(42, Some(3), t0 + Duration::from_secs(2)));
 
         // Different window is invalid.
-        assert!(!undo.is_valid(99, t0 + Duration::from_secs(1), Duration::from_secs(5)));
+        assert!(!undo.is_valid(
+            99,
+            Some(3),
+            t0 + Duration::from_secs(1),
+            Duration::from_secs(5)
+        ));
 
         // At or past timeout is expired.
-        assert!(!undo.is_valid(42, t0 + Duration::from_secs(5), Duration::from_secs(5)));
-        assert!(!undo.is_valid(42, t0 + Duration::from_secs(6), Duration::from_secs(5)));
+        assert!(!undo.is_valid(
+            42,
+            Some(3),
+            t0 + Duration::from_secs(5),
+            Duration::from_secs(5)
+        ));
+        assert!(!undo.is_valid(
+            42,
+            Some(3),
+            t0 + Duration::from_secs(6),
+            Duration::from_secs(5)
+        ));
+
+        // Any click after the expansion may have moved the caret, so the undo is discarded.
+        assert!(!undo.is_valid_default(42, Some(4), t0 + Duration::from_secs(1)));
+        // Without click tracking the undo is never considered safe.
+        assert!(!undo.is_valid_default(42, None, t0 + Duration::from_secs(1)));
 
         // Debug must redact original_text.
         let debug = format!("{undo:?}");
@@ -792,7 +843,7 @@ mod tests {
         assert_eq!(plan.original_text, ":note ");
         assert_eq!(plan.expanded_graphemes, 12);
         assert_eq!(plan.cursor_rewind, 6);
-        let undo = PendingExpansionUndo::from_plan(7, &plan, t0).expect("mid-cursor undo");
+        let undo = PendingExpansionUndo::from_plan(7, 0, &plan, t0).expect("mid-cursor undo");
         assert_eq!(undo.before_cursor_graphemes(), 6);
         assert_eq!(undo.forward_delete_count(), 6);
         assert_eq!(undo.backward_delete_count(), 5);
@@ -803,13 +854,13 @@ mod tests {
         let plan_start = plan_direct_expansion(&matched_start, &Variables::default());
         assert_eq!(plan_start.expanded_graphemes, 6);
         assert_eq!(plan_start.cursor_rewind, 6);
-        assert!(PendingExpansionUndo::from_plan(7, &plan_start, t0).is_none());
+        assert!(PendingExpansionUndo::from_plan(7, 0, &plan_start, t0).is_none());
 
         // Empty expansion produces no undo.
         let matched_empty = snap.match_str(":empty", None).unwrap();
         let plan_empty = plan_direct_expansion(&matched_empty, &Variables::default());
         assert_eq!(plan_empty.expanded_graphemes, 0);
-        assert!(PendingExpansionUndo::from_plan(7, &plan_empty, t0).is_none());
+        assert!(PendingExpansionUndo::from_plan(7, 0, &plan_empty, t0).is_none());
     }
 
     #[test]
