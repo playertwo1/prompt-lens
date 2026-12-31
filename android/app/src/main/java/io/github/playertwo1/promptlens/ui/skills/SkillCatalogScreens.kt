@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,12 +36,14 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.AgentUseCases
+import io.github.playertwo1.promptlens.agent.BackgroundGeneration
 import io.github.playertwo1.promptlens.agent.SendOutcome
 import io.github.playertwo1.promptlens.editor.FailureReason
 import io.github.playertwo1.promptlens.skills.BuiltInSkills
@@ -99,11 +102,15 @@ fun SkillCatalogContent(
     catalog: SkillCatalog,
     onOpenSkill: (String) -> Unit,
     enhancer: SkillPromptEnhancer? = null,
+    generation: BackgroundGeneration<SkillEnhanceResult>? = null,
     initialDraft: String = "",
     onUseInEditor: (String) -> Unit = {},
 ) {
     val state by catalog.state.collectAsStateWithLifecycle()
-    var tab by rememberSaveable { mutableStateOf(CatalogTab.App) }
+    // Reaberta com uma geração pendente, a tela volta direto para onde o resultado aparece.
+    var tab by rememberSaveable {
+        mutableStateOf(if (generation?.state?.value?.key != null) CatalogTab.Generate else CatalogTab.App)
+    }
     var preview by remember { mutableStateOf<SkillPreview?>(null) }
     var notice by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
@@ -141,7 +148,7 @@ fun SkillCatalogContent(
     }
 
     LensScreenTitle(text = stringResource(R.string.library_skills_title))
-    val tabs = CatalogTab.entries.filter { it != CatalogTab.Generate || enhancer != null }
+    val tabs = CatalogTab.entries.filter { it != CatalogTab.Generate || (enhancer != null && generation != null) }
     LensSegmented(
         options = tabs.map { stringResource(it.labelRes) },
         selectedIndex = tabs.indexOf(tab),
@@ -178,10 +185,11 @@ fun SkillCatalogContent(
             }
         }
         CatalogTab.Generate -> {
-            if (enhancer != null) {
+            if (enhancer != null && generation != null) {
                 SkillDynamicGeneratorSection(
                     skills = SkillDynamicPromptBuilder.allPromptSkills(state.imported),
                     enhancer = enhancer,
+                    generation = generation,
                     initialDraft = initialDraft,
                     onUseInEditor = onUseInEditor,
                 )
@@ -270,24 +278,25 @@ internal data class SkillGeneratedOutput(
 private fun SkillDynamicGeneratorSection(
     skills: List<Skill>,
     enhancer: SkillPromptEnhancer,
+    generation: BackgroundGeneration<SkillEnhanceResult>,
     initialDraft: String,
     onUseInEditor: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val scope = rememberCoroutineScope()
+    val running by generation.state.collectAsStateWithLifecycle()
     var modeKind by rememberSaveable { mutableStateOf(DynamicModeKind.Auto) }
     var manualId by rememberSaveable { mutableStateOf(BuiltInSkills.REVIEW) }
     var combinedIds by rememberSaveable { mutableStateOf(listOf(BuiltInSkills.REVIEW)) }
-    var request by rememberSaveable { mutableStateOf(initialDraft) }
+    var request by rememberSaveable { mutableStateOf(generation.state.value.key ?: initialDraft) }
     var adjustment by rememberSaveable { mutableStateOf("") }
-    var generating by remember { mutableStateOf(false) }
+    val generating = running.busy
     var output by rememberSaveable(stateSaver = SkillGeneratedOutput.saver()) {
         mutableStateOf<SkillGeneratedOutput?>(null)
     }
     var editableMarkdown by rememberSaveable { mutableStateOf("") }
-    var errorRes by remember { mutableIntStateOf(0) }
+    var errorRes by rememberSaveable { mutableIntStateOf(0) }
     var copiedNotice by remember { mutableStateOf(false) }
 
     val selectedMode = when (modeKind) {
@@ -303,29 +312,31 @@ private fun SkillDynamicGeneratorSection(
         if (generating || request.isBlank() || needsSelection) return
         focusManager.clearFocus(force = true)
         keyboard?.hide()
-        generating = true
         errorRes = 0
         copiedNotice = false
-        scope.launch {
-            try {
-                when (val result = enhancer.enhance(request, selectedMode, adjustment.takeIf { it.isNotBlank() })) {
-                    is SkillEnhanceResult.Success -> {
-                        focusManager.clearFocus(force = true)
-                        keyboard?.hide()
-                        output = SkillGeneratedOutput.from(result.output)
-                        editableMarkdown = result.output.markdown
-                        errorRes = 0
-                    }
-                    is SkillEnhanceResult.Failed -> {
-                        errorRes = when (result.reason) {
-                            FailureReason.NoProvider, FailureReason.ChosenUnavailable -> R.string.skills_dynamic_error_no_provider
-                            FailureReason.RedactionFailed -> R.string.skills_dynamic_error_redaction
-                            else -> R.string.skills_dynamic_error_generic
-                        }
-                    }
+        val asked = request
+        val mode = selectedMode
+        val tweak = adjustment.takeIf { it.isNotBlank() }
+        generation.start(asked) { enhancer.enhance(asked, mode, tweak) }
+    }
+
+    LaunchedEffect(running) {
+        val key = running.key ?: return@LaunchedEffect
+        when (val result = generation.consume(key)) {
+            null -> Unit
+            is SkillEnhanceResult.Success -> {
+                focusManager.clearFocus(force = true)
+                keyboard?.hide()
+                output = SkillGeneratedOutput.from(result.output)
+                editableMarkdown = result.output.markdown
+                errorRes = 0
+            }
+            is SkillEnhanceResult.Failed -> {
+                errorRes = when (result.reason) {
+                    FailureReason.NoProvider, FailureReason.ChosenUnavailable -> R.string.skills_dynamic_error_no_provider
+                    FailureReason.RedactionFailed -> R.string.skills_dynamic_error_redaction
+                    else -> R.string.skills_dynamic_error_generic
                 }
-            } finally {
-                generating = false
             }
         }
     }
@@ -411,6 +422,13 @@ private fun SkillDynamicGeneratorSection(
             enabled = request.isNotBlank() && !needsSelection && !generating,
             icon = R.drawable.ic_spark,
         )
+        if (generating) {
+            LensSecondaryButton(
+                text = stringResource(R.string.action_cancel),
+                onClick = generation::cancel,
+                modifier = Modifier.testTag("skill_generate_cancel"),
+            )
+        }
         if (errorRes != 0) {
             LensNote(text = stringResource(errorRes), borderColor = LensTheme.colors.error)
             LensSecondaryButton(

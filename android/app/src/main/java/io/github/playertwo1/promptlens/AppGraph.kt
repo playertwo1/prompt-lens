@@ -6,21 +6,27 @@ import io.github.playertwo1.promptlens.agent.AgentImprover
 import io.github.playertwo1.promptlens.agent.AgentPreferences
 import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.agent.AttachmentImportCoordinator
+import io.github.playertwo1.promptlens.agent.BackgroundGeneration
 import io.github.playertwo1.promptlens.agent.LoginCoordinator
 import io.github.playertwo1.promptlens.agent.LoginFlow
 import io.github.playertwo1.promptlens.agent.ProviderRegistry
 import io.github.playertwo1.promptlens.agent.SessionStore
+import io.github.playertwo1.promptlens.agent.WorkKeepAlive
 import io.github.playertwo1.promptlens.agent.autonomy.AutonomyDefaults
 import io.github.playertwo1.promptlens.agent.autonomy.EffectExecutor
 import io.github.playertwo1.promptlens.agent.autonomy.SharedPreferencesStore
 import io.github.playertwo1.promptlens.agent.history.SessionHistory
 import io.github.playertwo1.promptlens.agent.history.SqliteSessionRepository
+import io.github.playertwo1.promptlens.agent.keepAliveWhileBusy
 import io.github.playertwo1.promptlens.agent.simulatedEffectExecutor
+import io.github.playertwo1.promptlens.agent.workKeepAliveService
 import io.github.playertwo1.promptlens.core.StarterLanguage
 import io.github.playertwo1.promptlens.core.redactSecretsDetailed
 import io.github.playertwo1.promptlens.editor.AttachmentReader
 import io.github.playertwo1.promptlens.editor.ContentResolverAttachmentSource
 import io.github.playertwo1.promptlens.editor.EditorSession
+import io.github.playertwo1.promptlens.editor.FailureReason
+import io.github.playertwo1.promptlens.editor.ImproveState
 import io.github.playertwo1.promptlens.editor.PayloadBuilder
 import io.github.playertwo1.promptlens.github.GitHubAccountStore
 import io.github.playertwo1.promptlens.github.GitHubController
@@ -37,6 +43,7 @@ import io.github.playertwo1.promptlens.settings.SettingsStore
 import io.github.playertwo1.promptlens.skills.OriginProject
 import io.github.playertwo1.promptlens.skills.SkillCatalog
 import io.github.playertwo1.promptlens.skills.SkillDynamicPromptBuilder
+import io.github.playertwo1.promptlens.skills.SkillEnhanceResult
 import io.github.playertwo1.promptlens.skills.SkillPromptEnhancer
 import io.github.playertwo1.promptlens.skills.SkillRuntime
 import io.github.playertwo1.promptlens.skills.SkillSectionStore
@@ -56,12 +63,14 @@ import io.github.playertwo1.promptlens.sources.SourceCache
 import io.github.playertwo1.promptlens.sources.SourceCheck
 import io.github.playertwo1.promptlens.sources.SourceGate
 import io.github.playertwo1.promptlens.sources.SourceStore
+import io.github.playertwo1.promptlens.swarm.SwarmEnhanceResult
 import io.github.playertwo1.promptlens.swarm.SwarmHub
 import io.github.playertwo1.promptlens.swarm.SwarmPromptDraftStore
 import io.github.playertwo1.promptlens.swarm.SwarmRunStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.File
@@ -76,6 +85,7 @@ class AppGraph(
     val adapters: List<AgentAdapter> = ProviderRegistry.adapters(context),
     appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     driveAuthorizer: (Context) -> DriveAuthorizer = ::GoogleDriveAuthorizer,
+    keepAlive: WorkKeepAlive = workKeepAliveService(context),
 ) {
     val settings: SettingsStore = SettingsStore(context)
     val projects: ProjectRepository = ProjectRepository(context, scope = appScope)
@@ -142,6 +152,7 @@ class AppGraph(
                 sessions.dropSources(ids)
                 editor.dropSources(ids)
                 swarm.dropSources(ids)
+                swarmGeneration.cancel()
             },
         )
     }
@@ -218,7 +229,21 @@ class AppGraph(
         improver = improver,
     )
 
+    /** Gerações de Skills e de Enxame no escopo do processo: sair da tela não as cancela. */
+    val skillGeneration = BackgroundGeneration<SkillEnhanceResult>(appScope) { SkillEnhanceResult.Failed(FailureReason.Unexpected) }
+    val swarmGeneration = BackgroundGeneration<SwarmEnhanceResult>(appScope) { SwarmEnhanceResult.Failed(FailureReason.Unexpected) }
+
     init {
+        keepAliveWhileBusy(
+            appScope,
+            listOf(
+                editor.state.map { it.operation is ImproveState.Running || it.freshReader.busy },
+                sessions.sessions.map { list -> list.any { it.activeRequestId != null } },
+                skillGeneration.state.map { it.busy },
+                swarmGeneration.state.map { it.busy },
+            ),
+            keepAlive,
+        )
         appScope.launch { library.load() }
         appScope.launch { skillCatalog.load() }
         appScope.launch { skillSections.load() }

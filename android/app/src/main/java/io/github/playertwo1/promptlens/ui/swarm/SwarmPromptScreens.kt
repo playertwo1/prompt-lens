@@ -270,6 +270,7 @@ fun SwarmPromptBuilderContent(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     state: SwarmDynamicState = remember { SwarmDynamicState() },
+    onCancel: () -> Unit = {},
 ) {
     val focusManager = LocalFocusManager.current
     val moveNext = remember(focusManager) {
@@ -490,6 +491,13 @@ fun SwarmPromptBuilderContent(
             onClick = onGenerate,
             modifier = Modifier.testTag("swarm_enhance_ai"),
         )
+        if (state.generating) {
+            LensSecondaryButton(
+                text = stringResource(R.string.action_cancel),
+                onClick = onCancel,
+                modifier = Modifier.testTag("swarm_enhance_cancel"),
+            )
+        }
         state.failure?.let { SwarmFailureNote(it, enabled = state.canGenerate(draft.goal), onRetry = onGenerate) }
         state.generated?.let { generated ->
             GeneratedPromptSection(
