@@ -18,6 +18,7 @@ import androidx.navigation.compose.composable
 import io.github.playertwo1.promptlens.AppGraph
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.core.MAX_QUICK_TEXT_CHARS
+import io.github.playertwo1.promptlens.editor.PromptEnvelopeSupport
 import io.github.playertwo1.promptlens.library.LibraryRepository
 import io.github.playertwo1.promptlens.navigation.LensDestination
 import io.github.playertwo1.promptlens.navigation.LensRoutes
@@ -53,6 +54,7 @@ private fun NavGraphBuilder.swarmTemplateRoute(
     composable(LensRoutes.ENXAME_MODO) {
         val draft by hub.draft.collectAsStateWithLifecycle()
         val storedPrompt by hub.promptDraft.collectAsStateWithLifecycle()
+        val parked by graph.swarmPlans.parked.collectAsStateWithLifecycle()
         val projects by graph.projects.state.collectAsStateWithLifecycle()
         val activeProject = projects.activeProject?.let { SwarmProject(it.id, it.name) }
         var observedProject by remember { mutableStateOf(activeProject) }
@@ -88,6 +90,10 @@ private fun NavGraphBuilder.swarmTemplateRoute(
                         navController.navigate(LensRoutes.ENXAME_PLANO) { launchSingleTop = true }
                     },
                     onBack = back,
+                    parked = parked,
+                    onResume = { id ->
+                        if (graph.swarmPlans.resume(id)) navController.navigate(LensRoutes.ENXAME_PLANO) { launchSingleTop = true }
+                    },
                 )
             }
         }
@@ -130,13 +136,18 @@ private fun NavGraphBuilder.swarmPlanRoute(
             LaunchedEffect(current.plan.id) {
                 hub.ensurePromptDraft(current.plan.id, initialDraft)
             }
-            val dynamic = rememberSaveable(current.plan.id, saver = SwarmDynamicState.saver(current.isPrivate)) { SwarmDynamicState() }
+            val dynamic = rememberSaveable(current.plan.id, saver = SwarmDynamicState.saver(current.isPrivate)) {
+                graph.swarmPlans.formOf(current.plan.id) ?: SwarmDynamicState()
+            }
             // Editar o resultado ou gerar outro invalida o aviso de "salvo".
             LaunchedEffect(dynamic.markdown) { saveStatus = SwarmPromptSaveStatus.Idle }
-            val generating = generation.busy && generation.key == current.plan.id
-            SideEffect { dynamic.generating = generating }
+            val own = generation[current.plan.id]
+            SideEffect {
+                dynamic.generating = own?.busy == true
+                graph.swarmPlans.keepForm(current.plan.id, dynamic)
+            }
             // O resultado é entregue ao plano que o pediu, mesmo que a tela tenha saído e voltado.
-            LaunchedEffect(current.plan.id, generation) {
+            LaunchedEffect(current.plan.id, own?.result) {
                 graph.swarmGeneration.consume(current.plan.id)?.let(dynamic::apply)
             }
             SwarmPromptBuilderContent(
@@ -151,10 +162,13 @@ private fun NavGraphBuilder.swarmPlanRoute(
                     if (dynamic.canGenerate(promptDraft.goal)) {
                         val mode = dynamic.selection(promptDraft.template)
                         val adjustment = dynamic.adjustment
-                        graph.swarmGeneration.start(current.plan.id) { enhancer.enhance(promptDraft, mode, adjustment, lang) }
+                        graph.swarmGeneration.start(current.plan.id) { publish ->
+                            enhancer.enhance(promptDraft, mode, adjustment, lang, onPartial = publish)
+                        }
                     }
                 },
-                onCancel = graph.swarmGeneration::cancel,
+                onCancel = { graph.swarmGeneration.cancel(current.plan.id) },
+                partial = PromptEnvelopeSupport.partialPrompt(own?.partial.orEmpty()),
                 onOpenInEditor = { prompt ->
                     graph.editor.replaceText(prompt)
                     onOpenEditor()

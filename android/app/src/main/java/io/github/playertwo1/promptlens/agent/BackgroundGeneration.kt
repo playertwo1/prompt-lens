@@ -11,31 +11,33 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Uma geração por vez no escopo do processo, para sobreviver à tela. O resultado fica só em memória e é
- * entregue uma vez por [consume], mesmo que a tela tenha sido recriada ou reaberta depois.
+ * Gerações no escopo do processo, para sobreviver à tela. O resultado fica só em memória e é entregue uma
+ * vez por [consume], mesmo que a tela tenha sido recriada ou reaberta depois.
  *
- * [key] identifica o pedido. Outro pedido com chave diferente substitui o anterior; o resultado dele nunca
- * é aplicado no lugar do novo. [failure] transforma um erro inesperado em resultado, para ele também chegar.
+ * A chave identifica quem pediu. Cada uma tem a própria geração: começar outra não interrompe a anterior nem
+ * apaga um resultado ainda não visto. [failure] transforma um erro inesperado em resultado, para ele também chegar.
  */
 class BackgroundGeneration<T : Any>(
     private val scope: CoroutineScope,
     private val failure: (Exception) -> T,
 ) {
-    data class State<T>(val key: String? = null, val busy: Boolean = false, val result: T? = null)
+    /** Em andamento enquanto [result] é nulo; [partial] é o texto bruto recebido até agora. */
+    data class State<T>(val partial: String = "", val result: T? = null) {
+        val busy: Boolean get() = result == null
+    }
 
     private val lock = Any()
-    private var job: Job? = null
-    private val _state = MutableStateFlow(State<T>())
-    val state: StateFlow<State<T>> = _state.asStateFlow()
+    private val jobs = mutableMapOf<String, Job>()
+    private val _state = MutableStateFlow<Map<String, State<T>>>(emptyMap())
+    val state: StateFlow<Map<String, State<T>>> = _state.asStateFlow()
 
-    /** Falso se o mesmo pedido já está em andamento. */
-    fun start(key: String, block: suspend () -> T): Boolean = synchronized(lock) {
-        if (_state.value.busy && _state.value.key == key) return false
-        job?.cancel()
-        _state.value = State(key, busy = true)
+    /** Falso se o mesmo pedido já está em andamento. [block] publica o texto parcial pela função que recebe. */
+    fun start(key: String, block: suspend ((String) -> Unit) -> T): Boolean = synchronized(lock) {
+        if (_state.value[key]?.busy == true) return false
         val next = scope.launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
             val result = try {
-                block()
+                block { text -> publish(key, self, State(partial = text)) }
             } catch (cancelled: CancellationException) {
                 // Cancelamento deste pedido propaga; um timeout interno vira resultado.
                 ensureActive()
@@ -43,31 +45,36 @@ class BackgroundGeneration<T : Any>(
             } catch (@Suppress("TooGenericExceptionCaught") error: Exception) {
                 failure(error)
             }
-            val self = coroutineContext[Job]
-            synchronized(lock) {
-                if (job === self) _state.value = State(key, result = result)
-            }
+            publish(key, self, State(result = result))
         }
-        job = next
+        jobs[key] = next
+        _state.value += key to State()
         next.start()
         true
     }
 
-    /** Interrompe e descarta o pedido atual, inclusive um resultado ainda não entregue. */
-    fun cancel() {
-        synchronized(lock) {
-            job?.cancel()
-            job = null
-            _state.value = State()
-        }
+    /** Só a geração atual da chave escreve: uma cancelada que ainda termina é ignorada. */
+    private fun publish(key: String, from: Job?, next: State<T>) = synchronized(lock) {
+        if (jobs[key] === from) _state.value += key to next
+    }
+
+    /** Interrompe e descarta o pedido de [key], inclusive um resultado ainda não entregue. */
+    fun cancel(key: String): Unit = synchronized(lock) {
+        jobs.remove(key)?.cancel()
+        _state.value -= key
+    }
+
+    fun cancelAll(): Unit = synchronized(lock) {
+        jobs.values.forEach { it.cancel() }
+        jobs.clear()
+        _state.value = emptyMap()
     }
 
     /** Entrega o resultado de [key] uma única vez; null se não há um pronto para esse pedido. */
     fun consume(key: String): T? = synchronized(lock) {
-        val current = _state.value
-        if (current.key != key) return null
-        val result = current.result ?: return null
-        _state.value = State()
+        val result = _state.value[key]?.result ?: return null
+        jobs.remove(key)
+        _state.value -= key
         result
     }
 }

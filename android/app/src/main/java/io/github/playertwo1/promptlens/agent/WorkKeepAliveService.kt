@@ -62,7 +62,7 @@ class WorkKeepAliveService : Service() {
     }
 
     companion object {
-        private const val NOTIFICATION_ID = 4201
+        internal const val NOTIFICATION_ID = 4201
         private const val CHANNEL_ID = "promptlens.work"
         private const val ACTION_START = "io.github.playertwo1.promptlens.work.START"
         private const val ACTION_STOP = "io.github.playertwo1.promptlens.work.STOP"

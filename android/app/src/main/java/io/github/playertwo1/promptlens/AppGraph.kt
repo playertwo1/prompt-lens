@@ -67,6 +67,8 @@ import io.github.playertwo1.promptlens.swarm.SwarmEnhanceResult
 import io.github.playertwo1.promptlens.swarm.SwarmHub
 import io.github.playertwo1.promptlens.swarm.SwarmPromptDraftStore
 import io.github.playertwo1.promptlens.swarm.SwarmRunStore
+import io.github.playertwo1.promptlens.ui.skills.SkillGeneratorMemory
+import io.github.playertwo1.promptlens.ui.swarm.SwarmPlans
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -152,7 +154,8 @@ class AppGraph(
                 sessions.dropSources(ids)
                 editor.dropSources(ids)
                 swarm.dropSources(ids)
-                swarmGeneration.cancel()
+                swarmGeneration.cancelAll()
+                swarmPlans.clear()
             },
         )
     }
@@ -179,9 +182,6 @@ class AppGraph(
         store = SwarmRunStore(File(context.noBackupFilesDir, "swarm")),
         promptDraftStore = SwarmPromptDraftStore(File(context.noBackupFilesDir, "swarm-prompt-draft.json")),
     )
-
-    /** De onde veio o plano em montagem: voltar à mesma origem reaproveita o que já foi digitado. */
-    var swarmDraftSeed: String? = null
     val agents: AgentUseCases = AgentUseCases(
         store = sessions,
         prefs = agentPreferences,
@@ -232,6 +232,10 @@ class AppGraph(
     /** Gerações de Skills e de Enxame no escopo do processo: sair da tela não as cancela. */
     val skillGeneration = BackgroundGeneration<SkillEnhanceResult>(appScope) { SkillEnhanceResult.Failed(FailureReason.Unexpected) }
     val swarmGeneration = BackgroundGeneration<SwarmEnhanceResult>(appScope) { SwarmEnhanceResult.Failed(FailureReason.Unexpected) }
+    val swarmPlans = SwarmPlans(swarm, swarmGeneration)
+
+    /** Opções e textos do gerador de Skills: reabrir a tela não volta ao padrão. */
+    val skillForm = SkillGeneratorMemory()
 
     init {
         keepAliveWhileBusy(
@@ -239,8 +243,8 @@ class AppGraph(
             listOf(
                 editor.state.map { it.operation is ImproveState.Running || it.freshReader.busy },
                 sessions.sessions.map { list -> list.any { it.activeRequestId != null } },
-                skillGeneration.state.map { it.busy },
-                swarmGeneration.state.map { it.busy },
+                skillGeneration.state.map { all -> all.values.any { it.busy } },
+                swarmGeneration.state.map { all -> all.values.any { it.busy } },
             ),
             keepAlive,
         )

@@ -92,6 +92,9 @@
     <string name="result_title">Prompt melhorado</string>
     <string name="running_stage">Preparando resultado</string>
     <string name="running_title">Melhorando prompt</string>
+    <string name="running_writing">Escrevendo: %1$d caracteres</string>
+    <string name="swarm_pending">Voltar ao Enxame: %1$s</string>
+    <string name="swarm_pending_private">Voltar ao Enxame de outro plano</string>
     <string name="send_to_agent_unavailable">Envio para agentes chega em outra entrega.</string>
     <string name="settings_accounts">Contas e modelos</string>
     <string name="settings_accounts_empty">Nenhuma conta conectada</string>

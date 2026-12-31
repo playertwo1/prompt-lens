@@ -1,5 +1,6 @@
 package io.github.playertwo1.promptlens
 
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -13,9 +14,12 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.playertwo1.promptlens.agent.AgentEvent
+import io.github.playertwo1.promptlens.agent.BackgroundGeneration
 import io.github.playertwo1.promptlens.agent.FakeAgent
 import io.github.playertwo1.promptlens.agent.workServiceRunning
 import io.github.playertwo1.promptlens.editor.ImproveState
+import io.github.playertwo1.promptlens.ui.swarm.newStandaloneDraft
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -45,9 +49,13 @@ class BackgroundWorkFlowTest {
     fun stopAll() {
         simulatedAgent().clearScripts()
         graph.editor.cancel()
-        graph.skillGeneration.cancel()
-        graph.swarmGeneration.cancel()
+        graph.skillGeneration.cancelAll()
+        graph.swarmGeneration.cancelAll()
     }
+
+    private fun busy(generation: BackgroundGeneration<*>) = generation.state.value.values.any { it.busy }
+
+    private fun ready(generation: BackgroundGeneration<*>) = generation.state.value.values.any { !it.busy }
 
     private fun waitFor(condition: () -> Boolean) = rule.waitUntil(WAIT, condition)
 
@@ -97,7 +105,7 @@ class BackgroundWorkFlowTest {
         rule.runOnUiThread { graph.editor.updateText("Revisar o formulário") }
         openSkillGenerator()
         tap(str(R.string.skills_dynamic_generate_ai))
-        waitFor { graph.skillGeneration.state.value.busy }
+        waitFor { busy(graph.skillGeneration) }
     }
 
     @Test
@@ -105,7 +113,7 @@ class BackgroundWorkFlowTest {
         enqueue("Skill gerada depois de recriar")
         startSkill()
         rule.activityRule.scenario.recreate()
-        assertTrue(graph.skillGeneration.state.value.busy)
+        assertTrue(busy(graph.skillGeneration))
         waitFor { workServiceRunning() }
         waitText("Skill gerada depois de recriar")
         waitFor { !workServiceRunning() }
@@ -117,7 +125,7 @@ class BackgroundWorkFlowTest {
         startSkill()
         back()
         // Termina com a tela fechada; o resultado espera a volta.
-        waitFor { graph.skillGeneration.state.value.result != null }
+        waitFor { ready(graph.skillGeneration) }
         tap(str(R.string.library_skills_title))
         waitText("Skill entregue ao voltar")
     }
@@ -127,7 +135,7 @@ class BackgroundWorkFlowTest {
         enqueue("Não deve aparecer")
         startSkill()
         tapTag("skill_generate_cancel")
-        waitFor { !graph.skillGeneration.state.value.busy }
+        waitFor { !busy(graph.skillGeneration) }
         waitFor { !workServiceRunning() }
         assertTrue(!exists("skill_generate_cancel"))
     }
@@ -142,7 +150,7 @@ class BackgroundWorkFlowTest {
         waitFor { exists("swarm_goal") }
         rule.onNode(hasTestTag("swarm_goal") and hasSetTextAction()).performScrollTo().performTextReplacement("Plano de busca")
         tapTag("swarm_enhance_ai")
-        waitFor { graph.swarmGeneration.state.value.busy }
+        waitFor { busy(graph.swarmGeneration) }
     }
 
     private fun swarmReply(prompt: String) = "MODELOS: swarm_parallel_impl\nMOTIVO: partes independentes\nAVISOS: nenhum\nPROMPT:\n$prompt"
@@ -152,7 +160,7 @@ class BackgroundWorkFlowTest {
         enqueue(swarmReply("/swarm depois de recriar"))
         startSwarm()
         rule.activityRule.scenario.recreate()
-        assertTrue(graph.swarmGeneration.state.value.busy)
+        assertTrue(busy(graph.swarmGeneration))
         waitText("/swarm depois de recriar")
         waitFor { !workServiceRunning() }
     }
@@ -162,7 +170,7 @@ class BackgroundWorkFlowTest {
         enqueue(swarmReply("/swarm entregue ao voltar"))
         startSwarm()
         back()
-        waitFor { graph.swarmGeneration.state.value.result != null }
+        waitFor { ready(graph.swarmGeneration) }
         tapTag("swarm_define")
         waitText("/swarm entregue ao voltar")
     }
@@ -172,9 +180,77 @@ class BackgroundWorkFlowTest {
         enqueue(swarmReply("/swarm não deve aparecer"))
         startSwarm()
         tapTag("swarm_enhance_cancel")
-        waitFor { !graph.swarmGeneration.state.value.busy }
+        waitFor { !busy(graph.swarmGeneration) }
         waitFor { !workServiceRunning() }
         assertTrue(!exists("swarm_enhance_cancel"))
+    }
+
+    /** Entrega um pedaço, espera e só então termina. */
+    private fun enqueueInParts(first: String, whole: String) = simulatedAgent().enqueue(
+        FakeAgent.Script(
+            listOf(
+                FakeAgent.Step.Emit(AgentEvent.Delta(first)),
+                FakeAgent.Step.Wait(DELAY),
+                FakeAgent.Step.Emit(AgentEvent.Completed(whole)),
+            ),
+        ),
+    )
+
+    @Test
+    fun improveShowsTheTextWhileItIsWritten() {
+        enqueueInParts("Começo do prompt", "Prompt inteiro")
+        rule.runOnUiThread {
+            graph.editor.updateText("um pedido demorado")
+            graph.editor.improve()
+        }
+        waitText("Começo do prompt")
+        assertTrue(graph.editor.state.value.operation is ImproveState.Running)
+        waitFor { graph.editor.state.value.operation is ImproveState.Done }
+        waitFor { !exists("partial_text") }
+    }
+
+    @Test
+    fun skillsKeepTheOptionsAfterLeavingAndReturning() {
+        enqueue("Skill com a opção escolhida")
+        rule.runOnUiThread { graph.editor.updateText("Revisar o formulário") }
+        openSkillGenerator()
+        tapTag("skill_kind_manual")
+        tap(str(R.string.skills_dynamic_generate_ai))
+        waitFor { busy(graph.skillGeneration) }
+        back()
+        waitFor { ready(graph.skillGeneration) }
+        tap(str(R.string.library_skills_title))
+        waitText("Skill com a opção escolhida")
+        rule.onNodeWithTag("skill_kind_manual").performScrollTo().assertIsSelected()
+
+        // O resultado já foi visto: sair e voltar de novo mantém tudo.
+        back()
+        tap(str(R.string.library_skills_title))
+        tap(str(R.string.skills_filter_generate))
+        waitText("Skill com a opção escolhida")
+        rule.onNodeWithTag("skill_kind_manual").performScrollTo().assertIsSelected()
+    }
+
+    @Test
+    fun swarmResultStaysReachableAfterAnotherPlanGenerates() {
+        enqueueInParts("MODELOS: swarm_parallel_impl\nMOTIVO: x\nAVISOS: nenhum\nPROMPT:\n/swarm começo", swarmReply("/swarm do primeiro plano"))
+        startSwarm()
+        waitText("/swarm começo")
+        val first = graph.swarm.draft.value!!.plan.id
+        enqueue(swarmReply("/swarm do segundo plano"))
+        rule.runOnUiThread { graph.swarmPlans.open("outra origem", newStandaloneDraft("plano-2", null, null)) }
+        back()
+        tapTag("swarm_define")
+        waitFor { exists("swarm_goal") }
+        rule.onNode(hasTestTag("swarm_goal") and hasSetTextAction()).performScrollTo().performTextReplacement("Segundo plano")
+        tapTag("swarm_enhance_ai")
+        waitText("/swarm do segundo plano")
+        waitFor { ready(graph.swarmGeneration) }
+
+        back()
+        tapTag("swarm_pending_$first")
+        waitText("/swarm do primeiro plano")
+        waitText("Plano de busca")
     }
 
     private companion object {

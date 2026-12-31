@@ -92,6 +92,9 @@
     <string name="result_title">Improved prompt</string>
     <string name="running_stage">Preparing result</string>
     <string name="running_title">Improving prompt</string>
+    <string name="running_writing">Writing: %1$d characters</string>
+    <string name="swarm_pending">Return to swarm: %1$s</string>
+    <string name="swarm_pending_private">Return to the swarm from another plan</string>
     <string name="send_to_agent_unavailable">Sending to agents arrives in a later release.</string>
     <string name="settings_accounts">Accounts and models</string>
     <string name="settings_accounts_empty">No account connected</string>

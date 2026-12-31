@@ -70,6 +70,7 @@ import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.components.LensTextField
 import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.components.PartialText
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.project.RowDivider
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
@@ -133,6 +134,8 @@ internal fun evaluateQuickSaveStatus(
     return if (saveResult()) SwarmPromptSaveStatus.Saved else SwarmPromptSaveStatus.Failed
 }
 
+private const val PENDING_GOAL_CHARS = 60
+
 /** Passo 1 (`ENXAME_MODO`): seleção entre os 7 tipos oficiais de prompt multiagente. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -144,6 +147,8 @@ fun SwarmTemplateSelectorContent(
     onContinue: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    parked: List<SwarmPlans.Parked> = emptyList(),
+    onResume: (String) -> Unit = {},
 ) {
     val specs = remember { allSwarmTemplateSpecs() }
     val swarmSpecs = remember(specs) { specs.filter { it.group == SwarmTemplateGroup.Swarm } }
@@ -158,6 +163,20 @@ fun SwarmTemplateSelectorContent(
             color = LensTheme.colors.textSecondary,
             modifier = Modifier.padding(bottom = 12.dp),
         )
+        parked.forEach { plan ->
+            val goal = plan.prompt?.goal?.trim().orEmpty()
+            LensSecondaryButton(
+                // O texto de uma conversa privada não aparece fora do próprio plano.
+                text = if (plan.draft.isPrivate || goal.isEmpty()) {
+                    stringResource(R.string.swarm_pending_private)
+                } else {
+                    stringResource(R.string.swarm_pending, goal.lineSequence().first().take(PENDING_GOAL_CHARS))
+                },
+                icon = R.drawable.ic_spark,
+                onClick = { onResume(plan.draft.plan.id) },
+                modifier = Modifier.padding(bottom = 12.dp).testTag("swarm_pending_${plan.draft.plan.id}"),
+            )
+        }
         FlowRow(
             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -271,6 +290,7 @@ fun SwarmPromptBuilderContent(
     modifier: Modifier = Modifier,
     state: SwarmDynamicState = remember { SwarmDynamicState() },
     onCancel: () -> Unit = {},
+    partial: String = "",
 ) {
     val focusManager = LocalFocusManager.current
     val moveNext = remember(focusManager) {
@@ -497,6 +517,7 @@ fun SwarmPromptBuilderContent(
                 onClick = onCancel,
                 modifier = Modifier.testTag("swarm_enhance_cancel"),
             )
+            if (partial.isNotBlank()) PartialText(partial)
         }
         state.failure?.let { SwarmFailureNote(it, enabled = state.canGenerate(draft.goal), onRetry = onGenerate) }
         state.generated?.let { generated ->

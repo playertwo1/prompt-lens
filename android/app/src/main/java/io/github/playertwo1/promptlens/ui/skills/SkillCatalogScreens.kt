@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,7 @@ import io.github.playertwo1.promptlens.agent.AgentUseCases
 import io.github.playertwo1.promptlens.agent.BackgroundGeneration
 import io.github.playertwo1.promptlens.agent.SendOutcome
 import io.github.playertwo1.promptlens.editor.FailureReason
+import io.github.playertwo1.promptlens.editor.PromptEnvelopeSupport
 import io.github.playertwo1.promptlens.skills.BuiltInSkills
 import io.github.playertwo1.promptlens.skills.Skill
 import io.github.playertwo1.promptlens.skills.SkillBlock
@@ -78,6 +80,7 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.components.PartialText
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.swarm.shouldStackSecondaryActions
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
@@ -105,11 +108,12 @@ fun SkillCatalogContent(
     generation: BackgroundGeneration<SkillEnhanceResult>? = null,
     initialDraft: String = "",
     onUseInEditor: (String) -> Unit = {},
+    memory: SkillGeneratorMemory = remember { SkillGeneratorMemory() },
 ) {
     val state by catalog.state.collectAsStateWithLifecycle()
     // Reaberta com uma geração pendente, a tela volta direto para onde o resultado aparece.
     var tab by rememberSaveable {
-        mutableStateOf(if (generation?.state?.value?.key != null) CatalogTab.Generate else CatalogTab.App)
+        mutableStateOf(if (!generation?.state?.value.isNullOrEmpty()) CatalogTab.Generate else CatalogTab.App)
     }
     var preview by remember { mutableStateOf<SkillPreview?>(null) }
     var notice by remember { mutableIntStateOf(0) }
@@ -190,6 +194,7 @@ fun SkillCatalogContent(
                     skills = SkillDynamicPromptBuilder.allPromptSkills(state.imported),
                     enhancer = enhancer,
                     generation = generation,
+                    memory = memory,
                     initialDraft = initialDraft,
                     onUseInEditor = onUseInEditor,
                 )
@@ -213,7 +218,27 @@ fun SkillCatalogContent(
     }
 }
 
-private enum class DynamicModeKind(@StringRes val labelRes: Int, val mark: IrisMark) {
+/** Uma geração de Skills por vez: a tela só tem um gerador. */
+private const val SKILLS_KEY = "skills"
+
+/** Formulário do gerador guardado enquanto o app vive. Os textos valem para o rascunho do editor que os originou. */
+class SkillGeneratorMemory {
+    internal var form: SkillGeneratorForm? = null
+}
+
+internal data class SkillGeneratorForm(
+    val modeKind: DynamicModeKind,
+    val manualId: String,
+    val combinedIds: List<String>,
+    val initialDraft: String,
+    val request: String,
+    val adjustment: String,
+    val output: SkillGeneratedOutput?,
+    val markdown: String,
+    val errorRes: Int,
+)
+
+internal enum class DynamicModeKind(@StringRes val labelRes: Int, val mark: IrisMark) {
     Manual(R.string.skills_mode_manual, IrisMark.One),
     Combined(R.string.skills_mode_combined, IrisMark.Some),
     Auto(R.string.skills_mode_auto, IrisMark.All),
@@ -279,24 +304,43 @@ private fun SkillDynamicGeneratorSection(
     skills: List<Skill>,
     enhancer: SkillPromptEnhancer,
     generation: BackgroundGeneration<SkillEnhanceResult>,
+    memory: SkillGeneratorMemory,
     initialDraft: String,
     onUseInEditor: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val running by generation.state.collectAsStateWithLifecycle()
-    var modeKind by rememberSaveable { mutableStateOf(DynamicModeKind.Auto) }
-    var manualId by rememberSaveable { mutableStateOf(BuiltInSkills.REVIEW) }
-    var combinedIds by rememberSaveable { mutableStateOf(listOf(BuiltInSkills.REVIEW)) }
-    var request by rememberSaveable { mutableStateOf(generation.state.value.key ?: initialDraft) }
-    var adjustment by rememberSaveable { mutableStateOf("") }
-    val generating = running.busy
+    val generations by generation.state.collectAsStateWithLifecycle()
+    val running = generations[SKILLS_KEY]
+    val kept = remember { memory.form }
+    // Com outro rascunho no editor, os textos antigos não servem mais, salvo os de uma geração ainda não vista.
+    val texts = remember { kept?.takeIf { it.initialDraft == initialDraft || running != null } }
+    var modeKind by rememberSaveable { mutableStateOf(kept?.modeKind ?: DynamicModeKind.Auto) }
+    var manualId by rememberSaveable { mutableStateOf(kept?.manualId ?: BuiltInSkills.REVIEW) }
+    var combinedIds by rememberSaveable { mutableStateOf(kept?.combinedIds ?: listOf(BuiltInSkills.REVIEW)) }
+    val origin = rememberSaveable { texts?.initialDraft ?: initialDraft }
+    var request by rememberSaveable { mutableStateOf(texts?.request ?: initialDraft) }
+    var adjustment by rememberSaveable { mutableStateOf(texts?.adjustment.orEmpty()) }
+    val generating = running?.busy == true
     var output by rememberSaveable(stateSaver = SkillGeneratedOutput.saver()) {
-        mutableStateOf<SkillGeneratedOutput?>(null)
+        mutableStateOf(texts?.output)
     }
-    var editableMarkdown by rememberSaveable { mutableStateOf("") }
-    var errorRes by rememberSaveable { mutableIntStateOf(0) }
+    var editableMarkdown by rememberSaveable { mutableStateOf(texts?.markdown.orEmpty()) }
+    var errorRes by rememberSaveable { mutableIntStateOf(texts?.errorRes ?: 0) }
+    SideEffect {
+        memory.form = SkillGeneratorForm(
+            modeKind = modeKind,
+            manualId = manualId,
+            combinedIds = combinedIds,
+            initialDraft = origin,
+            request = request,
+            adjustment = adjustment,
+            output = output,
+            markdown = editableMarkdown,
+            errorRes = errorRes,
+        )
+    }
     var copiedNotice by remember { mutableStateOf(false) }
 
     val selectedMode = when (modeKind) {
@@ -317,12 +361,11 @@ private fun SkillDynamicGeneratorSection(
         val asked = request
         val mode = selectedMode
         val tweak = adjustment.takeIf { it.isNotBlank() }
-        generation.start(asked) { enhancer.enhance(asked, mode, tweak) }
+        generation.start(SKILLS_KEY) { publish -> enhancer.enhance(asked, mode, tweak, publish) }
     }
 
-    LaunchedEffect(running) {
-        val key = running.key ?: return@LaunchedEffect
-        when (val result = generation.consume(key)) {
+    LaunchedEffect(running?.result) {
+        when (val result = generation.consume(SKILLS_KEY)) {
             null -> Unit
             is SkillEnhanceResult.Success -> {
                 focusManager.clearFocus(force = true)
@@ -425,9 +468,11 @@ private fun SkillDynamicGeneratorSection(
         if (generating) {
             LensSecondaryButton(
                 text = stringResource(R.string.action_cancel),
-                onClick = generation::cancel,
+                onClick = { generation.cancel(SKILLS_KEY) },
                 modifier = Modifier.testTag("skill_generate_cancel"),
             )
+            val partial = PromptEnvelopeSupport.partialPrompt(running?.partial.orEmpty())
+            if (partial.isNotBlank()) PartialText(partial)
         }
         if (errorRes != 0) {
             LensNote(text = stringResource(errorRes), borderColor = LensTheme.colors.error)

@@ -37,6 +37,7 @@ class AgentImprover(
     private val awaitRestored: suspend () -> Unit = {},
     private val choiceFlow: Flow<FunctionChoice> = flow { emit(choice()) },
     private val pausedFlow: Flow<Set<AccountRef>> = flow { emit(paused()) },
+    private val nowMs: () -> Long = { System.nanoTime() / NANOS_PER_MS },
 ) : PromptImprover {
     /**
      * Origem que um envio feito agora usaria: mesma regra de [improve] (resolveAccount). "Simulado" é rotulado
@@ -75,10 +76,13 @@ class AgentImprover(
         ResultSource.Provider(name = adapters.firstOrNull { it.providerId == ref.providerId }?.displayName.orEmpty())
     }
 
-    override suspend fun improve(payload: PreparedPayload): ImprovedText = sendSingleTurn(
+    override suspend fun improve(payload: PreparedPayload): ImprovedText = improve(payload) {}
+
+    override suspend fun improve(payload: PreparedPayload, onPartial: (String) -> Unit): ImprovedText = sendSingleTurn(
         sessionId = IMPROVE_SESSION_ID,
         system = payload.system,
         user = payload.user,
+        onPartial = onPartial,
     )
 
     override suspend fun runFreshReader(candidate: String): String = sendSingleTurn(
@@ -91,6 +95,7 @@ class AgentImprover(
         sessionId: String,
         system: String,
         user: String,
+        onPartial: (String) -> Unit = {},
     ): ImprovedText {
         awaitRestored()
         val target = resolveTarget()
@@ -103,7 +108,7 @@ class AgentImprover(
             history = listOf(AgentMessage(AgentRole.User, user)),
             effort = null,
         )
-        val answer = collectAnswer(target.adapter, request)
+        val answer = collectAnswer(target.adapter, request, onPartial)
         return ImprovedText(answer, target.origin)
     }
 
@@ -145,10 +150,11 @@ class AgentImprover(
         throw failure
     }
 
-    private suspend fun collectAnswer(adapter: AgentAdapter, request: AgentRequest): String {
+    private suspend fun collectAnswer(adapter: AgentAdapter, request: AgentRequest, onPartial: (String) -> Unit): String {
         var completed: String? = null
         var failure: FailureReason? = null
         val text = StringBuilder()
+        var shownAt: Long? = null
         adapter.send(request)
             .transformWhile { event ->
                 emit(event)
@@ -156,7 +162,15 @@ class AgentImprover(
             }
             .collect { event ->
                 when (event) {
-                    is AgentEvent.Delta -> text.append(event.text)
+                    is AgentEvent.Delta -> {
+                        text.append(event.text)
+                        // Um texto longo inteiro a cada pedacinho custaria caro à tela; o final chega sempre completo.
+                        val now = nowMs()
+                        if (shownAt?.let { now - it < PARTIAL_INTERVAL_MS } != true) {
+                            shownAt = now
+                            onPartial(text.toString())
+                        }
+                    }
                     is AgentEvent.Completed -> completed = event.text.ifEmpty { text.toString() }
                     is AgentEvent.Failed -> failure = event.failure.toFailureReason()
                     is AgentEvent.ApprovalRequired -> failure = FailureReason.Unexpected
@@ -177,6 +191,8 @@ class AgentImprover(
     companion object {
         const val IMPROVE_SESSION_ID = "melhorar"
         const val FRESH_READER_SESSION_ID = "leitor_novo"
+        private const val PARTIAL_INTERVAL_MS = 200L
+        private const val NANOS_PER_MS = 1_000_000L
     }
 }
 

@@ -96,6 +96,10 @@ class EditorSession(
     )
     val state: StateFlow<EditorUiState> = _state.asStateFlow()
 
+    /** Texto bruto já recebido da melhoria em curso; vazio fora dela. Separado de [state] para não redesenhar o editor. */
+    private val _partial = MutableStateFlow("")
+    val partial: StateFlow<String> = _partial.asStateFlow()
+
     val tokenEncoding: StateFlow<TokenEncoding> get() = tokenEncodingFlow
 
     fun setTokenEncoding(encoding: TokenEncoding) = onTokenEncodingChange(encoding)
@@ -173,6 +177,7 @@ class EditorSession(
             if (s.operation is ImproveState.Running && runningDraft?.let(uses) == true) {
                 job?.cancel()
                 job = null
+                _partial.value = ""
                 _state.value = s.copy(operation = ImproveState.Failed(FailureReason.SourceBlocked))
             }
             val failed = _state.value.operation as? ImproveState.Failed
@@ -307,6 +312,7 @@ class EditorSession(
             val running = s.operation as? ImproveState.Running ?: return
             job?.cancel()
             job = null
+            _partial.value = ""
             _state.value = s.copy(
                 operation = running.previousResult?.let { ImproveState.Done(it) } ?: ImproveState.Idle,
             )
@@ -583,7 +589,7 @@ class EditorSession(
             }
             when (prepared) {
                 is PayloadResult.Blocked -> Outcome.Failure(prepared.reason)
-                is PayloadResult.Ready -> runPrepared(prepared.payload, previewed, priorSensitive)
+                is PayloadResult.Ready -> runPrepared(operationId, prepared.payload, previewed, priorSensitive)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -597,7 +603,15 @@ class EditorSession(
         complete(operationId, snapshot, outcome)
     }
 
+    /** Uma operação cancelada que ainda recebe texto não escreve na seguinte. */
+    private fun showPartial(operationId: String, text: String) {
+        synchronized(lock) {
+            if ((_state.value.operation as? ImproveState.Running)?.operationId == operationId) _partial.value = text
+        }
+    }
+
     private suspend fun runPrepared(
+        operationId: String,
         payload: PreparedPayload,
         previewed: List<InstructionOrigin>?,
         priorSensitive: Boolean,
@@ -611,7 +625,7 @@ class EditorSession(
         val (text, origin) = if (bypass != null) {
             bypass to improver.source
         } else {
-            val improved = improver.improve(payload)
+            val improved = improver.improve(payload) { showPartial(operationId, it) }
             finishOutput(improved.text, payload.activeCommand) to improved.source
         }
         if (text.isNullOrBlank()) return Outcome.Failure(FailureReason.Unexpected)
@@ -633,6 +647,7 @@ class EditorSession(
             val running = s.operation as? ImproveState.Running ?: return
             if (running.operationId != operationId) return
             job = null
+            _partial.value = ""
             // A fonte bloqueada tirou os próprios trechos do rascunho; a pessoa precisa saber por que nada foi enviado.
             val sourceBlocked = (outcome as? Outcome.Failure)?.reason == FailureReason.SourceBlocked
             if (s.draft.revision != snapshot.revision && !sourceBlocked) {

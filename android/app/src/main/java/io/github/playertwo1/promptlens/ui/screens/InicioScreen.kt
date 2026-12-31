@@ -52,6 +52,7 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.components.LensWorkingIris
+import io.github.playertwo1.promptlens.ui.components.PartialText
 import io.github.playertwo1.promptlens.ui.components.drawIris
 import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.editor.EditorPanel
@@ -200,7 +201,8 @@ private fun InicioEditorColumn(
 ) {
     LensContextStrip(level = level, onOpenContext = onOpenContext, projectName = projectName)
     if (operation is ImproveState.Running) {
-        RunningSection(draftText = draftText, onCancel = session::cancel)
+        val partial by session.partial.collectAsStateWithLifecycle()
+        RunningSection(draftText = draftText, partial = partial, onCancel = session::cancel)
         return
     }
     val received = session.state.collectAsStateWithLifecycle().value.received
@@ -266,9 +268,9 @@ private fun InicioEditorColumn(
 /** Maior altura já medida; só é lida e escrita na medição, então não precisa ser estado observável. */
 private class HeldHeight(var px: Int = 0)
 
-/** Tela 51: o texto em edição, a íris em movimento e cancelar. Sem dados falsos de etapa. */
+/** Tela 51: a íris em movimento, cancelar e o texto: o rascunho, até a IA começar a escrever. Sem dados falsos de etapa. */
 @Composable
-private fun RunningSection(draftText: String, onCancel: () -> Unit) {
+private fun RunningSection(draftText: String, partial: String, onCancel: () -> Unit) {
     val colors = LensTheme.colors
     LensScreenTitle(text = stringResource(R.string.running_title))
     val stage = stringResource(R.string.running_stage)
@@ -277,15 +279,20 @@ private fun RunningSection(draftText: String, onCancel: () -> Unit) {
         Text(text = stage, style = LensTheme.type.caption, color = colors.textSecondary)
     }
     Spacer(Modifier.height(16.dp))
-    LensCard {
-        Text(text = draftText, style = LensTheme.type.body, color = colors.text)
-    }
-    Spacer(Modifier.height(16.dp))
+    // Acima do texto, que cresce: abaixo dele o botão fugiria do toque.
     LensSecondaryButton(
         text = stringResource(R.string.action_cancel),
         onClick = onCancel,
         icon = R.drawable.ic_close,
     )
+    Spacer(Modifier.height(16.dp))
+    if (partial.isNotBlank()) {
+        PartialText(partial)
+    } else {
+        LensCard {
+            Text(text = draftText, style = LensTheme.type.body, color = colors.text)
+        }
+    }
 }
 
 @Composable
