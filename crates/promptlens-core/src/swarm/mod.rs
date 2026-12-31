@@ -16,6 +16,7 @@ pub mod engine;
 pub mod enhance;
 pub mod hub;
 pub mod models;
+pub mod pilots;
 pub mod plan;
 mod prompts;
 pub mod routine;
@@ -40,6 +41,7 @@ pub use enhance::{
 };
 pub use hub::{SwarmDraft, SwarmHub, SwarmStart};
 pub use models::*;
+pub use pilots::*;
 pub use plan::*;
 pub use routine::*;
 pub use run::*;

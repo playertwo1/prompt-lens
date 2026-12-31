@@ -2,7 +2,7 @@
 
 ## Próxima trilha · Composição de prompts, skills e enxames
 
-**Em andamento em [C5 — Pilotos de colaboração](docs/roadmap/composicao/C5-COLABORACAO.md)** · C0–C4 concluídas em prova local ([CPC4](docs/qa/composicao/C4/CPC4.md)) · Próximo aceite **CPC5** · [Índice C0–C5](docs/roadmap/COMPOSICAO.md) · [Investigação e fontes](docs/roadmap/composicao/EVIDENCIAS.md)
+**C0–C5 concluídas em prova local** ([CPC0](docs/qa/composicao/C0/CPC0.md)–[CPC5](docs/qa/composicao/C5/CPC5.md)) · Execução no destino, promoção permanente dos pilotos C5 e aceite humano permanecem `NOT_RUN` · [Índice C0–C5](docs/roadmap/COMPOSICAO.md) · [Investigação e fontes](docs/roadmap/composicao/EVIDENCIAS.md)
 
 | Ordem | Entrega | Condição para avançar |
 |---|---|---|

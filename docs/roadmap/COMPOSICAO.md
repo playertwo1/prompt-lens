@@ -1,6 +1,6 @@
 # Composição de prompts, skills e enxames
 
-**Planejamento de 30/12/2026.** Começar em C0. A trilha avalia se o prompt preserva o pedido e se o método escolhido chega ao papel correto. Descartar experimentos que aumentem o custo sem melhorar a entrega.
+**Planejamento de 30/12/2026.** C0–C5 concluídas em prova local (`feat/composicao-c0-c5`); execução no destino, promoção dos perfis piloto de C5 e aceite humano permanecem `NOT_RUN`. A trilha avalia se o prompt preserva o pedido e se o método escolhido chega ao papel correto. Descartar experimentos que aumentem o custo sem melhorar a entrega.
 
 [Roadmap](../../ROADMAP.md) · [Relatório e matriz de evidências](composicao/EVIDENCIAS.md) · [Base anterior](REFINAMENTO-PROMPTS.md)
 
@@ -11,7 +11,7 @@
 | [C2](composicao/C2-COMANDOS.md) | Descoberta e argumentos preservados | CPC2 | Concluída (prova local; destino/humano NOT_RUN) |
 | [C3](composicao/C3-CATALOGO.md) | Ativação contextual e conflitos | CPC3 | Concluída (prova local; destino/humano NOT_RUN) |
 | [C4](composicao/C4-CONTRATOS.md) | Skills por papel e entregas encadeadas | CPC4 | Concluída (prova local; destino/humano NOT_RUN) |
-| [C5](composicao/C5-COLABORACAO.md) | Pilotos de colaboração e decisão de adoção | CPC5 | Em andamento |
+| [C5](composicao/C5-COLABORACAO.md) | Pilotos de colaboração e decisão de adoção | CPC5 | Concluída (prova local; promoção opt-in / destino NOT_RUN) |
 
 ## Regras de execução
 
