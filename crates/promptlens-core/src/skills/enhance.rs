@@ -18,6 +18,7 @@ use super::protocol::{
     DATA_END, DATA_START, SAFE_CONTEXT_CHARS, sanitize_data_block, wrap_data_block,
 };
 use crate::context::CancellationToken;
+use crate::context::secrets::redact_secrets;
 use crate::fallback::{ChainProfile, Completer};
 use crate::i18n::Lang;
 use crate::swarm::agent::call_profile;
@@ -529,10 +530,13 @@ pub fn resolve_skills_for_mode<'a>(
     }
 }
 
-fn summarize_catalog_for_auto(catalog: &[Skill], lang: Lang) -> (String, Vec<String>) {
+fn summarize_catalog_for_auto<'a>(
+    catalog: impl IntoIterator<Item = &'a Skill>,
+    lang: Lang,
+) -> (String, Vec<String>) {
     let mut out = String::new();
     let mut ids = Vec::new();
-    for skill in catalog.iter().filter(|s| s.usable_for_prompt()) {
+    for skill in catalog.into_iter().filter(|s| s.usable_for_prompt()) {
         if ids.iter().any(|existing| existing == &skill.id) {
             continue;
         }
@@ -624,6 +628,26 @@ Safety and quality rules:\n\
         )
     };
 
+    let auto_summary = if req.mode == SkillSelectionMode::Auto {
+        let shortlist = select_shortlist_for_auto(
+            &redact_secrets(trimmed_request),
+            catalog,
+            req.context_filter
+                .as_ref()
+                .unwrap_or(&SkillContextFilter::default()),
+            lang,
+            3,
+            2_000,
+        );
+        let candidates = shortlist
+            .included
+            .iter()
+            .filter_map(|entry| catalog.iter().find(|skill| skill.id == entry.id));
+        summarize_catalog_for_auto(candidates, lang)
+    } else {
+        (String::new(), Vec::new())
+    };
+
     let mode_instruction = match &req.mode {
         SkillSelectionMode::Off => {
             if pt {
@@ -653,15 +677,12 @@ Safety and quality rules:\n\
             }
         }
         SkillSelectionMode::Auto => {
-            if pt {
-                format!(
-                    "Modo AUTOMÁTICO: avalie objetivo, complexidade e lacunas do pedido comparando com o catálogo de skills. Escolha 0, 1 ou mais skills. Para pedidos simples e diretos, recomende não aplicar skill ([[SKILLS: nenhuma]]) ou usar apenas `{REVIEW}`. Informe os ids escolhidos em `[[SKILLS: ...]]` e o motivo em `[[MOTIVO: ...]]`."
-                )
-            } else {
-                format!(
-                    "AUTO mode: evaluate the goal, complexity, and gaps of the request against the skill catalog. Choose 0, 1, or more skills. For simple, direct requests, recommend applying no skill ([[SKILLS: none]]) or only `{REVIEW}`. Report the chosen ids in `[[SKILLS: ...]]` and the reason in `[[REASON: ...]]`."
-                )
-            }
+            match (pt, auto_summary.1.is_empty()) {
+                (true, true) => "Modo AUTOMÁTICO: nenhuma skill do catálogo se destaca para este pedido. Gere o prompt diretamente e responda com [[SKILLS: nenhuma]]. Se houver justificativa concreta para uma estratégia adicional, explique-a em [[MOTIVO: ...]] sem atribuir IDs.",
+                (false, true) => "AUTO mode: no catalog skill stands out for this request. Generate the prompt directly and respond with [[SKILLS: none]]. If there is a concrete reason for an additional strategy, explain it in [[REASON: ...]] without attributing IDs.",
+                (true, false) => "Modo AUTOMÁTICO: avalie objetivo, complexidade e lacunas. Escolha somente IDs dos candidatos enviados quando agregarem valor ao pedido. Informe os IDs em [[SKILLS: ...]] e o motivo em [[MOTIVO: ...]].",
+                (false, false) => "AUTO mode: evaluate the goal, complexity, and gaps. Choose only IDs from the supplied candidates when they add value. Report the IDs in [[SKILLS: ...]] and the reason in [[REASON: ...]].",
+            }.to_string()
         }
     };
 
@@ -769,8 +790,10 @@ Safety and quality rules:\n\
             }
         }
         SkillSelectionMode::Auto => {
-            let (summary, ids) = summarize_catalog_for_auto(catalog, lang);
-            let _ = writeln!(user, "\n{}", wrap_data("catalogo_skills", &summary));
+            let (summary, ids) = auto_summary;
+            if !ids.is_empty() {
+                let _ = writeln!(user, "\n{}", wrap_data("catalogo_skills", &summary));
+            }
             SkillEligibleSet {
                 ids,
                 provenance: Some(SkillProvenance::SuggestedFromSummary),
@@ -1185,9 +1208,7 @@ mod tests {
     use crate::error::{ErrorCode, LlmError};
     use crate::fallback::{BoxFuture, CompletionOutput, CompletionRequest};
     use crate::presets::Profile;
-    use crate::skills::catalog::{
-        PLAN, QUESTIONNAIRE, SkillCapability, SkillGroup, SkillOrigin, built_in,
-    };
+    use crate::skills::catalog::{PLAN, SkillCapability, SkillGroup, SkillOrigin, built_in};
     use crate::stream::StreamSender;
     use std::sync::Mutex;
 
@@ -1315,16 +1336,50 @@ mod tests {
         assert!(usr.contains("skill_revisar-prompt"));
 
         let auto = make_req(
-            "Corrigir typo no botão Salvar",
+            "Montar plano de migração com etapas verificáveis",
             SkillSelectionMode::Auto,
             None,
             "pt-BR",
         );
-        let (sys, usr) = build_skill_enhance_prompt(&auto, catalog).unwrap();
+        let (sys, usr, eligible, _) =
+            build_skill_enhance_prompt_with_context(&auto, catalog).unwrap();
         assert!(sys.contains("AUTOMÁTICO"));
-        assert!(sys.contains(REVIEW));
         assert!(usr.contains("catalogo_skills"));
-        assert!(usr.contains(QUESTIONNAIRE));
+        assert_eq!(eligible.ids, vec![PLAN]);
+        for skill in catalog {
+            assert_eq!(
+                usr.contains(&format!("id=\"{}\"", skill.id)),
+                skill.id == PLAN
+            );
+        }
+    }
+
+    #[test]
+    fn auto_sends_no_catalog_skills_for_a_simple_color_change() {
+        let req = make_req(
+            "Troque a cor do botao para azul sem alterar o layout.",
+            SkillSelectionMode::Auto,
+            None,
+            "pt-BR",
+        );
+        let (sys, usr, eligible, warnings) =
+            build_skill_enhance_prompt_with_context(&req, built_in()).unwrap();
+        assert!(sys.contains("nenhuma skill do catálogo se destaca"));
+        assert!(sys.contains("responda com [[SKILLS: nenhuma]]"));
+        assert!(!usr.contains("catalogo_skills"));
+        assert!(eligible.ids.is_empty());
+
+        let result = parse_skill_enhance_response_for_mode(
+            "[[SKILLS: revisar-prompt]]\n---\nTroque somente a cor do botão.",
+            &req.mode,
+            &eligible,
+            Lang::PtBr,
+            warnings,
+        );
+        assert!(result.applied_skills.is_empty());
+        assert_eq!(result.provenance, None);
+        assert!(result.header_present);
+        assert_eq!(result.prompt_markdown, "Troque somente a cor do botão.");
     }
 
     #[test]
@@ -1599,7 +1654,7 @@ mod tests {
             eligible.provenance,
             Some(SkillProvenance::SuggestedFromSummary)
         );
-        assert!(eligible.ids.iter().any(|id| id == PLAN));
+        assert!(eligible.ids.is_empty());
 
         // Lista vazia válida: nenhuma / none / vazio
         for header in ["[[SKILLS: nenhuma]]", "[[SKILLS: none]]", "[[SKILLS: ]]"] {

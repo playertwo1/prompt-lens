@@ -33,6 +33,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -272,6 +274,8 @@ private fun SkillDynamicGeneratorSection(
     onUseInEditor: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     var modeKind by rememberSaveable { mutableStateOf(DynamicModeKind.Auto) }
     var manualId by rememberSaveable { mutableStateOf(BuiltInSkills.REVIEW) }
@@ -297,6 +301,8 @@ private fun SkillDynamicGeneratorSection(
 
     fun runGenerate() {
         if (generating || request.isBlank() || needsSelection) return
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
         generating = true
         errorRes = 0
         copiedNotice = false
@@ -304,6 +310,8 @@ private fun SkillDynamicGeneratorSection(
             try {
                 when (val result = enhancer.enhance(request, selectedMode, adjustment.takeIf { it.isNotBlank() })) {
                     is SkillEnhanceResult.Success -> {
+                        focusManager.clearFocus(force = true)
+                        keyboard?.hide()
                         output = SkillGeneratedOutput.from(result.output)
                         editableMarkdown = result.output.markdown
                         errorRes = 0
