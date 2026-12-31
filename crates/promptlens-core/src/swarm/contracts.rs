@@ -13,18 +13,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Aviso explícito de C4.1 (PT): nomes internos não equivalem a IDs do catálogo.
-pub const INTERNAL_STEP_NAMES_DISCLAIMER_PT: &str =
-    "Nomes internos de etapa (esclarecer, planejar, revisar) não equivalem automaticamente a IDs do catálogo de skills; o vínculo a SkillRef é sempre explícito e opcional.";
+pub const INTERNAL_STEP_NAMES_DISCLAIMER_PT: &str = "Nomes internos de etapa (esclarecer, planejar, revisar) não equivalem automaticamente a IDs do catálogo de skills; o vínculo a SkillRef é sempre explícito e opcional.";
 /// Aviso explícito de C4.1 (EN): nomes internos não equivalem a IDs do catálogo.
-pub const INTERNAL_STEP_NAMES_DISCLAIMER_EN: &str =
-    "Internal step names (esclarecer, planejar, revisar) do not automatically match skill catalog IDs; linking a SkillRef is always explicit and optional.";
+pub const INTERNAL_STEP_NAMES_DISCLAIMER_EN: &str = "Internal step names (esclarecer, planejar, revisar) do not automatically match skill catalog IDs; linking a SkillRef is always explicit and optional.";
 
 /// Aviso explícito de CPC4 (PT): prévia local não fiscaliza destino externo.
 pub const PREVIEW_NO_ENFORCEMENT_PT: &str =
     "Prévia local: este texto não fiscaliza a execução no destino externo nem inicia agentes.";
 /// Aviso explícito de CPC4 (EN): prévia local não fiscaliza destino externo.
-pub const PREVIEW_NO_ENFORCEMENT_EN: &str =
-    "Local preview: this text does not enforce execution in the external target and does not start agents.";
+pub const PREVIEW_NO_ENFORCEMENT_EN: &str = "Local preview: this text does not enforce execution in the external target and does not start agents.";
 
 /// Modo de uso de uma skill vinculada explicitamente a uma etapa (C4.2).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,10 +329,7 @@ pub fn validate_role_contracts(
         for out in &contract.outputs {
             let trimmed = out.trim();
             if !trimmed.is_empty() {
-                field_producers
-                    .entry(trimmed)
-                    .or_default()
-                    .push((id, idx));
+                field_producers.entry(trimmed).or_default().push((id, idx));
             }
         }
     }
@@ -777,13 +771,19 @@ pub fn render_role_contracts_markdown(
 
     let mut lines = Vec::new();
     if pt {
-        lines.push(format!("### Destino: {} ({})", info.label, info.rendering_mode));
+        lines.push(format!(
+            "### Destino: {} ({})",
+            info.label, info.rendering_mode
+        ));
         lines.push(format!("- {}", info.support_note));
         lines.push(format!("- {}", info.estimated_cost_note));
         lines.push(format!("- {PREVIEW_NO_ENFORCEMENT_PT}"));
         lines.push(format!("- {INTERNAL_STEP_NAMES_DISCLAIMER_PT}"));
     } else {
-        lines.push(format!("### Target: {} ({})", info.label, info.rendering_mode));
+        lines.push(format!(
+            "### Target: {} ({})",
+            info.label, info.rendering_mode
+        ));
         lines.push(format!("- {}", info.support_note));
         lines.push(format!("- {}", info.estimated_cost_note));
         lines.push(format!("- {PREVIEW_NO_ENFORCEMENT_EN}"));
@@ -802,7 +802,11 @@ pub fn render_role_contracts_markdown(
             contract.role.trim()
         };
         let mut entry = if pt {
-            format!("- **{}** (responsável: `{}`)", contract.step_id.trim(), role)
+            format!(
+                "- **{}** (responsável: `{}`)",
+                contract.step_id.trim(),
+                role
+            )
         } else {
             format!("- **{}** (owner: `{}`)", contract.step_id.trim(), role)
         };

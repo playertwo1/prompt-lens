@@ -272,9 +272,7 @@ class SwarmRoleContractsTest {
             override val source = io.github.playertwo1.promptlens.editor.ResultSource.Synthetic
             override suspend fun improve(
                 payload: io.github.playertwo1.promptlens.editor.PreparedPayload,
-            ): io.github.playertwo1.promptlens.editor.ImprovedText {
-                throw CancellationException("cancelado pelo usuario")
-            }
+            ): io.github.playertwo1.promptlens.editor.ImprovedText = throw CancellationException("cancelado pelo usuario")
         }
         try {
             SwarmPromptEnhancer(cancellingImprover).enhance(

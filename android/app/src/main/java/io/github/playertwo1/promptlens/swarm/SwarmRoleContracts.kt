@@ -26,11 +26,13 @@ val INTERNAL_ROLE_NAMES: Set<String> = setOf("esclarecer", "planejar", "revisar"
 /** Indica se [name] é um nome interno de etapa/papel e não um ID garantido do catálogo. */
 fun isInternalRoleName(name: String): Boolean = name.trim().lowercase() in INTERNAL_ROLE_NAMES
 
+private val INTERNAL_ROLE_CATALOG_MAP: Map<String, SkillRef> = emptyMap()
+
 /**
  * Nomes internos (`esclarecer`, `planejar`, `revisar`) nunca resolvem automaticamente para uma
  * [SkillRef] do catálogo: o vínculo precisa ser informado explicitamente no contrato.
  */
-fun resolveCatalogSkillRefForInternalName(@Suppress("UNUSED_PARAMETER") internalName: String): SkillRef? = null
+fun resolveCatalogSkillRefForInternalName(internalName: String): SkillRef? = INTERNAL_ROLE_CATALOG_MAP[internalName.trim().lowercase()]
 
 /** Modo de uso de um contrato por papel/etapa (distingue renderização local de geração dinâmica). */
 enum class RoleContractMode(val wireName: String) {
@@ -327,6 +329,11 @@ fun defaultTargetCapability(target: SwarmTarget): TargetDelegationCapability = w
 
 /** Validador local de contratos por papel (C4.2). */
 object RoleContractValidator {
+    private data class IndexedContracts(
+        val byId: LinkedHashMap<String, RoleContract>,
+        val indexById: HashMap<String, Int>,
+    )
+
     fun validate(
         contracts: List<RoleContract>,
         target: SwarmTarget = SwarmTarget.Antigravity,
@@ -337,7 +344,33 @@ object RoleContractValidator {
     ): RoleContractValidationResult {
         val issues = mutableListOf<RoleContractIssue>()
         val warnings = mutableListOf<String>()
+        val indexed = indexContracts(contracts, issues, warnings)
 
+        validateSkillRefs(indexed.byId.values, catalog, issues, warnings)
+        val depsByRole = buildDependenciesAndValidate(indexed, rootInputs, issues)
+        val order = topologicalOrderAndDetectCycles(indexed.byId.keys, depsByRole, issues)
+        validateWriteConflicts(indexed.byId.values.toList(), issues)
+        validateTargetDelegation(target, targetCapability, allowSingleAgentFallback, issues)
+
+        val ordered = order.mapNotNull { indexed.byId[it] }
+        val nonDelegationIssues = issues.filterNot { it is RoleContractIssue.TargetDelegationUnavailable }
+        return RoleContractValidationResult(
+            orderedRoles = ordered,
+            issues = issues.distinctBy { it.summary },
+            warnings = warnings.distinct(),
+            targetCapability = targetCapability,
+            canCopyAsMultiAgent = issues.isEmpty(),
+            canFallbackToSingleAgent = !targetCapability.supportsDelegation &&
+                allowSingleAgentFallback &&
+                nonDelegationIssues.isEmpty(),
+        )
+    }
+
+    private fun indexContracts(
+        contracts: List<RoleContract>,
+        issues: MutableList<RoleContractIssue>,
+        warnings: MutableList<String>,
+    ): IndexedContracts {
         val byId = LinkedHashMap<String, RoleContract>()
         val indexById = HashMap<String, Int>()
         contracts.forEachIndexed { idx, contract ->
@@ -354,127 +387,199 @@ object RoleContractValidator {
                 warnings += "O nome interno `$id` não equivale automaticamente a um ID do catálogo de Skills."
             }
         }
+        return IndexedContracts(byId = byId, indexById = indexById)
+    }
 
-        // 1. Validação de SkillRef frente ao catálogo atual.
-        if (catalog.isNotEmpty()) {
-            val catalogById = catalog.associateBy { it.id }
-            for (contract in byId.values) {
-                val ref = contract.skillRef ?: continue
-                val skill = catalogById[ref.id]
-                if (skill == null) {
-                    issues += RoleContractIssue.SkillNotFound(contract.roleId, ref.id)
-                    continue
-                }
-                if (skill.version != ref.version) {
-                    issues += RoleContractIssue.SkillVersionMismatch(
-                        roleId = contract.roleId,
-                        skillId = ref.id,
-                        expectedVersion = ref.version,
-                        actualVersion = skill.version,
-                    )
-                }
-                val expectedDigest = ref.digest
-                if (!expectedDigest.isNullOrBlank() && skill.digest != expectedDigest) {
-                    issues += RoleContractIssue.SkillDigestMismatch(
-                        roleId = contract.roleId,
-                        skillId = ref.id,
-                        expectedDigest = expectedDigest,
-                        actualDigest = skill.digest,
-                    )
-                }
-            }
-        } else {
-            for (contract in byId.values) {
+    private fun validateSkillRefs(
+        contracts: Collection<RoleContract>,
+        catalog: List<Skill>,
+        issues: MutableList<RoleContractIssue>,
+        warnings: MutableList<String>,
+    ) {
+        if (catalog.isEmpty()) {
+            contracts.forEach { contract ->
                 if (contract.skillRef != null) {
                     warnings += "Catálogo não fornecido para validar `SkillRef` `${contract.skillRef.id}` em `${contract.roleId}`."
                 }
             }
+            return
         }
+        val catalogById = catalog.associateBy { it.id }
+        contracts.forEach { contract -> validateSingleSkillRef(contract, catalogById, issues) }
+    }
 
-        // 2. Grafo de dependências (explícitas + inferidas por inputs) + inversão de ordem + ciclos.
+    private fun validateSingleSkillRef(
+        contract: RoleContract,
+        catalogById: Map<String, Skill>,
+        issues: MutableList<RoleContractIssue>,
+    ) {
+        val ref = contract.skillRef ?: return
+        val skill = catalogById[ref.id]
+        if (skill == null) {
+            issues += RoleContractIssue.SkillNotFound(contract.roleId, ref.id)
+            return
+        }
+        if (skill.version != ref.version) {
+            issues += RoleContractIssue.SkillVersionMismatch(
+                roleId = contract.roleId,
+                skillId = ref.id,
+                expectedVersion = ref.version,
+                actualVersion = skill.version,
+            )
+        }
+        val expectedDigest = ref.digest
+        if (!expectedDigest.isNullOrBlank() && skill.digest != expectedDigest) {
+            issues += RoleContractIssue.SkillDigestMismatch(
+                roleId = contract.roleId,
+                skillId = ref.id,
+                expectedDigest = expectedDigest,
+                actualDigest = skill.digest,
+            )
+        }
+    }
+
+    private fun buildDependenciesAndValidate(
+        indexed: IndexedContracts,
+        rootInputs: Set<String>,
+        issues: MutableList<RoleContractIssue>,
+    ): LinkedHashMap<String, LinkedHashSet<String>> {
         val depsByRole = LinkedHashMap<String, LinkedHashSet<String>>()
-        for ((roleId, contract) in byId) {
+        for ((roleId, contract) in indexed.byId) {
             val deps = LinkedHashSet<String>()
-            val roleIdx = indexById.getValue(roleId)
-            for (dep in contract.dependsOn) {
-                val cleanDep = dep.trim()
-                if (cleanDep.isEmpty()) continue
-                if (cleanDep == roleId) {
-                    issues += RoleContractIssue.Cycle(listOf(roleId, roleId))
-                } else if (cleanDep in byId) {
-                    deps += cleanDep
-                    val depIdx = indexById.getValue(cleanDep)
-                    if (depIdx > roleIdx) {
-                        issues += RoleContractIssue.OrderInversion(
-                            roleId = roleId,
-                            producerId = cleanDep,
-                            detail = "`$roleId` aparece antes do produtor `$cleanDep` na sequência declarada.",
-                        )
-                    }
-                }
-            }
-            for ((field, ref) in contract.inputs) {
-                val dot = ref.indexOf('.')
-                if (dot <= 0 || dot == ref.lastIndex) {
-                    issues += RoleContractIssue.MissingRequiredInput(roleId, field, ref)
-                    continue
-                }
-                val owner = ref.substring(0, dot).trim()
-                val sourceField = ref.substring(dot + 1).trim()
-                if (owner == "input") {
-                    if (sourceField !in rootInputs) {
-                        issues += RoleContractIssue.MissingRequiredInput(roleId, field, ref)
-                    }
-                } else {
-                    val producer = byId[owner]
-                    if (producer == null || sourceField !in producer.outputs) {
-                        issues += RoleContractIssue.MissingRequiredInput(roleId, field, ref)
-                    } else if (owner == roleId) {
-                        issues += RoleContractIssue.Cycle(listOf(roleId, roleId))
-                    } else {
-                        deps += owner
-                        val depIdx = indexById.getValue(owner)
-                        if (depIdx > roleIdx && contract.dependsOn.none { it.trim() == owner }) {
-                            issues += RoleContractIssue.OrderInversion(
-                                roleId = roleId,
-                                producerId = owner,
-                                detail = "consome `$ref`, mas aparece antes do produtor `$owner`.",
-                            )
-                        }
-                    }
-                }
-            }
-            // Campos obrigatórios precisam estar declarados em inputs e vinculados a uma origem válida.
-            for (req in contract.requiredFields) {
-                val cleanReq = req.trim()
-                if (cleanReq.isEmpty()) continue
-                val ref = contract.inputs[cleanReq]
-                if (ref.isNullOrBlank()) {
-                    issues += RoleContractIssue.MissingRequiredInput(roleId, cleanReq, null)
-                }
-            }
+            collectExplicitDependencies(roleId, contract, indexed, deps, issues)
+            collectInputDependencies(roleId, contract, indexed, rootInputs, deps, issues)
+            validateRequiredFields(roleId, contract, issues)
             depsByRole[roleId] = deps
         }
+        return depsByRole
+    }
 
-        // DFS para detecção de ciclos e ordenação topológica.
+    private fun collectExplicitDependencies(
+        roleId: String,
+        contract: RoleContract,
+        indexed: IndexedContracts,
+        deps: MutableSet<String>,
+        issues: MutableList<RoleContractIssue>,
+    ) {
+        val roleIdx = indexed.indexById.getValue(roleId)
+        for (dep in contract.dependsOn) {
+            val cleanDep = dep.trim()
+            if (cleanDep.isEmpty()) continue
+            if (cleanDep == roleId) {
+                issues += RoleContractIssue.Cycle(listOf(roleId, roleId))
+            } else if (cleanDep in indexed.byId) {
+                deps += cleanDep
+                if (indexed.indexById.getValue(cleanDep) > roleIdx) {
+                    issues += RoleContractIssue.OrderInversion(
+                        roleId = roleId,
+                        producerId = cleanDep,
+                        detail = "`$roleId` aparece antes do produtor `$cleanDep` na sequência declarada.",
+                    )
+                }
+            }
+        }
+    }
+
+    private data class InputRef(
+        val roleId: String,
+        val field: String,
+        val ref: String,
+        val owner: String,
+        val sourceField: String,
+    )
+
+    private fun collectInputDependencies(
+        roleId: String,
+        contract: RoleContract,
+        indexed: IndexedContracts,
+        rootInputs: Set<String>,
+        deps: MutableSet<String>,
+        issues: MutableList<RoleContractIssue>,
+    ) {
+        for ((field, ref) in contract.inputs) {
+            val dot = ref.indexOf('.')
+            if (dot <= 0 || dot == ref.lastIndex) {
+                issues += RoleContractIssue.MissingRequiredInput(roleId, field, ref)
+                continue
+            }
+            val owner = ref.substring(0, dot).trim()
+            val sourceField = ref.substring(dot + 1).trim()
+            if (owner == "input") {
+                if (sourceField !in rootInputs) {
+                    issues += RoleContractIssue.MissingRequiredInput(roleId, field, ref)
+                }
+            } else {
+                val inputRef = InputRef(roleId, field, ref, owner, sourceField)
+                resolveProducerInput(inputRef, contract, indexed, deps, issues)
+            }
+        }
+    }
+
+    private fun resolveProducerInput(
+        input: InputRef,
+        contract: RoleContract,
+        indexed: IndexedContracts,
+        deps: MutableSet<String>,
+        issues: MutableList<RoleContractIssue>,
+    ) {
+        val producer = indexed.byId[input.owner]
+        val roleIdx = indexed.indexById.getValue(input.roleId)
+        when {
+            producer == null || input.sourceField !in producer.outputs ->
+                issues += RoleContractIssue.MissingRequiredInput(input.roleId, input.field, input.ref)
+            input.owner == input.roleId ->
+                issues += RoleContractIssue.Cycle(listOf(input.roleId, input.roleId))
+            else -> {
+                deps += input.owner
+                if (indexed.indexById.getValue(input.owner) > roleIdx && contract.dependsOn.none { it.trim() == input.owner }) {
+                    issues += RoleContractIssue.OrderInversion(
+                        roleId = input.roleId,
+                        producerId = input.owner,
+                        detail = "consome `${input.ref}`, mas aparece antes do produtor `${input.owner}`.",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun validateRequiredFields(
+        roleId: String,
+        contract: RoleContract,
+        issues: MutableList<RoleContractIssue>,
+    ) {
+        for (req in contract.requiredFields) {
+            val cleanReq = req.trim()
+            if (cleanReq.isNotEmpty() && contract.inputs[cleanReq].isNullOrBlank()) {
+                issues += RoleContractIssue.MissingRequiredInput(roleId, cleanReq, null)
+            }
+        }
+    }
+
+    private fun topologicalOrderAndDetectCycles(
+        ids: Set<String>,
+        depsByRole: Map<String, Set<String>>,
+        issues: MutableList<RoleContractIssue>,
+    ): List<String> {
         val order = mutableListOf<String>()
         val state = HashMap<String, Int>()
         val stack = mutableListOf<String>()
         val reportedCycles = HashSet<Set<String>>()
+
+        fun recordCycle(dep: String) {
+            val start = stack.indexOf(dep)
+            if (start < 0) return
+            val cycle = stack.subList(start, stack.size) + dep
+            if (reportedCycles.add(cycle.toSet())) {
+                issues += RoleContractIssue.Cycle(cycle)
+            }
+        }
+
         fun dfs(id: String) {
             state[id] = 1
             stack += id
             for (dep in depsByRole[id].orEmpty()) {
                 when (state[dep] ?: 0) {
-                    1 -> {
-                        val start = stack.indexOf(dep)
-                        if (start >= 0) {
-                            val cycle = stack.subList(start, stack.size) + dep
-                            if (reportedCycles.add(cycle.toSet())) {
-                                issues += RoleContractIssue.Cycle(cycle)
-                            }
-                        }
-                    }
+                    1 -> recordCycle(dep)
                     0 -> dfs(dep)
                 }
             }
@@ -482,12 +587,17 @@ object RoleContractValidator {
             state[id] = 2
             order += id
         }
-        for (id in byId.keys) {
+
+        for (id in ids) {
             if ((state[id] ?: 0) == 0) dfs(id)
         }
+        return order
+    }
 
-        // 3. Conflito de escrita entre papéis.
-        val roleList = byId.values.toList()
+    private fun validateWriteConflicts(
+        roleList: List<RoleContract>,
+        issues: MutableList<RoleContractIssue>,
+    ) {
         for (i in roleList.indices) {
             val a = roleList[i]
             val pathsA = a.writePaths.mapNotNull(::normalizeWritePath)
@@ -495,45 +605,40 @@ object RoleContractValidator {
             for (j in i + 1 until roleList.size) {
                 val b = roleList[j]
                 val pathsB = b.writePaths.mapNotNull(::normalizeWritePath)
-                if (pathsB.isEmpty()) continue
-                outer@ for (pa in pathsA) {
-                    for (pb in pathsB) {
-                        if (pathsOverlap(pa, pb)) {
-                            issues += RoleContractIssue.WriteConflict(
-                                firstRoleId = a.roleId,
-                                secondRoleId = b.roleId,
-                                path = if (pa.length <= pb.length) pa else pb,
-                            )
-                            break@outer
-                        }
-                    }
-                }
+                val conflictPath = findFirstOverlappingPath(pathsA, pathsB) ?: continue
+                issues += RoleContractIssue.WriteConflict(
+                    firstRoleId = a.roleId,
+                    secondRoleId = b.roleId,
+                    path = conflictPath,
+                )
             }
         }
+    }
 
-        // 4. Suporte de delegação do destino.
-        if (!targetCapability.supportsDelegation) {
-            val reason = targetCapability.unavailabilityText
-                ?.takeIf { it.isNotBlank() }
-                ?: targetCapability.note.ifBlank { "delegação indisponível neste destino" }
-            issues += RoleContractIssue.TargetDelegationUnavailable(
-                target = target,
-                reason = reason,
-                singleAgentAllowed = allowSingleAgentFallback,
-            )
+    private fun findFirstOverlappingPath(pathsA: List<String>, pathsB: List<String>): String? {
+        for (pa in pathsA) {
+            val overlap = pathsB.firstOrNull { pb -> pathsOverlap(pa, pb) }
+            if (overlap != null) {
+                return if (pa.length <= overlap.length) pa else overlap
+            }
         }
+        return null
+    }
 
-        val ordered = order.mapNotNull { byId[it] }
-        val nonDelegationIssues = issues.filterNot { it is RoleContractIssue.TargetDelegationUnavailable }
-        return RoleContractValidationResult(
-            orderedRoles = ordered,
-            issues = issues.distinctBy { it.summary },
-            warnings = warnings.distinct(),
-            targetCapability = targetCapability,
-            canCopyAsMultiAgent = issues.isEmpty(),
-            canFallbackToSingleAgent = !targetCapability.supportsDelegation &&
-                allowSingleAgentFallback &&
-                nonDelegationIssues.isEmpty(),
+    private fun validateTargetDelegation(
+        target: SwarmTarget,
+        targetCapability: TargetDelegationCapability,
+        allowSingleAgentFallback: Boolean,
+        issues: MutableList<RoleContractIssue>,
+    ) {
+        if (targetCapability.supportsDelegation) return
+        val reason = targetCapability.unavailabilityText
+            ?.takeIf { it.isNotBlank() }
+            ?: targetCapability.note.ifBlank { "delegação indisponível neste destino" }
+        issues += RoleContractIssue.TargetDelegationUnavailable(
+            target = target,
+            reason = reason,
+            singleAgentAllowed = allowSingleAgentFallback,
         )
     }
 
@@ -545,15 +650,16 @@ object RoleContractValidator {
     private fun pathsOverlap(a: String, b: String): Boolean {
         val la = a.lowercase()
         val lb = b.lowercase()
-        if (la == lb) return true
         val prefixA = la.substringBefore("/**").substringBefore("/*").trimEnd('/')
         val prefixB = lb.substringBefore("/**").substringBefore("/*").trimEnd('/')
-        if (prefixA.isNotEmpty() && prefixB.isNotEmpty()) {
-            if (prefixA == prefixB) return true
-            if (la.contains('*') && lb.startsWith("$prefixA/")) return true
-            if (lb.contains('*') && la.startsWith("$prefixB/")) return true
-        }
-        return false
+        val prefixesOverlap = prefixA.isNotEmpty() &&
+            prefixB.isNotEmpty() &&
+            (
+                prefixA == prefixB ||
+                    (la.contains('*') && lb.startsWith("$prefixA/")) ||
+                    (lb.contains('*') && la.startsWith("$prefixB/"))
+                )
+        return la == lb || prefixesOverlap
     }
 }
 
@@ -583,17 +689,8 @@ object RoleContractRenderer {
             rootInputs = rootInputs,
         )
         val calls = validation.orderedRoles.size.coerceAtLeast(contracts.size)
-        val costLabel = when (renderMode) {
-            RoleContractMode.LocalRender -> "Renderização local: 0 chamadas agora (custo estimado no destino: $calls etapas)"
-            RoleContractMode.DynamicEnhance -> "Geração dinâmica: 1 chamada para compor + custo estimado de $calls etapas no destino"
-            RoleContractMode.ManualPaste -> "Cópia manual: 0 chamadas agora (custo estimado no destino: $calls etapas)"
-        }
-        val unavailability = if (targetCapability.supportsDelegation) {
-            targetCapability.unavailabilityText
-        } else {
-            targetCapability.unavailabilityText
-                ?: "Delegação indisponível em `${target.wireName}`: ${targetCapability.note}"
-        }
+        val costLabel = estimatedCostLabel(renderMode, calls)
+        val unavailability = resolveUnavailability(target, targetCapability)
 
         val markdown = buildString {
             val leadCommand = if (target == SwarmTarget.Antigravity && targetCapability.supportsDelegation) {
@@ -603,64 +700,14 @@ object RoleContractRenderer {
             }
             appendLine("$leadCommand${goal.trim().ifBlank { "[Descreva o objetivo]" }}")
             appendLine()
-            appendLine("## Modo e destino")
-            appendLine("- Modo: ${renderModeLabel(renderMode)}")
-            appendLine("- Destino: ${target.wireName} (suporte: ${targetCapability.status.label})")
-            appendLine("- Custo estimado: $costLabel")
-            if (!unavailability.isNullOrBlank()) {
-                appendLine("- Indisponibilidade: $unavailability")
-            }
-            appendLine()
-            appendLine("## Regras de entrega e handoff")
-            appendLine("- $NO_ASSUMED_SUCCESS_RULE")
-            appendLine("- $NO_ENFORCEMENT_DISCLAIMER")
-            appendLine("- Nomes internos (`esclarecer`, `planejar`, `revisar`) não equivalem automaticamente a IDs do catálogo.")
-            appendLine()
+            appendModeAndTarget(renderMode, target, targetCapability, costLabel, unavailability)
+            appendHandoffRules()
             if (!targetCapability.supportsDelegation) {
-                appendLine("## Impedimento de delegação")
-                appendLine("- $unavailability")
-                if (allowSingleAgentFallback) {
-                    appendLine("- Alternativa permitida: executar as etapas abaixo em fluxo individual sequencial, mantendo as mesmas provas de aceite.")
-                } else {
-                    appendLine("- Fluxo individual não foi oferecido porque este contrato não permite execução sem delegação.")
-                }
-                appendLine()
+                appendDelegationImpediment(unavailability, allowSingleAgentFallback)
             }
             appendLine("## Papéis e contratos")
-            val rolesToShow = validation.orderedRoles.ifEmpty { contracts }
-            for (role in rolesToShow) {
-                val heading = role.title.ifBlank { role.roleId }
-                appendLine("### $heading (`${role.roleId}`)")
-                appendLine("- Produtor: `${role.producer}` -> Consumidor: `${role.consumer}`")
-                val skillLabel = role.skillRef?.let { ref ->
-                    val dig = ref.digest?.let { ", digest=$it" }.orEmpty()
-                    "`${ref.id}` (v${ref.version}$dig)"
-                } ?: "nenhuma (vínculo explícito opcional)"
-                appendLine("- Skill vinculada: $skillLabel")
-                if (role.requiredFields.isNotEmpty()) {
-                    appendLine("- Campos obrigatórios: ${role.requiredFields.joinToString(", ") { "`$it`" }}")
-                }
-                if (role.inputs.isNotEmpty()) {
-                    appendLine("- Entradas: ${role.inputs.entries.joinToString(", ") { "`${it.key}` <- `${it.value}`" }}")
-                }
-                if (role.outputs.isNotEmpty()) {
-                    appendLine("- Saídas: ${role.outputs.entries.joinToString(", ") { "`${it.key}` (${it.value.wireName})" }}")
-                }
-                if (role.acceptanceProof.isNotBlank()) {
-                    appendLine("- Prova de aceite: ${role.acceptanceProof}")
-                }
-                if (role.stopCondition.isNotBlank()) {
-                    appendLine("- Condição de parada: ${role.stopCondition}")
-                }
-                val writeScope = if (role.writePaths.isEmpty()) "somente leitura" else role.writePaths.joinToString(", ")
-                appendLine("- Escopo de escrita: $writeScope")
-                appendLine()
-            }
-            if (validation.issues.isNotEmpty() || validation.warnings.isNotEmpty()) {
-                appendLine("## Pontos em aberto")
-                validation.issues.forEach { appendLine("- [BLOQUEIO] ${it.summary}") }
-                validation.warnings.forEach { appendLine("- [AVISO] $it") }
-            }
+            validation.orderedRoles.ifEmpty { contracts }.forEach { appendRoleContract(it) }
+            appendOpenPoints(validation)
         }.trim()
 
         return RoleContractPreview(
@@ -673,6 +720,97 @@ object RoleContractRenderer {
             validation = validation,
             markdown = markdown,
         )
+    }
+
+    private fun estimatedCostLabel(renderMode: RoleContractMode, calls: Int): String = when (renderMode) {
+        RoleContractMode.LocalRender -> "Renderização local: 0 chamadas agora (custo estimado no destino: $calls etapas)"
+        RoleContractMode.DynamicEnhance -> "Geração dinâmica: 1 chamada para compor + custo estimado de $calls etapas no destino"
+        RoleContractMode.ManualPaste -> "Cópia manual: 0 chamadas agora (custo estimado no destino: $calls etapas)"
+    }
+
+    private fun resolveUnavailability(
+        target: SwarmTarget,
+        targetCapability: TargetDelegationCapability,
+    ): String? = if (targetCapability.supportsDelegation) {
+        targetCapability.unavailabilityText
+    } else {
+        targetCapability.unavailabilityText
+            ?: "Delegação indisponível em `${target.wireName}`: ${targetCapability.note}"
+    }
+
+    private fun StringBuilder.appendModeAndTarget(
+        renderMode: RoleContractMode,
+        target: SwarmTarget,
+        targetCapability: TargetDelegationCapability,
+        costLabel: String,
+        unavailability: String?,
+    ) {
+        appendLine("## Modo e destino")
+        appendLine("- Modo: ${renderModeLabel(renderMode)}")
+        appendLine("- Destino: ${target.wireName} (suporte: ${targetCapability.status.label})")
+        appendLine("- Custo estimado: $costLabel")
+        if (!unavailability.isNullOrBlank()) {
+            appendLine("- Indisponibilidade: $unavailability")
+        }
+        appendLine()
+    }
+
+    private fun StringBuilder.appendHandoffRules() {
+        appendLine("## Regras de entrega e handoff")
+        appendLine("- $NO_ASSUMED_SUCCESS_RULE")
+        appendLine("- $NO_ENFORCEMENT_DISCLAIMER")
+        appendLine("- Nomes internos (`esclarecer`, `planejar`, `revisar`) não equivalem automaticamente a IDs do catálogo.")
+        appendLine()
+    }
+
+    private fun StringBuilder.appendDelegationImpediment(
+        unavailability: String?,
+        allowSingleAgentFallback: Boolean,
+    ) {
+        appendLine("## Impedimento de delegação")
+        appendLine("- $unavailability")
+        if (allowSingleAgentFallback) {
+            appendLine("- Alternativa permitida: executar as etapas abaixo em fluxo individual sequencial, mantendo as mesmas provas de aceite.")
+        } else {
+            appendLine("- Fluxo individual não foi oferecido porque este contrato não permite execução sem delegação.")
+        }
+        appendLine()
+    }
+
+    private fun StringBuilder.appendRoleContract(role: RoleContract) {
+        val heading = role.title.ifBlank { role.roleId }
+        appendLine("### $heading (`${role.roleId}`)")
+        appendLine("- Produtor: `${role.producer}` -> Consumidor: `${role.consumer}`")
+        val skillLabel = role.skillRef?.let { ref ->
+            val dig = ref.digest?.let { ", digest=$it" }.orEmpty()
+            "`${ref.id}` (v${ref.version}$dig)"
+        } ?: "nenhuma (vínculo explícito opcional)"
+        appendLine("- Skill vinculada: $skillLabel")
+        if (role.requiredFields.isNotEmpty()) {
+            appendLine("- Campos obrigatórios: ${role.requiredFields.joinToString(", ") { "`$it`" }}")
+        }
+        if (role.inputs.isNotEmpty()) {
+            appendLine("- Entradas: ${role.inputs.entries.joinToString(", ") { "`${it.key}` <- `${it.value}`" }}")
+        }
+        if (role.outputs.isNotEmpty()) {
+            appendLine("- Saídas: ${role.outputs.entries.joinToString(", ") { "`${it.key}` (${it.value.wireName})" }}")
+        }
+        if (role.acceptanceProof.isNotBlank()) {
+            appendLine("- Prova de aceite: ${role.acceptanceProof}")
+        }
+        if (role.stopCondition.isNotBlank()) {
+            appendLine("- Condição de parada: ${role.stopCondition}")
+        }
+        val writeScope = if (role.writePaths.isEmpty()) "somente leitura" else role.writePaths.joinToString(", ")
+        appendLine("- Escopo de escrita: $writeScope")
+        appendLine()
+    }
+
+    private fun StringBuilder.appendOpenPoints(validation: RoleContractValidationResult) {
+        if (validation.issues.isEmpty() && validation.warnings.isEmpty()) return
+        appendLine("## Pontos em aberto")
+        validation.issues.forEach { appendLine("- [BLOQUEIO] ${it.summary}") }
+        validation.warnings.forEach { appendLine("- [AVISO] $it") }
     }
 
     private fun renderModeLabel(mode: RoleContractMode): String = when (mode) {

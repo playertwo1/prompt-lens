@@ -397,13 +397,22 @@ pub fn recommend_mode_extended(input: ExtendedAdvisorInput) -> ExtendedModeAdvic
     // 1. Escolha manual sempre prevalece.
     if let Some(manual) = input.manual_mode_override {
         warnings = warnings_for_mode(manual);
-        notes.push("Escolha manual preservada; o conselheiro não sobrescreve a decisão do usuário.".into());
+        notes.push(
+            "Escolha manual preservada; o conselheiro não sobrescreve a decisão do usuário.".into(),
+        );
         if input.target_support == TargetSupportStatus::Unavailable && manual != Mode::SingleAgent {
             notes.push("Aviso: o destino selecionado está indisponível para delegação; avalie alternativa manual.".into());
-        } else if input.target_support == TargetSupportStatus::Experimental && manual != Mode::SingleAgent {
+        } else if input.target_support == TargetSupportStatus::Experimental
+            && manual != Mode::SingleAgent
+        {
             notes.push("Aviso: o suporte do destino para este modo é experimental.".into());
-        } else if input.target_support == TargetSupportStatus::Unknown && manual != Mode::SingleAgent {
-            notes.push("Aviso: suporte do destino desconhecido; mantenha cautela antes de executar.".into());
+        } else if input.target_support == TargetSupportStatus::Unknown
+            && manual != Mode::SingleAgent
+        {
+            notes.push(
+                "Aviso: suporte do destino desconhecido; mantenha cautela antes de executar."
+                    .into(),
+            );
         }
         if (input.prefer_low_cost || input.budget_tier == BudgetTier::Low)
             && !matches!(manual, Mode::SingleAgent)
@@ -430,7 +439,9 @@ pub fn recommend_mode_extended(input: ExtendedAdvisorInput) -> ExtendedModeAdvic
         reason = Reason::NoClearGain;
         warnings.clear();
         fell_back_to_single_agent = true;
-        notes.push("Destino sem suporte para delegação multiagente: fallback para agente único.".into());
+        notes.push(
+            "Destino sem suporte para delegação multiagente: fallback para agente único.".into(),
+        );
         return ExtendedModeAdvice {
             mode,
             reason,
@@ -451,7 +462,10 @@ pub fn recommend_mode_extended(input: ExtendedAdvisorInput) -> ExtendedModeAdvic
         reason = Reason::NoClearGain;
         warnings.clear();
         fell_back_to_single_agent = true;
-        notes.push("Restrição de custo/orçamento ativa: empate e coordenação cara favorecem agente único.".into());
+        notes.push(
+            "Restrição de custo/orçamento ativa: empate e coordenação cara favorecem agente único."
+                .into(),
+        );
         return ExtendedModeAdvice {
             mode,
             reason,
@@ -490,7 +504,9 @@ pub fn recommend_mode_extended(input: ExtendedAdvisorInput) -> ExtendedModeAdvic
         && matches!(mode, Mode::SwarmParallelImpl | Mode::Teamwork)
     {
         experimental_profile = ExperimentalProfile::InterfaceAgreementPilot;
-        if input.needs_direct_peer_dialogue && input.target_support == TargetSupportStatus::Supported {
+        if input.needs_direct_peer_dialogue
+            && input.target_support == TargetSupportStatus::Supported
+        {
             notes.push("Piloto opt-in: acordo de interface com conversa direta entre pares (congelar contrato antes de dividir).".into());
         } else {
             requires_coordinator_relay = input.needs_direct_peer_dialogue;
@@ -500,14 +516,22 @@ pub fn recommend_mode_extended(input: ExtendedAdvisorInput) -> ExtendedModeAdvic
         && matches!(mode, Mode::SwarmInvestigation)
     {
         experimental_profile = ExperimentalProfile::VersionReconciliationPilot;
-        notes.push("Piloto opt-in: reconciliação sobre versão fixa com autor e verificador separados.".into());
+        notes.push(
+            "Piloto opt-in: reconciliação sobre versão fixa com autor e verificador separados."
+                .into(),
+        );
     }
 
     // 6. Avisos de suporte experimental ou desconhecido.
     if input.target_support == TargetSupportStatus::Experimental && mode != Mode::SingleAgent {
-        notes.push("Suporte do destino é experimental; valide com caso sintético antes de adotar.".into());
+        notes.push(
+            "Suporte do destino é experimental; valide com caso sintético antes de adotar.".into(),
+        );
     } else if input.target_support == TargetSupportStatus::Unknown && mode != Mode::SingleAgent {
-        notes.push("Suporte do destino desconhecido; mantenha alternativa de agente único disponível.".into());
+        notes.push(
+            "Suporte do destino desconhecido; mantenha alternativa de agente único disponível."
+                .into(),
+        );
     }
 
     // 7. Conversa direta sem suporte confirmado exige mediação pelo coordenador.

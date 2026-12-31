@@ -590,7 +590,11 @@ mod tests {
         let generated = build_enhance_input(&EnhanceParams::new(prompt, &ctx));
         assert_eq!(generated.active_command.as_deref(), Some("/relatorio"));
         assert_eq!(generated.request, "\"Q4 final.csv\" json");
-        assert!(generated.user.contains("<request>\n\"Q4 final.csv\" json\n</request>"));
+        assert!(
+            generated
+                .user
+                .contains("<request>\n\"Q4 final.csv\" json\n</request>")
+        );
         assert!(generated.command_collision.is_none());
 
         let mut ref_p = EnhanceParams::new(prompt, &ctx);
@@ -598,7 +602,11 @@ mod tests {
         ref_p.refinement = Some("Manter curto");
         let refined = build_enhance_input(&ref_p);
         assert_eq!(refined.request, "\"Q4 final.csv\" json");
-        assert!(refined.user.contains("<request>\n\"Q4 final.csv\" json\n</request>"));
+        assert!(
+            refined
+                .user
+                .contains("<request>\n\"Q4 final.csv\" json\n</request>")
+        );
 
         let mut cont_p = EnhanceParams::new(prompt, &ctx);
         cont_p.prior_result = Some("/relatorio \"Q4 final.csv\"");
@@ -615,8 +623,10 @@ mod tests {
             ],
             ..Default::default()
         };
-        let col_input =
-            build_enhance_input(&EnhanceParams::new("/frontend-polish header", &colliding_ctx));
+        let col_input = build_enhance_input(&EnhanceParams::new(
+            "/frontend-polish header",
+            &colliding_ctx,
+        ));
         assert_eq!(col_input.active_command, None);
         let col = col_input.command_collision.expect("collision reported");
         assert_eq!(col.command, "/frontend-polish");

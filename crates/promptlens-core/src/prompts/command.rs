@@ -98,6 +98,7 @@ pub struct CommandCollision {
 /// Resolve um comando contra `known`:
 /// 1. Primeiro tenta grafia exata (case-insensitive, mesmo prefixo).
 /// 2. Se não houver match exato, tenta alias normalizado (`- _ :` ↔ `.`) no mesmo escopo.
+///
 /// Em qualquer etapa, mais de um candidato retorna `TriggerMatch::Collision` sem desempate silencioso.
 pub fn resolve_trigger<'a>(command: &str, known: &'a [String]) -> TriggerMatch<'a> {
     let lower = command.to_lowercase();
@@ -629,7 +630,10 @@ mod tests {
             resolve_trigger("/frontend-polish", &competing),
             TriggerMatch::Collision(vec!["/frontend:polish", "/frontend_polish"])
         );
-        assert_eq!(split_lead_command("/frontend-polish x", &competing, true), None);
+        assert_eq!(
+            split_lead_command("/frontend-polish x", &competing, true),
+            None
+        );
         assert_eq!(
             find_command_collision("/frontend-polish x", &competing),
             Some(CommandCollision {

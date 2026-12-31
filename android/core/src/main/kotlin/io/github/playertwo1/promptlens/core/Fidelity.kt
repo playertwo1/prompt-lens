@@ -577,8 +577,7 @@ private val APPROVAL_MARKERS = listOf(
     "ask before", "prior approval", "wait for confirmation", "get permission", "requires approval",
 )
 
-private fun hasAnyMarker(lowerText: String, markers: List<String>): Boolean =
-    markers.any { it in lowerText }
+private fun hasAnyMarker(lowerText: String, markers: List<String>): Boolean = markers.any { it in lowerText }
 
 private fun extractLeadCommandArgs(text: String): List<String>? {
     val trimmed = text.rustTrim()
@@ -590,62 +589,52 @@ private fun extractLeadCommandArgs(text: String): List<String>? {
     return args.takeIf { it.isNotEmpty() }
 }
 
-private fun containsQuotedLiteral(haystack: String, quotedToken: String): Boolean =
-    quotedToken in haystack
+private fun containsQuotedLiteral(haystack: String, quotedToken: String): Boolean = quotedToken in haystack
 
-/**
- * Verificação determinística C2.5 para preservação de:
- * - aspas e ordem de argumentos em comandos iniciais (especialmente arquivos/valores com espaços);
- * - dependências/ordem, exceções e autorização prévia em pedidos condicionados ao encurtar.
- *
- * Pedidos curtos simples de uma linha sem marcadores condicionais não são penalizados.
- */
-fun checkPreservation(original: String, improved: String): List<PreservationFinding> {
-    val findings = mutableListOf<PreservationFinding>()
+private fun isQuotedArg(arg: String): Boolean = (arg.startsWith('"') && arg.endsWith('"')) || (arg.startsWith('\'') && arg.endsWith('\''))
 
-    // 1. Preservação de aspas e ordem de argumentos de comandos iniciais.
-    val originalArgs = extractLeadCommandArgs(original)
-    if (originalArgs != null) {
-        val hasQuotedWithSpace = originalArgs.any { arg ->
-            (arg.startsWith('"') && arg.endsWith('"') || arg.startsWith('\'') && arg.endsWith('\'')) &&
-                arg.any { isSpace(it.code) }
-        }
-        if (hasQuotedWithSpace) {
-            for (arg in originalArgs) {
-                val isQuoted = (arg.startsWith('"') && arg.endsWith('"')) || (arg.startsWith('\'') && arg.endsWith('\''))
-                if (isQuoted && !containsQuotedLiteral(improved, arg)) {
-                    findings += PreservationFinding(
-                        PreservationKind.QUOTED_ARG,
-                        "Argumento entre aspas ausente ou sem aspas: $arg",
-                    )
-                }
-            }
-            var cursor = 0
-            var outOfOrder = false
-            for (arg in originalArgs) {
-                val idx = improved.indexOf(arg, startIndex = cursor)
-                if (idx >= 0) {
-                    cursor = idx + arg.length
-                } else {
-                    val existsEarlier = improved.indexOf(arg) >= 0
-                    if (existsEarlier) {
-                        outOfOrder = true
-                        break
-                    }
-                }
-            }
-            if (outOfOrder) {
-                findings += PreservationFinding(
-                    PreservationKind.ARG_ORDER,
-                    "Ordem dos argumentos do comando foi alterada",
-                )
-            }
+private fun isArgOrderChanged(originalArgs: List<String>, improved: String): Boolean {
+    var cursor = 0
+    for (arg in originalArgs) {
+        val idx = improved.indexOf(arg, startIndex = cursor)
+        if (idx >= 0) {
+            cursor = idx + arg.length
+        } else if (improved.indexOf(arg) >= 0) {
+            return true
         }
     }
+    return false
+}
 
-    // 2. Preservação de dependências/ordem, exceções e autorização prévia em pedidos condicionados.
+private fun checkCommandArgPreservation(original: String, improved: String): List<PreservationFinding> {
+    val originalArgs = extractLeadCommandArgs(original) ?: return emptyList()
+    val hasQuotedWithSpace = originalArgs.any { arg ->
+        isQuotedArg(arg) && arg.any { isSpace(it.code) }
+    }
+    if (!hasQuotedWithSpace) return emptyList()
+
+    val findings = mutableListOf<PreservationFinding>()
+    for (arg in originalArgs) {
+        if (isQuotedArg(arg) && !containsQuotedLiteral(improved, arg)) {
+            findings += PreservationFinding(
+                PreservationKind.QUOTED_ARG,
+                "Argumento entre aspas ausente ou sem aspas: $arg",
+            )
+        }
+    }
+    if (isArgOrderChanged(originalArgs, improved)) {
+        findings += PreservationFinding(
+            PreservationKind.ARG_ORDER,
+            "Ordem dos argumentos do comando foi alterada",
+        )
+    }
+    return findings
+}
+
+private fun checkConditionalMarkers(original: String, improved: String): List<PreservationFinding> {
     val origLower = original.lowercase()
     val impLower = improved.lowercase()
+    val findings = mutableListOf<PreservationFinding>()
     if (hasAnyMarker(origLower, ORDER_MARKERS) && !hasAnyMarker(impLower, ORDER_MARKERS)) {
         findings += PreservationFinding(
             PreservationKind.DEPENDENCY_ORDER,
@@ -664,6 +653,14 @@ fun checkPreservation(original: String, improved: String): List<PreservationFind
             "Exigência de autorização prévia perdida ao encurtar",
         )
     }
-
     return findings
 }
+
+/**
+ * Verificação determinística C2.5 para preservação de:
+ * - aspas e ordem de argumentos em comandos iniciais (especialmente arquivos/valores com espaços);
+ * - dependências/ordem, exceções e autorização prévia em pedidos condicionados ao encurtar.
+ *
+ * Pedidos curtos simples de uma linha sem marcadores condicionais não são penalizados.
+ */
+fun checkPreservation(original: String, improved: String): List<PreservationFinding> = checkCommandArgPreservation(original, improved) + checkConditionalMarkers(original, improved)

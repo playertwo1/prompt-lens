@@ -116,52 +116,15 @@ object SwarmCollaborationAdvisor {
         val reasons = mutableListOf<CollaborationReason>()
         val warnings = base.warnings.map { it.text("pt") }.toMutableList()
 
-        val (selectedMode, manualApplied) = when {
-            input.manualOverride != null -> {
-                reasons += CollaborationReason.ManualOverridePreserved
-                if (!delegationSupported && input.manualOverride != WorkMode.SingleAgent) {
-                    warnings += "Escolha manual usa `${input.manualOverride.wireName}`, mas o destino não confirma suporte a delegação."
-                }
-                if (input.budgetTier == BudgetTier.Tight && input.manualOverride != WorkMode.SingleAgent) {
-                    warnings += "Escolha manual com orçamento apertado pode consumir mais cota do que agente único."
-                }
-                input.manualOverride to true
-            }
-            input.tie -> {
-                reasons += CollaborationReason.TieFavorsSimple
-                WorkMode.SingleAgent to false
-            }
-            input.budgetTier == BudgetTier.Tight &&
-                base.mode != WorkMode.SingleAgent &&
-                base.mode != WorkMode.Subagent -> {
-                reasons += CollaborationReason.BudgetConstraintFavorsSimple
-                warnings += "Recomendação reduzida para agente único devido ao orçamento apertado."
-                WorkMode.SingleAgent to false
-            }
-            capability != null && !capability.supportsDelegation && base.mode != WorkMode.SingleAgent -> {
-                reasons += CollaborationReason.TargetUnsupportedFallback
-                warnings += "Destino `${input.target?.wireName ?: "desconhecido"}` sem delegação suportada: alternativa individual preservada."
-                WorkMode.SingleAgent to false
-            }
-            else -> base.mode to false
-        }
-
-        val pilotProfile = if (!input.tie && input.budgetTier != BudgetTier.Tight) {
-            when {
-                input.hasDeliveryDependency &&
-                    (selectedMode == WorkMode.SwarmParallelImpl || selectedMode == WorkMode.Teamwork) -> {
-                    reasons += CollaborationReason.DeliveryDependencySuggestsInterfaceAgreement
-                    CollaborationProfile.InterfaceAgreement
-                }
-                selectedMode == WorkMode.SwarmInvestigation || selectedMode == WorkMode.Boost -> {
-                    reasons += CollaborationReason.DivergentReviewSuggestsVersionReconciliation
-                    CollaborationProfile.VersionReconciliation
-                }
-                else -> null
-            }
-        } else {
-            null
-        }
+        val (selectedMode, manualApplied) = selectMode(
+            input = input,
+            base = base,
+            capability = capability,
+            delegationSupported = delegationSupported,
+            reasons = reasons,
+            warnings = warnings,
+        )
+        val pilotProfile = selectPilotProfile(input, selectedMode, reasons)
 
         val useSharedList = input.needsDirectPeerChat &&
             input.supportsSharedTaskList &&
@@ -182,6 +145,76 @@ object SwarmCollaborationAdvisor {
             reasons = reasons.distinct(),
             warnings = warnings.distinct(),
         )
+    }
+
+    private fun selectMode(
+        input: CollaborationAdviceInput,
+        base: ModeAdvice,
+        capability: TargetDelegationCapability?,
+        delegationSupported: Boolean,
+        reasons: MutableList<CollaborationReason>,
+        warnings: MutableList<String>,
+    ): Pair<WorkMode, Boolean> {
+        val override = input.manualOverride
+        return when {
+            override != null -> {
+                reasons += CollaborationReason.ManualOverridePreserved
+                appendManualOverrideWarnings(override, input.budgetTier, delegationSupported, warnings)
+                override to true
+            }
+            input.tie -> {
+                reasons += CollaborationReason.TieFavorsSimple
+                WorkMode.SingleAgent to false
+            }
+            isTightBudgetDowngrade(input.budgetTier, base.mode) -> {
+                reasons += CollaborationReason.BudgetConstraintFavorsSimple
+                warnings += "Recomendação reduzida para agente único devido ao orçamento apertado."
+                WorkMode.SingleAgent to false
+            }
+            capability != null && !capability.supportsDelegation && base.mode != WorkMode.SingleAgent -> {
+                reasons += CollaborationReason.TargetUnsupportedFallback
+                warnings += "Destino `${input.target?.wireName ?: "desconhecido"}` sem delegação suportada: alternativa individual preservada."
+                WorkMode.SingleAgent to false
+            }
+            else -> base.mode to false
+        }
+    }
+
+    private fun appendManualOverrideWarnings(
+        override: WorkMode,
+        budgetTier: BudgetTier,
+        delegationSupported: Boolean,
+        warnings: MutableList<String>,
+    ) {
+        if (override == WorkMode.SingleAgent) return
+        if (!delegationSupported) {
+            warnings += "Escolha manual usa `${override.wireName}`, mas o destino não confirma suporte a delegação."
+        }
+        if (budgetTier == BudgetTier.Tight) {
+            warnings += "Escolha manual com orçamento apertado pode consumir mais cota do que agente único."
+        }
+    }
+
+    private fun isTightBudgetDowngrade(budgetTier: BudgetTier, mode: WorkMode): Boolean = budgetTier == BudgetTier.Tight && mode != WorkMode.SingleAgent && mode != WorkMode.Subagent
+
+    private fun selectPilotProfile(
+        input: CollaborationAdviceInput,
+        selectedMode: WorkMode,
+        reasons: MutableList<CollaborationReason>,
+    ): CollaborationProfile? {
+        if (input.tie || input.budgetTier == BudgetTier.Tight) return null
+        return when {
+            input.hasDeliveryDependency &&
+                (selectedMode == WorkMode.SwarmParallelImpl || selectedMode == WorkMode.Teamwork) -> {
+                reasons += CollaborationReason.DeliveryDependencySuggestsInterfaceAgreement
+                CollaborationProfile.InterfaceAgreement
+            }
+            selectedMode == WorkMode.SwarmInvestigation || selectedMode == WorkMode.Boost -> {
+                reasons += CollaborationReason.DivergentReviewSuggestsVersionReconciliation
+                CollaborationProfile.VersionReconciliation
+            }
+            else -> null
+        }
     }
 }
 
@@ -267,7 +300,29 @@ data class InterfaceAgreementResult(
 object InterfaceAgreementPilot {
     fun buildAndValidate(spec: InterfaceAgreementSpec): InterfaceAgreementResult {
         val issues = mutableListOf<String>()
+        validateParticipants(spec, issues)
+        validateContract(spec.contract, issues)
 
+        val useSharedTaskList = spec.supportsSharedTaskList && spec.targetCapability.supportsDelegation
+        val coordinationMode = if (useSharedTaskList) {
+            "shared_task_list"
+        } else {
+            "coordinator_centralized"
+        }
+
+        val plan = if (issues.isEmpty()) buildPlan(spec, coordinationMode) else null
+
+        return InterfaceAgreementResult(
+            valid = issues.isEmpty(),
+            issues = issues,
+            useSharedTaskList = useSharedTaskList,
+            coordinationMode = coordinationMode,
+            plan = plan,
+            contractDigest = spec.contract.digest(),
+        )
+    }
+
+    private fun validateParticipants(spec: InterfaceAgreementSpec, issues: MutableList<String>) {
         if (spec.mode != SwarmMode.Parallel && spec.mode != SwarmMode.Teamwork) {
             issues += "Piloto de acordo de interface deve usar modo `parallel` ou `teamwork`."
         }
@@ -281,90 +336,74 @@ object InterfaceAgreementPilot {
         if (allIds.filter { it.isNotBlank() }.toSet().size != allIds.size) {
             issues += "Líder, pares e verificador precisam ter identificadores distintos."
         }
+    }
 
-        if (!spec.contract.frozen) {
+    private fun validateContract(contract: InterfaceContractExample, issues: MutableList<String>) {
+        if (!contract.frozen) {
             issues += "Contrato de interface deve ser congelado antes de dividir a implementação."
         }
-        if (spec.contract.version < 1) {
+        if (contract.version < 1) {
             issues += "Versão do contrato de interface deve ser >= 1."
         }
-        if (spec.contract.requiredFields.isEmpty()) {
+        if (contract.requiredFields.isEmpty()) {
             issues += "Contrato precisa declarar ao menos um campo obrigatório."
         }
-        if (spec.contract.validInputSample.isBlank() || spec.contract.expectedValidOutput.isBlank()) {
+        if (contract.validInputSample.isBlank() || contract.expectedValidOutput.isBlank()) {
             issues += "Contrato congelado precisa de exemplo de entrada e saída válida."
         }
-        if (spec.contract.invalidInputSample.isBlank() || spec.contract.expectedInvalidOutput.isBlank()) {
+        if (contract.invalidInputSample.isBlank() || contract.expectedInvalidOutput.isBlank()) {
             issues += "Contrato congelado precisa de exemplo de entrada e saída inválida."
         }
+    }
 
-        val useSharedTaskList = spec.supportsSharedTaskList && spec.targetCapability.supportsDelegation
-        val coordinationMode = if (useSharedTaskList) {
-            "shared_task_list"
-        } else {
-            "coordinator_centralized"
-        }
-
-        val plan = if (issues.isEmpty()) {
-            val peerTasks = spec.peerIds.mapIndexed { idx, peerId ->
-                SwarmTaskSpec(
-                    id = peerId,
-                    title = "Par ${idx + 1}",
-                    role = if (spec.mode == SwarmMode.Parallel) SwarmRole.Worker else SwarmRole.Executor,
-                    instructions = "Seguir contrato congelado `${spec.contract.name}` v${spec.contract.version} (digest=${spec.contract.digest()}).",
-                    account = spec.seat.account,
-                    modelId = spec.seat.modelId,
-                    dependsOn = if (spec.mode == SwarmMode.Teamwork && idx > 0) listOf(spec.peerIds[idx - 1]) else emptyList(),
-                    accountName = spec.seat.accountName,
-                    modelName = spec.seat.modelName,
-                )
-            }
-            val leaderTask = SwarmTaskSpec(
-                id = spec.leaderId,
-                title = "Líder",
-                role = SwarmRole.Integrator,
-                instructions = "Consolidar resultados dos dois pares e registrar bloqueios ($coordinationMode).",
+    private fun buildPlan(spec: InterfaceAgreementSpec, coordinationMode: String): SwarmPlan {
+        val peerTasks = spec.peerIds.mapIndexed { idx, peerId ->
+            SwarmTaskSpec(
+                id = peerId,
+                title = "Par ${idx + 1}",
+                role = if (spec.mode == SwarmMode.Parallel) SwarmRole.Worker else SwarmRole.Executor,
+                instructions = "Seguir contrato congelado `${spec.contract.name}` v${spec.contract.version} (digest=${spec.contract.digest()}).",
                 account = spec.seat.account,
                 modelId = spec.seat.modelId,
-                dependsOn = spec.peerIds,
+                dependsOn = if (spec.mode == SwarmMode.Teamwork && idx > 0) listOf(spec.peerIds[idx - 1]) else emptyList(),
                 accountName = spec.seat.accountName,
                 modelName = spec.seat.modelName,
             )
-            val verifierTask = SwarmTaskSpec(
-                id = spec.verifierId,
-                title = "Verificador",
-                role = SwarmRole.Verifier,
-                instructions = "Confrontar entrada válida e inválida contra contrato `${spec.contract.name}` v${spec.contract.version}.",
-                account = spec.seat.account,
-                modelId = spec.seat.modelId,
-                dependsOn = listOf(spec.leaderId),
-                accountName = spec.seat.accountName,
-                modelName = spec.seat.modelName,
-            )
-            SwarmPlan(
-                id = spec.planId,
-                version = spec.contract.version,
-                mode = spec.mode,
-                goal = spec.goal,
-                criteria = listOf(
-                    "Contrato congelado: ${spec.contract.name} v${spec.contract.version}",
-                    "Campos obrigatórios: ${spec.contract.requiredFields.joinToString(", ")}",
-                    "Coordenação: $coordinationMode",
-                ),
-                budget = SwarmBudget(maxCalls = 4, maxConcurrency = 2, maxIterations = 1),
-                tasks = peerTasks + leaderTask + verifierTask,
-            )
-        } else {
-            null
         }
-
-        return InterfaceAgreementResult(
-            valid = issues.isEmpty(),
-            issues = issues,
-            useSharedTaskList = useSharedTaskList,
-            coordinationMode = coordinationMode,
-            plan = plan,
-            contractDigest = spec.contract.digest(),
+        val leaderTask = SwarmTaskSpec(
+            id = spec.leaderId,
+            title = "Líder",
+            role = SwarmRole.Integrator,
+            instructions = "Consolidar resultados dos dois pares e registrar bloqueios ($coordinationMode).",
+            account = spec.seat.account,
+            modelId = spec.seat.modelId,
+            dependsOn = spec.peerIds,
+            accountName = spec.seat.accountName,
+            modelName = spec.seat.modelName,
+        )
+        val verifierTask = SwarmTaskSpec(
+            id = spec.verifierId,
+            title = "Verificador",
+            role = SwarmRole.Verifier,
+            instructions = "Confrontar entrada válida e inválida contra contrato `${spec.contract.name}` v${spec.contract.version}.",
+            account = spec.seat.account,
+            modelId = spec.seat.modelId,
+            dependsOn = listOf(spec.leaderId),
+            accountName = spec.seat.accountName,
+            modelName = spec.seat.modelName,
+        )
+        return SwarmPlan(
+            id = spec.planId,
+            version = spec.contract.version,
+            mode = spec.mode,
+            goal = spec.goal,
+            criteria = listOf(
+                "Contrato congelado: ${spec.contract.name} v${spec.contract.version}",
+                "Campos obrigatórios: ${spec.contract.requiredFields.joinToString(", ")}",
+                "Coordenação: $coordinationMode",
+            ),
+            budget = SwarmBudget(maxCalls = 4, maxConcurrency = 2, maxIterations = 1),
+            tasks = peerTasks + leaderTask + verifierTask,
         )
     }
 
@@ -462,14 +501,7 @@ object VersionReconciliationPilot {
         allConclusionIds: Set<String>,
     ): ReconciliationResult {
         val issues = mutableListOf<String>()
-        if (authorTaskId.isBlank()) issues += "Autor não identificado."
-        if (verifierTaskIds.isEmpty()) issues += "É necessário ao menos um verificador separado do autor."
-
-        for (verifierId in verifierTaskIds) {
-            if (verifierId == authorTaskId) {
-                issues += "Autor `$authorTaskId` não pode atuar como próprio verificador."
-            }
-        }
+        validateParticipants(authorTaskId, verifierTaskIds, issues)
 
         val missingReturns = verifierTaskIds
             .filter { it !in returnedVerifierIds }
@@ -477,25 +509,10 @@ object VersionReconciliationPilot {
 
         val reopened = linkedSetOf<String>()
         for (obj in objections) {
-            if (obj.verifierTaskId == authorTaskId || obj.verifierTaskId == obj.authorTaskId) {
-                issues += "Objeção `${obj.id}` viola separação autor/verificador."
-                continue
-            }
-            if (obj.criterion.isBlank()) {
-                issues += "Objeção `${obj.id}` sem critério explícito."
-                continue
-            }
-            if (obj.evidence.isBlank()) {
-                issues += "Objeção `${obj.id}` sem evidência anexada."
-                continue
-            }
-            if (obj.artifactId != artifactId || obj.artifactVersion != artifactVersion) {
-                issues += "Objeção `${obj.id}` aponta para `${obj.artifactId}` v${obj.artifactVersion}, mas a rodada é de `$artifactId` v$artifactVersion."
-                continue
-            }
-            if (obj.classification == ObjectionClassification.Confirmed ||
-                obj.classification == ObjectionClassification.Inconclusive
-            ) {
+            val issue = validateObjection(obj, artifactId, artifactVersion, authorTaskId)
+            if (issue != null) {
+                issues += issue
+            } else if (shouldReopen(obj.classification)) {
                 obj.affectedConclusionIds
                     .filter { it in allConclusionIds }
                     .forEach { reopened += it }
@@ -503,12 +520,7 @@ object VersionReconciliationPilot {
         }
 
         val preserved = allConclusionIds - reopened
-        val status = when {
-            missingReturns.isNotEmpty() -> ReconciliationStatus.NotRun
-            issues.isNotEmpty() -> ReconciliationStatus.NeedsEvidence
-            reopened.isNotEmpty() -> ReconciliationStatus.Reopened
-            else -> ReconciliationStatus.Reconciled
-        }
+        val status = resolveStatus(missingReturns, issues, reopened)
 
         return ReconciliationResult(
             artifactId = artifactId,
@@ -519,6 +531,49 @@ object VersionReconciliationPilot {
             reopenedConclusionIds = reopened,
             preservedConclusionIds = preserved,
         )
+    }
+
+    private fun validateParticipants(
+        authorTaskId: String,
+        verifierTaskIds: List<String>,
+        issues: MutableList<String>,
+    ) {
+        if (authorTaskId.isBlank()) issues += "Autor não identificado."
+        if (verifierTaskIds.isEmpty()) issues += "É necessário ao menos um verificador separado do autor."
+        verifierTaskIds
+            .filter { it == authorTaskId }
+            .forEach { issues += "Autor `$authorTaskId` não pode atuar como próprio verificador." }
+    }
+
+    private fun validateObjection(
+        obj: ReconciliationObjection,
+        artifactId: String,
+        artifactVersion: Int,
+        authorTaskId: String,
+    ): String? = when {
+        obj.verifierTaskId == authorTaskId || obj.verifierTaskId == obj.authorTaskId ->
+            "Objeção `${obj.id}` viola separação autor/verificador."
+        obj.criterion.isBlank() ->
+            "Objeção `${obj.id}` sem critério explícito."
+        obj.evidence.isBlank() ->
+            "Objeção `${obj.id}` sem evidência anexada."
+        obj.artifactId != artifactId || obj.artifactVersion != artifactVersion ->
+            "Objeção `${obj.id}` aponta para `${obj.artifactId}` v${obj.artifactVersion}, mas a rodada é de `$artifactId` v$artifactVersion."
+        else -> null
+    }
+
+    private fun shouldReopen(classification: ObjectionClassification): Boolean = classification == ObjectionClassification.Confirmed ||
+        classification == ObjectionClassification.Inconclusive
+
+    private fun resolveStatus(
+        missingReturns: List<MissingVerifierReturn>,
+        issues: List<String>,
+        reopened: Set<String>,
+    ): ReconciliationStatus = when {
+        missingReturns.isNotEmpty() -> ReconciliationStatus.NotRun
+        issues.isNotEmpty() -> ReconciliationStatus.NeedsEvidence
+        reopened.isNotEmpty() -> ReconciliationStatus.Reopened
+        else -> ReconciliationStatus.Reconciled
     }
 }
 

@@ -98,6 +98,57 @@ private fun aliasCompatible(prefix: Char, name: String, trigger: String): Boolea
 
 private val BUILTIN_SWARM_COMMANDS = setOf("/swarm", "/boost", "/teamwork")
 
+private fun matchCandidates(
+    lead: LeadCommand,
+    matches: List<CommandCandidate>,
+    status: CommandResolutionStatus,
+): LeadCommandResolution? = when {
+    matches.size == 1 -> LeadCommandResolution.Resolved(lead, status, matches[0])
+    matches.size > 1 -> LeadCommandResolution.Collision(lead, matches)
+    else -> null
+}
+
+private fun resolveNamespacedCommand(
+    lead: LeadCommand,
+    name: String,
+    listRead: Boolean,
+): LeadCommandResolution {
+    if (listRead || !lead.command.startsWith("/")) return LeadCommandResolution.Unknown
+    val namespaced = TOOL_NAMESPACED.matcher(name).find() || COLON_NAMESPACED.matcher(name).find()
+    return if (namespaced && !FILE_EXT.matcher(name).find()) {
+        LeadCommandResolution.Resolved(lead, CommandResolutionStatus.NAMESPACED)
+    } else {
+        LeadCommandResolution.Unknown
+    }
+}
+
+private fun resolveKnownOrNamespaced(
+    lead: LeadCommand,
+    lower: String,
+    candidates: List<CommandCandidate>,
+    listRead: Boolean,
+): LeadCommandResolution {
+    val unique = candidates.distinctBy {
+        listOf(it.trigger.lowercase(), it.origin, it.kind, it.scope)
+    }
+    val exact = matchCandidates(
+        lead,
+        unique.filter { it.trigger.lowercase() == lower },
+        CommandResolutionStatus.EXACT,
+    )
+    if (exact != null) return exact
+
+    val prefix = lead.command[0]
+    val name = lead.command.substring(1)
+    val normalized = normalizeCmd(lead.command)
+    val alias = matchCandidates(
+        lead,
+        unique.filter { aliasCompatible(prefix, name, it.trigger) && normalizeCmd(it.trigger) == normalized },
+        CommandResolutionStatus.UNIQUE_ALIAS,
+    )
+    return alias ?: resolveNamespacedCommand(lead, name, listRead)
+}
+
 /**
  * Resolve o comando inicial aplicando a ordem C2.1:
  * 1. Comandos embutidos (`/swarm`, `/boost`, `/teamwork`).
@@ -113,47 +164,15 @@ fun resolveLeadCommand(
     candidates: List<CommandCandidate>,
     listRead: Boolean,
 ): LeadCommandResolution {
-    val trimmed = prompt.rustTrim()
-    val m = LEAD.matcher(trimmed)
+    val m = LEAD.matcher(prompt.rustTrim())
     if (!m.matches()) return LeadCommandResolution.Unknown
     val command = m.group(1)
     val lead = LeadCommand(command, m.group(2) ?: "")
     val lower = command.lowercase()
-    if (lower in BUILTIN_SWARM_COMMANDS) {
-        return LeadCommandResolution.Resolved(lead, CommandResolutionStatus.BUILTIN_SWARM)
-    }
-
-    val unique = candidates.distinctBy {
-        listOf(it.trigger.lowercase(), it.origin, it.kind, it.scope)
-    }
-
-    val exactMatches = unique.filter { it.trigger.lowercase() == lower }
-    if (exactMatches.size == 1) {
-        return LeadCommandResolution.Resolved(lead, CommandResolutionStatus.EXACT, exactMatches[0])
-    }
-    if (exactMatches.size > 1) {
-        return LeadCommandResolution.Collision(lead, exactMatches)
-    }
-
-    val prefix = command[0]
-    val name = command.substring(1)
-    val normalized = normalizeCmd(command)
-    val aliasMatches = unique.filter {
-        aliasCompatible(prefix, name, it.trigger) && normalizeCmd(it.trigger) == normalized
-    }
-    if (aliasMatches.size == 1) {
-        return LeadCommandResolution.Resolved(lead, CommandResolutionStatus.UNIQUE_ALIAS, aliasMatches[0])
-    }
-    if (aliasMatches.size > 1) {
-        return LeadCommandResolution.Collision(lead, aliasMatches)
-    }
-
-    if (listRead || !command.startsWith("/")) return LeadCommandResolution.Unknown
-    val namespaced = TOOL_NAMESPACED.matcher(name).find() || COLON_NAMESPACED.matcher(name).find()
-    return if (namespaced && !FILE_EXT.matcher(name).find()) {
-        LeadCommandResolution.Resolved(lead, CommandResolutionStatus.NAMESPACED)
+    return if (lower in BUILTIN_SWARM_COMMANDS) {
+        LeadCommandResolution.Resolved(lead, CommandResolutionStatus.BUILTIN_SWARM)
     } else {
-        LeadCommandResolution.Unknown
+        resolveKnownOrNamespaced(lead, lower, candidates, listRead)
     }
 }
 
@@ -175,8 +194,23 @@ fun resolveLeadCommand(
  * reconhecidos. Sem lista, `/` aceita nomes de ferramentas conhecidas ou `ns:nome`, desde que não
  * pareçam arquivos. Em colisão de aliases, retorna `null` (use [resolveLeadCommand] para diagnóstico).
  */
-fun splitLeadCommand(prompt: String, knownTriggers: List<String>, listRead: Boolean): LeadCommand? =
-    (resolveLeadCommand(prompt, knownTriggers, listRead) as? LeadCommandResolution.Resolved)?.lead
+fun splitLeadCommand(prompt: String, knownTriggers: List<String>, listRead: Boolean): LeadCommand? = (resolveLeadCommand(prompt, knownTriggers, listRead) as? LeadCommandResolution.Resolved)?.lead
+
+private fun scanQuotedArg(rest: String, start: Int, quote: Char): Int {
+    var i = start + 1
+    val n = rest.length
+    var closed = false
+    while (i < n && !closed) {
+        val c = rest[i]
+        if (c == '\\' && quote == '"' && i + 1 < n) {
+            i += 2
+        } else {
+            closed = c == quote
+            i++
+        }
+    }
+    return i
+}
 
 /**
  * Extrai argumentos após o comando preservando aspas (`"..."` / `'...'`), ordem e valores literais.
@@ -189,25 +223,15 @@ fun extractCommandArguments(rest: String): List<String> {
         while (i < n && isRustWhitespace(rest.codePointAt(i))) {
             i += Character.charCount(rest.codePointAt(i))
         }
-        if (i >= n) break
-        val quote = rest[i]
-        if (quote == '"' || quote == '\'') {
+        if (i < n) {
+            val quote = rest[i]
             val start = i
-            i++
-            while (i < n) {
-                val c = rest[i]
-                if (c == '\\' && quote == '"' && i + 1 < n) {
-                    i += 2
-                    continue
+            if (quote == '"' || quote == '\'') {
+                i = scanQuotedArg(rest, start, quote)
+            } else {
+                while (i < n && !isRustWhitespace(rest.codePointAt(i))) {
+                    i += Character.charCount(rest.codePointAt(i))
                 }
-                i++
-                if (c == quote) break
-            }
-            args += rest.substring(start, i)
-        } else {
-            val start = i
-            while (i < n && !isRustWhitespace(rest.codePointAt(i))) {
-                i += Character.charCount(rest.codePointAt(i))
             }
             args += rest.substring(start, i)
         }

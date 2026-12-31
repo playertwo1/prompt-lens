@@ -221,7 +221,11 @@ pub fn estimate_skill_summary_chars(skill: &Skill, lang: Lang) -> usize {
         chars += summary.chars().count() + 12;
     }
     if !skill.when_to_use.is_empty() {
-        chars += skill.when_to_use.iter().map(|s| s.chars().count() + 2).sum::<usize>();
+        chars += skill
+            .when_to_use
+            .iter()
+            .map(|s| s.chars().count() + 2)
+            .sum::<usize>();
     }
     chars
 }
@@ -277,8 +281,10 @@ pub fn select_shortlist_for_auto(
         ..filter.clone()
     };
 
+    type ScoredSkill<'a> = (i32, &'a Skill, Vec<String>, Vec<String>, usize);
+
     let mut excluded = Vec::new();
-    let mut scored: Vec<(i32, &Skill, Vec<String>, Vec<String>, usize)> = Vec::new();
+    let mut scored: Vec<ScoredSkill<'_>> = Vec::new();
     let mut seen_ids = HashSet::new();
 
     for skill in catalog {
@@ -322,7 +328,8 @@ pub fn select_shortlist_for_auto(
 
         // Sinal fraco por sobreposição com o resumo apenas se não houver gatilho negativo.
         if matched_positive.is_empty() && matched_negative.is_empty() {
-            let summary_norm = normalize_for_match(&format!("{} {}", skill.title(lang), skill.summary(lang)));
+            let summary_norm =
+                normalize_for_match(&format!("{} {}", skill.title(lang), skill.summary(lang)));
             let overlap = summary_norm
                 .split_whitespace()
                 .filter(|w| w.len() >= 5 && contains_phrase(&norm_req, w))
@@ -713,10 +720,13 @@ Safety and quality rules:\n\
                         &req.reference_ids,
                         remaining_ref_budget,
                     );
-                    remaining_ref_budget =
-                        remaining_ref_budget.saturating_sub(ref_sel.used_chars);
+                    remaining_ref_budget = remaining_ref_budget.saturating_sub(ref_sel.used_chars);
                     for r in &ref_sel.included {
-                        let kind = if r.is_example { "exemplo" } else { "referência" };
+                        let kind = if r.is_example {
+                            "exemplo"
+                        } else {
+                            "referência"
+                        };
                         let _ = write!(
                             body,
                             "\n\n[{kind} local: {}]\n{}",
@@ -1053,8 +1063,11 @@ pub fn parse_skill_enhance_response_for_mode(
                     },
                 );
             }
-            let provenance = (!eligible_ids.is_empty())
-                .then_some(eligible.provenance.unwrap_or(SkillProvenance::InstructionsIncluded));
+            let provenance = (!eligible_ids.is_empty()).then_some(
+                eligible
+                    .provenance
+                    .unwrap_or(SkillProvenance::InstructionsIncluded),
+            );
             (eligible_ids, provenance)
         }
         SkillSelectionMode::Auto => match reported_skills {
@@ -1083,8 +1096,11 @@ pub fn parse_skill_enhance_response_for_mode(
                         },
                     );
                 }
-                let provenance = (!valid.is_empty())
-                    .then_some(eligible.provenance.unwrap_or(SkillProvenance::SuggestedFromSummary));
+                let provenance = (!valid.is_empty()).then_some(
+                    eligible
+                        .provenance
+                        .unwrap_or(SkillProvenance::SuggestedFromSummary),
+                );
                 (valid, provenance)
             }
             None => {
@@ -1577,7 +1593,8 @@ mod tests {
     #[test]
     fn cpc1_auto_empty_is_valid_and_distinct_from_legacy_missing_header() {
         let req = make_req("Corrigir typo", SkillSelectionMode::Auto, None, "pt-BR");
-        let (_, _, eligible, _) = build_skill_enhance_prompt_with_context(&req, built_in()).unwrap();
+        let (_, _, eligible, _) =
+            build_skill_enhance_prompt_with_context(&req, built_in()).unwrap();
         assert_eq!(
             eligible.provenance,
             Some(SkillProvenance::SuggestedFromSummary)
@@ -1597,7 +1614,11 @@ mod tests {
             assert!(res.applied_skills.is_empty(), "header={header}");
             assert!(res.header_present, "header={header}");
             assert_eq!(res.provenance, None, "header={header}");
-            assert!(res.warnings.is_empty(), "header={header} warnings={:?}", res.warnings);
+            assert!(
+                res.warnings.is_empty(),
+                "header={header} warnings={:?}",
+                res.warnings
+            );
             assert_eq!(res.prompt_markdown, "Corrigir o typo.");
         }
 
@@ -1748,42 +1769,138 @@ mod tests {
         // (caso, pedido, skills esperadas; vazio = nenhuma)
         let cases: &[(&str, &str, &[&str])] = &[
             // questionario (pos, neg, amb)
-            ("q-pos", "Tenho um pedido vago e faltam decisões antes de planejar o app", &[QUESTIONNAIRE]),
+            (
+                "q-pos",
+                "Tenho um pedido vago e faltam decisões antes de planejar o app",
+                &[QUESTIONNAIRE],
+            ),
             ("q-neg", "Corrigir typo no botão salvar", &[]),
-            ("q-amb", "Quero definir requisitos para um novo fluxo de exportação", &[QUESTIONNAIRE]),
+            (
+                "q-amb",
+                "Quero definir requisitos para um novo fluxo de exportação",
+                &[QUESTIONNAIRE],
+            ),
             // grill-me (pos, neg, amb)
-            ("g-pos", "Quero testar premissas e encontrar lacunas deste plano de cache", &[GRILL_ME]),
-            ("g-neg", "Fazer brainstorm para explorar opções de arquitetura", &[BRAINSTORM]),
-            ("g-amb", "Onde pode falhar essa proposta de sincronização offline?", &[GRILL_ME]),
+            (
+                "g-pos",
+                "Quero testar premissas e encontrar lacunas deste plano de cache",
+                &[GRILL_ME],
+            ),
+            (
+                "g-neg",
+                "Fazer brainstorm para explorar opções de arquitetura",
+                &[BRAINSTORM],
+            ),
+            (
+                "g-amb",
+                "Onde pode falhar essa proposta de sincronização offline?",
+                &[GRILL_ME],
+            ),
             // brainstorm (pos, neg, amb)
-            ("b-pos", "Quero comparar alternativas e explorar opções para notificações", &[BRAINSTORM]),
-            ("b-neg", "Investigar bug com crash em produção", &[INVESTIGATE_BUG]),
-            ("b-amb", "Quais caminhos possíveis antes de escolher a fila de jobs?", &[BRAINSTORM]),
+            (
+                "b-pos",
+                "Quero comparar alternativas e explorar opções para notificações",
+                &[BRAINSTORM],
+            ),
+            (
+                "b-neg",
+                "Investigar bug com crash em produção",
+                &[INVESTIGATE_BUG],
+            ),
+            (
+                "b-amb",
+                "Quais caminhos possíveis antes de escolher a fila de jobs?",
+                &[BRAINSTORM],
+            ),
             // avaliar-ideia (pos, neg, amb)
-            ("a-pos", "Quero avaliar ideia para saber se vale a pena e ver a viabilidade", &[ASSESS]),
-            ("a-neg", "Reescrever prompt para remover ambiguidades", &[REVIEW]),
-            ("a-amb", "Isso merece virar plano? Separe fatos e suposições.", &[ASSESS]),
+            (
+                "a-pos",
+                "Quero avaliar ideia para saber se vale a pena e ver a viabilidade",
+                &[ASSESS],
+            ),
+            (
+                "a-neg",
+                "Reescrever prompt para remover ambiguidades",
+                &[REVIEW],
+            ),
+            (
+                "a-amb",
+                "Isso merece virar plano? Separe fatos e suposições.",
+                &[ASSESS],
+            ),
             // investigar-bug (pos, neg, amb)
-            ("i-pos", "Preciso investigar bug intermitente com stack trace e regressão", &[INVESTIGATE_BUG]),
-            ("i-neg", "Montar plano de migração com etapas verificáveis", &[PLAN]),
-            ("i-amb", "Há falha em produção de causa desconhecida no checkout", &[INVESTIGATE_BUG]),
+            (
+                "i-pos",
+                "Preciso investigar bug intermitente com stack trace e regressão",
+                &[INVESTIGATE_BUG],
+            ),
+            (
+                "i-neg",
+                "Montar plano de migração com etapas verificáveis",
+                &[PLAN],
+            ),
+            (
+                "i-amb",
+                "Há falha em produção de causa desconhecida no checkout",
+                &[INVESTIGATE_BUG],
+            ),
             // planejar (pos, neg, amb)
-            ("p-pos", "Preciso montar plano de implementação e dividir em entregas", &[PLAN]),
-            ("p-neg", "Tenho um pedido vago sem decisões sobre a nova API", &[QUESTIONNAIRE]),
-            ("p-amb", "Organize o roadmap com dependências entre etapas", &[PLAN]),
+            (
+                "p-pos",
+                "Preciso montar plano de implementação e dividir em entregas",
+                &[PLAN],
+            ),
+            (
+                "p-neg",
+                "Tenho um pedido vago sem decisões sobre a nova API",
+                &[QUESTIONNAIRE],
+            ),
+            (
+                "p-amb",
+                "Organize o roadmap com dependências entre etapas",
+                &[PLAN],
+            ),
             // revisar-prompt (pos, neg, amb)
-            ("r-pos", "Quero reescrever prompt e preservar restrições", &[REVIEW]),
-            ("r-neg", "Revisar qualidade e apontar ausências sem reescrever", &[QUALITY_REVIEW]),
-            ("r-amb", "Melhorar este prompt para remover ambiguidades", &[REVIEW]),
+            (
+                "r-pos",
+                "Quero reescrever prompt e preservar restrições",
+                &[REVIEW],
+            ),
+            (
+                "r-neg",
+                "Revisar qualidade e apontar ausências sem reescrever",
+                &[QUALITY_REVIEW],
+            ),
+            (
+                "r-amb",
+                "Melhorar este prompt para remover ambiguidades",
+                &[REVIEW],
+            ),
             // revisar-qualidade (pos, neg, amb)
-            ("rq-pos", "Auditar pedido e revisar qualidade sem reescrever", &[QUALITY_REVIEW]),
-            ("rq-neg", "Quero reescrever prompt deixando mais claro", &[REVIEW]),
-            ("rq-amb", "Apontar lacunas e encontrar contradições com trechos literais", &[QUALITY_REVIEW]),
+            (
+                "rq-pos",
+                "Auditar pedido e revisar qualidade sem reescrever",
+                &[QUALITY_REVIEW],
+            ),
+            (
+                "rq-neg",
+                "Quero reescrever prompt deixando mais claro",
+                &[REVIEW],
+            ),
+            (
+                "rq-amb",
+                "Apontar lacunas e encontrar contradições com trechos literais",
+                &[QUALITY_REVIEW],
+            ),
             // nenhuma skill (4 casos)
             ("none-1", "Corrigir typo no rodapé", &[]),
             ("none-2", "Qual é a capital do Brasil?", &[]),
             ("none-3", "Renomear variável x para count", &[]),
-            ("none-4", "Formate este JSON com indentação de 2 espaços", &[]),
+            (
+                "none-4",
+                "Formate este JSON com indentação de 2 espaços",
+                &[],
+            ),
         ];
 
         // Baseline: resumo completo (todas as 8 skills enviadas ao modelo sempre).
@@ -1807,7 +1924,11 @@ mod tests {
             let norm_req = normalize_for_match(req_text);
             let mut base_picked: Vec<&str> = Vec::new();
             for s in catalog {
-                let sum_norm = normalize_for_match(&format!("{} {}", s.title(Lang::PtBr), s.summary(Lang::PtBr)));
+                let sum_norm = normalize_for_match(&format!(
+                    "{} {}",
+                    s.title(Lang::PtBr),
+                    s.summary(Lang::PtBr)
+                ));
                 let hits = sum_norm
                     .split_whitespace()
                     .filter(|w| w.len() >= 4 && contains_phrase(&norm_req, w))

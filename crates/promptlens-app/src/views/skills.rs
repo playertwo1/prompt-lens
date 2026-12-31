@@ -18,8 +18,7 @@ use promptlens_core::skills::catalog::{
     SkillOrigin, SkillPreview, built_in,
 };
 use promptlens_core::skills::enhance::{
-    SkillEnhanceError, SkillEnhanceRequest, SkillEnhanceResult, SkillProvenance,
-    SkillSelectionMode,
+    SkillEnhanceError, SkillEnhanceRequest, SkillEnhanceResult, SkillProvenance, SkillSelectionMode,
 };
 use std::io::Read as _;
 use std::path::Path;

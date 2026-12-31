@@ -1731,7 +1731,7 @@ enum SlotExecutionPayload<'a> {
         dropped_attachments: &'a [DroppedAttachment],
     },
     Prepared {
-        input: EnhanceInput,
+        input: Box<EnhanceInput>,
         attached: Attachments,
         dropped_attachments: Vec<DroppedAttachment>,
     },
@@ -1816,7 +1816,7 @@ async fn resolve_ab_slot_payload<'a>(
         .build_input(&prepared.sent_prompt, use_slot_b, &images);
 
     Some(SlotExecutionPayload::Prepared {
-        input,
+        input: Box::new(input),
         attached,
         dropped_attachments,
     })

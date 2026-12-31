@@ -29,8 +29,10 @@ sealed interface SkillSelectionMode {
 enum class SkillProvenance(val wireName: String) {
     /** Auto: apenas o resumo do catálogo foi enviado; IDs foram sugeridos dentro do conjunto enviado. */
     SuggestedFromSummary("suggested_from_summary"),
+
     /** Manual/Combinado: as instruções completas das skills resolvidas foram incluídas no prompt. */
     InstructionsIncluded("instructions_included"),
+
     /** Evidência explícita do destino confirmando a invocação (nunca inferida da resposta do modelo). */
     ConfirmedInvocation("confirmed_invocation"),
 }
@@ -99,6 +101,27 @@ object SkillDynamicPromptBuilder {
 
     fun allPromptSkills(imported: List<Skill>): List<Skill> = (BuiltInSkills.all + imported).filter { it.usableForPrompt }
 
+    private data class SanitizedInputs(
+        val requestText: String,
+        val safeRequest: String,
+        val safeAdjustment: String?,
+        val maskedCount: Int,
+    )
+
+    private data class PoolSelection(
+        val effectivePool: List<Skill>,
+        val excludedSkills: List<ExcludedSkill>,
+        val shortlist: SkillShortlistResult?,
+    )
+
+    private data class ParsedContract(
+        val bodyPart: String,
+        val hasSelectionHeader: Boolean,
+        val parsedIds: List<String>,
+        val rationale: String,
+        val extraWarnings: List<String>,
+    )
+
     fun build(
         request: String,
         mode: SkillSelectionMode,
@@ -110,103 +133,28 @@ object SkillDynamicPromptBuilder {
         includeReferences: Boolean = false,
         referenceBudgetChars: Int = DEFAULT_REFERENCE_BUDGET_CHARS,
     ): SkillDynamicPrompt {
-        val redactedRequest = redactor(request.trim())
-        val redactedAdjustment = adjustment?.trim()?.takeIf { it.isNotEmpty() }?.let(redactor)
-        var maskedTotal = redactedRequest.count + (redactedAdjustment?.count ?: 0)
-
-        val safeRequest = sanitizeDelimited(
-            SkillTextCondenser.condenseForBudget(redactedRequest.text, SkillTextCondenser.SAFE_MODEL_CHARS),
-        )
-        val safeAdjustment = redactedAdjustment?.let {
-            sanitizeDelimited(
-                SkillTextCondenser.condenseForBudget(it.text, SkillTextCondenser.DEFAULT_CHUNK_CHARS),
-            )
-        }
-
-        val warnings = mutableListOf<String>()
+        val inputs = sanitizeInputs(request, adjustment, redactor)
+        var maskedTotal = inputs.maskedCount
+        val pool = selectPoolAndShortlist(request, inputs.requestText, mode, availableSkills, context)
         val missingIds = mutableListOf<String>()
-        val filterResult = if (context != null && mode != SkillSelectionMode.Off) {
-            SkillActivation.filterForContext(availableSkills, context)
-        } else {
-            null
-        }
-        val effectivePool = filterResult?.eligible ?: availableSkills
-        val excludedSkills = filterResult?.excluded.orEmpty().toMutableList()
-
-        val shortlist = if (mode == SkillSelectionMode.Auto && request.isNotBlank()) {
-            SkillShortlistRanker.rank(
-                request = redactedRequest.text,
-                availableSkills = effectivePool,
-                context = null,
-                summaryBudgetChars = MAX_CATALOG_SUMMARY_CHARS,
-            )
-        } else {
-            null
-        }
-        if (shortlist != null) {
-            excludedSkills += shortlist.excluded
-        }
-
-        val resolvedSkills = when (mode) {
-            SkillSelectionMode.Off -> emptyList()
-            SkillSelectionMode.Auto -> effectivePool.filter { it.usableForPrompt }
-            is SkillSelectionMode.Manual -> resolveSelected(listOf(mode.skillId), effectivePool, missingIds)
-            is SkillSelectionMode.Combined -> resolveSelected(mode.skillIds.distinct(), effectivePool, missingIds)
-        }
-
-        if (missingIds.isNotEmpty()) {
-            warnings += "Skills não encontradas ou indisponíveis: ${missingIds.joinToString(", ")}."
-        }
-
-        val conflictReport = if (mode is SkillSelectionMode.Combined && resolvedSkills.size >= 2) {
-            SkillConflictAnalyzer.analyze(resolvedSkills, redactedRequest.text)
-        } else {
-            null
-        }
-        if (conflictReport != null && conflictReport.conflicts.isNotEmpty()) {
-            warnings += conflictReport.conflicts.map { "Conflito em Combinado: ${it.explanation} ${it.resolutionHint}" }
-        }
-
-        val (selectedRefs, omittedRefs) = if (includeReferences && (mode is SkillSelectionMode.Manual || mode is SkillSelectionMode.Combined)) {
-            SkillReferenceSelector.select(resolvedSkills, redactedRequest.text, referenceBudgetChars)
-        } else {
-            emptyList<SelectedReference>() to emptyList()
-        }
-        val omittedMaterials = (omittedRefs + shortlist?.omittedForBudget.orEmpty()).distinct()
-        if (omittedMaterials.isNotEmpty()) {
-            warnings += "Material omitido por orçamento: ${omittedMaterials.joinToString(", ") { "${it.skillId}:${it.title}" }}."
-        }
-
-        val toolsWarningSkills = when (mode) {
-            is SkillSelectionMode.Manual, is SkillSelectionMode.Combined ->
-                resolvedSkills.filter { it.referencesExternalToolsOrScripts }
-            else -> emptyList()
-        }
-        if (toolsWarningSkills.isNotEmpty()) {
-            val names = toolsWarningSkills.joinToString(", ") { it.name }
-            warnings += "Aviso: $names cita ferramentas ou scripts. Eles são apenas referência textual para a IA de destino e nunca são executados pelo app."
-        }
-
-        val perSkillBudget = when (resolvedSkills.size) {
-            0, 1 -> SkillTextCondenser.SAFE_SKILL_INSTRUCTIONS_CHARS
-            else -> (SkillTextCondenser.SAFE_SKILL_INSTRUCTIONS_CHARS / resolvedSkills.size).coerceAtLeast(4_000)
-        }
-
-        val sanitizedSkillBodies = if (mode is SkillSelectionMode.Manual || mode is SkillSelectionMode.Combined) {
-            resolvedSkills.map { skill ->
-                val report = redactor(skill.instructions)
-                maskedTotal += report.count
-                val condensed = SkillTextCondenser.condenseForBudget(report.text, perSkillBudget)
-                skill to sanitizeDelimited(condensed)
-            }
-        } else {
-            emptyList()
-        }
+        val resolvedSkills = resolveSkillsForMode(mode, pool.effectivePool, missingIds)
+        val conflictReport = analyzeCombinedConflicts(mode, resolvedSkills, inputs.requestText)
+        val (selectedRefs, omittedRefs) = selectReferencesForMode(
+            includeReferences = includeReferences,
+            mode = mode,
+            resolvedSkills = resolvedSkills,
+            requestText = inputs.requestText,
+            budgetChars = referenceBudgetChars,
+        )
+        val omittedMaterials = (omittedRefs + pool.shortlist?.omittedForBudget.orEmpty()).distinct()
+        val warnings = collectBuildWarnings(mode, resolvedSkills, missingIds, conflictReport, omittedMaterials)
+        val (sanitizedSkillBodies, skillMasked) = sanitizeSkillBodies(mode, resolvedSkills, redactor)
+        maskedTotal += skillMasked
 
         val system = buildSystemPrompt(
             mode = mode,
             resolvedSkills = resolvedSkills,
-            availableSkills = effectivePool,
+            availableSkills = pool.effectivePool,
             sanitizedSkillBodies = sanitizedSkillBodies,
             conflictReport = conflictReport,
             selectedReferences = selectedRefs,
@@ -215,13 +163,9 @@ object SkillDynamicPromptBuilder {
         ) {
             maskedTotal += it
         }
-        val user = buildUserMessage(safeRequest, safeAdjustment, warnings)
-        val includedFull = (mode is SkillSelectionMode.Manual || mode is SkillSelectionMode.Combined) && resolvedSkills.isNotEmpty()
-        val eligibleIds = when (mode) {
-            SkillSelectionMode.Off -> emptyList()
-            SkillSelectionMode.Auto, is SkillSelectionMode.Manual, is SkillSelectionMode.Combined ->
-                resolvedSkills.map { it.id }.distinct()
-        }
+        val user = buildUserMessage(inputs.safeRequest, inputs.safeAdjustment, warnings)
+        val includedFull = isManualOrCombined(mode) && resolvedSkills.isNotEmpty()
+        val eligibleIds = if (mode == SkillSelectionMode.Off) emptyList() else resolvedSkills.map { it.id }.distinct()
 
         return SkillDynamicPrompt(
             system = system,
@@ -232,12 +176,142 @@ object SkillDynamicPromptBuilder {
             missingSkillIds = missingIds,
             eligibleSkillIds = eligibleIds,
             includedFullInstructions = includedFull,
-            excludedSkills = excludedSkills,
-            shortlist = shortlist,
+            excludedSkills = pool.excludedSkills,
+            shortlist = pool.shortlist,
             conflictReport = conflictReport,
             selectedReferences = selectedRefs,
             omittedMaterials = omittedMaterials,
         )
+    }
+
+    private fun isManualOrCombined(mode: SkillSelectionMode): Boolean = mode is SkillSelectionMode.Manual || mode is SkillSelectionMode.Combined
+
+    private fun sanitizeInputs(
+        request: String,
+        adjustment: String?,
+        redactor: (String) -> RedactionReport,
+    ): SanitizedInputs {
+        val redactedRequest = redactor(request.trim())
+        val redactedAdjustment = adjustment?.trim()?.takeIf { it.isNotEmpty() }?.let(redactor)
+        val safeRequest = sanitizeDelimited(
+            SkillTextCondenser.condenseForBudget(redactedRequest.text, SkillTextCondenser.SAFE_MODEL_CHARS),
+        )
+        val safeAdjustment = redactedAdjustment?.let {
+            sanitizeDelimited(
+                SkillTextCondenser.condenseForBudget(it.text, SkillTextCondenser.DEFAULT_CHUNK_CHARS),
+            )
+        }
+        return SanitizedInputs(
+            requestText = redactedRequest.text,
+            safeRequest = safeRequest,
+            safeAdjustment = safeAdjustment,
+            maskedCount = redactedRequest.count + (redactedAdjustment?.count ?: 0),
+        )
+    }
+
+    private fun selectPoolAndShortlist(
+        rawRequest: String,
+        redactedRequestText: String,
+        mode: SkillSelectionMode,
+        availableSkills: List<Skill>,
+        context: SkillActivationContext?,
+    ): PoolSelection {
+        val filterResult = if (context != null && mode != SkillSelectionMode.Off) {
+            SkillActivation.filterForContext(availableSkills, context)
+        } else {
+            null
+        }
+        val effectivePool = filterResult?.eligible ?: availableSkills
+        val shortlist = if (mode == SkillSelectionMode.Auto && rawRequest.isNotBlank()) {
+            SkillShortlistRanker.rank(
+                request = redactedRequestText,
+                availableSkills = effectivePool,
+                context = null,
+                summaryBudgetChars = MAX_CATALOG_SUMMARY_CHARS,
+            )
+        } else {
+            null
+        }
+        val excluded = filterResult?.excluded.orEmpty() + shortlist?.excluded.orEmpty()
+        return PoolSelection(effectivePool, excluded, shortlist)
+    }
+
+    private fun resolveSkillsForMode(
+        mode: SkillSelectionMode,
+        effectivePool: List<Skill>,
+        missingIds: MutableList<String>,
+    ): List<Skill> = when (mode) {
+        SkillSelectionMode.Off -> emptyList()
+        SkillSelectionMode.Auto -> effectivePool.filter { it.usableForPrompt }
+        is SkillSelectionMode.Manual -> resolveSelected(listOf(mode.skillId), effectivePool, missingIds)
+        is SkillSelectionMode.Combined -> resolveSelected(mode.skillIds.distinct(), effectivePool, missingIds)
+    }
+
+    private fun analyzeCombinedConflicts(
+        mode: SkillSelectionMode,
+        resolvedSkills: List<Skill>,
+        requestText: String,
+    ): SkillConflictReport? = if (mode is SkillSelectionMode.Combined && resolvedSkills.size >= 2) {
+        SkillConflictAnalyzer.analyze(resolvedSkills, requestText)
+    } else {
+        null
+    }
+
+    private fun selectReferencesForMode(
+        includeReferences: Boolean,
+        mode: SkillSelectionMode,
+        resolvedSkills: List<Skill>,
+        requestText: String,
+        budgetChars: Int,
+    ): Pair<List<SelectedReference>, List<OmittedMaterial>> = if (includeReferences && isManualOrCombined(mode)) {
+        SkillReferenceSelector.select(resolvedSkills, requestText, budgetChars)
+    } else {
+        emptyList<SelectedReference>() to emptyList()
+    }
+
+    private fun collectBuildWarnings(
+        mode: SkillSelectionMode,
+        resolvedSkills: List<Skill>,
+        missingIds: List<String>,
+        conflictReport: SkillConflictReport?,
+        omittedMaterials: List<OmittedMaterial>,
+    ): List<String> = buildList {
+        if (missingIds.isNotEmpty()) {
+            add("Skills não encontradas ou indisponíveis: ${missingIds.joinToString(", ")}.")
+        }
+        conflictReport?.conflicts?.forEach {
+            add("Conflito em Combinado: ${it.explanation} ${it.resolutionHint}")
+        }
+        if (omittedMaterials.isNotEmpty()) {
+            add("Material omitido por orçamento: ${omittedMaterials.joinToString(", ") { "${it.skillId}:${it.title}" }}.")
+        }
+        if (isManualOrCombined(mode)) {
+            val toolsWarningSkills = resolvedSkills.filter { it.referencesExternalToolsOrScripts }
+            if (toolsWarningSkills.isNotEmpty()) {
+                val names = toolsWarningSkills.joinToString(", ") { it.name }
+                add("Aviso: $names cita ferramentas ou scripts. Eles são apenas referência textual para a IA de destino e nunca são executados pelo app.")
+            }
+        }
+    }
+
+    private fun sanitizeSkillBodies(
+        mode: SkillSelectionMode,
+        resolvedSkills: List<Skill>,
+        redactor: (String) -> RedactionReport,
+    ): Pair<List<Pair<Skill, String>>, Int> {
+        if (!isManualOrCombined(mode)) return emptyList<Pair<Skill, String>>() to 0
+        val perSkillBudget = if (resolvedSkills.size <= 1) {
+            SkillTextCondenser.SAFE_SKILL_INSTRUCTIONS_CHARS
+        } else {
+            (SkillTextCondenser.SAFE_SKILL_INSTRUCTIONS_CHARS / resolvedSkills.size).coerceAtLeast(4_000)
+        }
+        var masked = 0
+        val bodies = resolvedSkills.map { skill ->
+            val report = redactor(skill.instructions)
+            masked += report.count
+            skill to sanitizeDelimited(SkillTextCondenser.condenseForBudget(report.text, perSkillBudget))
+        }
+        return bodies to masked
     }
 
     /** Resultado estruturado da montagem da diretiva de sistema para o Melhorar. */
@@ -299,98 +373,141 @@ object SkillDynamicPromptBuilder {
         eligibleSkillIds: List<String> = resolvedSkills.map { it.id }.distinct(),
         includedFullInstructions: Boolean = mode is SkillSelectionMode.Manual || mode is SkillSelectionMode.Combined,
     ): SkillEnhanceOutput {
+        val contract = parseResponseContract(rawText)
+        val resolvedIds = resolvedSkills.map { it.id }.distinct()
+        val (appliedIds, localWarnings) = resolveAppliedSkills(
+            mode = mode,
+            resolvedIds = resolvedIds,
+            eligibleSkillIds = eligibleSkillIds,
+            hasSelectionHeader = contract.hasSelectionHeader,
+            parsedIds = contract.parsedIds,
+        )
+        // Nunca inferir ConfirmedInvocation a partir da resposta do modelo.
+        val provenance = resolveProvenance(mode, appliedIds, includedFullInstructions)
+        val markdown = SkillTextCondenser.ensureStructuredMarkdown(
+            output = contract.bodyPart,
+            title = "Prompt gerado",
+        )
+        val rationale = contract.rationale.ifEmpty {
+            fallbackRationale(mode, resolvedSkills, contract.hasSelectionHeader, appliedIds)
+        }
+
+        return SkillEnhanceOutput(
+            markdown = markdown,
+            appliedSkillIds = appliedIds,
+            rationale = rationale,
+            warnings = (baseWarnings + contract.extraWarnings + localWarnings).distinct(),
+            maskedSecrets = maskedSecrets,
+            source = source,
+            provenance = provenance,
+            hasSelectionHeader = contract.hasSelectionHeader,
+        )
+    }
+
+    private fun parseResponseContract(rawText: String): ParsedContract {
         val clean = rawText.replace("\r\n", "\n").trim()
         val promptMatch = PROMPT_MARKER.find(clean)
         val hasContract = promptMatch != null
         val headerPart = if (hasContract) clean.substring(0, promptMatch.range.first).trim() else ""
         val bodyPart = if (hasContract) clean.substring(promptMatch.range.last + 1).trim() else clean
-
         val skillsHeaderMatch = if (hasContract) SKILLS_HEADER.find(headerPart) else null
-        val hasSelectionHeader = skillsHeaderMatch != null
         val parsedIds = PromptEnvelopeSupport.splitHeaderList(
             skillsHeaderMatch?.groupValues?.get(1),
             ",",
         ).map { it.trim(' ', '`', '*').trim() }
             .filter { it.isNotEmpty() && !PromptEnvelopeSupport.isNoneMarker(it) }
             .distinct()
-
         val rationale = RATIONALE_HEADER.find(headerPart)?.groupValues?.get(1)?.trim().orEmpty()
         val extraWarnings = PromptEnvelopeSupport.splitHeaderList(
             WARNINGS_HEADER.find(headerPart)?.groupValues?.get(1),
             ";",
         )
+        return ParsedContract(
+            bodyPart = bodyPart,
+            hasSelectionHeader = skillsHeaderMatch != null,
+            parsedIds = parsedIds,
+            rationale = rationale,
+            extraWarnings = extraWarnings,
+        )
+    }
 
+    private fun resolveAppliedSkills(
+        mode: SkillSelectionMode,
+        resolvedIds: List<String>,
+        eligibleSkillIds: List<String>,
+        hasSelectionHeader: Boolean,
+        parsedIds: List<String>,
+    ): Pair<List<String>, List<String>> = when (mode) {
+        SkillSelectionMode.Off -> emptyList<String>() to emptyList()
+        is SkillSelectionMode.Manual, is SkillSelectionMode.Combined ->
+            resolveFixedAppliedSkills(resolvedIds, hasSelectionHeader, parsedIds)
+        SkillSelectionMode.Auto ->
+            resolveAutoAppliedSkills(eligibleSkillIds.distinct().toSet(), hasSelectionHeader, parsedIds)
+    }
+
+    private fun resolveFixedAppliedSkills(
+        resolvedIds: List<String>,
+        hasSelectionHeader: Boolean,
+        parsedIds: List<String>,
+    ): Pair<List<String>, List<String>> {
         val localWarnings = mutableListOf<String>()
-        val resolvedIds = resolvedSkills.map { it.id }.distinct()
-        val eligibleAutoSet = eligibleSkillIds.distinct().toSet()
-
-        val appliedIds = when (mode) {
-            SkillSelectionMode.Off -> emptyList()
-            is SkillSelectionMode.Manual, is SkillSelectionMode.Combined -> {
-                val allowedSet = resolvedIds.toSet()
-                if (hasSelectionHeader) {
-                    val discarded = parsedIds.filterNot { it in allowedSet }
-                    if (discarded.isNotEmpty()) {
-                        localWarnings += "Aviso local: a resposta citou skills fora da seleção resolvida (${discarded.joinToString(", ")}) e elas foram descartadas. Mantidas: ${resolvedIds.joinToString(", ")}."
-                    } else if (parsedIds.isEmpty() && resolvedIds.isNotEmpty()) {
-                        localWarnings += "Aviso local: a resposta não listou as skills selecionadas (${resolvedIds.joinToString(", ")}); a seleção resolvida foi preservada."
-                    }
-                }
-                resolvedIds
-            }
-            is SkillSelectionMode.Auto -> {
-                if (!hasSelectionHeader) {
-                    emptyList()
-                } else {
-                    val accepted = parsedIds.filter { it in eligibleAutoSet }
-                    val discarded = parsedIds.filterNot { it in eligibleAutoSet }
-                    if (discarded.isNotEmpty()) {
-                        localWarnings += "Aviso local: a resposta sugeriu skills fora do conjunto enviado (${discarded.joinToString(", ")}) e elas foram descartadas."
-                    }
-                    accepted
-                }
+        if (hasSelectionHeader) {
+            val allowedSet = resolvedIds.toSet()
+            val discarded = parsedIds.filterNot { it in allowedSet }
+            if (discarded.isNotEmpty()) {
+                localWarnings += "Aviso local: a resposta citou skills fora da seleção resolvida (${discarded.joinToString(", ")}) e elas foram descartadas. Mantidas: ${resolvedIds.joinToString(", ")}."
+            } else if (parsedIds.isEmpty() && resolvedIds.isNotEmpty()) {
+                localWarnings += "Aviso local: a resposta não listou as skills selecionadas (${resolvedIds.joinToString(", ")}); a seleção resolvida foi preservada."
             }
         }
+        return resolvedIds to localWarnings
+    }
 
-        // Nunca inferir ConfirmedInvocation a partir da resposta do modelo.
-        val provenance = when {
-            appliedIds.isEmpty() -> null
-            includedFullInstructions && (mode is SkillSelectionMode.Manual || mode is SkillSelectionMode.Combined) ->
-                SkillProvenance.InstructionsIncluded
-            else -> SkillProvenance.SuggestedFromSummary
+    private fun resolveAutoAppliedSkills(
+        eligibleAutoSet: Set<String>,
+        hasSelectionHeader: Boolean,
+        parsedIds: List<String>,
+    ): Pair<List<String>, List<String>> {
+        if (!hasSelectionHeader) return emptyList<String>() to emptyList()
+        val accepted = parsedIds.filter { it in eligibleAutoSet }
+        val discarded = parsedIds.filterNot { it in eligibleAutoSet }
+        val warnings = if (discarded.isNotEmpty()) {
+            listOf("Aviso local: a resposta sugeriu skills fora do conjunto enviado (${discarded.joinToString(", ")}) e elas foram descartadas.")
+        } else {
+            emptyList()
         }
+        return accepted to warnings
+    }
 
-        val markdown = SkillTextCondenser.ensureStructuredMarkdown(
-            output = bodyPart,
-            title = "Prompt gerado",
-        )
+    private fun resolveProvenance(
+        mode: SkillSelectionMode,
+        appliedIds: List<String>,
+        includedFullInstructions: Boolean,
+    ): SkillProvenance? = when {
+        appliedIds.isEmpty() -> null
+        includedFullInstructions && isManualOrCombined(mode) -> SkillProvenance.InstructionsIncluded
+        else -> SkillProvenance.SuggestedFromSummary
+    }
 
-        return SkillEnhanceOutput(
-            markdown = markdown,
-            appliedSkillIds = appliedIds,
-            rationale = rationale.ifEmpty {
-                when (mode) {
-                    is SkillSelectionMode.Manual -> resolvedSkills.firstOrNull()?.let { "Estratégia aplicada: ${it.name}." }.orEmpty()
-                    is SkillSelectionMode.Combined ->
-                        if (resolvedSkills.isNotEmpty()) {
-                            "Skills combinadas: ${resolvedSkills.joinToString(", ") { it.name }}."
-                        } else {
-                            ""
-                        }
-                    SkillSelectionMode.Auto -> when {
-                        !hasSelectionHeader -> "Resposta sem cabeçalho de seleção; nenhuma skill foi atribuída automaticamente."
-                        appliedIds.isEmpty() -> "Nenhuma skill sugerida para este pedido."
-                        else -> "Sugestão automática dentro do catálogo enviado."
-                    }
-                    SkillSelectionMode.Off -> ""
-                }
-            },
-            warnings = (baseWarnings + extraWarnings + localWarnings).distinct(),
-            maskedSecrets = maskedSecrets,
-            source = source,
-            provenance = provenance,
-            hasSelectionHeader = hasSelectionHeader,
-        )
+    private fun fallbackRationale(
+        mode: SkillSelectionMode,
+        resolvedSkills: List<Skill>,
+        hasSelectionHeader: Boolean,
+        appliedIds: List<String>,
+    ): String = when (mode) {
+        is SkillSelectionMode.Manual -> resolvedSkills.firstOrNull()?.let { "Estratégia aplicada: ${it.name}." }.orEmpty()
+        is SkillSelectionMode.Combined ->
+            if (resolvedSkills.isNotEmpty()) {
+                "Skills combinadas: ${resolvedSkills.joinToString(", ") { it.name }}."
+            } else {
+                ""
+            }
+        SkillSelectionMode.Auto -> when {
+            !hasSelectionHeader -> "Resposta sem cabeçalho de seleção; nenhuma skill foi atribuída automaticamente."
+            appliedIds.isEmpty() -> "Nenhuma skill sugerida para este pedido."
+            else -> "Sugestão automática dentro do catálogo enviado."
+        }
+        SkillSelectionMode.Off -> ""
     }
 
     private fun resolveSelected(

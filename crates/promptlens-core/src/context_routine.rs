@@ -1110,7 +1110,8 @@ pesquisar -> planejar -> revisar";
             ],
             "projectVariantAllowed": false
         }"#;
-        let legacy = reopen_saved_routine(legacy_json).expect("legacy routine must remain readable");
+        let legacy =
+            reopen_saved_routine(legacy_json).expect("legacy routine must remain readable");
         assert!(!legacy.project_variant_allowed);
         assert!(legacy.steps[0].skill_binding.is_none());
         assert!(legacy.steps[0].acceptance_evidence.is_empty());
@@ -1160,7 +1161,10 @@ pesquisar -> planejar -> revisar";
         assert!(!reopened.project_variant_allowed);
         assert!(reopened.steps[0].skill_binding.is_none());
         assert_eq!(
-            reopened.steps[1].skill_binding.as_ref().map(|b| b.skill.id.as_str()),
+            reopened.steps[1]
+                .skill_binding
+                .as_ref()
+                .map(|b| b.skill.id.as_str()),
             Some("skill-plano")
         );
         assert_eq!(reopened.steps[1].acceptance_evidence, "plano aprovado");
@@ -1173,7 +1177,10 @@ pesquisar -> planejar -> revisar";
         assert!(contracts[0].skill_binding.is_none());
         assert!(contracts[2].skill_binding.is_none());
         assert_eq!(
-            contracts[1].skill_binding.as_ref().map(|b| b.skill.id.as_str()),
+            contracts[1]
+                .skill_binding
+                .as_ref()
+                .map(|b| b.skill.id.as_str()),
             Some("skill-plano")
         );
     }

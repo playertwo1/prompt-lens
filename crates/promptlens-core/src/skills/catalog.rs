@@ -90,8 +90,7 @@ pub struct SkillRef {
 }
 
 /// Aviso explícito: metadados de ferramentas e disponibilidade nunca concedem permissões.
-pub const TOOL_METADATA_DISCLAIMER_PT: &str =
-    "Metadados de ferramentas e disponibilidade são apenas informativos e nunca concedem permissões.";
+pub const TOOL_METADATA_DISCLAIMER_PT: &str = "Metadados de ferramentas e disponibilidade são apenas informativos e nunca concedem permissões.";
 /// Aviso explícito (EN): metadados de ferramentas e disponibilidade nunca concedem permissões.
 pub const TOOL_METADATA_DISCLAIMER_EN: &str =
     "Tool and availability metadata are informational only and never grant permissions.";
@@ -177,32 +176,56 @@ impl ContextExclusionReason {
         let pt = lang == Lang::PtBr;
         match self {
             Self::TooLarge => {
-                if pt { "skill excede o limite de tamanho".into() }
-                else { "skill exceeds size limit".into() }
+                if pt {
+                    "skill excede o limite de tamanho".into()
+                } else {
+                    "skill exceeds size limit".into()
+                }
             }
             Self::NotUserInvocable => {
-                if pt { "não está disponível no menu do usuário".into() }
-                else { "not available in the user menu".into() }
+                if pt {
+                    "não está disponível no menu do usuário".into()
+                } else {
+                    "not available in the user menu".into()
+                }
             }
             Self::NotModelSelectable => {
-                if pt { "não está habilitada para seleção automática pelo modelo".into() }
-                else { "not enabled for automatic model selection".into() }
+                if pt {
+                    "não está habilitada para seleção automática pelo modelo".into()
+                } else {
+                    "not enabled for automatic model selection".into()
+                }
             }
             Self::NotAgentPreload => {
-                if pt { "não está marcada para pré-carga por agente".into() }
-                else { "not marked for agent preload".into() }
+                if pt {
+                    "não está marcada para pré-carga por agente".into()
+                } else {
+                    "not marked for agent preload".into()
+                }
             }
             Self::ScopeMismatch { expected } => {
-                if pt { format!("escopo incompatível (esperado: {})", expected.join(", ")) }
-                else { format!("scope mismatch (expected: {})", expected.join(", ")) }
+                if pt {
+                    format!("escopo incompatível (esperado: {})", expected.join(", "))
+                } else {
+                    format!("scope mismatch (expected: {})", expected.join(", "))
+                }
             }
             Self::TargetMismatch { expected } => {
-                if pt { format!("destino incompatível (esperado: {})", expected.join(", ")) }
-                else { format!("target mismatch (expected: {})", expected.join(", ")) }
+                if pt {
+                    format!("destino incompatível (esperado: {})", expected.join(", "))
+                } else {
+                    format!("target mismatch (expected: {})", expected.join(", "))
+                }
             }
             Self::PathMismatch { expected } => {
-                if pt { format!("nenhum caminho ativo corresponde a: {}", expected.join(", ")) }
-                else { format!("no active path matches: {}", expected.join(", ")) }
+                if pt {
+                    format!(
+                        "nenhum caminho ativo corresponde a: {}",
+                        expected.join(", ")
+                    )
+                } else {
+                    format!("no active path matches: {}", expected.join(", "))
+                }
             }
         }
     }
@@ -250,9 +273,7 @@ pub fn validate_local_reference_path(rel_path: &str) -> bool {
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         return false;
     }
-    !trimmed
-        .split(['/', '\\'])
-        .any(|seg| seg == "..")
+    !trimmed.split(['/', '\\']).any(|seg| seg == "..")
 }
 
 /// Seleciona referências/exemplos textuais opcionais respeitando o orçamento de caracteres (C3.5).
@@ -603,7 +624,10 @@ impl Skill {
 
     /// Aplica escopo, destino, forma de uso e padrões de caminho antes da seleção (C3.2).
     /// Metadados de ferramentas e disponibilidade nunca concedem permissões.
-    pub fn matches_context(&self, filter: &SkillContextFilter) -> Result<(), ContextExclusionReason> {
+    pub fn matches_context(
+        &self,
+        filter: &SkillContextFilter,
+    ) -> Result<(), ContextExclusionReason> {
         if !self.usable_for_prompt() {
             return Err(ContextExclusionReason::TooLarge);
         }
@@ -1597,7 +1621,11 @@ fn split_header_list(raw: &str) -> Vec<String> {
     let trimmed = raw.trim().trim_start_matches('[').trim_end_matches(']');
     trimmed
         .split([',', ';'])
-        .map(|item| item.trim().trim_start_matches("- ").trim_matches(['"', '\'']))
+        .map(|item| {
+            item.trim()
+                .trim_start_matches("- ")
+                .trim_matches(['"', '\''])
+        })
         .filter(|item| !item.is_empty())
         .map(str::to_string)
         .collect()

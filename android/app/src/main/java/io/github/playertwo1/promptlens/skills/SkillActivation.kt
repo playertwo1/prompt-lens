@@ -110,9 +110,6 @@ data class SkillCatalogDiagnosticReport(
 
 /** Utilitários determinísticos de ativação, ranking local, conflitos, referências e diagnóstico (C3.2–C3.6). */
 object SkillActivation {
-    private const val MIN_SHORTLIST_SCORE = 3
-    private const val DEFAULT_MAX_SHORTLIST = 3
-
     private val EXTERNAL_URL = Regex("""(?i)\b(https?|file|ftp)://\S+""")
     private val STOP_WORDS = setOf(
         "de", "da", "do", "das", "dos", "e", "o", "a", "os", "as", "um", "uma", "uns", "umas",
@@ -120,13 +117,6 @@ object SkillActivation {
         "me", "meu", "minha", "este", "esta", "esse", "essa", "isso", "isto", "mais", "menos",
         "como", "qual", "quais", "ser", "ter", "foi", "sao", "nao", "sim", "ou", "ja",
         "the", "and", "for", "with", "from", "that", "this", "are", "was", "have", "has",
-    )
-
-    private val CHECK_RULES: List<Pair<String, List<String>>> = listOf(
-        "citar trecho literal do pedido original" to listOf("literal", "quote", "trecho"),
-        "preservar intenção e restrições explícitas do usuário" to listOf("restric", "intencao", "original"),
-        "listar pontos em aberto sem inventar fatos" to listOf("aberto", "lacuna", "nao invent", "não invent"),
-        "nunca conceder permissões nem executar comandos/scripts" to listOf("permiss", "comando", "script", "execut"),
     )
 
     fun normalize(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFD)
@@ -268,12 +258,10 @@ object SkillShortlistRanker {
         var usedChars = 0
 
         for (entry in ordered) {
+            val lineChars = entry.skill.id.length + entry.skill.name.length + entry.skill.visibleSummary.length + 24
             if (kept.size >= maxSelected) {
                 excluded += ExcludedSkill(entry.skill.id, entry.skill.name, "limite da lista curta ($maxSelected)")
-                continue
-            }
-            val lineChars = entry.skill.id.length + entry.skill.name.length + entry.skill.visibleSummary.length + 24
-            if (summaryBudgetChars > 0 && usedChars + lineChars > summaryBudgetChars) {
+            } else if (summaryBudgetChars > 0 && usedChars + lineChars > summaryBudgetChars) {
                 omitted += OmittedMaterial(
                     skillId = entry.skill.id,
                     title = entry.skill.name,
@@ -281,10 +269,10 @@ object SkillShortlistRanker {
                     chars = lineChars,
                 )
                 excluded += ExcludedSkill(entry.skill.id, entry.skill.name, "omitida por orçamento de contexto")
-                continue
+            } else {
+                kept += entry
+                usedChars += lineChars
             }
-            kept += entry
-            usedChars += lineChars
         }
 
         return SkillShortlistResult(
@@ -496,113 +484,146 @@ object SkillCatalogDiagnostics {
     ): SkillCatalogDiagnosticReport {
         val diagnostics = mutableListOf<SkillCatalogDiagnostic>()
         val byId = skills.groupBy { it.id }
-
-        // Duplicadas por id
-        byId.filterValues { it.size > 1 }.forEach { (id, group) ->
-            diagnostics += SkillCatalogDiagnostic(
-                kind = CatalogDiagnosticKind.DuplicateId,
-                skillIds = List(group.size) { id },
-                message = "ID duplicado '$id' encontrado ${group.size} vezes no catálogo.",
-            )
-        }
-
-        // Duplicadas por nome normalizado
-        skills.groupBy { SkillActivation.normalize(it.name) }
-            .filter { (k, v) -> k.isNotEmpty() && v.map { it.id }.distinct().size > 1 }
-            .forEach { (name, group) ->
-                val ids = group.map { it.id }.distinct()
-                diagnostics += SkillCatalogDiagnostic(
-                    kind = CatalogDiagnosticKind.DuplicateName,
-                    skillIds = ids,
-                    message = "Nome normalizado ambíguo '$name' compartilhado por: ${ids.joinToString(", ")}.",
-                )
-            }
-
-        // Ausentes
         val presentIds = byId.keys
-        requestedIds.distinct().filter { it !in presentIds }.forEach { missingId ->
-            diagnostics += SkillCatalogDiagnostic(
-                kind = CatalogDiagnosticKind.Missing,
-                skillIds = listOf(missingId),
-                message = "Skill solicitada '$missingId' está ausente no catálogo local.",
-            )
-        }
 
-        // Conflitos e metadados legados
-        val seenConflicts = mutableSetOf<Pair<String, String>>()
-        for (skill in skills) {
-            if (skill.blocks.isNotEmpty()) {
-                diagnostics += SkillCatalogDiagnostic(
-                    kind = if (skill.referencesExternalToolsOrScripts) {
-                        CatalogDiagnosticKind.ExternalToolReferenceOnly
-                    } else {
-                        CatalogDiagnosticKind.Blocked
-                    },
-                    skillIds = listOf(skill.id),
-                    message = if (skill.referencesExternalToolsOrScripts) {
-                        "Skill '${skill.id}' cita ferramentas/scripts apenas como referência textual; nenhuma permissão é concedida."
-                    } else {
-                        "Skill '${skill.id}' possui bloqueio: ${skill.blocks.joinToString(", ")}."
-                    },
-                )
-            }
-            if (skill.whenToUse.isEmpty() && skill.whenNotToUse.isEmpty()) {
-                diagnostics += SkillCatalogDiagnostic(
-                    kind = CatalogDiagnosticKind.LegacyMetadata,
-                    skillIds = listOf(skill.id),
-                    message = "Skill '${skill.id}' está no formato legado (sem whenToUse/whenNotToUse); continua utilizável.",
-                )
-            }
-            for (otherId in skill.conflictsWith) {
-                if (otherId in presentIds) {
-                    val pair = listOf(skill.id, otherId).sorted().let { it[0] to it[1] }
-                    if (seenConflicts.add(pair)) {
-                        diagnostics += SkillCatalogDiagnostic(
-                            kind = CatalogDiagnosticKind.Conflict,
-                            skillIds = listOf(pair.first, pair.second),
-                            message = "Conflito declarado entre '${pair.first}' e '${pair.second}'.",
-                        )
-                    }
-                }
-            }
-        }
+        collectDuplicateDiagnostics(skills, byId, diagnostics)
+        collectMissingDiagnostics(requestedIds, presentIds, diagnostics)
+        collectSkillMetadataDiagnostics(skills, presentIds, diagnostics)
 
-        // Compatibilidade por destino
         val normTarget = target?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-        val compat = LinkedHashMap<String, TargetCompatibility>()
-        for (skill in skills.distinctBy { it.id }) {
-            val status = when {
-                normTarget == null -> TargetCompatibility.Unknown
-                skill.supportedTargets.isEmpty() -> {
-                    if (skill.referencesExternalToolsOrScripts) {
-                        TargetCompatibility.Unknown
-                    } else {
-                        TargetCompatibility.Compatible
-                    }
-                }
-                normTarget in skill.supportedTargets.map { it.trim().lowercase() } -> TargetCompatibility.Compatible
-                else -> TargetCompatibility.Incompatible
-            }
-            compat[skill.id] = status
-            if (status == TargetCompatibility.Incompatible) {
-                diagnostics += SkillCatalogDiagnostic(
-                    kind = CatalogDiagnosticKind.TargetIncompatible,
-                    skillIds = listOf(skill.id),
-                    message = "Skill '${skill.id}' não declara suporte ao destino '$normTarget'.",
-                )
-            } else if (normTarget != null && status == TargetCompatibility.Unknown && skill.referencesExternalToolsOrScripts) {
-                diagnostics += SkillCatalogDiagnostic(
-                    kind = CatalogDiagnosticKind.TargetUnknown,
-                    skillIds = listOf(skill.id),
-                    message = "Compatibilidade de '${skill.id}' com '$normTarget' é desconhecida (cita ferramentas/scripts externos).",
-                )
-            }
-        }
+        val compat = evaluateTargetCompatibility(skills, normTarget, diagnostics)
 
         return SkillCatalogDiagnosticReport(
             target = normTarget,
             compatibilityBySkillId = compat,
             diagnostics = diagnostics,
         )
+    }
+
+    private fun collectDuplicateDiagnostics(
+        skills: List<Skill>,
+        byId: Map<String, List<Skill>>,
+        out: MutableList<SkillCatalogDiagnostic>,
+    ) {
+        byId.filterValues { it.size > 1 }.forEach { (id, group) ->
+            out += SkillCatalogDiagnostic(
+                kind = CatalogDiagnosticKind.DuplicateId,
+                skillIds = List(group.size) { id },
+                message = "ID duplicado '$id' encontrado ${group.size} vezes no catálogo.",
+            )
+        }
+        skills.groupBy { SkillActivation.normalize(it.name) }
+            .filter { (k, v) -> k.isNotEmpty() && v.map { it.id }.distinct().size > 1 }
+            .forEach { (name, group) ->
+                val ids = group.map { it.id }.distinct()
+                out += SkillCatalogDiagnostic(
+                    kind = CatalogDiagnosticKind.DuplicateName,
+                    skillIds = ids,
+                    message = "Nome normalizado ambíguo '$name' compartilhado por: ${ids.joinToString(", ")}.",
+                )
+            }
+    }
+
+    private fun collectMissingDiagnostics(
+        requestedIds: List<String>,
+        presentIds: Set<String>,
+        out: MutableList<SkillCatalogDiagnostic>,
+    ) {
+        requestedIds.distinct().filter { it !in presentIds }.forEach { missingId ->
+            out += SkillCatalogDiagnostic(
+                kind = CatalogDiagnosticKind.Missing,
+                skillIds = listOf(missingId),
+                message = "Skill solicitada '$missingId' está ausente no catálogo local.",
+            )
+        }
+    }
+
+    private fun collectSkillMetadataDiagnostics(
+        skills: List<Skill>,
+        presentIds: Set<String>,
+        out: MutableList<SkillCatalogDiagnostic>,
+    ) {
+        val seenConflicts = mutableSetOf<Pair<String, String>>()
+        for (skill in skills) {
+            if (skill.blocks.isNotEmpty()) {
+                out += buildBlockedDiagnostic(skill)
+            }
+            if (skill.whenToUse.isEmpty() && skill.whenNotToUse.isEmpty()) {
+                out += SkillCatalogDiagnostic(
+                    kind = CatalogDiagnosticKind.LegacyMetadata,
+                    skillIds = listOf(skill.id),
+                    message = "Skill '${skill.id}' está no formato legado (sem whenToUse/whenNotToUse); continua utilizável.",
+                )
+            }
+            collectDeclaredConflicts(skill, presentIds, seenConflicts, out)
+        }
+    }
+
+    private fun buildBlockedDiagnostic(skill: Skill): SkillCatalogDiagnostic = if (skill.referencesExternalToolsOrScripts) {
+        SkillCatalogDiagnostic(
+            kind = CatalogDiagnosticKind.ExternalToolReferenceOnly,
+            skillIds = listOf(skill.id),
+            message = "Skill '${skill.id}' cita ferramentas/scripts apenas como referência textual; nenhuma permissão é concedida.",
+        )
+    } else {
+        SkillCatalogDiagnostic(
+            kind = CatalogDiagnosticKind.Blocked,
+            skillIds = listOf(skill.id),
+            message = "Skill '${skill.id}' possui bloqueio: ${skill.blocks.joinToString(", ")}.",
+        )
+    }
+
+    private fun collectDeclaredConflicts(
+        skill: Skill,
+        presentIds: Set<String>,
+        seenConflicts: MutableSet<Pair<String, String>>,
+        out: MutableList<SkillCatalogDiagnostic>,
+    ) {
+        for (otherId in skill.conflictsWith) {
+            if (otherId in presentIds) {
+                val pair = listOf(skill.id, otherId).sorted().let { it[0] to it[1] }
+                if (seenConflicts.add(pair)) {
+                    out += SkillCatalogDiagnostic(
+                        kind = CatalogDiagnosticKind.Conflict,
+                        skillIds = listOf(pair.first, pair.second),
+                        message = "Conflito declarado entre '${pair.first}' e '${pair.second}'.",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun evaluateTargetCompatibility(
+        skills: List<Skill>,
+        normTarget: String?,
+        out: MutableList<SkillCatalogDiagnostic>,
+    ): Map<String, TargetCompatibility> {
+        val compat = LinkedHashMap<String, TargetCompatibility>()
+        for (skill in skills.distinctBy { it.id }) {
+            val status = resolveTargetStatus(skill, normTarget)
+            compat[skill.id] = status
+            if (status == TargetCompatibility.Incompatible) {
+                out += SkillCatalogDiagnostic(
+                    kind = CatalogDiagnosticKind.TargetIncompatible,
+                    skillIds = listOf(skill.id),
+                    message = "Skill '${skill.id}' não declara suporte ao destino '$normTarget'.",
+                )
+            } else if (normTarget != null && status == TargetCompatibility.Unknown && skill.referencesExternalToolsOrScripts) {
+                out += SkillCatalogDiagnostic(
+                    kind = CatalogDiagnosticKind.TargetUnknown,
+                    skillIds = listOf(skill.id),
+                    message = "Compatibilidade de '${skill.id}' com '$normTarget' é desconhecida (cita ferramentas/scripts externos).",
+                )
+            }
+        }
+        return compat
+    }
+
+    private fun resolveTargetStatus(skill: Skill, normTarget: String?): TargetCompatibility = when {
+        normTarget == null -> TargetCompatibility.Unknown
+        skill.supportedTargets.isEmpty() ->
+            if (skill.referencesExternalToolsOrScripts) TargetCompatibility.Unknown else TargetCompatibility.Compatible
+        normTarget in skill.supportedTargets.map { it.trim().lowercase() } -> TargetCompatibility.Compatible
+        else -> TargetCompatibility.Incompatible
     }
 }

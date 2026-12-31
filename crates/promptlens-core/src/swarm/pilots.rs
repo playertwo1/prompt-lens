@@ -23,14 +23,26 @@ pub enum ExecutionEvidenceState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PilotIssue {
-    InvalidBaseMode { expected: String, got: String },
-    EmptyField { field: String },
-    DuplicateRole { role: String },
+    InvalidBaseMode {
+        expected: String,
+        got: String,
+    },
+    EmptyField {
+        field: String,
+    },
+    DuplicateRole {
+        role: String,
+    },
     ContractNotFrozen,
-    AuthorMatchesVerifier { role: String },
+    AuthorMatchesVerifier {
+        role: String,
+    },
     MissingVerifiers,
     R12ScopeViolated,
-    ObjectionMissingMetadata { objection_id: String, field: String },
+    ObjectionMissingMetadata {
+        objection_id: String,
+        field: String,
+    },
     ObjectionVersionMismatch {
         objection_id: String,
         expected: String,
@@ -259,9 +271,8 @@ pub fn simulate_contract_incompatibility(
             for (key, base_val) in &base_map {
                 match cand_map.get(key) {
                     None => {
-                        breaking_changes.push(format!(
-                            "Chave `{key}` ausente no exemplo JSON de saída."
-                        ));
+                        breaking_changes
+                            .push(format!("Chave `{key}` ausente no exemplo JSON de saída."));
                     }
                     Some(cand_val) if json_type_name(base_val) != json_type_name(cand_val) => {
                         breaking_changes.push(format!(
@@ -597,11 +608,14 @@ pub fn evaluate_promotion_decision(
         };
     if quality_gain || effort_reduction {
         PromotionDecision::Promote {
-            reason: "Ganho observável de qualidade ou redução de esforço comprovado no destino.".into(),
+            reason: "Ganho observável de qualidade ou redução de esforço comprovado no destino."
+                .into(),
         }
     } else {
         PromotionDecision::RejectKeepSimple {
-            reason: "Empate ou ausência de ganho frente à opção mais simples: manter opção simples.".into(),
+            reason:
+                "Empate ou ausência de ganho frente à opção mais simples: manter opção simples."
+                    .into(),
         }
     }
 }
@@ -887,8 +901,16 @@ mod tests {
             experimental_opt_in: true,
         };
         let issues = validate_reconciliation_pilot(&pilot).unwrap_err();
-        assert!(issues.iter().any(|i| matches!(i, PilotIssue::AuthorMatchesVerifier { .. })));
-        assert!(issues.iter().any(|i| matches!(i, PilotIssue::R12ScopeViolated)));
+        assert!(
+            issues
+                .iter()
+                .any(|i| matches!(i, PilotIssue::AuthorMatchesVerifier { .. }))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| matches!(i, PilotIssue::R12ScopeViolated))
+        );
     }
 
     // --- C5.4 & CPC5 ---

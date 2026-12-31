@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -206,36 +207,41 @@ internal object SkillFileCodec {
         put("source", s.source)
         put("language", s.language)
         put("blocks", buildJsonArray { s.blocks.forEach { add(it.name) } })
-        if (s.whenToUse.isNotEmpty()) put("whenToUse", buildJsonArray { s.whenToUse.forEach { add(it) } })
-        if (s.whenNotToUse.isNotEmpty()) put("whenNotToUse", buildJsonArray { s.whenNotToUse.forEach { add(it) } })
-        if (s.inputs.isNotEmpty()) put("inputs", buildJsonArray { s.inputs.forEach { add(it) } })
-        if (s.outputs.isNotEmpty()) put("outputs", buildJsonArray { s.outputs.forEach { add(it) } })
-        if (s.conflictsWith.isNotEmpty()) put("conflictsWith", buildJsonArray { s.conflictsWith.forEach { add(it) } })
+        encodeC3Metadata(s)
+        encodeActivationFlags(s)
+        if (s.references.isNotEmpty()) {
+            put("references", buildJsonArray { s.references.forEach { add(encodeReference(it)) } })
+        }
+    }
+
+    private fun JsonObjectBuilder.putStringsIfNotEmpty(key: String, values: Collection<String>) {
+        if (values.isNotEmpty()) {
+            put(key, buildJsonArray { values.forEach { add(it) } })
+        }
+    }
+
+    private fun JsonObjectBuilder.encodeC3Metadata(s: Skill) {
+        putStringsIfNotEmpty("whenToUse", s.whenToUse)
+        putStringsIfNotEmpty("whenNotToUse", s.whenNotToUse)
+        putStringsIfNotEmpty("inputs", s.inputs)
+        putStringsIfNotEmpty("outputs", s.outputs)
+        putStringsIfNotEmpty("conflictsWith", s.conflictsWith)
+        putStringsIfNotEmpty("supportedTargets", s.supportedTargets)
+        putStringsIfNotEmpty("pathPatterns", s.pathPatterns)
+        s.scope?.let { put("scope", it) }
+    }
+
+    private fun JsonObjectBuilder.encodeActivationFlags(s: Skill) {
         if (!s.userInvocable) put("userInvocable", false)
         if (!s.modelSelectable) put("modelSelectable", false)
         if (s.agentPreload) put("agentPreload", true)
-        if (s.supportedTargets.isNotEmpty()) put("supportedTargets", buildJsonArray { s.supportedTargets.forEach { add(it) } })
-        if (s.pathPatterns.isNotEmpty()) put("pathPatterns", buildJsonArray { s.pathPatterns.forEach { add(it) } })
-        s.scope?.let { put("scope", it) }
-        if (s.references.isNotEmpty()) {
-            put(
-                "references",
-                buildJsonArray {
-                    s.references.forEach { ref ->
-                        add(
-                            buildJsonObject {
-                                put("id", ref.id)
-                                put("title", ref.title)
-                                put("content", ref.content)
-                                if (ref.keywords.isNotEmpty()) {
-                                    put("keywords", buildJsonArray { ref.keywords.forEach { add(it) } })
-                                }
-                            },
-                        )
-                    }
-                },
-            )
-        }
+    }
+
+    private fun encodeReference(ref: SkillReference): JsonObject = buildJsonObject {
+        put("id", ref.id)
+        put("title", ref.title)
+        put("content", ref.content)
+        putStringsIfNotEmpty("keywords", ref.keywords)
     }
 
     fun decode(root: JsonObject): Decoded<CatalogData> = versioned(root, SCHEMA) { obj ->

@@ -1380,7 +1380,11 @@ fn c2_gather_and_assemble_agree_on_unique_alias_and_report_collision() {
         )
         .unwrap();
     assert!(b_col.invoked_capability.is_none());
-    assert!(b_col.notes.contains(&"note.capability_collision".to_string()));
+    assert!(
+        b_col
+            .notes
+            .contains(&"note.capability_collision".to_string())
+    );
     let col = b_col.invoked_collision.expect("invoked_collision");
     assert_eq!(col.trigger, "/frontend-polish");
     assert_eq!(col.paths.len(), 2);

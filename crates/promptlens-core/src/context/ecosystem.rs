@@ -319,6 +319,7 @@ pub fn format_capabilities_catalog(caps: &[Capability], max_chars: usize) -> Str
 /// 1. Primeiro grafia exata (case-insensitive, mesmo prefixo).
 /// 2. Se não houver match exato, alias normalizado único (`- _ :` ↔ `.`) no mesmo escopo
 ///    (rejeitando `$HOME` para `/home` via `is_skill_identifier`).
+///
 /// Em caso de colisão (múltiplos candidatos), retorna `InvokedResolution::Collision` sem desempate silencioso.
 pub fn find_invoked_detailed<'a>(prompt: &str, caps: &'a [Capability]) -> InvokedResolution<'a> {
     let Some(first) = prompt.split_whitespace().next() else {
@@ -341,7 +342,9 @@ pub fn find_invoked_detailed<'a>(prompt: &str, caps: &'a [Capability]) -> Invoke
     let normalized = normalize_cmd(first);
     let aliases: Vec<&'a Capability> = caps
         .iter()
-        .filter(|c| triggers_compatible(first, &c.trigger) && normalize_cmd(&c.trigger) == normalized)
+        .filter(|c| {
+            triggers_compatible(first, &c.trigger) && normalize_cmd(&c.trigger) == normalized
+        })
         .collect();
     match aliases.len() {
         0 => InvokedResolution::None,
@@ -824,9 +827,14 @@ mod tests {
         .unwrap();
 
         let listed: Vec<String> = files.iter().map(|s| s.to_string()).collect();
-        let (caps, _) =
-            discover_capabilities_with_mask(dir.path(), &listed, false, true, &CancellationToken::new())
-                .unwrap();
+        let (caps, _) = discover_capabilities_with_mask(
+            dir.path(),
+            &listed,
+            false,
+            true,
+            &CancellationToken::new(),
+        )
+        .unwrap();
 
         // All 3 nested presentation skills are indexed with separate path, declared_name, trigger.
         let pres: Vec<&Capability> = caps
@@ -884,7 +892,10 @@ mod tests {
         };
 
         // Unique alias `/frontend-polish` -> `/frontend:polish`.
-        let single = vec![cap_("/frontend:polish", ".claude/commands/frontend/polish.md")];
+        let single = vec![cap_(
+            "/frontend:polish",
+            ".claude/commands/frontend/polish.md",
+        )];
         assert_eq!(
             find_invoked("/frontend-polish header", &single).map(|c| c.path.as_str()),
             Some(".claude/commands/frontend/polish.md")
@@ -939,9 +950,14 @@ mod tests {
         )
         .unwrap();
         let listed = vec![".claude/commands/danger.md".to_string()];
-        let (caps, _) =
-            discover_capabilities_with_mask(dir.path(), &listed, false, true, &CancellationToken::new())
-                .unwrap();
+        let (caps, _) = discover_capabilities_with_mask(
+            dir.path(),
+            &listed,
+            false,
+            true,
+            &CancellationToken::new(),
+        )
+        .unwrap();
         assert_eq!(caps.len(), 1);
         assert_eq!(caps[0].argument_hint.as_deref(), Some("<file>"));
         assert!(!sentinel.exists(), "discovery must never execute commands");
