@@ -234,6 +234,11 @@ impl RoutineCompilation {
     }
 }
 
+/// Verifica os nomes internos do piloto S17.
+///
+/// C4.1: os nomes internos `esclarecer`, `planejar` e `revisar` **não** equivalem
+/// automaticamente a IDs do catálogo de skills. O vínculo com `SkillRef` é sempre
+/// explícito e opcional via [`super::contracts::StepSkillBinding`].
 fn is_known_skill(skill: &str) -> bool {
     matches!(skill, "esclarecer" | "planejar" | "revisar")
 }

@@ -96,11 +96,187 @@ class SkillPromptEnhancerTest {
         assertTrue(result is SkillEnhanceResult.Success)
         val output = (result as SkillEnhanceResult.Success).output
         assertEquals(listOf(BuiltInSkills.REVIEW), output.appliedSkillIds)
+        assertEquals(SkillProvenance.SuggestedFromSummary, output.provenance)
+        assertTrue(output.hasSelectionHeader)
         assertTrue(output.rationale.contains("Pedido curto"))
         assertTrue(output.markdown.contains("# Objetivo"))
         assertTrue(fake.lastPayload!!.system.contains("Modo: AUTOMÁTICO"))
         assertTrue(fake.lastPayload!!.system.contains("revisar-prompt"))
         assertTrue(fake.lastPayload!!.system.contains("pedidos simples"))
+    }
+
+    @Test
+    fun manualSelectionDiscardsOutOfSelectionAndPhantomIdsAndWarnsWithoutErasingMarkdown() = runTest {
+        val fake = FakeImprover {
+            ImprovedText(
+                text = """
+                SKILLS: revisar-prompt, fantasma, planejar, planejar
+                MOTIVO: Resposta divergiu da seleção manual.
+                AVISOS: nenhum
+                PROMPT:
+                # Plano técnico
+                Etapa 1: definir contrato.
+                """.trimIndent(),
+                source = ResultSource.Provider("FakeAI"),
+            )
+        }
+        val enhancer = SkillPromptEnhancer(
+            availableSkills = { BuiltInSkills.all },
+            improver = fake,
+        )
+        val result = enhancer.enhance(
+            request = "Planejar migração de módulo",
+            mode = SkillSelectionMode.Manual(BuiltInSkills.PLAN),
+        )
+        assertTrue(result is SkillEnhanceResult.Success)
+        val output = (result as SkillEnhanceResult.Success).output
+        assertEquals(listOf(BuiltInSkills.PLAN), output.appliedSkillIds)
+        assertEquals(SkillProvenance.InstructionsIncluded, output.provenance)
+        assertTrue(output.hasSelectionHeader)
+        assertTrue(output.markdown.contains("# Plano técnico"))
+        assertTrue(output.markdown.contains("Etapa 1: definir contrato."))
+        assertTrue(
+            output.warnings.any { it.contains("revisar-prompt") && it.contains("fantasma") && it.contains("descartadas") },
+        )
+    }
+
+    @Test
+    fun combinedSelectionPreservesResolvedOrderAndDeduplicates() {
+        val resolved = BuiltInSkills.all.filter { it.id == BuiltInSkills.PLAN || it.id == BuiltInSkills.REVIEW }
+        val output = SkillDynamicPromptBuilder.parseResponse(
+            rawText = """
+            SKILLS: revisar-prompt, planejar, revisar-prompt, inexistente
+            MOTIVO: Combinação solicitada.
+            AVISOS: nenhum
+            PROMPT:
+            # Resultado
+            Texto válido.
+            """.trimIndent(),
+            mode = SkillSelectionMode.Combined(listOf(BuiltInSkills.PLAN, BuiltInSkills.REVIEW, BuiltInSkills.PLAN)),
+            resolvedSkills = resolved,
+            baseWarnings = emptyList(),
+            maskedSecrets = 0,
+            source = ResultSource.Provider("FakeAI"),
+        )
+        assertEquals(resolved.map { it.id }.distinct(), output.appliedSkillIds)
+        assertEquals(SkillProvenance.InstructionsIncluded, output.provenance)
+        assertTrue(output.markdown.contains("Texto válido."))
+        assertTrue(output.warnings.any { it.contains("inexistente") })
+    }
+
+    @Test
+    fun autoEmptyListReturnsZeroAttributionsAndIsDistinctFromLegacyWithoutHeader() {
+        val emptyAuto = SkillDynamicPromptBuilder.parseResponse(
+            rawText = """
+            SKILLS: nenhuma
+            MOTIVO: Pedido simples não exige skill.
+            AVISOS: nenhum
+            PROMPT:
+            # Resposta direta
+            Escreva uma saudação curta.
+            """.trimIndent(),
+            mode = SkillSelectionMode.Auto,
+            resolvedSkills = emptyList(),
+            baseWarnings = emptyList(),
+            maskedSecrets = 0,
+            source = ResultSource.Provider("FakeAI"),
+            eligibleSkillIds = BuiltInSkills.all.map { it.id },
+            includedFullInstructions = false,
+        )
+        assertTrue(emptyAuto.appliedSkillIds.isEmpty())
+        assertEquals(null, emptyAuto.provenance)
+        assertTrue(emptyAuto.hasSelectionHeader)
+        assertTrue(emptyAuto.markdown.contains("Escreva uma saudação curta."))
+
+        val legacyAuto = SkillDynamicPromptBuilder.parseResponse(
+            rawText = "# Resposta legada\nTexto sem cabeçalho.",
+            mode = SkillSelectionMode.Auto,
+            resolvedSkills = emptyList(),
+            baseWarnings = emptyList(),
+            maskedSecrets = 0,
+            source = ResultSource.Provider("FakeAI"),
+            eligibleSkillIds = BuiltInSkills.all.map { it.id },
+            includedFullInstructions = false,
+        )
+        assertTrue(legacyAuto.appliedSkillIds.isEmpty())
+        assertEquals(null, legacyAuto.provenance)
+        assertFalse(legacyAuto.hasSelectionHeader)
+        assertTrue(legacyAuto.markdown.contains("Texto sem cabeçalho."))
+    }
+
+    @Test
+    fun autoFiltersUnknownIdsAndDeduplicatesInOriginalOrder() {
+        val output = SkillDynamicPromptBuilder.parseResponse(
+            rawText = """
+            SKILLS: revisar-prompt, fantasma, planejar, revisar-prompt
+            MOTIVO: Duas skills elegíveis.
+            AVISOS: nenhum
+            PROMPT:
+            # Prompt
+            Conteúdo preservado.
+            """.trimIndent(),
+            mode = SkillSelectionMode.Auto,
+            resolvedSkills = emptyList(),
+            baseWarnings = emptyList(),
+            maskedSecrets = 0,
+            source = ResultSource.Provider("FakeAI"),
+            eligibleSkillIds = listOf(BuiltInSkills.REVIEW, BuiltInSkills.PLAN),
+            includedFullInstructions = false,
+        )
+        assertEquals(listOf(BuiltInSkills.REVIEW, BuiltInSkills.PLAN), output.appliedSkillIds)
+        assertEquals(SkillProvenance.SuggestedFromSummary, output.provenance)
+        assertTrue(output.warnings.any { it.contains("fantasma") })
+        assertTrue(output.markdown.contains("Conteúdo preservado."))
+    }
+
+    @Test
+    fun offModeAndLegacyManualPreserveContractWithoutInferringExecution() {
+        val offOutput = SkillDynamicPromptBuilder.parseResponse(
+            rawText = "SKILLS: planejar\nPROMPT:\n# Livre\nSem skill.",
+            mode = SkillSelectionMode.Off,
+            resolvedSkills = emptyList(),
+            baseWarnings = emptyList(),
+            maskedSecrets = 0,
+            source = ResultSource.Provider("FakeAI"),
+        )
+        assertTrue(offOutput.appliedSkillIds.isEmpty())
+        assertEquals(null, offOutput.provenance)
+
+        val planSkill = BuiltInSkills.all.first { it.id == BuiltInSkills.PLAN }
+        val legacyManual = SkillDynamicPromptBuilder.parseResponse(
+            rawText = "# Plano legado\nCorpo preservado integralmente.",
+            mode = SkillSelectionMode.Manual(BuiltInSkills.PLAN),
+            resolvedSkills = listOf(planSkill),
+            baseWarnings = emptyList(),
+            maskedSecrets = 0,
+            source = ResultSource.Provider("FakeAI"),
+            eligibleSkillIds = listOf(BuiltInSkills.PLAN),
+            includedFullInstructions = true,
+        )
+        assertEquals(listOf(BuiltInSkills.PLAN), legacyManual.appliedSkillIds)
+        assertEquals(SkillProvenance.InstructionsIncluded, legacyManual.provenance)
+        assertFalse(legacyManual.hasSelectionHeader)
+        assertTrue(legacyManual.markdown.contains("Corpo preservado integralmente."))
+        assertTrue(legacyManual.provenance != SkillProvenance.ConfirmedInvocation)
+    }
+
+    @Test
+    fun buildCapturesEligibleIdsAndFullInstructionsFlag() {
+        val manual = SkillDynamicPromptBuilder.build(
+            request = "Planejar feature X",
+            mode = SkillSelectionMode.Manual(BuiltInSkills.PLAN),
+            availableSkills = BuiltInSkills.all,
+        )
+        assertEquals(listOf(BuiltInSkills.PLAN), manual.eligibleSkillIds)
+        assertTrue(manual.includedFullInstructions)
+
+        val auto = SkillDynamicPromptBuilder.build(
+            request = "Melhorar texto",
+            mode = SkillSelectionMode.Auto,
+            availableSkills = BuiltInSkills.all,
+        )
+        assertEquals(BuiltInSkills.all.filter { it.usableForPrompt }.map { it.id }, auto.eligibleSkillIds)
+        assertFalse(auto.includedFullInstructions)
     }
 
     @Test

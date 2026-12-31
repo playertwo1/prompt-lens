@@ -45,8 +45,8 @@ android {
         applicationId = "io.github.playertwo1.promptlens"
         minSdk = 26
         targetSdk = 37
-        versionCode = 4090000
-        versionName = "0.4.9"
+        versionCode = 5000000
+        versionName = "0.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         val githubOAuthClientId = (

@@ -173,6 +173,7 @@ pub fn build_live_enhance_input(
             request: assembled.request_body,
             bypass,
             continuation_prefix: None,
+            command_collision: None,
         },
         assembled.resolved_lang_code,
     )

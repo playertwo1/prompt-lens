@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -206,6 +207,41 @@ internal object SkillFileCodec {
         put("source", s.source)
         put("language", s.language)
         put("blocks", buildJsonArray { s.blocks.forEach { add(it.name) } })
+        encodeC3Metadata(s)
+        encodeActivationFlags(s)
+        if (s.references.isNotEmpty()) {
+            put("references", buildJsonArray { s.references.forEach { add(encodeReference(it)) } })
+        }
+    }
+
+    private fun JsonObjectBuilder.putStringsIfNotEmpty(key: String, values: Collection<String>) {
+        if (values.isNotEmpty()) {
+            put(key, buildJsonArray { values.forEach { add(it) } })
+        }
+    }
+
+    private fun JsonObjectBuilder.encodeC3Metadata(s: Skill) {
+        putStringsIfNotEmpty("whenToUse", s.whenToUse)
+        putStringsIfNotEmpty("whenNotToUse", s.whenNotToUse)
+        putStringsIfNotEmpty("inputs", s.inputs)
+        putStringsIfNotEmpty("outputs", s.outputs)
+        putStringsIfNotEmpty("conflictsWith", s.conflictsWith)
+        putStringsIfNotEmpty("supportedTargets", s.supportedTargets)
+        putStringsIfNotEmpty("pathPatterns", s.pathPatterns)
+        s.scope?.let { put("scope", it) }
+    }
+
+    private fun JsonObjectBuilder.encodeActivationFlags(s: Skill) {
+        if (!s.userInvocable) put("userInvocable", false)
+        if (!s.modelSelectable) put("modelSelectable", false)
+        if (s.agentPreload) put("agentPreload", true)
+    }
+
+    private fun encodeReference(ref: SkillReference): JsonObject = buildJsonObject {
+        put("id", ref.id)
+        put("title", ref.title)
+        put("content", ref.content)
+        putStringsIfNotEmpty("keywords", ref.keywords)
     }
 
     fun decode(root: JsonObject): Decoded<CatalogData> = versioned(root, SCHEMA) { obj ->
@@ -231,7 +267,38 @@ internal object SkillFileCodec {
         source = s.strOrNull("source"),
         language = s.strOrNull("language"),
         blocks = s.strings("blocks").map(SkillBlock::valueOf),
+        whenToUse = s.strings("whenToUse"),
+        whenNotToUse = s.strings("whenNotToUse"),
+        inputs = s.strings("inputs"),
+        outputs = s.strings("outputs"),
+        conflictsWith = s.strings("conflictsWith"),
+        userInvocable = s.boolOrDefault("userInvocable", default = true),
+        modelSelectable = s.boolOrDefault("modelSelectable", default = true),
+        agentPreload = s.boolOrDefault("agentPreload", default = false),
+        supportedTargets = s.strings("supportedTargets").toSet(),
+        pathPatterns = s.strings("pathPatterns"),
+        scope = s.strOrNull("scope"),
+        references = (s["references"] as? JsonArray).orEmpty().mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val id = obj.strOrNull("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val content = obj.strOrNull("content") ?: return@mapNotNull null
+            SkillReference(
+                id = id,
+                title = obj.strOrNull("title").orEmpty().ifBlank { id },
+                content = content,
+                keywords = obj.strings("keywords"),
+            )
+        },
     )
+
+    private fun JsonObject.boolOrDefault(key: String, default: Boolean): Boolean {
+        val raw = (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.lowercase() ?: return default
+        return when (raw) {
+            "true" -> true
+            "false" -> false
+            else -> default
+        }
+    }
 }
 
 /** Lê um SKILL.md: cabeçalho opcional entre `---` e instruções. Só texto, nada é executado. */
@@ -274,7 +341,33 @@ internal object SkillFileParser {
                 if (TOOL_KEYS.any { !header[it].isNullOrBlank() }) add(SkillBlock.NeedsTools)
                 if (SCRIPT.containsMatchIn(body) || COMMAND.containsMatchIn(body)) add(SkillBlock.HasScripts)
             },
+            whenToUse = parseHeaderList(header["when-to-use"] ?: header["when_to_use"]),
+            whenNotToUse = parseHeaderList(header["when-not-to-use"] ?: header["when_not_to_use"]),
+            inputs = parseHeaderList(header["inputs"]),
+            outputs = parseHeaderList(header["outputs"]),
+            conflictsWith = parseHeaderList(header["conflicts-with"] ?: header["conflicts_with"]),
+            userInvocable = parseHeaderBool(header["user-invocable"] ?: header["user_invocable"], default = true),
+            modelSelectable = parseHeaderBool(header["model-selectable"] ?: header["model_selectable"], default = true),
+            agentPreload = parseHeaderBool(header["agent-preload"] ?: header["agent_preload"], default = false),
+            supportedTargets = parseHeaderList(header["supported-targets"] ?: header["targets"]).map { it.lowercase() }.toSet(),
+            pathPatterns = parseHeaderList(header["path-patterns"] ?: header["paths"]),
+            scope = header["scope"]?.take(80),
         )
+    }
+
+    private fun parseHeaderList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.removePrefix("[").removeSuffix("]")
+            .split(',', ';')
+            .map { it.trim().trimStart('-').trim().trim('"', '\'') }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
+    private fun parseHeaderBool(raw: String?, default: Boolean): Boolean = when (raw?.trim()?.lowercase()) {
+        "true", "yes", "sim", "1" -> true
+        "false", "no", "nao", "não", "0" -> false
+        else -> default
     }
 
     private val TOOL_KEYS = listOf("allowed-tools", "tools", "mcp-servers", "hooks")

@@ -7,6 +7,7 @@
 //! apenas como texto, sem disparar agentes (`agents_dispatched = 0`) e sem salvar ao cancelar.
 //! Preserva o contrato de S17 e a condição de S18 para variantes por projeto.
 
+use crate::swarm::contracts::{RoleStepContract, StepSkillBinding};
 use crate::swarm::routine::{RoutineBudget, RoutineSpec, RoutineStep, RoutineValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -43,8 +44,12 @@ pub struct StepFieldRef {
 }
 
 /// Etapa editável na prévia da rotina (S23.1).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+///
+/// C4.1: nomes internos (`esclarecer`, `planejar`, `revisar`) não equivalem automaticamente
+/// a IDs do catálogo de skills. O vínculo a `SkillRef` é sempre explícito e opcional em
+/// `skill_binding`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct EditableRoutineStep {
     pub id: String,
     pub title: String,
@@ -57,6 +62,14 @@ pub struct EditableRoutineStep {
     pub checks: Vec<String>,
     #[serde(default)]
     pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_binding: Option<StepSkillBinding>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub acceptance_evidence: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stop_condition: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub write_paths: Vec<String>,
 }
 
 /// Prévia editável de uma rotina antes de salvar (S23.1 / S23.2).
@@ -328,6 +341,7 @@ pub fn preview_from_process_text(id: &str, title: &str, process_text: &str) -> R
             }],
             checks: vec![check],
             depends_on,
+            ..Default::default()
         });
 
         prev_output_field = Some(output_field);
@@ -629,6 +643,43 @@ pub fn serialize_saved_routine(routine: &SavedRoutine) -> Result<String, serde_j
 /// Reabre uma rotina previamente serializada preservando campos e responsáveis.
 pub fn reopen_saved_routine(json: &str) -> Result<SavedRoutine, serde_json::Error> {
     serde_json::from_str(json)
+}
+
+/// Converte uma prévia de rotina S23 em contratos de papel/handoff C4,
+/// mantendo `skill_binding` exatamente como declarado (nunca inferindo IDs do catálogo).
+#[must_use]
+pub fn to_role_step_contracts(preview: &RoutinePreview) -> Vec<RoleStepContract> {
+    let mut consumers_by_step: HashMap<String, Vec<String>> = HashMap::new();
+    for step in &preview.steps {
+        for dep in &step.depends_on {
+            consumers_by_step
+                .entry(dep.clone())
+                .or_default()
+                .push(step.id.clone());
+        }
+    }
+    preview
+        .steps
+        .iter()
+        .map(|s| RoleStepContract {
+            step_id: s.id.clone(),
+            role: s.owner.clone(),
+            method: s.title.clone(),
+            skill_binding: s.skill_binding.clone(),
+            producer: s.depends_on.first().cloned(),
+            consumers: consumers_by_step.remove(&s.id).unwrap_or_default(),
+            required_inputs: s.inputs.iter().map(|i| i.name.clone()).collect(),
+            outputs: s.outputs.iter().map(|o| o.name.clone()).collect(),
+            acceptance_evidence: if s.acceptance_evidence.trim().is_empty() {
+                s.checks.join("; ")
+            } else {
+                s.acceptance_evidence.clone()
+            },
+            stop_condition: s.stop_condition.clone(),
+            write_paths: s.write_paths.clone(),
+            depends_on: s.depends_on.clone(),
+        })
+        .collect()
 }
 
 /// Converte uma rotina validada para o contrato [`RoutineSpec`] de S17.
@@ -980,6 +1031,7 @@ pesquisar -> planejar -> revisar";
                     }],
                     checks: vec!["Checar A".into()],
                     depends_on: vec!["etapa-b".into()],
+                    ..Default::default()
                 },
                 EditableRoutineStep {
                     id: "etapa-b".into(),
@@ -995,6 +1047,7 @@ pesquisar -> planejar -> revisar";
                     }],
                     checks: vec!["Checar B".into()],
                     depends_on: vec!["etapa-a".into()],
+                    ..Default::default()
                 },
             ],
         });
@@ -1033,5 +1086,102 @@ pesquisar -> planejar -> revisar";
         assert_eq!(swarm.instructions[0].owner, "pesquisador");
         assert_eq!(swarm.instructions[1].owner, "planejador");
         assert_eq!(swarm.instructions[2].owner, "revisor");
+    }
+
+    #[test]
+    fn c4_6_legacy_json_reopens_and_new_fields_preserve_s23_constraint() {
+        // Rascunho legado sem skillBinding / acceptanceEvidence / stopCondition / writePaths.
+        let legacy_json = r#"{
+            "id": "legado",
+            "title": "Rotina legada",
+            "version": 1,
+            "fixedRules": [],
+            "runParameters": [],
+            "steps": [
+                {
+                    "id": "esclarecer",
+                    "title": "Esclarecer",
+                    "owner": "analista",
+                    "inputs": [],
+                    "outputs": [],
+                    "checks": [],
+                    "dependsOn": []
+                }
+            ],
+            "projectVariantAllowed": false
+        }"#;
+        let legacy =
+            reopen_saved_routine(legacy_json).expect("legacy routine must remain readable");
+        assert!(!legacy.project_variant_allowed);
+        assert!(legacy.steps[0].skill_binding.is_none());
+        assert!(legacy.steps[0].acceptance_evidence.is_empty());
+        assert!(legacy.steps[0].stop_condition.is_empty());
+        assert!(legacy.steps[0].write_paths.is_empty());
+
+        // Novo fluxo com contrato explícito de skill, reabertura e cancelamento.
+        let mut preview = preview_from_process_text(
+            "c4-fluxo",
+            "Esclarecer -> Planejar -> Revisar",
+            "esclarecer -> planejar -> revisar",
+        );
+        preview.steps[1].skill_binding = Some(StepSkillBinding {
+            skill: crate::skills::catalog::SkillRef {
+                id: "skill-plano".into(),
+                version: 1,
+                digest: Some("0123456789abcdef".into()),
+            },
+            mode: crate::swarm::contracts::SkillUseMode::ExplicitReference,
+            provenance: "catalogo-local".into(),
+        });
+        preview.steps[1].acceptance_evidence = "plano aprovado".into();
+        preview.steps[1].stop_condition = "parar se faltar escopo".into();
+        preview.steps[1].write_paths = vec!["docs/plano.md".into()];
+
+        let cancelled = commit_or_cancel(&preview, RoutineSaveAction::Cancel);
+        assert_eq!(
+            cancelled,
+            RoutineSaveOutcome::Cancelled {
+                saved: false,
+                agents_dispatched: 0,
+            }
+        );
+
+        let saved_json = match commit_or_cancel(&preview, RoutineSaveAction::Save) {
+            RoutineSaveOutcome::Saved {
+                serialized_json,
+                agents_dispatched,
+                ..
+            } => {
+                assert_eq!(agents_dispatched, 0);
+                serialized_json
+            }
+            other => panic!("expected Saved, got {other:?}"),
+        };
+        let reopened = reopen_saved_routine(&saved_json).expect("reopen C4 routine");
+        assert!(!reopened.project_variant_allowed);
+        assert!(reopened.steps[0].skill_binding.is_none());
+        assert_eq!(
+            reopened.steps[1]
+                .skill_binding
+                .as_ref()
+                .map(|b| b.skill.id.as_str()),
+            Some("skill-plano")
+        );
+        assert_eq!(reopened.steps[1].acceptance_evidence, "plano aprovado");
+        assert_eq!(reopened.steps[1].stop_condition, "parar se faltar escopo");
+        assert_eq!(reopened.steps[1].write_paths, vec!["docs/plano.md"]);
+
+        // Ponte S23 -> C4 não inventa SkillRef para nomes internos.
+        let contracts = to_role_step_contracts(&preview);
+        assert_eq!(contracts.len(), 3);
+        assert!(contracts[0].skill_binding.is_none());
+        assert!(contracts[2].skill_binding.is_none());
+        assert_eq!(
+            contracts[1]
+                .skill_binding
+                .as_ref()
+                .map(|b| b.skill.id.as_str()),
+            Some("skill-plano")
+        );
     }
 }

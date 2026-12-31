@@ -55,6 +55,7 @@ import io.github.playertwo1.promptlens.skills.SkillImportResult
 import io.github.playertwo1.promptlens.skills.SkillOrigin
 import io.github.playertwo1.promptlens.skills.SkillPreview
 import io.github.playertwo1.promptlens.skills.SkillPromptEnhancer
+import io.github.playertwo1.promptlens.skills.SkillProvenance
 import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import io.github.playertwo1.promptlens.skills.SkillSessions
 import io.github.playertwo1.promptlens.ui.agent.sendFailureNotice
@@ -215,12 +216,16 @@ internal data class SkillGeneratedOutput(
     val appliedSkillIds: List<String>,
     val rationale: String,
     val warnings: List<String>,
+    val provenance: SkillProvenance? = null,
+    val hasSelectionHeader: Boolean = false,
 ) {
     companion object {
         fun from(output: SkillEnhanceOutput): SkillGeneratedOutput = SkillGeneratedOutput(
             appliedSkillIds = output.appliedSkillIds,
             rationale = output.rationale,
             warnings = output.warnings,
+            provenance = output.provenance,
+            hasSelectionHeader = output.hasSelectionHeader,
         )
 
         fun saver(): Saver<SkillGeneratedOutput?, Any> = Saver(
@@ -232,6 +237,8 @@ internal data class SkillGeneratedOutput(
                         ArrayList(current.appliedSkillIds),
                         current.rationale,
                         ArrayList(current.warnings),
+                        current.provenance?.wireName.orEmpty(),
+                        current.hasSelectionHeader,
                     )
                 }
             },
@@ -241,10 +248,15 @@ internal data class SkillGeneratedOutput(
                 val applied = (fields[0] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
                 val rationale = fields[1] as? String ?: ""
                 val warnings = (fields[2] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                val provenanceWire = fields.getOrNull(3) as? String
+                val provenance = SkillProvenance.entries.firstOrNull { it.wireName == provenanceWire }
+                val hasSelectionHeader = fields.getOrNull(4) as? Boolean ?: false
                 SkillGeneratedOutput(
                     appliedSkillIds = applied,
                     rationale = rationale,
                     warnings = warnings,
+                    provenance = provenance,
+                    hasSelectionHeader = hasSelectionHeader,
                 )
             },
         )
@@ -400,6 +412,31 @@ private fun SkillDynamicGeneratorSection(
             )
         }
         output?.let { current ->
+            LensCard {
+                LensCaption(stringResource(R.string.skills_dynamic_applied_label))
+                if (current.appliedSkillIds.isEmpty()) {
+                    Text(
+                        text = stringResource(
+                            if (current.hasSelectionHeader) {
+                                R.string.skills_dynamic_none_attributed
+                            } else {
+                                R.string.skills_dynamic_legacy_no_header
+                            },
+                        ),
+                        style = LensTheme.type.body,
+                        color = LensTheme.colors.textSecondary,
+                    )
+                } else {
+                    Text(
+                        text = current.appliedSkillIds.joinToString(", "),
+                        style = LensTheme.type.body,
+                        color = LensTheme.colors.text,
+                    )
+                    current.provenance?.let { provenance ->
+                        LensCaption(stringResource(provenanceLabelRes(provenance)))
+                    }
+                }
+            }
             if (current.rationale.isNotBlank()) {
                 LensCard {
                     LensCaption(stringResource(R.string.skills_dynamic_rationale_label))
@@ -438,6 +475,13 @@ private fun SkillDynamicGeneratorSection(
             )
         }
     }
+}
+
+@StringRes
+private fun provenanceLabelRes(provenance: SkillProvenance): Int = when (provenance) {
+    SkillProvenance.SuggestedFromSummary -> R.string.skills_dynamic_provenance_suggested
+    SkillProvenance.InstructionsIncluded -> R.string.skills_dynamic_provenance_included
+    SkillProvenance.ConfirmedInvocation -> R.string.skills_dynamic_provenance_confirmed
 }
 
 @Composable

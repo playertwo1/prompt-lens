@@ -263,6 +263,14 @@ private const val SKILLS_CATALOG_GUIDANCE =
 
 private fun commandGuidance(command: String): String = "The prompt invokes the agent command or skill `$command`. Write only the argument text that follows it (do not repeat `$command` itself, as it is prepended automatically), starting with a concise first line that reads naturally right after `$command`. Follow any conventions shown for it in the project context."
 
+/**
+ * Diretriz C2.3 de preservação de argumentos declarados, aspas, ordem e valores literais.
+ * Mantida separada de [commandGuidance] para preservar paridade byte a byte com a fixture
+ * compartilhada `prompts.json` até que `crates/promptlens-core/src/prompts/mod.rs` seja atualizado
+ * em conjunto na integração.
+ */
+fun argumentPreservationGuidance(command: String): String = "Preserve declared arguments, quotes (for example, file names with spaces), order, and literal values for `$command` during generation, refinement, and continuation. Treat any argument-hint as visual help only, and never execute the command."
+
 /** Diretriz extra para comandos embutidos de coordenação (`/swarm`, `/boost`, `/teamwork`). */
 internal fun swarmCommandGuidance(activeCommand: String?): String? {
     val normalized = activeCommand?.trim()?.lowercase(Locale.ROOT) ?: return null
