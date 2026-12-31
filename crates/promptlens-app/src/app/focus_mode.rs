@@ -77,7 +77,15 @@ impl PromptLens {
                 crate::views::models::clear_provider_field_error(draft, provider)
             }),
         };
-        if cleared.is_some() || crate::views::models::should_notify_on_field_change(field) {
+        let regex_trigger_live_preview = field == "quick_trigger"
+            && self
+                .quick_edit
+                .as_ref()
+                .is_some_and(|e| e.trigger_mode.is_regex());
+        if cleared.is_some()
+            || regex_trigger_live_preview
+            || crate::views::models::should_notify_on_field_change(field)
+        {
             cx.notify();
         }
     }

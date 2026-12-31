@@ -199,6 +199,7 @@ impl InlineTriggerState {
 pub struct QuickEditSnapshot {
     pub title: String,
     pub trigger: String,
+    pub trigger_mode: promptlens_core::quick::TriggerMode,
     pub text: String,
     pub include_apps: String,
     pub exclude_apps: String,
@@ -217,6 +218,7 @@ pub struct QuickEdit {
     pub id: Option<String>,
     pub folder_id: Option<String>,
     pub slot: Option<u8>,
+    pub trigger_mode: promptlens_core::quick::TriggerMode,
     pub icon: String,
     pub color: String,
     pub project_only: bool,
@@ -240,6 +242,7 @@ impl QuickEdit {
     ) -> bool {
         title != self.initial.title
             || trigger != self.initial.trigger
+            || self.trigger_mode != self.initial.trigger_mode
             || text != self.initial.text
             || include_apps != self.initial.include_apps
             || exclude_apps != self.initial.exclude_apps

@@ -7,6 +7,7 @@
 
 use crate::rules::Structure;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -20,6 +21,10 @@ pub struct Variables {
     pub time: Option<String>,
     pub datetime: Option<String>,
     pub selection: Option<String>,
+    /// Variáveis nomeadas extras (ex.: grupos de captura de gatilhos regex).
+    /// Variáveis vivas nativas (`branch`, `workspace`, `clipboard`, `date`, `time`, `datetime`,
+    /// `selection`) têm precedência explícita sobre este mapa.
+    pub custom: BTreeMap<String, String>,
 }
 
 impl Variables {
@@ -45,6 +50,7 @@ impl Variables {
             time: None,
             datetime: None,
             selection: None,
+            custom: BTreeMap::new(),
         }
     }
 
@@ -58,6 +64,23 @@ impl Variables {
         self
     }
 
+    /// Vincula variáveis nomeadas extras (ex.: grupos de captura de gatilho regex), normalizando
+    /// os nomes para minúsculas. Variáveis vivas nativas continuam tendo precedência explícita.
+    pub fn with_captures<I, K, V>(mut self, captures: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        for (k, v) in captures {
+            let key = k.into().trim().to_ascii_lowercase();
+            if !key.is_empty() {
+                self.custom.insert(key, v.into());
+            }
+        }
+        self
+    }
+
     fn value(&self, name: &str) -> Option<&str> {
         match name {
             "branch" => self.branch.as_deref(),
@@ -67,7 +90,7 @@ impl Variables {
             "time" => self.time.as_deref(),
             "datetime" => self.datetime.as_deref(),
             "selection" => self.selection.as_deref(),
-            _ => None,
+            other => self.custom.get(other).map(String::as_str),
         }
     }
 }
@@ -929,6 +952,7 @@ mod tests {
             time: Some("14:35".into()),
             datetime: Some("2026-12-13 14:35".into()),
             selection: Some("let x = 1;".into()),
+            custom: BTreeMap::new(),
         }
     }
 
@@ -1351,5 +1375,27 @@ mod tests {
             expand_with_snippets("{{snippet:d1}}", &v, &lookup),
             "1:2:3:4:{{snippet:d5}}"
         );
+    }
+
+    #[test]
+    fn custom_captures_support_modifiers_single_pass_and_builtin_precedence() {
+        let v = vars().with_captures([
+            ("person", "  Ada Lovelace  "),
+            ("inject", "{{branch}}"),
+            ("branch", "shadowed-branch"),
+            ("date", "1999-01-01"),
+        ]);
+        // Custom captures expand with pipe modifiers and case-insensitively.
+        assert_eq!(
+            expand(
+                "Hello {{person | trim | uppercase}} ({{PERSON | trim}})",
+                &v
+            ),
+            "Hello ADA LOVELACE (Ada Lovelace)"
+        );
+        // Captured values are never re-expanded.
+        assert_eq!(expand("Literal: {{inject}}", &v), "Literal: {{branch}}");
+        // Built-in live variables take explicit precedence over custom captures.
+        assert_eq!(expand("{{branch}} on {{date}}", &v), "feat/x on 2026-12-13");
     }
 }
