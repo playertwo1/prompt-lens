@@ -636,6 +636,7 @@
     <string name="source_dest_editor_detail">Used by Improve</string>
     <string name="source_dest_chat_detail">Chat · %1$s</string>
     <string name="source_budget">About %1$d tokens</string>
+    <string name="source_budget_estimating">Estimating tokens…</string>
     <string name="source_budget_over">About %1$d tokens. The editor’s current context level will cut part of it.</string>
     <string name="source_only_selected">Only the selected excerpts go into the draft. Sending still needs your confirmation.</string>
     <string name="source_use">Use in draft</string>

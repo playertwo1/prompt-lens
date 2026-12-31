@@ -20,6 +20,7 @@ impl AppState {
             .sync_project(self.project.as_ref().map(|p| p.key.as_str()));
         self.omitted_context.clear();
         self.excluded.clear();
+        self.bump_context_revision();
         self.ephemeral_mentions.clear();
         self.reset_project_files_scan();
         self.ignore_files = IgnoreFilesInfo::default();

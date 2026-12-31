@@ -616,6 +616,13 @@ pub fn next_models_revision() -> u64 {
     NEXT_MODELS_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+static NEXT_CONTEXT_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Gera um identificador monotônico de revisão para invalidar o cache de prévia do contexto empacotado.
+pub fn next_context_revision() -> u64 {
+    NEXT_CONTEXT_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Rascunho do modal "Adicionar Provedor de IA" (os campos de texto vivem nas views).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderDraft {

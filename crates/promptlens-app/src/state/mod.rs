@@ -405,6 +405,8 @@ pub struct AppState {
     pub context: Vec<CtxEntry>,
     pub omitted_context: Vec<OmittedItem>,
     pub excluded: HashSet<String>,
+    /// Revisão monotônica incrementada quando `context`, `excluded` ou opções de exportação mudam.
+    pub context_revision: u64,
     pub context_export_format: ContextFormat,
     pub context_export_line_numbers: bool,
     pub context_compress_code: bool,
@@ -812,6 +814,7 @@ impl AppState {
             context: Vec::new(),
             omitted_context: Vec::new(),
             excluded: HashSet::new(),
+            context_revision: next_context_revision(),
             context_export_format: ContextFormat::Xml,
             context_export_line_numbers: false,
             context_compress_code: false,

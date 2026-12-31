@@ -1,6 +1,27 @@
 use super::*;
 
 impl AppState {
+    /// Incrementa `context_revision` para invalidar o cache da prévia do contexto empacotado.
+    pub fn bump_context_revision(&mut self) {
+        self.context_revision = next_context_revision();
+    }
+
+    /// Atualiza o formato de exportação do contexto empacotado e incrementa `context_revision` se mudou.
+    pub fn set_context_export_format(&mut self, format: ContextFormat) -> bool {
+        if self.context_export_format == format {
+            return false;
+        }
+        self.context_export_format = format;
+        self.bump_context_revision();
+        true
+    }
+
+    /// Alterna números de linha na exportação do contexto empacotado e incrementa `context_revision`.
+    pub fn toggle_context_export_line_numbers(&mut self) {
+        self.context_export_line_numbers = !self.context_export_line_numbers;
+        self.bump_context_revision();
+    }
+
     pub fn active_project_filters(&self) -> ProjectFilters {
         self.project_key()
             .and_then(|k| self.project_filters.get(&k))
@@ -91,7 +112,9 @@ impl AppState {
             });
         }
         if filters.always_include.len() != before {
-            self.excluded.remove(&format!("extra:{path_or_pattern}"));
+            if self.excluded.remove(&format!("extra:{path_or_pattern}")) {
+                self.bump_context_revision();
+            }
             self.save_active_project_filters(filters, prompt, cx);
         }
     }
@@ -513,6 +536,7 @@ impl AppState {
         // Itens fixados (`always_include`) vêm sempre no topo da lista e dos chips.
         entries.sort_by_key(|e| !e.pinned);
         self.context = entries;
+        self.bump_context_revision();
         if self.project.is_none() || self.level == Level::Off || block.level == Some(Level::Off) {
             self.omitted_context.clear();
         } else {
@@ -534,6 +558,7 @@ impl AppState {
         if !self.excluded.remove(id) {
             self.excluded.insert(id.to_string());
         }
+        self.bump_context_revision();
         self.preview = None;
         self.refresh_context(prompt, cx);
         cx.notify();

@@ -3472,8 +3472,9 @@ fn packed_context_preview_cache_reuses_snapshot_and_invalidates_on_context_mutat
     assert_eq!(first.xml, s.packed_context_preview());
     assert_eq!(first.preview.total_lines, first.xml.lines().count());
 
-    // Excluding an item invalidates the cache on the next render.
+    // Excluding an item and bumping context_revision invalidates the cache on the next render.
     s.excluded.insert("git:diff".into());
+    s.bump_context_revision();
     let after_exclude = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
     assert_eq!(builds, 2);
     assert!(!Rc::ptr_eq(&first, &after_exclude));
@@ -3482,43 +3483,42 @@ fn packed_context_preview_cache_reuses_snapshot_and_invalidates_on_context_mutat
 
     // Restoring excluded set (as SessionSnapshot restore does) invalidates again.
     s.excluded = HashSet::new();
+    s.bump_context_revision();
     let after_restore = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
     assert_eq!(builds, 3);
     assert_eq!(after_restore.xml, s.packed_context_preview());
     assert!(after_restore.xml.contains("git diff"));
 
-    // Mutating each serialized field invalidates the fingerprint.
-    s.context[0].note = Some("pinned".into());
-    let after_note = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
-    assert_eq!(builds, 4);
-    assert_eq!(after_note.xml, s.packed_context_preview());
+    // Mutating item content without bumping context_revision reuses the Rc snapshot
+    // (proving packed_context_fingerprint checks revision in O(1) without hashing content).
+    s.context[0].content.push_str("\n// unbumped");
+    let reused_without_bump =
+        cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 3);
+    assert!(Rc::ptr_eq(&after_restore, &reused_without_bump));
 
-    s.context[0].label = "src/lib.rs".into();
-    let after_label = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
-    assert_eq!(builds, 5);
-    assert_eq!(after_label.xml, s.packed_context_preview());
-
-    s.context[0].kind = "spec".into();
-    let after_kind = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
-    assert_eq!(builds, 6);
-    assert_eq!(after_kind.xml, s.packed_context_preview());
-
-    s.context[0].content.push_str("\n// updated");
+    // Bumping context_revision invalidates the cache and picks up the updated content.
+    s.bump_context_revision();
     let after_content = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
-    assert_eq!(builds, 7);
+    assert_eq!(builds, 4);
+    assert!(!Rc::ptr_eq(&after_restore, &after_content));
     assert_eq!(after_content.xml, s.packed_context_preview());
+    assert!(after_content.xml.contains("// unbumped"));
 
-    s.context[0].id = "spec:src/lib.rs".into();
-    let after_id = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
-    assert_eq!(builds, 8);
-    assert_eq!(after_id.xml, s.packed_context_preview());
+    // Changing token encoding invalidates the cache even without bumping context_revision.
+    s.settings.token_encoding = promptlens_core::tokens::TokenEncoding::Cl100kBase;
+    let after_encoding =
+        cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 5);
+    assert!(!Rc::ptr_eq(&after_content, &after_encoding));
 
     // Excluding all active items caches the empty XML snapshot cleanly.
-    s.excluded.insert("spec:src/lib.rs".into());
+    s.excluded.insert("file:src/main.rs".into());
     s.excluded.insert("git:diff".into());
+    s.bump_context_revision();
     let empty_one = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
     let empty_two = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
-    assert_eq!(builds, 9);
+    assert_eq!(builds, 6);
     assert!(Rc::ptr_eq(&empty_one, &empty_two));
     assert!(empty_one.xml.is_empty());
     assert_eq!(empty_one.preview.total_lines, 0);
@@ -3543,11 +3543,14 @@ fn packed_context_xml_reuses_warm_cache_and_falls_back_without_populating_cold_c
 
     // Warm cache returns the cached XML string when fingerprint matches.
     let warmed = cached_packed_context_preview_in(&cache, &s);
+    let warmed_again = cached_packed_context_preview_in(&cache, &s);
+    assert!(Rc::ptr_eq(&warmed, &warmed_again));
     let warm_xml = packed_context_xml_in(&cache, &s);
     assert_eq!(warm_xml, warmed.xml);
 
-    // Mutating context invalidates warm XML reuse and falls back to exact current XML.
+    // Mutating context and bumping revision invalidates warm XML reuse and falls back to exact current XML.
     s.context[0].content = "pub fn beta() {}".into();
+    s.bump_context_revision();
     let stale_fallback = packed_context_xml_in(&cache, &s);
     assert_eq!(stale_fallback, s.packed_context_preview());
     assert!(stale_fallback.contains("beta"));
