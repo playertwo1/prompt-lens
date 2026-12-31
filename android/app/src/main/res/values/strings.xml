@@ -99,6 +99,9 @@
     <string name="result_title">Prompt melhorado</string>
     <string name="running_stage">Preparando resultado</string>
     <string name="running_title">Melhorando prompt</string>
+    <string name="running_writing">Escrevendo: %1$d caracteres</string>
+    <string name="swarm_pending">Voltar ao Enxame: %1$s</string>
+    <string name="swarm_pending_private">Voltar ao Enxame de outro plano</string>
     <string name="send_to_agent_unavailable">Envio para agentes chega em outra entrega.</string>
     <string name="settings_accounts">Contas e modelos</string>
     <string name="settings_accounts_empty">Nenhuma conta conectada</string>
@@ -229,6 +232,9 @@
     <string name="failure_offline">Sem conexão. Tente de novo quando a rede voltar.</string>
     <string name="failure_forbidden">A conta não tem permissão para esta ação.</string>
     <string name="failure_service">O serviço está indisponível agora. Tente de novo.</string>
+    <string name="work_channel_name">Geração em andamento</string>
+    <string name="work_title">PromptLens</string>
+    <string name="work_running_body">Gerando. Toque para acompanhar.</string>
     <string name="login_channel_name">Login de contas</string>
     <string name="login_title">PromptLens</string>
     <string name="login_waiting_body">Conclua o login no navegador e volte ao PromptLens.</string>

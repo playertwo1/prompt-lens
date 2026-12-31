@@ -306,4 +306,21 @@ class AgentImproverTest {
         val improver = AgentImprover(emptyList(), choice = { FunctionChoice(null, null) })
         assertEquals(ResultSource.Provider(""), improver.sourceFlow.first())
     }
+
+    @Test
+    fun publishesTheTextWhileItArrivesAtMostOnceInAShortInterval() = runTest {
+        val steps = listOf("a", "b", "c").map { FakeAgent.Step.Emit(AgentEvent.Delta(it)) } + FakeAgent.Step.Emit(AgentEvent.Completed("abc"))
+        val fake = FakeAgent().apply {
+            clearScripts()
+            enqueue(FakeAgent.Script(steps))
+        }
+        val clock = ArrayDeque(listOf(0L, 50L, 1_000L))
+        val improver = AgentImprover(listOf(fake), choice = { FunctionChoice(ref, null) }, nowMs = { clock.removeFirst() })
+        val seen = mutableListOf<String>()
+
+        val result = improver.improve(payload()) { seen += it }
+
+        assertEquals(listOf("a", "abc"), seen)
+        assertEquals("abc", result.text)
+    }
 }

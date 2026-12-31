@@ -74,7 +74,7 @@ internal fun rememberSwarmHost(graph: AppGraph, navController: NavHostController
                 val projectName = graph.agents.activeProjectName()
                 val seed = "editor|$projectId|$goal|${attachments.map { it.id }}"
                 loader.open(
-                    hasMatchingDraft = { graph.swarm.draft.value != null && graph.swarmDraftSeed == seed },
+                    hasMatchingDraft = { graph.swarmPlans.isOpen(seed) },
                     buildDraft = {
                         newDraft(
                             id = graph.swarm.newId(),
@@ -85,10 +85,7 @@ internal fun rememberSwarmHost(graph: AppGraph, navController: NavHostController
                             projectId = projectId,
                         )
                     },
-                    applyDraft = { built ->
-                        graph.swarm.setDraft(built)
-                        graph.swarmDraftSeed = seed
-                    },
+                    applyDraft = { built -> graph.swarmPlans.open(seed, built) },
                     navigate = {
                         navigateToArea(navController, LensDestination.Agentes)
                         navController.popBackStack(LensDestination.Agentes.id, inclusive = false)
@@ -102,7 +99,7 @@ internal fun rememberSwarmHost(graph: AppGraph, navController: NavHostController
                 val agentLabel = resources.getString(R.string.switch_role_agent)
                 val defaultChatName = resources.getString(R.string.swarm_context_chat)
                 loader.open(
-                    hasMatchingDraft = { graph.swarm.draft.value != null && graph.swarmDraftSeed == seed },
+                    hasMatchingDraft = { graph.swarmPlans.isOpen(seed) },
                     buildDraft = {
                         val turns = graph.sessions.transferPreview(session).joinToString("\n\n") { turn ->
                             val role = if (turn.role == AgentRole.User) userLabel else agentLabel
@@ -127,10 +124,7 @@ internal fun rememberSwarmHost(graph: AppGraph, navController: NavHostController
                             isPrivate = session.isPrivate,
                         )
                     },
-                    applyDraft = { built ->
-                        graph.swarm.setDraft(built)
-                        graph.swarmDraftSeed = seed
-                    },
+                    applyDraft = { built -> graph.swarmPlans.open(seed, built) },
                     navigate = {
                         navController.navigate(LensRoutes.ENXAME_MODO) { launchSingleTop = true }
                     },
@@ -184,10 +178,7 @@ internal class SwarmDraftLoader(
 
 /** Mesma origem sem mudança: o plano em montagem continua. */
 private fun AppGraph.openDraft(seed: String, create: () -> SwarmDraft) {
-    if (swarm.draft.value == null || swarmDraftSeed != seed) {
-        swarm.setDraft(create())
-        swarmDraftSeed = seed
-    }
+    if (!swarmPlans.isOpen(seed)) swarmPlans.open(seed, create())
 }
 
 internal fun standaloneDraftSeed(projectId: String?): String = "standalone|$projectId"

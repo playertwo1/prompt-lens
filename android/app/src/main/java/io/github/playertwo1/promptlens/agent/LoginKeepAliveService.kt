@@ -71,7 +71,7 @@ class LoginKeepAliveService : Service() {
     }
 
     companion object {
-        private const val NOTIFICATION_ID = 4101
+        internal const val NOTIFICATION_ID = 4301
         private const val CHANNEL_ID = "promptlens.login"
         private const val ACTION_START = "io.github.playertwo1.promptlens.login.START"
         private const val ACTION_STOP = "io.github.playertwo1.promptlens.login.STOP"

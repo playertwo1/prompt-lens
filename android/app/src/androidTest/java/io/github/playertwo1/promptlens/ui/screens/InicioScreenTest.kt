@@ -1,18 +1,23 @@
 package io.github.playertwo1.promptlens.ui.screens
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.playertwo1.promptlens.PromptLensApp
 import io.github.playertwo1.promptlens.R
@@ -41,6 +46,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -322,6 +328,65 @@ class InicioScreenTest {
         assertEquals("rascunho preservado", session.state.value.draft.text)
         gate.complete(Unit)
     }
+
+    @Test
+    fun switchingModesAfterAFailureKeepsTheDialStill() {
+        val improver = object : PromptImprover {
+            override val source: ResultSource = ResultSource.Provider("Codex")
+            override suspend fun improve(payload: PreparedPayload): ImprovedText = throw ImproveFailedException(FailureReason.Offline)
+        }
+        assertDialStaysStill(improver, R.string.action_try_again)
+    }
+
+    @Test
+    fun switchingModesWithAReadyResultKeepsTheDialStill() {
+        val improver = object : PromptImprover {
+            override val source: ResultSource = ResultSource.Provider("Codex")
+            override suspend fun improve(payload: PreparedPayload): ImprovedText = ImprovedText("ok", source)
+        }
+        assertDialStaysStill(improver, R.string.result_ready_title)
+    }
+
+    /** Troca de modo seis vezes com o bloco [banner] na tela e depois muda o texto, o que solta o espaço dele. */
+    private fun assertDialStaysStill(improver: PromptImprover, banner: Int) {
+        val session = EditorSession(scope = testScope, improver = improver)
+        session.updateText("rascunho preservado")
+        session.improve()
+
+        rule.setContent {
+            PromptLensTheme(mode = ThemeMode.System) {
+                InicioScreen(
+                    session = session,
+                    expanded = false,
+                    onOpenSettings = {},
+                    onOpenContext = {},
+                    onOpenModes = {},
+                    onOpenResult = {},
+                    onOpenAccounts = {},
+                )
+            }
+        }
+        rule.waitUntil(timeoutMillis = 5_000) {
+            rule.onAllNodesWithText(str(banner)).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        val before = dialTop()
+        repeat(6) { turn ->
+            val mode = session.state.value.draft.mode
+            // Ação semântica: a seta pode estar abaixo da dobra, e um toque rolaria a tela.
+            rule.onNodeWithContentDescription(str(R.string.dial_next_cd)).performSemanticsAction(SemanticsActions.OnClick)
+            rule.waitForIdle()
+            assertNotEquals(mode, session.state.value.draft.mode)
+            assertEquals("troca ${turn + 1}", before, dialTop(), 0.5f)
+        }
+        rule.onAllNodesWithText(str(banner)).assertCountEquals(0)
+
+        session.updateText("outro rascunho")
+        rule.waitForIdle()
+        assertTrue(dialTop() < before - 1f)
+    }
+
+    private fun dialTop(): Float = rule.onNodeWithTag("mode_dial").getUnclippedBoundsInRoot().top.value
 
     @Test
     fun noProviderFailureShowsOpenAccountsRecoveryAndConnectAccountWithText() {
