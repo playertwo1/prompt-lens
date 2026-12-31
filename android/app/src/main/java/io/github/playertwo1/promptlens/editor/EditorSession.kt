@@ -374,6 +374,15 @@ class EditorSession(
         }
     }
 
+    /** Fecha a falha sem alterar o rascunho nem a revisão. */
+    fun dismissFailure() {
+        synchronized(lock) {
+            val s = _state.value
+            if (s.operation !is ImproveState.Failed) return
+            _state.value = s.copy(operation = ImproveState.Idle)
+        }
+    }
+
     /** Aplica o resultado (ou a edição dele) ao rascunho e guarda o texto anterior para desfazer. */
     fun acceptResult() {
         synchronized(lock) {

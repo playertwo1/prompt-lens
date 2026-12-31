@@ -245,8 +245,11 @@ private fun InicioEditorColumn(
                 reason = operation.reason,
                 onOpenAccounts = onOpenAccounts,
                 onRetry = session::improve,
+                onOpenContext = onOpenContext,
+                onOpenModes = onOpenModes,
+                onDismiss = session::dismissFailure,
             )
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(14.dp))
         }
         if (showResultLink && operation is ImproveState.Done) {
             ResultReadyRow(onClick = onOpenResult)

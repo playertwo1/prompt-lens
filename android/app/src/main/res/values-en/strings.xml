@@ -14,7 +14,11 @@
     <string name="action_improve">Improve prompt</string>
     <string name="action_modes">Improvement modes</string>
     <string name="action_open_accounts">Accounts and models</string>
+    <string name="action_open_context">Context</string>
+    <string name="action_open_modes">Modes</string>
     <string name="action_open_settings">Open settings</string>
+    <string name="action_dismiss_failure">Dismiss</string>
+    <string name="action_dismiss_failure_cd">Dismiss error</string>
     <string name="action_send_to_agent">Send to agent</string>
     <string name="action_try_again">Try again</string>
     <string name="agents_empty_title">No conversation yet</string>
