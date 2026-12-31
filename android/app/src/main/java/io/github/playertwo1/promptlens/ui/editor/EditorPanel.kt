@@ -51,6 +51,7 @@ import io.github.playertwo1.promptlens.core.ClarifyKind
 import io.github.playertwo1.promptlens.core.ClarifyQuestion
 import io.github.playertwo1.promptlens.core.OptimizationTarget
 import io.github.playertwo1.promptlens.core.applyClarifyAnswers
+import io.github.playertwo1.promptlens.core.builtInStructures
 import io.github.playertwo1.promptlens.core.clarifyQuestions
 import io.github.playertwo1.promptlens.editor.AttachOutcome
 import io.github.playertwo1.promptlens.editor.Attachment
@@ -259,7 +260,7 @@ fun EditorPanel(
         modifier = modifier.animateContentSize(animationSpec = contentSpec),
         verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
     ) {
-        if (compact) targetSelector()
+        targetSelector()
         LensEditorField(
             state = fieldState,
             placeholder = stringResource(R.string.editor_placeholder),
@@ -380,7 +381,11 @@ fun EditorPanel(
             SkillDynamicPromptBuilder.allPromptSkills(catalogState?.imported.orEmpty())
         }
         if (compact) {
-            CompactActiveDirectivesChip(
+            CompactModeAndDirectivesBar(
+                activeMode = draft.mode,
+                structureId = draft.structureId,
+                modeLabels = modeLabels,
+                onSelectMode = session::setMode,
                 skillSelection = draft.skillSelection,
                 swarmSelection = draft.swarmSelection,
                 availableSkills = availableSkills,
@@ -483,7 +488,6 @@ fun EditorPanel(
             }
         }
         if (!compact) {
-            targetSelector()
             // Os atalhos levam o rascunho junto; sem texto, o Início já mostra as opções de começo.
             val written = draft.text.isNotBlank()
             Column {
@@ -622,6 +626,99 @@ private fun EditorSkillSelector(
             }
         }
     }
+}
+
+@Composable
+private fun CompactModeAndDirectivesBar(
+    activeMode: EditorMode,
+    structureId: String?,
+    modeLabels: List<String>,
+    onSelectMode: (EditorMode) -> Unit,
+    skillSelection: SkillSelectionMode,
+    swarmSelection: SwarmSelectionMode,
+    availableSkills: List<Skill>,
+    onOpenModes: () -> Unit,
+) {
+    var modePickerOpen by rememberSaveable { mutableStateOf(false) }
+    val modes = EditorMode.entries
+    val activeModeLabel = modeLabels.getOrElse(modes.indexOf(activeMode)) { modeLabels.first() }
+    val structureLabel = remember(structureId) {
+        structureId?.takeIf { it.isNotBlank() }?.let { id ->
+            builtInStructures().firstOrNull { it.id == id }?.label ?: id
+        }
+    }
+    val modeChipLabel = formatCompactModeLabel(activeModeLabel, structureLabel)
+    val modeChipCd = stringResource(R.string.compact_mode_chip_cd, modeChipLabel)
+    val modeChipState = stringResource(
+        if (modePickerOpen) R.string.state_expanded else R.string.state_collapsed,
+    )
+    val reduceMotion = rememberSystemReduceMotion()
+    val contentSpec = remember(reduceMotion) { LensMotion.contentSizeSpec(reduceMotion) }
+
+    Column(
+        modifier = Modifier.animateContentSize(animationSpec = contentSpec),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LensFilterChip(
+                label = modeChipLabel,
+                selected = true,
+                icon = activeMode.iconRes(),
+                onClick = { modePickerOpen = !modePickerOpen },
+                modifier = Modifier
+                    .semantics {
+                        contentDescription = modeChipCd
+                        stateDescription = modeChipState
+                    }
+                    .testTag("compact_mode_chip"),
+            )
+            CompactActiveDirectivesChip(
+                skillSelection = skillSelection,
+                swarmSelection = swarmSelection,
+                availableSkills = availableSkills,
+                onOpenModes = onOpenModes,
+            )
+        }
+        if (modePickerOpen) {
+            FlowRow(
+                modifier = Modifier.testTag("compact_mode_picker"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                modes.forEachIndexed { index, mode ->
+                    LensFilterChip(
+                        label = modeLabels[index],
+                        selected = mode == activeMode,
+                        icon = mode.iconRes(),
+                        onClick = {
+                            onSelectMode(mode)
+                            modePickerOpen = false
+                        },
+                        modifier = Modifier.testTag("compact_mode_option_${mode.name}"),
+                    )
+                }
+                LensFilterChip(
+                    label = stringResource(R.string.compact_mode_more_settings),
+                    selected = false,
+                    icon = R.drawable.ic_nav_settings,
+                    onClick = {
+                        modePickerOpen = false
+                        onOpenModes()
+                    },
+                    modifier = Modifier.testTag("compact_mode_open_settings"),
+                )
+            }
+        }
+    }
+}
+
+/** Formata o rótulo do chip de modo compacto, incluindo a estrutura ativa quando selecionada. */
+internal fun formatCompactModeLabel(modeLabel: String, structureLabel: String?): String {
+    val cleanStructure = structureLabel?.trim().orEmpty()
+    return if (cleanStructure.isEmpty()) modeLabel else "$modeLabel · $cleanStructure"
 }
 
 @Composable

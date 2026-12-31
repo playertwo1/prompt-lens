@@ -226,4 +226,12 @@ class EditorPresentationTest {
             ),
         )
     }
+
+    @Test
+    fun formatCompactModeLabelIncludesStructureOnlyWhenNonBlank() {
+        assertEquals("Bug fix", formatCompactModeLabel("Bug fix", null))
+        assertEquals("Bug fix", formatCompactModeLabel("Bug fix", "   "))
+        assertEquals("Spec · SDD", formatCompactModeLabel("Spec", "SDD"))
+        assertEquals("Auto · PR Review", formatCompactModeLabel("Auto", "  PR Review  "))
+    }
 }

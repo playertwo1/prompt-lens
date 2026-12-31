@@ -574,13 +574,14 @@ pub fn optimization_target_toggle(
     cx: &Context<PromptLens>,
 ) -> impl IntoElement {
     let p = ui.p;
+    let compact = s.mode == Mode::Mini;
     div()
         .id("optimization-target-toggle")
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(4.))
-        .p(px(2.))
+        .gap(px(if compact { 2. } else { 4. }))
+        .p(px(if compact { 1. } else { 2. }))
         .rounded(px(RADIUS_MD))
         .border_1()
         .border_color(p.border())
@@ -601,6 +602,12 @@ pub fn optimization_target_toggle(
                         active,
                         this.focus.get(format!("target-mode:{i}"), cx),
                     )
+                    .when(compact, |d| {
+                        d.px(px(6.))
+                            .py(px(1.))
+                            .text_size(px(TEXT_MICRO))
+                            .line_height(px(14.))
+                    })
                     .on_activate(cx, move |this, _window, cx| {
                         this.st
                             .update(cx, |s, cx| s.set_optimization_target(target, cx));

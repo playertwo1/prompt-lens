@@ -857,4 +857,6 @@
     <string name="target_system_prompt">System prompt</string>
     <string name="target_user_prompt_desc">Instrução pontual para uma tarefa ou conversa</string>
     <string name="target_system_prompt_desc">Instruções reutilizáveis de papel, regras e limites do assistente</string>
+    <string name="compact_mode_chip_cd">Modo de melhoria: %1$s</string>
+    <string name="compact_mode_more_settings">Mais opções</string>
 </resources>
