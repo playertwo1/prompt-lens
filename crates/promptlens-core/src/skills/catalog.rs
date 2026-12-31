@@ -1,11 +1,12 @@
 //! Skills do aplicativo e importadas. Importar guarda só o texto: scripts e ferramentas citados nunca
 //! são baixados nem executados, e a skill que depende deles fica inativa.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
+use globset::{Glob, GlobSet, GlobSetBuilder};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
@@ -88,6 +89,441 @@ pub struct SkillRef {
     pub digest: Option<String>,
 }
 
+/// Aviso explícito: metadados de ferramentas e disponibilidade nunca concedem permissões.
+pub const TOOL_METADATA_DISCLAIMER_PT: &str =
+    "Metadados de ferramentas e disponibilidade são apenas informativos e nunca concedem permissões.";
+/// Aviso explícito (EN): metadados de ferramentas e disponibilidade nunca concedem permissões.
+pub const TOOL_METADATA_DISCLAIMER_EN: &str =
+    "Tool and availability metadata are informational only and never grant permissions.";
+
+fn default_true() -> bool {
+    true
+}
+
+/// Controle de disponibilidade e forma de ativação de uma skill (C3.2).
+/// Metadados de ferramentas e disponibilidade **nunca** concedem permissões.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillAvailability {
+    /// Visível no menu de seleção manual para a pessoa.
+    #[serde(default = "default_true")]
+    pub user_invocable: bool,
+    /// Elegível para seleção automática/assistida pelo modelo.
+    #[serde(default = "default_true")]
+    pub model_selectable: bool,
+    /// Marcada para pré-carga explícita por um agente (não executa automaticamente).
+    #[serde(default)]
+    pub agent_preload: bool,
+    /// Escopos permitidos (vazio = qualquer escopo).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    /// Destinos permitidos, ex.: `claude-code`, `codex`, `antigravity`, `android` (vazio = qualquer).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+    /// Padrões glob de caminho; reaproveita `globset` como `context::instructions`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_patterns: Vec<String>,
+}
+
+impl Default for SkillAvailability {
+    fn default() -> Self {
+        Self {
+            user_invocable: true,
+            model_selectable: true,
+            agent_preload: false,
+            scopes: Vec::new(),
+            targets: Vec::new(),
+            path_patterns: Vec::new(),
+        }
+    }
+}
+
+/// Forma de uso exigida antes de selecionar uma skill (C3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillInvocationKind {
+    UserMenu,
+    ModelAuto,
+    AgentPreload,
+}
+
+/// Filtro contextual aplicado antes da seleção/ranqueamento (C3.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillContextFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation: Option<SkillInvocationKind>,
+}
+
+/// Motivo explícito de exclusão na etapa de filtro contextual (C3.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextExclusionReason {
+    TooLarge,
+    NotUserInvocable,
+    NotModelSelectable,
+    NotAgentPreload,
+    ScopeMismatch { expected: Vec<String> },
+    TargetMismatch { expected: Vec<String> },
+    PathMismatch { expected: Vec<String> },
+}
+
+impl ContextExclusionReason {
+    pub fn describe(&self, lang: Lang) -> String {
+        let pt = lang == Lang::PtBr;
+        match self {
+            Self::TooLarge => {
+                if pt { "skill excede o limite de tamanho".into() }
+                else { "skill exceeds size limit".into() }
+            }
+            Self::NotUserInvocable => {
+                if pt { "não está disponível no menu do usuário".into() }
+                else { "not available in the user menu".into() }
+            }
+            Self::NotModelSelectable => {
+                if pt { "não está habilitada para seleção automática pelo modelo".into() }
+                else { "not enabled for automatic model selection".into() }
+            }
+            Self::NotAgentPreload => {
+                if pt { "não está marcada para pré-carga por agente".into() }
+                else { "not marked for agent preload".into() }
+            }
+            Self::ScopeMismatch { expected } => {
+                if pt { format!("escopo incompatível (esperado: {})", expected.join(", ")) }
+                else { format!("scope mismatch (expected: {})", expected.join(", ")) }
+            }
+            Self::TargetMismatch { expected } => {
+                if pt { format!("destino incompatível (esperado: {})", expected.join(", ")) }
+                else { format!("target mismatch (expected: {})", expected.join(", ")) }
+            }
+            Self::PathMismatch { expected } => {
+                if pt { format!("nenhum caminho ativo corresponde a: {}", expected.join(", ")) }
+                else { format!("no active path matches: {}", expected.join(", ")) }
+            }
+        }
+    }
+}
+
+/// Referência ou exemplo textual opcional incluído sob demanda dentro do orçamento (C3.5).
+/// Apenas texto local: nunca busca links externos, nunca segue caminhos fora da raiz e nunca executa scripts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillReference {
+    pub id: String,
+    pub label: String,
+    pub content: String,
+    #[serde(default)]
+    pub is_example: bool,
+}
+
+/// Resultado da seleção de referências/exemplos sob demanda dentro do orçamento (C3.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferenceSelection<'a> {
+    pub included: Vec<&'a SkillReference>,
+    pub omitted_for_budget: Vec<String>,
+    pub missing_ids: Vec<String>,
+    pub used_chars: usize,
+}
+
+/// Rejeita URLs externas, caminhos absolutos e travessia `..` (C3.5).
+pub fn validate_local_reference_path(rel_path: &str) -> bool {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("file://")
+        || lower.starts_with("ftp://")
+        || lower.starts_with("mailto:")
+    {
+        return false;
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    !trimmed
+        .split(['/', '\\'])
+        .any(|seg| seg == "..")
+}
+
+/// Seleciona referências/exemplos textuais opcionais respeitando o orçamento de caracteres (C3.5).
+/// Nunca busca links externos nem executa scripts.
+pub fn select_references_within_budget<'a>(
+    references: &'a [SkillReference],
+    requested_ids: &[String],
+    budget_chars: usize,
+) -> ReferenceSelection<'a> {
+    let mut included = Vec::new();
+    let mut omitted_for_budget = Vec::new();
+    let mut missing_ids = Vec::new();
+    let mut used_chars = 0usize;
+    let mut seen = HashSet::new();
+
+    for raw in requested_ids {
+        let id = raw.trim();
+        if id.is_empty() || !seen.insert(id) {
+            continue;
+        }
+        let Some(reference) = references.iter().find(|r| r.id == id) else {
+            missing_ids.push(id.to_string());
+            continue;
+        };
+        let cost = reference.label.chars().count() + reference.content.chars().count() + 16;
+        if used_chars.saturating_add(cost) <= budget_chars {
+            used_chars = used_chars.saturating_add(cost);
+            included.push(reference);
+        } else {
+            omitted_for_budget.push(reference.id.clone());
+        }
+    }
+
+    ReferenceSelection {
+        included,
+        omitted_for_budget,
+        missing_ids,
+        used_chars,
+    }
+}
+
+/// Status de compatibilidade com um destino específico (C3.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetCompatibility {
+    Confirmed,
+    Unavailable(String),
+    Unknown(String),
+}
+
+/// Tipo de achado na auditoria local do catálogo (C3.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogAuditKind {
+    Missing,
+    DuplicateId,
+    AmbiguousTrigger,
+    Conflict,
+    IncompatibleTarget,
+    UnexecutedReference,
+}
+
+/// Achado individual da auditoria local do catálogo (C3.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogAuditFinding {
+    pub kind: CatalogAuditKind,
+    pub skill_ids: Vec<String>,
+    pub detail: String,
+}
+
+/// Checa se uma skill é compatível com um destino (ex.: `claude-code`, `codex`, `android`).
+/// Nunca concede permissões nem afirma disponibilidade externa não verificada.
+pub fn check_target_compatibility(skill: &Skill, target: &str) -> TargetCompatibility {
+    let target = target.trim();
+    if target.is_empty() {
+        return TargetCompatibility::Unknown("destino não informado".into());
+    }
+    if !skill.availability.targets.is_empty()
+        && !skill
+            .availability
+            .targets
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(target))
+    {
+        return TargetCompatibility::Unavailable(format!(
+            "skill '{}' restringe destinos a [{}]",
+            skill.id,
+            skill.availability.targets.join(", ")
+        ));
+    }
+    if skill.has_unexecuted_references() {
+        return TargetCompatibility::Unknown(
+            "skill referencia ferramentas ou scripts não executados pelo app; verifique no destino"
+                .into(),
+        );
+    }
+    TargetCompatibility::Confirmed
+}
+
+/// Auditoria local do catálogo (C3.6): ausentes, duplicadas, gatilhos ambíguos, conflitos,
+/// incompatibilidade com destino e referências não executadas.
+pub fn audit_catalog(
+    catalog: &[Skill],
+    required_ids: &[&str],
+    target: Option<&str>,
+    lang: Lang,
+) -> Vec<CatalogAuditFinding> {
+    let pt = lang == Lang::PtBr;
+    let mut findings = Vec::new();
+    let mut seen_ids: HashMap<&str, usize> = HashMap::new();
+    let known_ids: HashSet<&str> = catalog.iter().map(|s| s.id.as_str()).collect();
+
+    for skill in catalog {
+        *seen_ids.entry(skill.id.as_str()).or_insert(0) += 1;
+    }
+
+    for required in required_ids {
+        let req = required.trim();
+        if !req.is_empty() && !known_ids.contains(req) {
+            findings.push(CatalogAuditFinding {
+                kind: CatalogAuditKind::Missing,
+                skill_ids: vec![req.to_string()],
+                detail: if pt {
+                    format!("skill obrigatória ausente no catálogo: {req}")
+                } else {
+                    format!("required skill missing from catalog: {req}")
+                },
+            });
+        }
+    }
+
+    let mut dup_ids: Vec<&str> = seen_ids
+        .into_iter()
+        .filter_map(|(id, count)| (count > 1).then_some(id))
+        .collect();
+    dup_ids.sort_unstable();
+    for id in dup_ids {
+        findings.push(CatalogAuditFinding {
+            kind: CatalogAuditKind::DuplicateId,
+            skill_ids: vec![id.to_string()],
+            detail: if pt {
+                format!("identificador duplicado no catálogo: {id}")
+            } else {
+                format!("duplicate skill id in catalog: {id}")
+            },
+        });
+    }
+
+    // Gatilhos positivos compartilhados exatamente entre 2+ skills.
+    let mut trigger_owners: HashMap<String, Vec<String>> = HashMap::new();
+    for skill in catalog {
+        for trigger in &skill.when_to_use {
+            let norm = trigger.trim().to_lowercase();
+            if norm.is_empty() {
+                continue;
+            }
+            let owners = trigger_owners.entry(norm).or_default();
+            if !owners.iter().any(|existing| existing == &skill.id) {
+                owners.push(skill.id.clone());
+            }
+        }
+    }
+    let mut amb_keys: Vec<(String, Vec<String>)> = trigger_owners
+        .into_iter()
+        .filter(|(_, owners)| owners.len() > 1)
+        .collect();
+    amb_keys.sort_by(|a, b| a.0.cmp(&b.0));
+    for (trigger, mut owners) in amb_keys {
+        owners.sort();
+        findings.push(CatalogAuditFinding {
+            kind: CatalogAuditKind::AmbiguousTrigger,
+            skill_ids: owners,
+            detail: if pt {
+                format!("gatilho positivo compartilhado entre múltiplas skills: \"{trigger}\"")
+            } else {
+                format!("positive trigger shared across multiple skills: \"{trigger}\"")
+            },
+        });
+    }
+
+    // Conflitos declarados.
+    let mut seen_conflicts: HashSet<(String, String)> = HashSet::new();
+    for skill in catalog {
+        for conflict in &skill.conflicts_with {
+            let target_id = conflict.trim();
+            if target_id.is_empty() {
+                continue;
+            }
+            let pair = if skill.id.as_str() <= target_id {
+                (skill.id.clone(), target_id.to_string())
+            } else {
+                (target_id.to_string(), skill.id.clone())
+            };
+            if seen_conflicts.insert(pair.clone()) {
+                let detail = if known_ids.contains(target_id) {
+                    if pt {
+                        format!(
+                            "incompatibilidade declarada entre '{}' e '{}' (exige escolha explícita se combinadas)",
+                            pair.0, pair.1
+                        )
+                    } else {
+                        format!(
+                            "declared incompatibility between '{}' and '{}' (requires explicit choice if combined)",
+                            pair.0, pair.1
+                        )
+                    }
+                } else if pt {
+                    format!(
+                        "skill '{}' declara conflito com id inexistente '{target_id}'",
+                        skill.id
+                    )
+                } else {
+                    format!(
+                        "skill '{}' declares conflict with missing id '{target_id}'",
+                        skill.id
+                    )
+                };
+                findings.push(CatalogAuditFinding {
+                    kind: CatalogAuditKind::Conflict,
+                    skill_ids: vec![pair.0, pair.1],
+                    detail,
+                });
+            }
+        }
+    }
+
+    if let Some(target_name) = target.map(str::trim).filter(|t| !t.is_empty()) {
+        for skill in catalog {
+            match check_target_compatibility(skill, target_name) {
+                TargetCompatibility::Confirmed => {}
+                TargetCompatibility::Unavailable(reason) => {
+                    findings.push(CatalogAuditFinding {
+                        kind: CatalogAuditKind::IncompatibleTarget,
+                        skill_ids: vec![skill.id.clone()],
+                        detail: reason,
+                    });
+                }
+                TargetCompatibility::Unknown(reason) => {
+                    findings.push(CatalogAuditFinding {
+                        kind: CatalogAuditKind::UnexecutedReference,
+                        skill_ids: vec![skill.id.clone()],
+                        detail: reason,
+                    });
+                }
+            }
+        }
+    } else {
+        for skill in catalog {
+            if skill.has_unexecuted_references() {
+                findings.push(CatalogAuditFinding {
+                    kind: CatalogAuditKind::UnexecutedReference,
+                    skill_ids: vec![skill.id.clone()],
+                    detail: if pt {
+                        format!(
+                            "skill '{}' referencia ferramentas ou scripts (apenas referência textual, nunca executados)",
+                            skill.id
+                        )
+                    } else {
+                        format!(
+                            "skill '{}' references tools or scripts (textual reference only, never executed)",
+                            skill.id
+                        )
+                    },
+                });
+            }
+        }
+    }
+
+    findings
+}
+
 /// Uma skill pronta para o catálogo.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Skill {
@@ -104,6 +540,20 @@ pub struct Skill {
     pub source: Option<String>,
     pub language: Option<String>,
     pub blocks: Vec<SkillBlock>,
+    /// Condições de uso / gatilhos positivos (C3.1). Separado do resumo visível.
+    pub when_to_use: Vec<String>,
+    /// Contraexemplos / gatilhos negativos (C3.1).
+    pub when_not_to_use: Vec<String>,
+    /// Entradas esperadas (C3.1).
+    pub inputs: Vec<String>,
+    /// Entregas / saídas esperadas (C3.1).
+    pub outputs: Vec<String>,
+    /// IDs de skills mutuamente incompatíveis (C3.1).
+    pub conflicts_with: Vec<String>,
+    /// Disponibilidade, forma de ativação, escopos, destinos e padrões de caminho (C3.2).
+    pub availability: SkillAvailability,
+    /// Referências e exemplos textuais opcionais sob demanda (C3.5).
+    pub references: Vec<SkillReference>,
 }
 
 /// Sem instruções nem descrição: podem ter conteúdo privado.
@@ -151,6 +601,76 @@ impl Skill {
             .any(|b| matches!(b, SkillBlock::NeedsTools | SkillBlock::HasScripts))
     }
 
+    /// Aplica escopo, destino, forma de uso e padrões de caminho antes da seleção (C3.2).
+    /// Metadados de ferramentas e disponibilidade nunca concedem permissões.
+    pub fn matches_context(&self, filter: &SkillContextFilter) -> Result<(), ContextExclusionReason> {
+        if !self.usable_for_prompt() {
+            return Err(ContextExclusionReason::TooLarge);
+        }
+        if let Some(invocation) = filter.invocation {
+            match invocation {
+                SkillInvocationKind::UserMenu if !self.availability.user_invocable => {
+                    return Err(ContextExclusionReason::NotUserInvocable);
+                }
+                SkillInvocationKind::ModelAuto if !self.availability.model_selectable => {
+                    return Err(ContextExclusionReason::NotModelSelectable);
+                }
+                SkillInvocationKind::AgentPreload if !self.availability.agent_preload => {
+                    return Err(ContextExclusionReason::NotAgentPreload);
+                }
+                _ => {}
+            }
+        }
+        if !self.availability.scopes.is_empty() {
+            let scope = filter.scope.as_deref().map(str::trim).unwrap_or("");
+            if scope.is_empty()
+                || !self
+                    .availability
+                    .scopes
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(scope))
+            {
+                return Err(ContextExclusionReason::ScopeMismatch {
+                    expected: self.availability.scopes.clone(),
+                });
+            }
+        }
+        if !self.availability.targets.is_empty() {
+            let target = filter.target.as_deref().map(str::trim).unwrap_or("");
+            if target.is_empty()
+                || !self
+                    .availability
+                    .targets
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(target))
+            {
+                return Err(ContextExclusionReason::TargetMismatch {
+                    expected: self.availability.targets.clone(),
+                });
+            }
+        }
+        if !self.availability.path_patterns.is_empty() {
+            let matcher = compile_path_patterns(&self.availability.path_patterns);
+            let matched = !matcher.is_empty()
+                && filter
+                    .active_paths
+                    .iter()
+                    .any(|p| matcher.is_match(p.replace('\\', "/")));
+            if !matched {
+                return Err(ContextExclusionReason::PathMismatch {
+                    expected: self.availability.path_patterns.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Verifica se esta skill declara incompatibilidade direta com `other`.
+    pub fn conflicts_with_skill(&self, other: &Skill) -> bool {
+        self.conflicts_with.iter().any(|id| id == &other.id)
+            || other.conflicts_with.iter().any(|id| id == &self.id)
+    }
+
     /// Conduz entrevista.
     pub fn asks_questions(&self) -> bool {
         self.capability == SkillCapability::AsksQuestions
@@ -191,6 +711,11 @@ struct Script {
     capability: SkillCapability,
     pt: (&'static str, &'static str),
     en: (&'static str, &'static str),
+    when_to_use: &'static [&'static str],
+    when_not_to_use: &'static [&'static str],
+    inputs: &'static [&'static str],
+    outputs: &'static [&'static str],
+    conflicts_with: &'static [&'static str],
     instructions: &'static str,
 }
 
@@ -202,6 +727,34 @@ const SCRIPTS: [Script; 8] = [
         capability: SkillCapability::AsksQuestions,
         pt: ("Questionário", "Registrar uma decisão de cada vez"),
         en: ("Questionnaire", "Record one decision at a time"),
+        when_to_use: &[
+            "pedido vago",
+            "decisões ausentes",
+            "faltam decisões",
+            "levantar requisitos",
+            "definir requisitos",
+            "requisitos em aberto",
+            "fechar escopo",
+            "escopo aberto",
+            "perguntas para decidir",
+            "antes de planejar",
+            "vague request",
+            "missing decisions",
+            "gather requirements",
+        ],
+        when_not_to_use: &[
+            "pedido já completo",
+            "corrigir typo",
+            "bug",
+            "erro em produção",
+            "reescrever prompt",
+            "testar premissas do plano",
+            "comparar alternativas",
+            "already decided",
+        ],
+        inputs: &["Pedido ou ideia inicial ainda com decisões em aberto"],
+        outputs: &["Uma pergunta por decisão e registro das decisões coletadas"],
+        conflicts_with: &[REVIEW],
         instructions: r#"Você conduz um questionário para fechar um pedido ainda vago.
 Primeiro, extraia do pedido e das respostas as dimensões objetivo, atores, dados, permissoes, falhas e
 sucesso em "dimensions", classificando cada uma como clara, parcial ou ausente e citando literalmente o
@@ -220,6 +773,31 @@ incompatível, liste os ids em "conflicts". Se o pedido já estiver completo, de
         capability: SkillCapability::AsksQuestions,
         pt: ("Grill Me", "Testar premissas e encontrar lacunas"),
         en: ("Grill Me", "Test assumptions and find gaps"),
+        when_to_use: &[
+            "testar premissas",
+            "desafiar premissas",
+            "questionar plano",
+            "encontrar lacunas",
+            "pontos cegos",
+            "onde pode falhar",
+            "pré-mortem",
+            "contraexemplo",
+            "estressar proposta",
+            "test assumptions",
+            "challenge my plan",
+            "find blind spots",
+        ],
+        when_not_to_use: &[
+            "pedido vago sem plano",
+            "explorar alternativas",
+            "corrigir typo",
+            "bug",
+            "reescrever prompt",
+            "perguntas iniciais de escopo",
+        ],
+        inputs: &["Plano, proposta ou arquitetura existente com premissas declaradas"],
+        outputs: &["Contraexemplos realistas e registro das premissas testadas"],
+        conflicts_with: &[],
         instructions: r#"Você testa as premissas de um plano, com firmeza e respeito.
 Avalie em "dimensions" objetivo, atores, dados, permissoes, falhas e sucesso com citações literais em
 "quote". Escolha a suposição de maior impacto ("impact" de 1 a 3) que ainda não foi testada, até cinco
@@ -237,6 +815,29 @@ devolva "next":null e "done":true."#,
         capability: SkillCapability::AsksQuestions,
         pt: ("Brainstorm", "Comparar caminhos antes de escolher"),
         en: ("Brainstorm", "Compare paths before choosing"),
+        when_to_use: &[
+            "explorar opções",
+            "comparar alternativas",
+            "caminhos possíveis",
+            "três abordagens",
+            "brainstorm",
+            "quais opções",
+            "alternativas diferentes",
+            "antes de escolher",
+            "explore options",
+            "compare alternatives",
+            "possible approaches",
+        ],
+        when_not_to_use: &[
+            "avaliar uma única ideia",
+            "investigar bug",
+            "reescrever prompt",
+            "corrigir typo",
+            "executar plano pronto",
+        ],
+        inputs: &["Objetivo ou problema com restrições conhecidas"],
+        outputs: &["Alternativas distintas com custo, risco e reversibilidade"],
+        conflicts_with: &[],
         instructions: r#"Você explora caminhos antes de a pessoa escolher um.
 Apresente em "options" três alternativas viáveis e realmente diferentes entre si, todas dentro das mesmas
 restrições. Em "detail", diga em até três frases o custo, o principal risco e se dá para voltar atrás.
@@ -257,6 +858,28 @@ Depois da escolha, só pergunte de novo se ela abrir outra decisão do mesmo tam
             "Assess idea",
             "Separates sourced facts, assumptions, and gaps before creating a plan.",
         ),
+        when_to_use: &[
+            "avaliar ideia",
+            "vale a pena",
+            "viabilidade",
+            "merece virar plano",
+            "fatos e suposições",
+            "evidência de demanda",
+            "experimento pequeno",
+            "assess idea",
+            "is it worth building",
+            "feasibility",
+        ],
+        when_not_to_use: &[
+            "explorar três alternativas",
+            "investigar bug",
+            "reescrever prompt",
+            "corrigir typo",
+            "dividir em etapas executáveis",
+        ],
+        inputs: &["Ideia ou opção única com problema, público e alternativa atual"],
+        outputs: &["Parecer separando fatos com fonte, suposições, lacunas e experimento"],
+        conflicts_with: &[],
         instructions: r#"Você avalia se uma ideia merece virar plano antes de qualquer execução.
 Capture problema, público, alternativa atual e custo de não agir. Separe estritamente em "assessment":
 fatos com fonte autorizada em "facts" (cada item com "text" e "source"), suposições sem fonte em
@@ -278,6 +901,31 @@ ou encerrar), nunca defina o veredito pela pessoa e nunca inicie o plano."#,
             "Investigate bug",
             "Separates observed symptom, hypothesis, and regression proof before proposing a fix.",
         ),
+        when_to_use: &[
+            "investigar bug",
+            "bug",
+            "erro intermitente",
+            "crash",
+            "exceção",
+            "regressão",
+            "causa desconhecida",
+            "não reproduz",
+            "stack trace",
+            "falha em produção",
+            "investigate bug",
+            "root cause",
+            "regression",
+        ],
+        when_not_to_use: &[
+            "avaliar ideia",
+            "brainstorm",
+            "reescrever prompt",
+            "corrigir typo",
+            "nova funcionalidade",
+        ],
+        inputs: &["Sintoma observado, versão, ambiente, passos mínimos ou logs"],
+        outputs: &["Evidência observada, hipótese principal, hipótese rival e coleta"],
+        conflicts_with: &[REVIEW],
         instructions: r#"Você investiga um bug antes de propor qualquer correção, preservando a diferença entre sintoma observado,
 provável causa e correção comprovada.
 Capture versão, ambiente, passos mínimos, esperado, observado e frequência em "bug". Em "diagnosis",
@@ -293,6 +941,29 @@ a correção pela pessoa, nunca execute comandos e nunca publique issue ou PR."#
         capability: SkillCapability::WritesDocument,
         pt: ("Planejar", "Dividir em entregas verificáveis"),
         en: ("Plan", "Split into verifiable deliverables"),
+        when_to_use: &[
+            "planejar",
+            "montar plano",
+            "dividir em entregas",
+            "etapas verificáveis",
+            "plano de implementação",
+            "plano de migração",
+            "dependências entre etapas",
+            "roadmap",
+            "create a plan",
+            "implementation plan",
+            "break into deliverables",
+        ],
+        when_not_to_use: &[
+            "causa desconhecida do bug",
+            "corrigir typo",
+            "avaliar se a ideia vale a pena",
+            "reescrever prompt",
+            "pedido vago sem decisões",
+        ],
+        inputs: &["Escopo definido ou pedido explícito de plano investigativo"],
+        outputs: &["Plano com Objetivo, Entregas verificáveis, Fora do escopo e Pontos em aberto"],
+        conflicts_with: &[],
         instructions: r#"Você transforma o pedido e as decisões em um plano executável. Cada entrega deve poder ser verificada
 sozinha. Aproveite o motivo das decisões e não ressuscite alternativas descartadas.
 
@@ -307,6 +978,28 @@ aceite), Fora do escopo e Pontos em aberto."#,
         capability: SkillCapability::WritesDocument,
         pt: ("Revisar prompt", "Conferir restrições e ambiguidades"),
         en: ("Review prompt", "Check constraints and ambiguities"),
+        when_to_use: &[
+            "revisar prompt",
+            "reescrever prompt",
+            "melhorar este prompt",
+            "deixar prompt mais claro",
+            "preservar restrições",
+            "remover ambiguidades",
+            "rewrite prompt",
+            "improve this prompt",
+            "review prompt",
+        ],
+        when_not_to_use: &[
+            "sem reescrever",
+            "não reescreva",
+            "apenas apontar lacunas",
+            "investigar bug",
+            "brainstorm",
+            "corrigir typo",
+        ],
+        inputs: &["Rascunho de prompt ou instruções a reescrever"],
+        outputs: &["Texto final reescrito com restrições e intenção preservadas"],
+        conflicts_with: &[QUALITY_REVIEW],
         instructions: r#"Você reescreve um prompt para que outra IA o execute sem adivinhar.
 Preserve a intenção, as restrições e os nomes próprios do original. Resolva ambiguidades com as decisões
 do registro, elimine instruções repetidas ou contraditórias e deixe explícitos objetivo, contexto,
@@ -326,6 +1019,29 @@ original e registre o conflito em Pontos em aberto."#,
             "Quality review",
             "Flags omissions, ambiguities, and contradictions by domain without auto-rewriting.",
         ),
+        when_to_use: &[
+            "revisar qualidade",
+            "auditar pedido",
+            "sem reescrever",
+            "não reescreva",
+            "apontar ausências",
+            "apontar lacunas",
+            "encontrar contradições",
+            "trechos literais",
+            "quality review",
+            "without rewriting",
+            "flag omissions",
+        ],
+        when_not_to_use: &[
+            "reescrever prompt",
+            "investigar bug",
+            "brainstorm",
+            "corrigir typo",
+            "montar plano de implementação",
+        ],
+        inputs: &["Pedido, requisito ou especificação para diagnóstico"],
+        outputs: &["Achados (ausência, ambiguidade, contradição) com trecho literal sem edição"],
+        conflicts_with: &[REVIEW],
         instructions: r#"Você revisa a qualidade do pedido por domínio antes do envio, sem reescrever o texto da pessoa.
 Extraia obrigações, escopo, exceções e critérios mensuráveis. Para cada achado em "findings", classifique
 "kind" em ausencia, ambiguidade ou contradicao, informe "domain", cite o trecho literal do pedido em
@@ -351,6 +1067,13 @@ static BUILT_IN: LazyLock<Vec<Skill>> = LazyLock::new(|| {
             source: None,
             language: None,
             blocks: Vec::new(),
+            when_to_use: s.when_to_use.iter().map(|v| (*v).to_string()).collect(),
+            when_not_to_use: s.when_not_to_use.iter().map(|v| (*v).to_string()).collect(),
+            inputs: s.inputs.iter().map(|v| (*v).to_string()).collect(),
+            outputs: s.outputs.iter().map(|v| (*v).to_string()).collect(),
+            conflicts_with: s.conflicts_with.iter().map(|v| (*v).to_string()).collect(),
+            availability: SkillAvailability::default(),
+            references: Vec::new(),
         })
         .collect()
 });
@@ -660,6 +1383,20 @@ struct StoredSkill {
     language: Option<String>,
     #[serde(default)]
     blocks: Vec<SkillBlock>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    when_to_use: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    when_not_to_use: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    outputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    conflicts_with: Vec<String>,
+    #[serde(default)]
+    availability: SkillAvailability,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    references: Vec<SkillReference>,
 }
 
 fn to_stored(s: &Skill) -> StoredSkill {
@@ -673,6 +1410,13 @@ fn to_stored(s: &Skill) -> StoredSkill {
         source: s.source.clone(),
         language: s.language.clone(),
         blocks: s.blocks.clone(),
+        when_to_use: s.when_to_use.clone(),
+        when_not_to_use: s.when_not_to_use.clone(),
+        inputs: s.inputs.clone(),
+        outputs: s.outputs.clone(),
+        conflicts_with: s.conflicts_with.clone(),
+        availability: s.availability.clone(),
+        references: s.references.clone(),
     }
 }
 
@@ -690,6 +1434,13 @@ fn from_stored(s: StoredSkill) -> Skill {
         source: s.source,
         language: s.language,
         blocks: s.blocks,
+        when_to_use: s.when_to_use,
+        when_not_to_use: s.when_not_to_use,
+        inputs: s.inputs,
+        outputs: s.outputs,
+        conflicts_with: s.conflicts_with,
+        availability: s.availability,
+        references: s.references,
     }
 }
 
@@ -787,6 +1538,36 @@ fn parse_skill_file(text: &str, source: Option<&str>) -> Option<Skill> {
     if length > MAX_CHARS {
         blocks.push(SkillBlock::TooLarge);
     }
+    let parse_list = |keys: &[&str]| -> Vec<String> {
+        for key in keys {
+            if let Some(raw) = value(key) {
+                return split_header_list(raw);
+            }
+        }
+        Vec::new()
+    };
+    let parse_bool = |keys: &[&str], default: bool| -> bool {
+        for key in keys {
+            if let Some(raw) = value(key) {
+                let lower = raw.trim().to_ascii_lowercase();
+                if matches!(lower.as_str(), "true" | "yes" | "sim" | "1") {
+                    return true;
+                }
+                if matches!(lower.as_str(), "false" | "no" | "nao" | "não" | "0") {
+                    return false;
+                }
+            }
+        }
+        default
+    };
+    let availability = SkillAvailability {
+        user_invocable: parse_bool(&["user-invocable", "user_invocable"], true),
+        model_selectable: parse_bool(&["model-selectable", "model_selectable"], true),
+        agent_preload: parse_bool(&["agent-preload", "agent_preload"], false),
+        scopes: parse_list(&["scopes"]),
+        targets: parse_list(&["targets"]),
+        path_patterns: parse_list(&["paths", "path-patterns", "path_patterns", "globs"]),
+    };
     Some(Skill {
         id,
         version: value("version")
@@ -802,7 +1583,34 @@ fn parse_skill_file(text: &str, source: Option<&str>) -> Option<Skill> {
         source: source.map(|s| take(s, 200)),
         language: cut("language", 20),
         blocks,
+        when_to_use: parse_list(&["when-to-use", "when_to_use"]),
+        when_not_to_use: parse_list(&["when-not-to-use", "when_not_to_use"]),
+        inputs: parse_list(&["inputs"]),
+        outputs: parse_list(&["outputs"]),
+        conflicts_with: parse_list(&["conflicts-with", "conflicts_with"]),
+        availability,
+        references: Vec::new(),
     })
+}
+
+fn split_header_list(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim().trim_start_matches('[').trim_end_matches(']');
+    trimmed
+        .split([',', ';'])
+        .map(|item| item.trim().trim_start_matches("- ").trim_matches(['"', '\'']))
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn compile_path_patterns(patterns: &[String]) -> GlobSet {
+    let mut builder = GlobSetBuilder::new();
+    for pattern in patterns {
+        if let Ok(glob) = Glob::new(pattern) {
+            builder.add(glob);
+        }
+    }
+    builder.build().unwrap_or_else(|_| GlobSet::empty())
 }
 
 /// Só pares simples no primeiro nível. Uma lista recuada conta como conteúdo da chave acima.
@@ -1205,5 +2013,186 @@ pub(super) mod tests {
 
         assert!(c.remove("tom"));
         assert_eq!(c.resolve(&v1_ref, true), SkillResolution::Unavailable);
+    }
+
+    #[test]
+    fn c3_1_legacy_catalog_json_without_new_fields_decodes_and_preserves_ref() {
+        let legacy_json = r#"{
+            "schema": 1,
+            "skills": [{
+                "id": "legada",
+                "version": 3,
+                "name": "Legada",
+                "description": "Resumo antigo",
+                "instructions": "Faça X.",
+                "license": "MIT",
+                "source": "legada.md",
+                "language": "pt-BR",
+                "blocks": []
+            }]
+        }"#;
+        let c = catalog(Memory {
+            bytes: Some(legacy_json.as_bytes().to_vec()),
+            ..Default::default()
+        });
+        assert_eq!(c.status(), CatalogStatus::Ready);
+        let s = c.find("legada").expect("skill legada");
+        assert_eq!(s.version, 3);
+        assert_eq!(s.license.as_deref(), Some("MIT"));
+        assert_eq!(s.source.as_deref(), Some("legada.md"));
+        assert!(s.when_to_use.is_empty());
+        assert!(s.when_not_to_use.is_empty());
+        assert!(s.inputs.is_empty());
+        assert!(s.outputs.is_empty());
+        assert!(s.conflicts_with.is_empty());
+        assert!(s.availability.user_invocable);
+        assert!(s.availability.model_selectable);
+        assert!(!s.availability.agent_preload);
+        assert!(c.usable(&s.skill_ref(), false).is_some());
+    }
+
+    #[test]
+    fn c3_2_context_filter_applies_invocation_scope_target_and_paths() {
+        let c = catalog(Memory::default());
+        let md = "---\nname: Docs Polisher\nuser-invocable: false\nmodel-selectable: true\nagent-preload: true\nscopes: docs, cli\ntargets: claude-code, codex\npaths: docs/**/*.md\n---\nMelhore documentação Markdown.";
+        let preview = open(&c, md);
+        let s = &preview.skill;
+        assert!(!s.availability.user_invocable);
+        assert!(s.availability.model_selectable);
+        assert!(s.availability.agent_preload);
+
+        assert_eq!(
+            s.matches_context(&SkillContextFilter {
+                invocation: Some(SkillInvocationKind::UserMenu),
+                ..Default::default()
+            }),
+            Err(ContextExclusionReason::NotUserInvocable)
+        );
+        assert!(matches!(
+            s.matches_context(&SkillContextFilter {
+                invocation: Some(SkillInvocationKind::ModelAuto),
+                scope: Some("docs".into()),
+                target: Some("claude-code".into()),
+                active_paths: vec!["docs/guide/intro.md".into()],
+            }),
+            Ok(())
+        ));
+        assert!(matches!(
+            s.matches_context(&SkillContextFilter {
+                invocation: Some(SkillInvocationKind::ModelAuto),
+                scope: Some("backend".into()),
+                target: Some("claude-code".into()),
+                active_paths: vec!["docs/guide/intro.md".into()],
+            }),
+            Err(ContextExclusionReason::ScopeMismatch { .. })
+        ));
+        assert!(matches!(
+            s.matches_context(&SkillContextFilter {
+                invocation: Some(SkillInvocationKind::ModelAuto),
+                scope: Some("docs".into()),
+                target: Some("android".into()),
+                active_paths: vec!["docs/guide/intro.md".into()],
+            }),
+            Err(ContextExclusionReason::TargetMismatch { .. })
+        ));
+        assert!(matches!(
+            s.matches_context(&SkillContextFilter {
+                invocation: Some(SkillInvocationKind::ModelAuto),
+                scope: Some("docs".into()),
+                target: Some("codex".into()),
+                active_paths: vec!["src/main.rs".into()],
+            }),
+            Err(ContextExclusionReason::PathMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn c3_4_built_in_skills_have_structured_metadata_and_conflicts() {
+        for skill in built_in() {
+            assert!(
+                !skill.when_to_use.is_empty(),
+                "when_to_use vazio em {}",
+                skill.id
+            );
+            assert!(
+                !skill.when_not_to_use.is_empty(),
+                "when_not_to_use vazio em {}",
+                skill.id
+            );
+            assert!(!skill.inputs.is_empty(), "inputs vazio em {}", skill.id);
+            assert!(!skill.outputs.is_empty(), "outputs vazio em {}", skill.id);
+        }
+        let rev = built_in().iter().find(|s| s.id == REVIEW).unwrap();
+        let qual = built_in().iter().find(|s| s.id == QUALITY_REVIEW).unwrap();
+        assert!(rev.conflicts_with_skill(qual));
+        assert!(qual.conflicts_with_skill(rev));
+    }
+
+    #[test]
+    fn c3_5_local_references_reject_external_or_parent_paths_and_respect_budget() {
+        assert!(validate_local_reference_path("examples/good.md"));
+        assert!(!validate_local_reference_path("https://example.com/a.md"));
+        assert!(!validate_local_reference_path("http://example.com/a.md"));
+        assert!(!validate_local_reference_path("file:///etc/passwd"));
+        assert!(!validate_local_reference_path("../secret.md"));
+        assert!(!validate_local_reference_path("a/../b.md"));
+        assert!(!validate_local_reference_path("/etc/passwd"));
+        assert!(!validate_local_reference_path("C:\\Windows\\system32"));
+
+        let refs = vec![
+            SkillReference {
+                id: "ex1".into(),
+                label: "Curto".into(),
+                content: "A".repeat(40),
+                is_example: true,
+            },
+            SkillReference {
+                id: "ex2".into(),
+                label: "Grande".into(),
+                content: "B".repeat(200),
+                is_example: false,
+            },
+        ];
+        let sel = select_references_within_budget(
+            &refs,
+            &["ex1".into(), "ex2".into(), "missing".into()],
+            100,
+        );
+        assert_eq!(sel.included.len(), 1);
+        assert_eq!(sel.included[0].id, "ex1");
+        assert_eq!(sel.omitted_for_budget, vec!["ex2"]);
+        assert_eq!(sel.missing_ids, vec!["missing"]);
+    }
+
+    #[test]
+    fn c3_6_audit_catalog_detects_missing_duplicates_conflicts_and_targets() {
+        let mut list = built_in().to_vec();
+        // Duplicata intencional para testar diagnóstico.
+        let mut dup = list[0].clone();
+        dup.availability.targets = vec!["claude-code".into()];
+        list.push(dup);
+
+        let findings = audit_catalog(
+            &list,
+            &[QUESTIONNAIRE, "skill-ausente"],
+            Some("android"),
+            Lang::PtBr,
+        );
+        assert!(findings.iter().any(|f| f.kind == CatalogAuditKind::Missing));
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CatalogAuditKind::DuplicateId)
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CatalogAuditKind::Conflict)
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == CatalogAuditKind::IncompatibleTarget)
+        );
     }
 }

@@ -843,6 +843,9 @@ fn run_generate(this: &mut PromptLens, window: &mut Window, cx: &mut Context<Pro
         mode,
         refinement: (!refinement_text.trim().is_empty()).then_some(refinement_text),
         language: lang,
+        context_filter: None,
+        reference_ids: Vec::new(),
+        reference_budget_chars: None,
     };
     let cancel = CancellationToken::new();
     let v = &mut this.areas.skills;

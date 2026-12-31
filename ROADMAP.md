@@ -2,7 +2,7 @@
 
 ## Próxima trilha · Composição de prompts, skills e enxames
 
-**Em andamento em [C3 — Catálogo e ativação](docs/roadmap/composicao/C3-CATALOGO.md)** · C0 ([CPC0](docs/qa/composicao/C0/CPC0.md)), C1 ([CPC1](docs/qa/composicao/C1/CPC1.md)) e C2 ([CPC2](docs/qa/composicao/C2/CPC2.md)) concluídas em prova local · Próximo aceite **CPC3** · [Índice C0–C5](docs/roadmap/COMPOSICAO.md) · [Investigação e fontes](docs/roadmap/composicao/EVIDENCIAS.md)
+**Em andamento em [C4 — Skills por papel](docs/roadmap/composicao/C4-CONTRATOS.md)** · C0–C3 concluídas em prova local ([CPC3](docs/qa/composicao/C3/CPC3.md)) · Próximo aceite **CPC4** · [Índice C0–C5](docs/roadmap/COMPOSICAO.md) · [Investigação e fontes](docs/roadmap/composicao/EVIDENCIAS.md)
 
 | Ordem | Entrega | Condição para avançar |
 |---|---|---|

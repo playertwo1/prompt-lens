@@ -1,6 +1,6 @@
 # C3 — Ativação contextual e conflitos
 
-**Condicional a CPC1 e CPC2** · CPC3 · [Índice](../COMPOSICAO.md) · [Evidências](EVIDENCIAS.md)
+**Concluída (prova local)** · CPC3 · [Índice](../COMPOSICAO.md) · [Evidências](EVIDENCIAS.md) · [Registro CPC3](../../qa/composicao/C3/CPC3.md)
 
 **Resultado** — Reduzir ativações indevidas e expor o método que cada escolha acrescenta.
 
@@ -8,12 +8,12 @@
 
 ## Trabalho em ordem
 
-- [ ] **C3.1** Separar resumo visível de condições de uso, contraexemplos, entradas, entrega e incompatibilidades. Manter a leitura de catálogos antigos, a origem, a versão e o digest de [SkillRef](../../../crates/promptlens-core/src/skills/catalog.rs).
-- [ ] **C3.2** Aplicar primeiro escopo, destino e forma de uso. Distinguir presença no menu de seleção pelo modelo e pré-carga pelo agente. Reaproveitar regras por caminho. Metadados de ferramentas não concedem permissões.
-- [ ] **C3.3** Comparar a seleção atual por resumo com uma lista curta local. Incluir casos positivos, negativos e ambíguos de cada uma das oito skills. Medir falsos positivos, omissões, nenhuma seleção correta e tamanho do contexto. Registrar quando uma referência não couber.
-- [ ] **C3.4** Revisar as oito skills conforme a [matriz de ativação](EVIDENCIAS.md#6-recomendações-para-skills). Em Combinado manter um responsável por entrega, fundir checagens repetidas e explicar conflitos que exigem escolha. Uma restrição explícita prevalece.
-- [ ] **C3.5** Oferecer exemplos e referências textuais escolhidos sob demanda, dentro de um orçamento conjunto. Não buscar links, seguir caminhos externos ou rodar scripts na importação. Uma segunda chamada de seleção precisa ser contabilizada e comparada com a opção local.
-- [ ] **C3.6** Confrontar as três capacidades propostas com [atalhos existentes](../../qa/contexto/ATALHOS.md). Começar como diagnóstico local ou extensão. Criar nova skill apenas se o gatilho e a saída forem distintos.
+- [x] **C3.1** Separar resumo visível de condições de uso, contraexemplos, entradas, entrega e incompatibilidades. Manter a leitura de catálogos antigos, a origem, a versão e o digest de [SkillRef](../../../crates/promptlens-core/src/skills/catalog.rs).
+- [x] **C3.2** Aplicar primeiro escopo, destino e forma de uso. Distinguir presença no menu de seleção pelo modelo e pré-carga pelo agente. Reaproveitar regras por caminho. Metadados de ferramentas não concedem permissões.
+- [x] **C3.3** Comparar a seleção atual por resumo com uma lista curta local. Incluir casos positivos, negativos e ambíguos de cada uma das oito skills. Medir falsos positivos, omissões, nenhuma seleção correta e tamanho do contexto. Registrar quando uma referência não couber.
+- [x] **C3.4** Revisar as oito skills conforme a [matriz de ativação](EVIDENCIAS.md#6-recomendações-para-skills). Em Combinado manter um responsável por entrega, fundir checagens repetidas e explicar conflitos que exigem escolha. Uma restrição explícita prevalece.
+- [x] **C3.5** Oferecer exemplos e referências textuais escolhidos sob demanda, dentro de um orçamento conjunto. Não buscar links, seguir caminhos externos ou rodar scripts na importação. Uma segunda chamada de seleção precisa ser contabilizada e comparada com a opção local.
+- [x] **C3.6** Confrontar as três capacidades propostas com [atalhos existentes](../../qa/contexto/ATALHOS.md). Começar como diagnóstico local ou extensão. Criar nova skill apenas se o gatilho e a saída forem distintos.
 
 ## CPC3
 

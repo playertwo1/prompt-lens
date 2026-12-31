@@ -206,6 +206,36 @@ internal object SkillFileCodec {
         put("source", s.source)
         put("language", s.language)
         put("blocks", buildJsonArray { s.blocks.forEach { add(it.name) } })
+        if (s.whenToUse.isNotEmpty()) put("whenToUse", buildJsonArray { s.whenToUse.forEach { add(it) } })
+        if (s.whenNotToUse.isNotEmpty()) put("whenNotToUse", buildJsonArray { s.whenNotToUse.forEach { add(it) } })
+        if (s.inputs.isNotEmpty()) put("inputs", buildJsonArray { s.inputs.forEach { add(it) } })
+        if (s.outputs.isNotEmpty()) put("outputs", buildJsonArray { s.outputs.forEach { add(it) } })
+        if (s.conflictsWith.isNotEmpty()) put("conflictsWith", buildJsonArray { s.conflictsWith.forEach { add(it) } })
+        if (!s.userInvocable) put("userInvocable", false)
+        if (!s.modelSelectable) put("modelSelectable", false)
+        if (s.agentPreload) put("agentPreload", true)
+        if (s.supportedTargets.isNotEmpty()) put("supportedTargets", buildJsonArray { s.supportedTargets.forEach { add(it) } })
+        if (s.pathPatterns.isNotEmpty()) put("pathPatterns", buildJsonArray { s.pathPatterns.forEach { add(it) } })
+        s.scope?.let { put("scope", it) }
+        if (s.references.isNotEmpty()) {
+            put(
+                "references",
+                buildJsonArray {
+                    s.references.forEach { ref ->
+                        add(
+                            buildJsonObject {
+                                put("id", ref.id)
+                                put("title", ref.title)
+                                put("content", ref.content)
+                                if (ref.keywords.isNotEmpty()) {
+                                    put("keywords", buildJsonArray { ref.keywords.forEach { add(it) } })
+                                }
+                            },
+                        )
+                    }
+                },
+            )
+        }
     }
 
     fun decode(root: JsonObject): Decoded<CatalogData> = versioned(root, SCHEMA) { obj ->
@@ -231,7 +261,38 @@ internal object SkillFileCodec {
         source = s.strOrNull("source"),
         language = s.strOrNull("language"),
         blocks = s.strings("blocks").map(SkillBlock::valueOf),
+        whenToUse = s.strings("whenToUse"),
+        whenNotToUse = s.strings("whenNotToUse"),
+        inputs = s.strings("inputs"),
+        outputs = s.strings("outputs"),
+        conflictsWith = s.strings("conflictsWith"),
+        userInvocable = s.boolOrDefault("userInvocable", default = true),
+        modelSelectable = s.boolOrDefault("modelSelectable", default = true),
+        agentPreload = s.boolOrDefault("agentPreload", default = false),
+        supportedTargets = s.strings("supportedTargets").toSet(),
+        pathPatterns = s.strings("pathPatterns"),
+        scope = s.strOrNull("scope"),
+        references = (s["references"] as? JsonArray).orEmpty().mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val id = obj.strOrNull("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val content = obj.strOrNull("content") ?: return@mapNotNull null
+            SkillReference(
+                id = id,
+                title = obj.strOrNull("title").orEmpty().ifBlank { id },
+                content = content,
+                keywords = obj.strings("keywords"),
+            )
+        },
     )
+
+    private fun JsonObject.boolOrDefault(key: String, default: Boolean): Boolean {
+        val raw = (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.lowercase() ?: return default
+        return when (raw) {
+            "true" -> true
+            "false" -> false
+            else -> default
+        }
+    }
 }
 
 /** Lê um SKILL.md: cabeçalho opcional entre `---` e instruções. Só texto, nada é executado. */
@@ -274,7 +335,33 @@ internal object SkillFileParser {
                 if (TOOL_KEYS.any { !header[it].isNullOrBlank() }) add(SkillBlock.NeedsTools)
                 if (SCRIPT.containsMatchIn(body) || COMMAND.containsMatchIn(body)) add(SkillBlock.HasScripts)
             },
+            whenToUse = parseHeaderList(header["when-to-use"] ?: header["when_to_use"]),
+            whenNotToUse = parseHeaderList(header["when-not-to-use"] ?: header["when_not_to_use"]),
+            inputs = parseHeaderList(header["inputs"]),
+            outputs = parseHeaderList(header["outputs"]),
+            conflictsWith = parseHeaderList(header["conflicts-with"] ?: header["conflicts_with"]),
+            userInvocable = parseHeaderBool(header["user-invocable"] ?: header["user_invocable"], default = true),
+            modelSelectable = parseHeaderBool(header["model-selectable"] ?: header["model_selectable"], default = true),
+            agentPreload = parseHeaderBool(header["agent-preload"] ?: header["agent_preload"], default = false),
+            supportedTargets = parseHeaderList(header["supported-targets"] ?: header["targets"]).map { it.lowercase() }.toSet(),
+            pathPatterns = parseHeaderList(header["path-patterns"] ?: header["paths"]),
+            scope = header["scope"]?.take(80),
         )
+    }
+
+    private fun parseHeaderList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.removePrefix("[").removeSuffix("]")
+            .split(',', ';')
+            .map { it.trim().trimStart('-').trim().trim('"', '\'') }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
+    private fun parseHeaderBool(raw: String?, default: Boolean): Boolean = when (raw?.trim()?.lowercase()) {
+        "true", "yes", "sim", "1" -> true
+        "false", "no", "nao", "não", "0" -> false
+        else -> default
     }
 
     private val TOOL_KEYS = listOf("allowed-tools", "tools", "mcp-servers", "hooks")
