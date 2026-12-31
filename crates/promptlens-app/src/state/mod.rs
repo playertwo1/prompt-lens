@@ -1132,7 +1132,7 @@ pub enum UrlMentionState {
         item: promptlens_core::context::Item,
         fetched_at: Instant,
     },
-    Failed(String),
+    Failed,
 }
 
 fn filter_preview(block: &mut ContextBlock, excluded: &HashSet<String>) {

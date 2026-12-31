@@ -4192,10 +4192,8 @@ fn url_mentions_match_without_project_and_sync_into_context() {
     assert!(s.packed_context_preview().contains("# Docs"));
 
     // Failed state leaves local context unaffected and removes stale URL item.
-    s.url_mention_cache.insert(
-        url,
-        crate::state::UrlMentionState::Failed("HTTP 404".into()),
-    );
+    s.url_mention_cache
+        .insert(url, crate::state::UrlMentionState::Failed);
     s.sync_url_mentions_into_context();
     assert!(s.context.is_empty());
 }

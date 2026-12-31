@@ -258,9 +258,8 @@ impl AppState {
                     self.url_mention_fetcher = Some(f.clone());
                     f
                 }
-                Err(err) => {
-                    self.url_mention_cache
-                        .insert(url, UrlMentionState::Failed(err.to_string()));
+                Err(_) => {
+                    self.url_mention_cache.insert(url, UrlMentionState::Failed);
                     return;
                 }
             },
@@ -286,10 +285,8 @@ impl AppState {
                             },
                         );
                     }
-                    Err(err) => {
-                        state
-                            .url_mention_cache
-                            .insert(url, UrlMentionState::Failed(err.to_string()));
+                    Err(_) => {
+                        state.url_mention_cache.insert(url, UrlMentionState::Failed);
                     }
                 }
                 state.sync_url_mentions_into_context();

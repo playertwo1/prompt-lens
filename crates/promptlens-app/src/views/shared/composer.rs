@@ -139,7 +139,7 @@ pub fn composer_card(
                                         Some(crate::state::UrlMentionState::Ready { .. }) => {
                                             (chip, Some(("✓".into(), false)), None)
                                         }
-                                        Some(crate::state::UrlMentionState::Failed(_)) => (
+                                        Some(crate::state::UrlMentionState::Failed) => (
                                             chip,
                                             Some((ui.l.t("ui.url_mention_failed"), true)),
                                             Some(url.clone()),
