@@ -117,18 +117,62 @@ pub fn composer_card(
                                 )
                         }))
                         .children(s.ephemeral_mentions.iter().enumerate().map(|(i, mention)| {
-                            let label = match mention {
+                            let (label, url_state, retry_url, tooltip_text) = match mention {
                                 promptlens_core::context::EphemeralMention::File(path) => {
-                                    path.clone()
+                                    (path.clone(), None, None, None)
                                 }
                                 promptlens_core::context::EphemeralMention::Folder(path) => {
-                                    format!("{path}/")
+                                    (format!("{path}/"), None, None, None)
                                 }
                                 promptlens_core::context::EphemeralMention::GitDiff => {
-                                    "git-diff".to_owned()
+                                    ("git-diff".to_owned(), None, None, None)
+                                }
+                                promptlens_core::context::EphemeralMention::Url(url) => {
+                                    let status = s
+                                        .url_mention_states
+                                        .get(url)
+                                        .cloned()
+                                        .unwrap_or(crate::state::UrlMentionStatus::Loading);
+                                    let tip = match &status {
+                                        crate::state::UrlMentionStatus::Failed(err) => {
+                                            format!("{url} — {err}")
+                                        }
+                                        _ => url.clone(),
+                                    };
+                                    let retry =
+                                        matches!(status, crate::state::UrlMentionStatus::Failed(_))
+                                            .then(|| url.clone());
+                                    (
+                                        promptlens_core::context::format_url_chip_label(url),
+                                        Some(status),
+                                        retry,
+                                        Some(tip),
+                                    )
                                 }
                             };
+                            let is_failed = matches!(
+                                url_state,
+                                Some(crate::state::UrlMentionStatus::Failed(_))
+                            );
+                            let status_badge = url_state.as_ref().map(|st| match st {
+                                crate::state::UrlMentionStatus::Loading => ui.status_badge(
+                                    p.text2(),
+                                    p.hover(),
+                                    ui.l.t("ui.mention_url_loading"),
+                                ),
+                                crate::state::UrlMentionStatus::Ready => ui.status_badge(
+                                    p.primary(),
+                                    p.surface(),
+                                    ui.l.t("ui.mention_url_ready"),
+                                ),
+                                crate::state::UrlMentionStatus::Failed(_) => ui.status_badge(
+                                    p.danger(),
+                                    p.danger_tint(),
+                                    ui.l.t("ui.mention_url_failed"),
+                                ),
+                            });
                             div()
+                                .id(("mention-chip", i))
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
@@ -136,16 +180,52 @@ pub fn composer_card(
                                 .py(px(2.))
                                 .rounded(px(RADIUS_SM))
                                 .border_1()
-                                .border_color(p.primary())
-                                .bg(p.primary_tint())
+                                .border_color(if is_failed { p.danger() } else { p.primary() })
+                                .bg(if is_failed {
+                                    p.danger_tint()
+                                } else {
+                                    p.primary_tint()
+                                })
+                                .when_some(tooltip_text, |d, tip| {
+                                    d.tooltip(move |window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(tip.clone())
+                                            .build(window, cx)
+                                    })
+                                })
                                 .child(
                                     div()
                                         .text_size(px(TEXT_MICRO))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.primary())
+                                        .text_color(if is_failed {
+                                            p.danger()
+                                        } else {
+                                            p.primary()
+                                        })
                                         .child("@"),
                                 )
                                 .child(ui.mono(label, TEXT_MICRO))
+                                .when_some(status_badge, |d, badge| d.child(badge))
+                                .when_some(retry_url, |d, url| {
+                                    d.child(
+                                        ui.icon_btn(
+                                            ("retry-mention", i),
+                                            "↻",
+                                            ui.l.t("ui.mention_url_retry"),
+                                            true,
+                                            this.focus.get(format!("retry-mention:{i}"), cx),
+                                        )
+                                        .on_activate(
+                                            cx,
+                                            move |this, _window, cx| {
+                                                let draft = this.composer_text(cx);
+                                                let url = url.clone();
+                                                this.st.update(cx, |s, cx| {
+                                                    s.retry_url_mention(url, draft, cx)
+                                                });
+                                            },
+                                        ),
+                                    )
+                                })
                                 .child(
                                     ui.icon_btn_danger(
                                         ("rm-mention", i),

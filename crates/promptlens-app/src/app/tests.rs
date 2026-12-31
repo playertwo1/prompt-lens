@@ -4112,3 +4112,61 @@ fn indexed_mention_matching_preserves_ranking_and_handles_8000_files_fast() {
     let elapsed = start.elapsed();
     eprintln!("Indexed mention lookup (8,000 files x 20): {elapsed:?}");
 }
+
+#[test]
+fn match_mention_triggers_supports_urls_with_and_without_project_and_rejects_non_http_schemes() {
+    use promptlens_core::context::EphemeralMention;
+
+    let files = vec!["src/main.rs".to_owned(), "docs/guide.md".to_owned()];
+
+    // `@https://example.com/docs` suggests a URL candidate even when `has_project` is false.
+    let no_proj = match_mention_triggers_at(&files, false, "read @https://example.com/docs", 30)
+        .expect("@https:// should match without a project");
+    assert_eq!(no_proj.token, "@https://example.com/docs");
+    assert_eq!(no_proj.range, 5..30);
+    assert_eq!(no_proj.matches.len(), 1);
+    assert_eq!(
+        no_proj.matches[0].mention,
+        EphemeralMention::Url("https://example.com/docs".to_owned())
+    );
+    assert_eq!(no_proj.matches[0].kind_key, "ui.mention_kind_url");
+
+    // `@http://` and `@url` prefixes also activate without a project.
+    let http_prefix = match_mention_triggers_at(&files, false, "@http://", 8)
+        .expect("@http:// prefix should match");
+    assert_eq!(http_prefix.matches[0].kind_key, "ui.mention_kind_url");
+    assert_eq!(
+        http_prefix.matches[0].mention,
+        EphemeralMention::Url("http://".to_owned())
+    );
+
+    let url_prefix =
+        match_mention_triggers_at(&files, false, "@url", 4).expect("@url prefix should match");
+    assert_eq!(url_prefix.matches[0].kind_key, "ui.mention_kind_url");
+    assert_eq!(
+        url_prefix.matches[0].mention,
+        EphemeralMention::Url("https://".to_owned())
+    );
+
+    let url_colon =
+        match_mention_triggers_at(&files, false, "@url:https://docs.example.com/api", 33)
+            .expect("@url:https:// should match");
+    assert_eq!(
+        url_colon.matches[0].mention,
+        EphemeralMention::Url("https://docs.example.com/api".to_owned())
+    );
+
+    // With a project active, `@https://...` still returns the URL mention candidate.
+    let with_proj =
+        match_mention_triggers_at(&files, true, "check @https://docs.example.com/api", 35)
+            .expect("@https:// should match with a project");
+    assert_eq!(
+        with_proj.matches[0].mention,
+        EphemeralMention::Url("https://docs.example.com/api".to_owned())
+    );
+    assert_eq!(with_proj.matches[0].kind_key, "ui.mention_kind_url");
+
+    // Non-HTTP(S) schemes like `file://` and `data:` are never suggested as URL mentions.
+    assert!(match_mention_triggers_at(&files, false, "@file:///etc/passwd", 19).is_none());
+    assert!(match_mention_triggers_at(&files, false, "@data:text/html,hi", 18).is_none());
+}

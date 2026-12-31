@@ -7169,3 +7169,70 @@ fn active_directive_labels_format_skill_and_swarm_modes_by_language() {
     assert_eq!(state.active_skill_directive_label(), None);
     assert_eq!(state.active_swarm_directive_label(), None);
 }
+
+#[test]
+fn url_mention_state_forwards_in_no_project_mode_formats_errors_and_cancels_on_clear() {
+    use promptlens_core::context::UrlFetchError;
+
+    let mut state = AppState::new();
+    let url = "https://docs.example.com/api".to_owned();
+    let cancel = CancellationToken::new();
+    state
+        .ephemeral_mentions
+        .push(EphemeralMention::Url(url.clone()));
+    state
+        .url_mention_states
+        .insert(url.clone(), UrlMentionStatus::Loading);
+    state
+        .url_mention_cancels
+        .insert(url.clone(), cancel.clone());
+
+    let req = state.context_request("explain api");
+    assert!(req.root.is_none());
+    assert_eq!(
+        req.ephemeral_mentions,
+        vec![EphemeralMention::Url(url.clone())]
+    );
+
+    state.lang = Lang::En;
+    let err_404 = state.format_url_fetch_error(&UrlFetchError::HttpStatus(404));
+    assert!(err_404.contains("404"));
+    let err_blocked = state.format_url_fetch_error(&UrlFetchError::BlockedAddress);
+    assert!(!err_blocked.is_empty());
+    let err_timeout = state.format_url_fetch_error(&UrlFetchError::Timeout);
+    assert!(!err_timeout.is_empty());
+
+    state.clear_ephemeral_mentions();
+    assert!(state.ephemeral_mentions.is_empty());
+    assert!(state.url_mention_states.is_empty());
+    assert!(cancel.is_cancelled());
+}
+
+#[test]
+fn apply_block_keeps_omitted_context_in_no_project_mode_only_when_url_mentions_exist() {
+    use promptlens_core::context::{OmissionReason, OmittedItem};
+
+    let url = "https://docs.example.com/large".to_owned();
+    let omitted = vec![OmittedItem {
+        id: format!("mention:url:{url}"),
+        kind: "mention".into(),
+        label: "docs.example.com/large".into(),
+        chars: 12_000,
+        tokens: 3_000,
+        reason: OmissionReason::BudgetExhausted,
+    }];
+    let block = ContextBlock {
+        omitted: omitted.clone(),
+        level: Some(Level::Standard),
+        ..Default::default()
+    };
+
+    let mut state = AppState::new();
+    state.ephemeral_mentions.push(EphemeralMention::Url(url));
+    state.apply_block(&block);
+    assert_eq!(state.omitted_context, omitted);
+
+    state.clear_ephemeral_mentions();
+    state.apply_block(&block);
+    assert!(state.omitted_context.is_empty());
+}
