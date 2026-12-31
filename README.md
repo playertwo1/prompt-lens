@@ -7,8 +7,8 @@
 <p align="center"><strong>Escreva uma ideia curta, receba um prompt pronto e cole de volta no app em que você estava. No Windows e no Android.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/playertwo1/prompt-lens/releases/tag/windows-v0.4.7"><img src="https://img.shields.io/badge/Windows-0.4.7-FB923C?style=for-the-badge" alt="Baixar para Windows, versão 0.4.7"></a>
-  <a href="https://github.com/playertwo1/prompt-lens/releases/tag/android-v0.5.0"><img src="https://img.shields.io/badge/Android-0.5.0-FB923C?style=for-the-badge" alt="Baixar para Android, versão 0.5.0"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/tag/windows-v0.5.1"><img src="https://img.shields.io/badge/Windows-0.5.1-FB923C?style=for-the-badge" alt="Baixar para Windows, versão 0.5.1"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/tag/android-v0.5.1"><img src="https://img.shields.io/badge/Android-0.5.1-FB923C?style=for-the-badge" alt="Baixar para Android, versão 0.5.1"></a>
   <a href="https://github.com/playertwo1/prompt-lens/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/playertwo1/prompt-lens/ci.yml?branch=main&style=for-the-badge&label=CI" alt="Estado do CI na branch main"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/Licen%C3%A7a-MIT-475569?style=for-the-badge" alt="Licença MIT"></a>
 </p>
@@ -24,7 +24,7 @@ O PromptLens pega um pedido como *"Corrija o erro de login"* e devolve um prompt
 - [Android](#android): [instalar](#instalar-no-android) · [usar](#usar-no-android) · [balão flutuante](#balão-flutuante)
 - [Skills e Enxame](#skills-e-enxame)
 - [Contexto e privacidade](#contexto-e-privacidade)
-- [Novidades da 0.5.0](#novidades-da-050)
+- [Novidades da 0.5.1](#novidades-da-051)
 - [Como funciona](#como-funciona)
 - [Compilar e contribuir](#compilar-e-contribuir)
 
@@ -43,7 +43,7 @@ O PromptLens pega um pedido como *"Corrija o erro de login"* e devolve um prompt
 
 ### Instalar no Windows
 
-1. Abra a [versão 0.4.7](https://github.com/playertwo1/prompt-lens/releases/tag/windows-v0.4.7), baixe `PromptLens-v0.4.7-windows-x64.zip` e extraia tudo em uma pasta.
+1. Abra a [versão 0.5.1](https://github.com/playertwo1/prompt-lens/releases/tag/windows-v0.5.1), baixe `PromptLens-v0.5.1-windows-x64.zip` e extraia tudo em uma pasta.
 2. No PowerShell, dentro dessa pasta, execute:
 
    ```powershell
@@ -99,7 +99,7 @@ O instalador copia o app para `%LOCALAPPDATA%\PromptLens` e cria atalhos no Menu
 
 Precisa de Android 8.0 ou mais novo.
 
-1. No celular, abra a [versão 0.5.0](https://github.com/playertwo1/prompt-lens/releases/tag/android-v0.5.0) e baixe `PromptLens-v0.5.0-android.apk`.
+1. No celular, abra a [versão 0.5.1](https://github.com/playertwo1/prompt-lens/releases/tag/android-v0.5.1) e baixe `PromptLens-v0.5.1-android.apk`.
 2. Abra o arquivo e permita a instalação por essa fonte quando o Android perguntar.
 
 ### Usar no Android
@@ -166,9 +166,19 @@ O nível define quanto do projeto pode ir junto com o pedido:
 
 Para ligar o GitHub ou servidores MCP, siga o [manual passo a passo para iniciantes](docs/MANUAL-MCP-E-GITHUB.md).
 
-## Novidades da 0.5.0
+## Novidades da 0.5.1
 
-> A 0.5.0 entrega toda a trilha **Composição de prompts, skills e enxames (C0–C5)** no Windows e no Android, com release Android publicada em `android-v0.5.0`. No Windows, a última versão publicada continua sendo a 0.4.7; os itens de Windows abaixo estão na branch `main`.
+- **Menu lateral legível** (Windows): os nomes aparecem inteiros e os ícones agora são desenhos, não caracteres de texto.
+- **Campos e botões ajustados** (Windows): sem moldura dupla, botões esticados ou nomes de projeto e slot cortados.
+- **Atalho global no rodapé** (Windows): mostra o atalho ativo ou avisa que não há nenhum.
+- **Barra de status visível** (Android): hora e bateria não somem mais com o app no tema claro e o celular no escuro.
+- **Árvore de arquivos mais fácil de tocar** (Android): pastas com área de toque maior e estado lido pelo leitor de tela.
+- **Skills** (Android): o teclado fecha na hora certa e a lista curta de sugestões é automática.
+- **Histórico de enxames antigos** (Android): continua disponível, agora só para leitura.
+
+### Novidades da 0.5.0
+
+> A 0.5.0 saiu só para Android. No Windows, estes itens chegam junto com a 0.5.1.
 
 - **Seleção verificável de Skills (C1)** (Windows e Android): valida IDs contra o conjunto elegível enviado, deduplica na ordem original, distingue lista vazia válida de resposta legada sem cabeçalho e separa proveniência («sugerida pelo resumo», «instruções incluídas» e «invocação confirmada pelo destino»).
 - **Descoberta unificada e argumentos preservados (C2)** (Windows e Android): coleta e montagem usam a mesma resolução exata → alias único (`- _ :` ↔ `.`) com detecção de colisão sem desempate silencioso; indexa `SKILL.md` aninhados, frontmatter `name:` e segunda raiz `agent-teams` (Windows); protege argumentos com espaços/aspas, ordem, dependências condicionais e autorização prévia.
