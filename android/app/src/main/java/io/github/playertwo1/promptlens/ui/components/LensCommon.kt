@@ -27,8 +27,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -38,10 +38,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
@@ -58,9 +56,7 @@ fun LensSectionTitle(text: String, modifier: Modifier = Modifier, action: (@Comp
     ) {
         Text(
             text = text,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.3).sp,
+            style = LensTheme.type.sectionTitle,
             color = LensTheme.colors.text,
             modifier = Modifier.semantics { heading() },
         )
@@ -94,9 +90,7 @@ fun LensExpandTitle(
     ) {
         Text(
             text = text,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.3).sp,
+            style = LensTheme.type.sectionTitle,
             color = LensTheme.colors.text,
             modifier = Modifier.weight(1f),
         )
@@ -105,7 +99,7 @@ fun LensExpandTitle(
             painter = painterResource(R.drawable.ic_arrow_right),
             contentDescription = null,
             tint = LensTheme.colors.accent,
-            modifier = Modifier.size(18.dp).rotate(turn),
+            modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = turn },
         )
     }
 }

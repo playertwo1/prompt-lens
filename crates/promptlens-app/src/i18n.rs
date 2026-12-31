@@ -3763,7 +3763,13 @@ fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() 
         assert!(!fallback.is_empty());
         assert_ne!(fallback.as_ref(), "unknown_future_kind");
 
-        let toast = crate::views::shared::format_packed_context_copied_toast(l, 4, 3_000, 2);
+        let toast = crate::views::shared::format_packed_context_copied_toast_for(
+            l,
+            promptlens_core::context::ContextFormat::Xml,
+            4,
+            3_000,
+            2,
+        );
         assert!(
             toast.contains("XML")
                 && toast.contains('4')

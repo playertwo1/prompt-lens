@@ -23,14 +23,13 @@ data class EditorAccountPresentation(
 )
 
 /**
- * Mapeia [source], [connectFirst] e [isDraftBlank] para o rótulo de conta e o botão principal do editor.
+ * Mapeia [source] e [connectFirst] para o rótulo de conta e o botão principal do editor.
  * Mostra "Conectar uma conta" sempre que [connectFirst] está ativo e nenhuma conta está conectada,
  * independentemente de o rascunho estar em branco ou preenchido; com conta conectada, mostra "Melhorar".
  */
 fun mapEditorAccountPresentation(
     source: ResultSource,
     connectFirst: Boolean,
-    isDraftBlank: Boolean,
 ): EditorAccountPresentation {
     val label = when (source) {
         ResultSource.Synthetic -> EditorAccountLabel.Simulated

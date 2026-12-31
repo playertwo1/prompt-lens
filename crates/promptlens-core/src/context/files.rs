@@ -5,6 +5,7 @@
 
 use super::cancel::{CancellationToken, Cancelled};
 use regex::Regex;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, Metadata};
 use std::io::Read;
@@ -67,8 +68,20 @@ pub const AGENT_DIR_MAX_DEPTH: usize = 4;
 // Filtros de caminho
 // ---------------------------------------------------------------------------
 
-fn norm(path: &str) -> String {
-    path.replace('\\', "/")
+fn norm(path: &str) -> Cow<'_, str> {
+    if path.contains('\\') {
+        Cow::Owned(path.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
+fn ascii_lowercase_cow(s: &str) -> Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(s)
+    }
 }
 
 pub fn basename(path: &str) -> &str {
@@ -115,11 +128,12 @@ fn is_sep(c: Option<u8>) -> bool {
 /// `.env*`, `*.env`, `*.pem`, `id_rsa*`, `*.tfstate.*`, `*service*account*.json`,
 /// `password*.txt|csv` e, para cada palavra, `w`, `w[._-]*`, `*[._-]w` e `*[._-]w[._-]*`.
 fn is_sensitive_name(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    let b = n.as_bytes();
-    if SENSITIVE_EXACT.contains(&n.as_str())
-        || SENSITIVE_PREFIXES.iter().any(|p| n.starts_with(p))
-        || SENSITIVE_SUFFIXES.iter().any(|x| n.ends_with(x))
+    let n = ascii_lowercase_cow(name);
+    let n_str = n.as_ref();
+    let b = n_str.as_bytes();
+    if SENSITIVE_EXACT.contains(&n_str)
+        || SENSITIVE_PREFIXES.iter().any(|p| n_str.starts_with(p))
+        || SENSITIVE_SUFFIXES.iter().any(|x| n_str.ends_with(x))
         || SENSITIVE_COMPOUND_GLOBS
             .iter()
             .any(|g| wildcard_match(g.as_bytes(), b))
@@ -128,7 +142,7 @@ fn is_sensitive_name(name: &str) -> bool {
     }
     for word in SENSITIVE_WORDS {
         let mut from = 0;
-        while let Some(rel) = n[from..].find(word) {
+        while let Some(rel) = n_str[from..].find(word) {
             let idx = from + rel;
             let end = idx + word.len();
             let before = idx.checked_sub(1).map(|i| b[i]);
@@ -211,32 +225,36 @@ pub fn is_sensitive(path: &str) -> bool {
 /// `.claude|.gemini|.codex|.cursor/settings.json|config.toml`.
 /// Só `read_agent_config` pode lê-las (apenas nomes de servidores MCP).
 pub fn is_agent_config(path: &str) -> bool {
-    let p = norm(path).to_ascii_lowercase();
-    let mut it = p.rsplit('/');
+    let mut it = path.rsplit(['/', '\\']);
     let name = it.next().unwrap_or("");
-    if name == "settings.local.json" {
+    if name.eq_ignore_ascii_case("settings.local.json") {
         return true;
     }
-    if let Some(rest) = name.strip_prefix('.').unwrap_or(name).strip_prefix("mcp")
-        && let Some(mid) = rest.strip_suffix(".json")
+    let clean = name.strip_prefix('.').unwrap_or(name);
+    let clean_bytes = clean.as_bytes();
+    if clean_bytes.len() >= 8
+        && clean_bytes[..3].eq_ignore_ascii_case(b"mcp")
+        && clean_bytes[clean_bytes.len() - 5..].eq_ignore_ascii_case(b".json")
     {
+        let mid = &clean[3..clean.len() - 5];
         let ok = mid.is_empty()
             || (mid.starts_with(['.', '_', '-'])
                 && mid
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)));
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')));
         if ok {
             return true;
         }
     }
     let parent = it.next().unwrap_or("");
-    matches!(parent, ".claude" | ".gemini" | ".codex" | ".cursor")
-        && matches!(name, "settings.json" | "config.toml")
+    const CONFIG_DIRS: &[&str] = &[".claude", ".gemini", ".codex", ".cursor"];
+    CONFIG_DIRS.iter().any(|d| parent.eq_ignore_ascii_case(d))
+        && (name.eq_ignore_ascii_case("settings.json") || name.eq_ignore_ascii_case("config.toml"))
 }
 
 /// Notas pessoais (`CLAUDE.local.md`): reconhecidas mas jamais lidas.
 pub fn is_personal_notes(path: &str) -> bool {
-    basename(&norm(path)).eq_ignore_ascii_case("claude.local.md")
+    basename(path).eq_ignore_ascii_case("claude.local.md")
 }
 
 pub fn is_binary_path(path: &str) -> bool {
@@ -399,20 +417,29 @@ impl Excludes {
     }
 
     pub fn is_excluded(&self, path: &str) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
         let p = norm(path);
-        let base = basename(&p).to_ascii_lowercase();
-        let in_agent_dir = AGENT_DOTDIRS.iter().any(|d| {
-            p.len() > d.len()
-                && p.as_bytes()[d.len()] == b'/'
-                && p[..d.len()].eq_ignore_ascii_case(d)
-        });
+        let p_str = p.as_ref();
+        let base = ascii_lowercase_cow(basename(p_str));
+        let mut in_agent_dir: Option<bool> = None;
         self.0.iter().any(|rule| match rule {
             Rule::BaseGlob(g) => wildcard_match(g, base.as_bytes()),
             Rule::DirName { name, skip_agent } => {
-                if *skip_agent && in_agent_dir {
-                    return false;
+                if *skip_agent {
+                    let is_agent = *in_agent_dir.get_or_insert_with(|| {
+                        AGENT_DOTDIRS.iter().any(|d| {
+                            p_str.len() > d.len()
+                                && p_str.as_bytes()[d.len()] == b'/'
+                                && p_str[..d.len()].eq_ignore_ascii_case(d)
+                        })
+                    });
+                    if is_agent {
+                        return false;
+                    }
                 }
-                let mut parts = p.split('/').peekable();
+                let mut parts = p_str.split('/').peekable();
                 while let Some(part) = parts.next() {
                     if parts.peek().is_some() && part.eq_ignore_ascii_case(name) {
                         return true;
@@ -420,7 +447,7 @@ impl Excludes {
                 }
                 false
             }
-            Rule::Re(r) => r.is_match(&p),
+            Rule::Re(r) => r.is_match(p_str),
         })
     }
 
@@ -606,15 +633,15 @@ pub fn walk_files(
             if e.depth() == 0 || !entry_is_dir(e) {
                 return true;
             }
-            let name = e.file_name().to_string_lossy().to_string();
-            if WALK_SKIP.contains(&name.as_str()) {
+            let name = e.file_name().to_string_lossy();
+            if WALK_SKIP.contains(&name.as_ref()) {
                 return false;
             }
-            if name.starts_with('.') && !(e.depth() == 1 && AGENT_DOTDIRS.contains(&name.as_str()))
+            if name.starts_with('.') && !(e.depth() == 1 && AGENT_DOTDIRS.contains(&name.as_ref()))
             {
                 return false;
             }
-            if e.depth() == 2 && name == AGENT_WORKTREES {
+            if e.depth() == 2 && name.as_ref() == AGENT_WORKTREES {
                 let parent_is_agent = e
                     .path()
                     .parent()
@@ -664,18 +691,21 @@ pub fn walk_agent_dirs(root: &Path, cancel: &CancellationToken) -> Result<Vec<St
                 if e.depth() == 0 {
                     return true;
                 }
-                let name = e.file_name().to_string_lossy().to_string();
                 if !entry_is_dir(e) {
                     // Pastas de referência dentro de `skills/` não devem esgotar o limite.
                     return true;
                 }
-                if WALK_SKIP.contains(&name.as_str()) || name.starts_with('.') {
+                let name = e.file_name().to_string_lossy();
+                if WALK_SKIP.contains(&name.as_ref()) || name.starts_with('.') {
                     return false;
                 }
-                if e.depth() == 1 && name == AGENT_WORKTREES {
+                if e.depth() == 1 && name.as_ref() == AGENT_WORKTREES {
                     return false;
                 }
-                if SKIP_IN_SKILLS.contains(&name.to_lowercase().as_str()) {
+                if SKIP_IN_SKILLS
+                    .iter()
+                    .any(|skip| name.eq_ignore_ascii_case(skip))
+                {
                     let in_skills = e
                         .path()
                         .strip_prefix(&base_for_filter)
@@ -744,19 +774,16 @@ pub fn tree_summary(files: &[String], max_lines: usize) -> String {
     let mut dirs: BTreeMap<String, DirSummary> = BTreeMap::new();
     let mut top_files: Vec<String> = Vec::new();
     for f in files {
-        let parts: Vec<&str> = f.split('/').collect();
-        match parts.len() {
-            1 => top_files.push(f.clone()),
-            n => {
-                let entry = dirs.entry(parts[0].to_string()).or_default();
+        match f.split_once('/') {
+            None => top_files.push(f.clone()),
+            Some((dir, rest)) => {
+                let entry = dirs.entry(dir.to_string()).or_default();
                 entry.0 += 1;
-                if n == 2 {
-                    entry.2.push(f.clone());
-                } else {
-                    *entry
-                        .1
-                        .entry(format!("{}/{}", parts[0], parts[1]))
-                        .or_default() += 1;
+                match rest.split_once('/') {
+                    None => entry.2.push(f.clone()),
+                    Some((sub, _)) => {
+                        *entry.1.entry(format!("{dir}/{sub}")).or_default() += 1;
+                    }
                 }
             }
         }

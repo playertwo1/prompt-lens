@@ -2,8 +2,10 @@ package io.github.playertwo1.promptlens.ui.components
 
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -91,8 +94,9 @@ fun LensFilterChip(
 ) {
     val colors = LensTheme.colors
     val shape = CircleShape
-    val reduceMotion = rememberSystemReduceMotion()
-    val colorSpec = remember(reduceMotion) { LensMotion.colorSpec(reduceMotion) }
+    val colorSpec = LensMotion.colorSpec(rememberSystemReduceMotion())
+    val interactionSource = remember { MutableInteractionSource() }
+    val scale = rememberPressScale(interactionSource)
     val content by animateColorAsState(
         targetValue = if (selected) colors.accent else colors.text,
         animationSpec = colorSpec,
@@ -111,10 +115,20 @@ fun LensFilterChip(
     Row(
         modifier = modifier
             .defaultMinSize(minHeight = 48.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(shape)
             .background(bgColor)
             .border(1.dp, borderColor, shape)
-            .selectable(selected = selected, role = Role.Button, onClick = onClick)
+            .selectable(
+                selected = selected,
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),

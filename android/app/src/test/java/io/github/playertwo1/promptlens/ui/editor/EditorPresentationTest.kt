@@ -17,11 +17,10 @@ import org.junit.Test
 class EditorPresentationTest {
 
     @Test
-    fun syntheticSourceMapsToSimulatedAndImproveOnBlankDraft() {
+    fun syntheticSourceMapsToSimulatedAndImprove() {
         val presentation = mapEditorAccountPresentation(
             source = ResultSource.Synthetic,
             connectFirst = true,
-            isDraftBlank = true,
         )
 
         assertEquals(EditorAccountLabel.Simulated, presentation.label)
@@ -30,11 +29,10 @@ class EditorPresentationTest {
     }
 
     @Test
-    fun realProviderSourceMapsToProviderNameAndImproveOnBlankDraft() {
+    fun realProviderSourceMapsToProviderNameAndImprove() {
         val codex = mapEditorAccountPresentation(
             source = ResultSource.Provider("Codex"),
             connectFirst = true,
-            isDraftBlank = true,
         )
         assertEquals(EditorAccountLabel.Provider("Codex"), codex.label)
         assertTrue(codex.hasConnectedAccount)
@@ -43,7 +41,6 @@ class EditorPresentationTest {
         val claude = mapEditorAccountPresentation(
             source = ResultSource.Provider("  Claude  "),
             connectFirst = true,
-            isDraftBlank = true,
         )
         assertEquals(EditorAccountLabel.Provider("Claude"), claude.label)
         assertTrue(claude.hasConnectedAccount)
@@ -51,11 +48,10 @@ class EditorPresentationTest {
     }
 
     @Test
-    fun blankProviderSourceMapsToNoneAndConnectAccountWhenConnectFirstRegardlessOfDraftText() {
+    fun blankProviderSourceMapsToNoneAndConnectAccountWhenConnectFirst() {
         val emptyOnHomeBlank = mapEditorAccountPresentation(
             source = ResultSource.Provider(""),
             connectFirst = true,
-            isDraftBlank = true,
         )
         assertEquals(EditorAccountLabel.None, emptyOnHomeBlank.label)
         assertFalse(emptyOnHomeBlank.hasConnectedAccount)
@@ -64,25 +60,14 @@ class EditorPresentationTest {
         val whitespaceOnHomeBlank = mapEditorAccountPresentation(
             source = ResultSource.Provider("   "),
             connectFirst = true,
-            isDraftBlank = true,
         )
         assertEquals(EditorAccountLabel.None, whitespaceOnHomeBlank.label)
         assertFalse(whitespaceOnHomeBlank.hasConnectedAccount)
         assertEquals(EditorPrimaryAction.ConnectAccount, whitespaceOnHomeBlank.primaryAction)
 
-        val noAccountWithText = mapEditorAccountPresentation(
-            source = ResultSource.Provider(""),
-            connectFirst = true,
-            isDraftBlank = false,
-        )
-        assertEquals(EditorAccountLabel.None, noAccountWithText.label)
-        assertFalse(noAccountWithText.hasConnectedAccount)
-        assertEquals(EditorPrimaryAction.ConnectAccount, noAccountWithText.primaryAction)
-
         val noAccountConnectFirstDisabled = mapEditorAccountPresentation(
             source = ResultSource.Provider(""),
             connectFirst = false,
-            isDraftBlank = true,
         )
         assertEquals(EditorAccountLabel.None, noAccountConnectFirstDisabled.label)
         assertFalse(noAccountConnectFirstDisabled.hasConnectedAccount)

@@ -2,13 +2,8 @@ package io.github.playertwo1.promptlens.ui.navigation
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -267,10 +262,10 @@ private fun LensNavHost(
         navController = navController,
         startDestination = LensDestination.Inicio.graphRoute,
         modifier = modifier,
-        enterTransition = { if (reduceMotion) EnterTransition.None else fadeIn(tween(220)) + scaleIn(tween(260), initialScale = 1.04f) },
-        exitTransition = { if (reduceMotion) ExitTransition.None else fadeOut(tween(160)) },
-        popEnterTransition = { if (reduceMotion) EnterTransition.None else fadeIn(tween(220)) + scaleIn(tween(260), initialScale = 1.04f) },
-        popExitTransition = { if (reduceMotion) ExitTransition.None else fadeOut(tween(160)) },
+        enterTransition = { LensMotion.navEnterTransition(reduceMotion) },
+        exitTransition = { LensMotion.navExitTransition(reduceMotion) },
+        popEnterTransition = { LensMotion.navEnterTransition(reduceMotion) },
+        popExitTransition = { LensMotion.navExitTransition(reduceMotion) },
     ) {
         navigation(startDestination = LensDestination.Inicio.id, route = LensDestination.Inicio.graphRoute) {
             composable(LensDestination.Inicio.id) {
@@ -879,17 +874,28 @@ private fun LensAreaMenu(current: LensDestination, onSelect: (LensDestination) -
 @Composable
 private fun AreaPill(dest: LensDestination, selected: Boolean) {
     val colors = LensTheme.colors
+    val colorSpec = LensMotion.colorSpec(rememberSystemReduceMotion())
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) colors.accent.copy(alpha = 0.14f) else androidx.compose.ui.graphics.Color.Transparent,
+        animationSpec = colorSpec,
+        label = "area_pill_bg",
+    )
+    val tint by animateColorAsState(
+        targetValue = if (selected) colors.accent else colors.textSecondary,
+        animationSpec = colorSpec,
+        label = "area_pill_tint",
+    )
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(20.dp))
-            .background(if (selected) colors.accent.copy(alpha = 0.14f) else androidx.compose.ui.graphics.Color.Transparent)
+            .background(bgColor)
             .padding(horizontal = 15.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             painter = painterResource(dest.iconRes),
             contentDescription = null,
-            tint = if (selected) colors.accent else colors.textSecondary,
+            tint = tint,
             modifier = Modifier.size(22.dp),
         )
     }

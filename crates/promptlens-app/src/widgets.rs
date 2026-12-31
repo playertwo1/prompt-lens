@@ -3,7 +3,8 @@
 
 use crate::i18n::L;
 use crate::theme::{
-    Fonts, Palette, RADIUS_FULL, RADIUS_MD, RADIUS_SM, TEXT_BODY, TEXT_MICRO, TEXT_SMALL,
+    Fonts, Palette, RADIUS_FULL, RADIUS_MD, RADIUS_SM, TEXT_BODY, TEXT_HEADLINE_LG,
+    TEXT_HEADLINE_MD, TEXT_MICRO, TEXT_SMALL,
 };
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, BoxShadow, Canvas, ClickEvent, Context, Div, Entity,
@@ -413,7 +414,7 @@ impl Ui {
 
     pub fn headline_md(&self, s: impl Into<SharedString>) -> Div {
         div()
-            .text_size(px(15.))
+            .text_size(px(TEXT_HEADLINE_MD))
             .line_height(px(20.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(self.p.text())
@@ -422,7 +423,7 @@ impl Ui {
 
     pub fn headline_lg(&self, s: impl Into<SharedString>) -> Div {
         div()
-            .text_size(px(18.))
+            .text_size(px(TEXT_HEADLINE_LG))
             .line_height(px(24.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(self.p.text())

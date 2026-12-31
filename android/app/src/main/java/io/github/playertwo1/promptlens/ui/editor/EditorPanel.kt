@@ -186,7 +186,6 @@ fun EditorPanel(
     val presentation = mapEditorAccountPresentation(
         source = source,
         connectFirst = connectFirst,
-        isDraftBlank = draft.text.isBlank(),
     )
     val accountLabel = when (val label = presentation.label) {
         EditorAccountLabel.Simulated -> stringResource(R.string.badge_simulated)

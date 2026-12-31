@@ -26,7 +26,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,6 +82,17 @@ fun LensSegmented(
                 .selectableGroup(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            val renderSegment: @Composable (Int, String, Modifier) -> Unit = { index, label, itemModifier ->
+                Segment(
+                    label = label,
+                    icon = icons.getOrNull(index),
+                    selected = index == selectedIndex,
+                    enabled = enabled,
+                    wrap = wrapped,
+                    modifier = itemModifier.optionTag(optionTags, index),
+                    onClick = { onSelect(index) },
+                )
+            }
             if (wrapped) {
                 options.chunked(WRAP_COLUMNS).forEachIndexed { row, rowOptions ->
                     Row(
@@ -90,16 +100,7 @@ fun LensSegmented(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         rowOptions.forEachIndexed { column, label ->
-                            val index = row * WRAP_COLUMNS + column
-                            Segment(
-                                label = label,
-                                icon = icons.getOrNull(index),
-                                selected = index == selectedIndex,
-                                enabled = enabled,
-                                wrap = true,
-                                modifier = Modifier.weight(1f).fillMaxHeight().optionTag(optionTags, index),
-                                onClick = { onSelect(index) },
-                            )
+                            renderSegment(row * WRAP_COLUMNS + column, label, Modifier.weight(1f).fillMaxHeight())
                         }
                         // Última linha incompleta: preenche o espaço para manter as colunas iguais.
                         repeat(WRAP_COLUMNS - rowOptions.size) { Box(Modifier.weight(1f)) }
@@ -110,15 +111,8 @@ fun LensSegmented(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     options.forEachIndexed { index, label ->
-                        Segment(
-                            label = label,
-                            icon = icons.getOrNull(index),
-                            selected = index == selectedIndex,
-                            enabled = enabled,
-                            wrap = false,
-                            modifier = (if (fitsEqually) Modifier.weight(1f) else Modifier.widthIn(min = FixedSegment)).optionTag(optionTags, index),
-                            onClick = { onSelect(index) },
-                        )
+                        val itemModifier = if (fitsEqually) Modifier.weight(1f) else Modifier.widthIn(min = FixedSegment)
+                        renderSegment(index, label, itemModifier)
                     }
                 }
             }
@@ -140,8 +134,7 @@ private fun Segment(
 ) {
     val colors = LensTheme.colors
     val shape = LensTheme.shapes.control
-    val reduceMotion = rememberSystemReduceMotion()
-    val colorSpec = remember(reduceMotion) { LensMotion.colorSpec(reduceMotion) }
+    val colorSpec = LensMotion.colorSpec(rememberSystemReduceMotion())
     val targetTextColor: Color = when {
         !enabled -> colors.control
         selected -> colors.accent
