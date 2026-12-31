@@ -7,9 +7,9 @@
 | Fase | Resultado | Aceite | Estado |
 |---|---|---|---|
 | [C0](composicao/C0-BASE.md) | Linha de base e divergências | CPC0 | Concluída (prova local; destino/humano NOT_RUN) |
-| [C1](composicao/C1-SELECAO.md) | Seleção verificável de skills | CPC1 | Em andamento (paralela a C2) |
-| [C2](composicao/C2-COMANDOS.md) | Descoberta e argumentos preservados | CPC2 | Em andamento (paralela a C1) |
-| [C3](composicao/C3-CATALOGO.md) | Ativação contextual e conflitos | CPC3 | Condicional a CPC1 e CPC2 |
+| [C1](composicao/C1-SELECAO.md) | Seleção verificável de skills | CPC1 | Concluída (prova local; destino/humano NOT_RUN) |
+| [C2](composicao/C2-COMANDOS.md) | Descoberta e argumentos preservados | CPC2 | Concluída (prova local; destino/humano NOT_RUN) |
+| [C3](composicao/C3-CATALOGO.md) | Ativação contextual e conflitos | CPC3 | Em andamento |
 | [C4](composicao/C4-CONTRATOS.md) | Skills por papel e entregas encadeadas | CPC4 | Condicional a CPC3 |
 | [C5](composicao/C5-COLABORACAO.md) | Pilotos de colaboração e decisão de adoção | CPC5 | Condicional a CPC4 |
 
