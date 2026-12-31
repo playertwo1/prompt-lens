@@ -7207,3 +7207,32 @@ fn url_mention_state_forwards_in_no_project_mode_formats_errors_and_cancels_on_c
     assert!(state.url_mention_states.is_empty());
     assert!(cancel.is_cancelled());
 }
+
+#[test]
+fn apply_block_keeps_omitted_context_in_no_project_mode_only_when_url_mentions_exist() {
+    use promptlens_core::context::{OmissionReason, OmittedItem};
+
+    let url = "https://docs.example.com/large".to_owned();
+    let omitted = vec![OmittedItem {
+        id: format!("mention:url:{url}"),
+        kind: "mention".into(),
+        label: "docs.example.com/large".into(),
+        chars: 12_000,
+        tokens: 3_000,
+        reason: OmissionReason::BudgetExhausted,
+    }];
+    let block = ContextBlock {
+        omitted: omitted.clone(),
+        level: Some(Level::Standard),
+        ..Default::default()
+    };
+
+    let mut state = AppState::new();
+    state.ephemeral_mentions.push(EphemeralMention::Url(url));
+    state.apply_block(&block);
+    assert_eq!(state.omitted_context, omitted);
+
+    state.clear_ephemeral_mentions();
+    state.apply_block(&block);
+    assert!(state.omitted_context.is_empty());
+}

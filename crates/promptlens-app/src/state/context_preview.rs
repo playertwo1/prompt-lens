@@ -698,9 +698,13 @@ impl AppState {
         // Itens fixados (`always_include`) vêm sempre no topo da lista e dos chips.
         entries.sort_by_key(|e| !e.pinned);
         self.context = entries;
+        let has_url_mentions = self
+            .ephemeral_mentions
+            .iter()
+            .any(|m| matches!(m, EphemeralMention::Url(_)));
         if self.level == Level::Off
             || block.level == Some(Level::Off)
-            || (self.project.is_none() && block.omitted.is_empty())
+            || (self.project.is_none() && !has_url_mentions)
         {
             self.omitted_context.clear();
         } else {
