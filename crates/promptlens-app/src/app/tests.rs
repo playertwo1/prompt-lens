@@ -1995,6 +1995,7 @@ fn quick_and_folder_edit_dirty_checks() {
         color: folder_initial.color.clone(),
         project_only: folder_initial.project_only,
         error: None,
+        filter_error: None,
         initial: folder_initial,
     };
     assert!(!folder.is_dirty("Daily", "", "chrome.exe"));
@@ -3191,6 +3192,7 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         color: folder_snapshot.color.clone(),
         project_only: folder_snapshot.project_only,
         error: None,
+        filter_error: None,
         initial: folder_snapshot.clone(),
     });
     let mut no_quick_edit: Option<QuickEdit> = None;
@@ -3213,6 +3215,7 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         color: String::new(),
         project_only: false,
         error: None,
+        filter_error: None,
         initial: folder_snapshot,
     });
     assert!(!invalidate_folder_edit(
@@ -3346,6 +3349,7 @@ fn invalidate_folder_edit_clears_matching_quick_edit_folder_id_without_closing_e
         color: String::new(),
         project_only: false,
         error: None,
+        filter_error: None,
         initial: FolderEditSnapshot {
             name: "Daily".into(),
             include_apps: String::new(),
@@ -4111,4 +4115,92 @@ fn indexed_mention_matching_preserves_ranking_and_handles_8000_files_fast() {
     }
     let elapsed = start.elapsed();
     eprintln!("Indexed mention lookup (8,000 files x 20): {elapsed:?}");
+}
+
+#[test]
+fn folder_trigger_conflict_validation_and_error_localization() {
+    use promptlens_core::quick::{
+        AppFilter, QuickFolder, QuickLibrary, QuickPrompt, folder_delete_trigger_conflicts,
+        folder_save_trigger_conflicts,
+    };
+
+    // Localized conflict messages render in both languages without leftover placeholders.
+    for lang in [Lang::PtBr, Lang::En] {
+        let l = L(lang);
+        for key in [
+            "ui.err_folder_filter_trigger_conflict",
+            "ui.err_folder_delete_trigger_conflict",
+        ] {
+            let formatted = l.f(key, &[("triggers", ":rev, :sig")]);
+            assert!(
+                formatted.contains(":rev, :sig"),
+                "{key} in {lang:?}: {formatted}"
+            );
+            assert!(
+                !formatted.contains('{') && !formatted.contains('}'),
+                "unexpanded placeholder in {key} ({lang:?}): {formatted}"
+            );
+        }
+    }
+
+    // Disjoint allowlists + fallback do not conflict; widening, filter removal, or deletion to
+    // root with a colliding fallback trigger are blocked.
+    let mut f_code = QuickFolder::new("f-code", "Code", 1);
+    f_code.app_filter = AppFilter::new(vec!["code.exe".into()], Vec::new());
+
+    let mut f_slack = QuickFolder::new("f-slack", "Slack", 2);
+    f_slack.app_filter = AppFilter::new(vec!["slack.exe".into()], Vec::new());
+
+    let mut p_root = QuickPrompt::new("p-root", "Default", "Default review", 1);
+    p_root.trigger = Some(":rev".into());
+
+    let mut p_code = QuickPrompt::new("p-code", "Code", "Code review", 2);
+    p_code.folder_id = Some("f-code".into());
+    p_code.trigger = Some(":rev".into());
+
+    let mut p_slack = QuickPrompt::new("p-slack", "Slack", "Slack review", 3);
+    p_slack.folder_id = Some("f-slack".into());
+    p_slack.trigger = Some(":rev".into());
+
+    let lib = QuickLibrary {
+        folders: vec![f_code.clone(), f_slack],
+        prompts: vec![p_root, p_code, p_slack],
+    };
+
+    let mut widened = f_code.clone();
+    widened.app_filter = AppFilter::new(vec!["code.exe".into(), "slack.exe".into()], Vec::new());
+    assert_eq!(folder_save_trigger_conflicts(&lib, &widened), vec![":rev"]);
+
+    let mut cleared = f_code.clone();
+    cleared.app_filter = AppFilter::default();
+    assert_eq!(folder_save_trigger_conflicts(&lib, &cleared), vec![":rev"]);
+
+    assert_eq!(
+        folder_delete_trigger_conflicts(&lib, "f-code"),
+        vec![":rev"]
+    );
+
+    // Disjoint allowlist update still succeeds without conflicts.
+    let mut disjoint = f_code;
+    disjoint.app_filter = AppFilter::new(vec!["code.exe".into(), "zed.exe".into()], Vec::new());
+    assert!(folder_save_trigger_conflicts(&lib, &disjoint).is_empty());
+
+    // Confirm UI wiring checks: save_folder_edit keeps editor open with filter_error and focuses
+    // quick_folder_include_apps; delete_quick_folder_confirmed checks delete_quick_folder before
+    // invalidate_folder_edit.
+    let quick_src = include_str!("../views/quick.rs");
+    assert!(quick_src.contains("edit.filter_error = Some(msg)"));
+    assert!(quick_src.contains("ui.err_folder_filter_trigger_conflict"));
+
+    let confirm_src = include_str!("confirm_lock.rs");
+    let del_pos = confirm_src
+        .find("s.delete_quick_folder(id, cx)")
+        .expect("delete_quick_folder call");
+    let inv_pos = confirm_src
+        .find("invalidate_folder_edit(&mut self.folder_edit, &mut self.quick_edit, id)")
+        .expect("invalidate_folder_edit call");
+    assert!(
+        del_pos < inv_pos,
+        "delete_quick_folder must validate before invalidate_folder_edit"
+    );
 }

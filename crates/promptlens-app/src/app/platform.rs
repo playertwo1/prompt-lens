@@ -272,6 +272,7 @@ pub struct FolderEdit {
     pub color: String,
     pub project_only: bool,
     pub error: Option<&'static str>,
+    pub filter_error: Option<String>,
     pub initial: FolderEditSnapshot,
 }
 

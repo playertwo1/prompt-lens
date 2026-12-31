@@ -882,6 +882,8 @@ impl PromptLens {
             ("quick_include_apps", &inp.quick_include_apps),
             ("quick_exclude_apps", &inp.quick_exclude_apps),
             ("quick_folder", &inp.quick_folder),
+            ("quick_folder_include_apps", &inp.quick_folder_include_apps),
+            ("quick_folder_exclude_apps", &inp.quick_folder_exclude_apps),
             ("prov_url", &inp.prov_url),
             ("prov_key", &inp.prov_key),
             ("prov_model", &inp.prov_model),

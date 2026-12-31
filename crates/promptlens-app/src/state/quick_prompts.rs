@@ -177,7 +177,11 @@ impl AppState {
         }
     }
 
-    pub fn save_quick_folder(&mut self, mut folder: QuickFolder, cx: &mut Context<Self>) {
+    pub fn save_quick_folder(
+        &mut self,
+        mut folder: QuickFolder,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Vec<String>> {
         if folder.id.is_empty() {
             folder.id = new_id();
         }
@@ -187,11 +191,20 @@ impl AppState {
             Some(existing) => *existing = folder,
             None => lib.folders.push(folder),
         }
+        let conflicts = find_trigger_conflicts(&lib);
+        if !conflicts.is_empty() {
+            return Err(conflicts);
+        }
         self.persist_quick(lib, cx);
+        Ok(())
     }
 
     /// Exclui a pasta; os snippets dela vão para a raiz (nunca são apagados junto).
-    pub fn delete_quick_folder(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn delete_quick_folder(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Vec<String>> {
         let now = now_ms();
         let mut lib = self.quick_lib.clone();
         lib.folders.retain(|f| f.id != id);
@@ -203,7 +216,12 @@ impl AppState {
             p.folder_id = None;
             p.updated_at = now;
         }
+        let conflicts = find_trigger_conflicts(&lib);
+        if !conflicts.is_empty() {
+            return Err(conflicts);
+        }
         self.persist_quick(lib, cx);
+        Ok(())
     }
 
     pub fn toggle_quick_folder(&mut self, id: &str, cx: &mut Context<Self>) {

@@ -64,6 +64,11 @@ impl PromptLens {
                 .as_mut()
                 .and_then(|e| e.trigger_error.take()),
             "quick_folder" => self.folder_edit.as_mut().and_then(|e| e.error.take()),
+            "quick_folder_include_apps" | "quick_folder_exclude_apps" => self
+                .folder_edit
+                .as_mut()
+                .and_then(|e| e.filter_error.take())
+                .map(|_| "quick_folder_filter"),
             "custom_style_name" => self
                 .custom_style_edit
                 .as_mut()
