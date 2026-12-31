@@ -23,6 +23,9 @@ pub const MAX_QUICK_TITLE_CHARS: usize = 80;
 pub const MAX_QUICK_NAME_CHARS: usize = 60;
 pub const MAX_QUICK_TEXT_CHARS: usize = 20_000;
 pub const MAX_QUICK_TRIGGER_CHARS: usize = 32;
+pub const MAX_QUICK_REGEX_TRIGGER_CHARS: usize = 128;
+pub const REGEX_TRIGGER_SIZE_LIMIT: usize = 256 * 1024;
+pub const REGEX_TRIGGER_DFA_SIZE_LIMIT: usize = 256 * 1024;
 pub const MAX_INLINE_TRIGGER_MATCHES: usize = 6;
 pub const MAX_PROJECT_PATH_CHARS: usize = 400;
 pub const MAX_QUICK_REVISIONS: usize = 20;
@@ -52,6 +55,50 @@ impl QuickScope {
 
     pub fn is_global(&self) -> bool {
         matches!(self, QuickScope::Global)
+    }
+}
+
+/// Modo de correspondência do gatilho de um Quick Prompt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TriggerMode {
+    /// Correspondência literal exata (padrão; retrocompatível com `quick.json` existente).
+    #[default]
+    Literal,
+    /// Expressão regular compilada com o motor linear NFA da crate `regex` (suporta grupos
+    /// nomeados `(?P<nome>...)` / `(?<nome>...)`).
+    Regex,
+}
+
+impl TriggerMode {
+    pub fn is_literal(&self) -> bool {
+        matches!(self, Self::Literal)
+    }
+
+    pub fn is_regex(&self) -> bool {
+        matches!(self, Self::Regex)
+    }
+}
+
+/// Erro estruturado ao validar ou compilar um gatilho em modo regex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegexTriggerError {
+    Empty,
+    TooLong { max_chars: usize },
+    InvalidSyntax(String),
+    MatchesEmpty,
+}
+
+impl std::fmt::Display for RegexTriggerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => f.write_str("regex pattern is empty"),
+            Self::TooLong { max_chars } => {
+                write!(f, "regex pattern exceeds {max_chars} characters")
+            }
+            Self::InvalidSyntax(msg) => f.write_str(msg),
+            Self::MatchesEmpty => f.write_str("regex pattern must not match empty text"),
+        }
     }
 }
 
@@ -330,6 +377,9 @@ pub struct QuickPrompt {
     /// Gatilho digitado no composer para expansão inline (ex.: `:review`), ou `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<String>,
+    /// Modo de correspondência do gatilho (`Literal` por padrão, ou `Regex`).
+    #[serde(default, skip_serializing_if = "TriggerMode::is_literal")]
+    pub trigger_mode: TriggerMode,
     /// Alto impacto: exige dois cliques (o 1º arma, o 2º dispara).
     #[serde(default)]
     pub confirm_2_clicks: bool,
@@ -360,6 +410,7 @@ impl QuickPrompt {
             app_filter: AppFilter::default(),
             pin_slot: None,
             trigger: None,
+            trigger_mode: TriggerMode::Literal,
             confirm_2_clicks: false,
             delivery_mode: DeliveryMode::Insert,
             updated_at: now,
@@ -411,6 +462,8 @@ fn resolve_snippet_title(title: &str, text: &str) -> String {
 pub enum QuickImportWarningKind {
     /// Gatilho descartado por ser inválido (ex.: contém espaços).
     InvalidTrigger { trigger: String },
+    /// Gatilho regex descartado por sintaxe inválida, casamento vazio ou limite excedido.
+    InvalidRegexTrigger { trigger: String, reason: String },
     /// Gatilho descartado por estar duplicado no mesmo arquivo importado.
     DuplicateTriggerInFile { trigger: String },
     /// Gatilho descartado por colidir com um snippet já existente na biblioteca no mesmo escopo.
@@ -512,6 +565,54 @@ pub fn sanitize_trigger(raw: &str) -> Option<String> {
     (!clipped.is_empty()).then_some(clipped)
 }
 
+/// Valida e compila um padrão regex de gatilho ancorado ao fim da string (`(?:<padrão>)\z`),
+/// respeitando [`MAX_QUICK_REGEX_TRIGGER_CHARS`], limites de tamanho do NFA/DFA e rejeitando
+/// padrões que casam com string vazia.
+pub fn compile_end_anchored_trigger_regex(
+    raw: &str,
+) -> Result<(String, regex::Regex), RegexTriggerError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(RegexTriggerError::Empty);
+    }
+    if trimmed.chars().count() > MAX_QUICK_REGEX_TRIGGER_CHARS {
+        return Err(RegexTriggerError::TooLong {
+            max_chars: MAX_QUICK_REGEX_TRIGGER_CHARS,
+        });
+    }
+    let unanchored = regex::RegexBuilder::new(trimmed)
+        .size_limit(REGEX_TRIGGER_SIZE_LIMIT)
+        .dfa_size_limit(REGEX_TRIGGER_DFA_SIZE_LIMIT)
+        .build()
+        .map_err(|e| RegexTriggerError::InvalidSyntax(e.to_string()))?;
+    if unanchored.is_match("") {
+        return Err(RegexTriggerError::MatchesEmpty);
+    }
+    let anchored_src = format!("(?:{trimmed})\\z");
+    let anchored = regex::RegexBuilder::new(&anchored_src)
+        .size_limit(REGEX_TRIGGER_SIZE_LIMIT)
+        .dfa_size_limit(REGEX_TRIGGER_DFA_SIZE_LIMIT)
+        .build()
+        .map_err(|e| RegexTriggerError::InvalidSyntax(e.to_string()))?;
+    if anchored.is_match("") {
+        return Err(RegexTriggerError::MatchesEmpty);
+    }
+    Ok((trimmed.to_string(), anchored))
+}
+
+/// Valida um padrão regex de gatilho (permite espaços internos, até [`MAX_QUICK_REGEX_TRIGGER_CHARS`]
+/// caracteres) e devolve o padrão normalizado se for seguro e não casar string vazia.
+pub fn validate_regex_trigger(raw: &str) -> Result<String, RegexTriggerError> {
+    compile_end_anchored_trigger_regex(raw).map(|(pattern, _)| pattern)
+}
+
+/// Extrai os nomes de grupos de captura nomeados (`(?P<nome>...)` ou `(?<nome>...)`) de um padrão
+/// regex de gatilho válido, na ordem em que aparecem no padrão.
+pub fn extract_regex_capture_names(raw: &str) -> Result<Vec<String>, RegexTriggerError> {
+    let (_, re) = compile_end_anchored_trigger_regex(raw)?;
+    Ok(re.capture_names().flatten().map(str::to_string).collect())
+}
+
 /// Limpa a biblioteca antes de gravar: limites de tamanho, ids únicos, pasta existente, slots
 /// válidos, gatilhos válidos e **no máximo um snippet por slot ou gatilho dentro de cada escopo**
 /// (o primeiro da lista fica).
@@ -547,7 +648,8 @@ fn sanitize_library_with_trigger_warnings(
 
     let mut seen = HashSet::new();
     let mut taken: HashSet<(QuickScope, u8)> = HashSet::new();
-    let mut taken_triggers: HashMap<(QuickScope, String), Vec<AppFilter>> = HashMap::new();
+    let mut taken_triggers: HashMap<(QuickScope, TriggerMode, String), Vec<AppFilter>> =
+        HashMap::new();
     let mut prompts = Vec::new();
     let mut dropped_triggers = 0usize;
     let mut warnings = Vec::new();
@@ -579,39 +681,77 @@ fn sanitize_library_with_trigger_warnings(
         if let Some(raw_trig) = raw_trigger {
             let trimmed = raw_trig.trim();
             if !trimmed.is_empty() {
-                match sanitize_trigger(trimmed) {
-                    Some(valid) => {
-                        let key = (p.scope.clone(), valid.to_lowercase());
-                        let existing_filters = taken_triggers.entry(key).or_default();
-                        if existing_filters
-                            .iter()
-                            .any(|existing| app_filters_conflict(existing, &effective_filter))
-                        {
+                match p.trigger_mode {
+                    TriggerMode::Literal => match sanitize_trigger(trimmed) {
+                        Some(valid) => {
+                            let key = (p.scope.clone(), TriggerMode::Literal, valid.to_lowercase());
+                            let existing_filters = taken_triggers.entry(key).or_default();
+                            if existing_filters
+                                .iter()
+                                .any(|existing| app_filters_conflict(existing, &effective_filter))
+                            {
+                                dropped_triggers += 1;
+                                warnings.push(QuickImportWarning {
+                                    snippet_id: p.id.clone(),
+                                    snippet_title: p.title.clone(),
+                                    kind: QuickImportWarningKind::DuplicateTriggerInFile {
+                                        trigger: valid,
+                                    },
+                                });
+                            } else {
+                                existing_filters.push(effective_filter);
+                                p.trigger = Some(valid);
+                            }
+                        }
+                        None => {
                             dropped_triggers += 1;
                             warnings.push(QuickImportWarning {
                                 snippet_id: p.id.clone(),
                                 snippet_title: p.title.clone(),
-                                kind: QuickImportWarningKind::DuplicateTriggerInFile {
-                                    trigger: valid,
+                                kind: QuickImportWarningKind::InvalidTrigger {
+                                    trigger: trimmed.to_string(),
                                 },
                             });
-                        } else {
-                            existing_filters.push(effective_filter);
-                            p.trigger = Some(valid);
                         }
-                    }
-                    None => {
-                        dropped_triggers += 1;
-                        warnings.push(QuickImportWarning {
-                            snippet_id: p.id.clone(),
-                            snippet_title: p.title.clone(),
-                            kind: QuickImportWarningKind::InvalidTrigger {
-                                trigger: trimmed.to_string(),
-                            },
-                        });
-                    }
+                    },
+                    TriggerMode::Regex => match validate_regex_trigger(trimmed) {
+                        Ok(valid) => {
+                            let key = (p.scope.clone(), TriggerMode::Regex, valid.clone());
+                            let existing_filters = taken_triggers.entry(key).or_default();
+                            if existing_filters
+                                .iter()
+                                .any(|existing| app_filters_conflict(existing, &effective_filter))
+                            {
+                                dropped_triggers += 1;
+                                warnings.push(QuickImportWarning {
+                                    snippet_id: p.id.clone(),
+                                    snippet_title: p.title.clone(),
+                                    kind: QuickImportWarningKind::DuplicateTriggerInFile {
+                                        trigger: valid,
+                                    },
+                                });
+                            } else {
+                                existing_filters.push(effective_filter);
+                                p.trigger = Some(valid);
+                            }
+                        }
+                        Err(err) => {
+                            dropped_triggers += 1;
+                            warnings.push(QuickImportWarning {
+                                snippet_id: p.id.clone(),
+                                snippet_title: p.title.clone(),
+                                kind: QuickImportWarningKind::InvalidRegexTrigger {
+                                    trigger: trimmed.to_string(),
+                                    reason: err.to_string(),
+                                },
+                            });
+                        }
+                    },
                 }
             }
+        }
+        if p.trigger.is_none() {
+            p.trigger_mode = TriggerMode::Literal;
         }
         p.revisions = sanitize_revisions(p.revisions);
         prompts.push(p);
@@ -1211,7 +1351,7 @@ pub fn match_inline_triggers_at<'a>(
 
     let mut by_trigger: HashMap<String, InlineTriggerMatch<'a>> = HashMap::new();
     for prompt in prompts {
-        if !prompt.scope.applies_to(project_key) {
+        if !prompt.scope.applies_to(project_key) || prompt.trigger_mode.is_regex() {
             continue;
         }
         let Some(trigger) = prompt.trigger.as_deref() else {
@@ -1930,10 +2070,21 @@ pub fn export_espanso_yaml(lib: &QuickLibrary) -> SnippetExport {
             continue;
         }
 
-        let trigger = espanso_trigger_slug(prompt, &mut used_triggers);
-        out.push_str("  - trigger: ");
-        out.push_str(&yaml_double_quoted(&trigger));
-        out.push('\n');
+        if prompt.trigger_mode.is_regex()
+            && let Some(valid_regex) = prompt
+                .trigger
+                .as_deref()
+                .and_then(|raw| validate_regex_trigger(raw).ok())
+        {
+            out.push_str("  - regex: ");
+            out.push_str(&yaml_double_quoted(&valid_regex));
+            out.push('\n');
+        } else {
+            let trigger = espanso_trigger_slug(prompt, &mut used_triggers);
+            out.push_str("  - trigger: ");
+            out.push_str(&yaml_double_quoted(&trigger));
+            out.push('\n');
+        }
 
         let title = prompt.title.trim();
         if !title.is_empty() {
@@ -2861,6 +3012,7 @@ struct EspansoVar {
 #[derive(Default)]
 struct EspansoMatch {
     trigger: Option<String>,
+    regex: Option<String>,
     label: Option<String>,
     replace: Option<String>,
     form: Option<String>,
@@ -3126,6 +3278,12 @@ fn parse_espanso_yaml_with_report(
                         entry.trigger = Some(v);
                     }
                 }
+                "regex" => {
+                    let v = unquote_yaml_scalar(val);
+                    if !v.is_empty() {
+                        entry.regex = Some(v);
+                    }
+                }
                 "triggers" => {
                     if let Some(v) = parse_inline_yaml_list_first(val) {
                         entry.trigger = Some(v);
@@ -3212,7 +3370,11 @@ fn parse_espanso_yaml_with_report(
             if text.trim().is_empty() {
                 return None;
             }
-            let trigger = m.trigger;
+            let (trigger, trigger_mode) = if let Some(regex_pat) = m.regex {
+                (Some(regex_pat), TriggerMode::Regex)
+            } else {
+                (m.trigger, TriggerMode::Literal)
+            };
             let title = m
                 .label
                 .or_else(|| trigger.clone())
@@ -3230,6 +3392,7 @@ fn parse_espanso_yaml_with_report(
             }
             let mut prompt = QuickPrompt::new(id, title, text, now);
             prompt.trigger = trigger;
+            prompt.trigger_mode = trigger_mode;
             Some(prompt)
         })
         .collect();
@@ -5192,6 +5355,170 @@ matches:
         assert_eq!(
             clean.prompts[3].trigger, None,
             "overlapping allowlist in same scope must still drop duplicate trigger"
+        );
+    }
+
+    #[test]
+    fn trigger_mode_serde_is_backward_compatible_and_omits_literal() {
+        let legacy_json = r#"{
+            "folders": [],
+            "prompts": [{ "id": "p1", "title": "Sig", "text": "Regards", "trigger": ":sig" }]
+        }"#;
+        let lib: QuickLibrary = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(lib.prompts[0].trigger_mode, TriggerMode::Literal);
+        let serialized_literal = serde_json::to_string(&lib).unwrap();
+        assert!(!serialized_literal.contains("triggerMode"));
+
+        let mut regex_prompt = QuickPrompt::new("p2", "Greet", "Hello {{person}}", 20);
+        regex_prompt.trigger = Some(r":greet\((?P<person>[^)]+)\)".into());
+        regex_prompt.trigger_mode = TriggerMode::Regex;
+        let regex_lib = QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![regex_prompt],
+        };
+        let serialized_regex = serde_json::to_string(&regex_lib).unwrap();
+        assert!(serialized_regex.contains("\"triggerMode\":\"regex\""));
+        let decoded: QuickLibrary = serde_json::from_str(&serialized_regex).unwrap();
+        assert_eq!(decoded.prompts[0].trigger_mode, TriggerMode::Regex);
+        assert_eq!(
+            decoded.prompts[0].trigger.as_deref(),
+            Some(r":greet\((?P<person>[^)]+)\)")
+        );
+    }
+
+    #[test]
+    fn validate_regex_trigger_enforces_limits_syntax_empty_match_and_extracts_captures() {
+        // Internal spaces and up to 128 chars are allowed.
+        let with_space = r"say (?P<greeting>\w+) to (?<target>\w+)!";
+        assert_eq!(validate_regex_trigger(with_space).unwrap(), with_space);
+        assert_eq!(
+            extract_regex_capture_names(with_space).unwrap(),
+            vec!["greeting".to_string(), "target".to_string()]
+        );
+
+        let exact_128 = "a".repeat(MAX_QUICK_REGEX_TRIGGER_CHARS);
+        assert!(validate_regex_trigger(&exact_128).is_ok());
+
+        let too_long = "a".repeat(MAX_QUICK_REGEX_TRIGGER_CHARS + 1);
+        assert_eq!(
+            validate_regex_trigger(&too_long),
+            Err(RegexTriggerError::TooLong {
+                max_chars: MAX_QUICK_REGEX_TRIGGER_CHARS
+            })
+        );
+
+        // Empty-matching patterns are rejected.
+        assert_eq!(
+            validate_regex_trigger("a*"),
+            Err(RegexTriggerError::MatchesEmpty)
+        );
+        assert_eq!(
+            validate_regex_trigger("(?:foo|)"),
+            Err(RegexTriggerError::MatchesEmpty)
+        );
+
+        // Invalid syntax and unsupported lookarounds are rejected.
+        assert!(matches!(
+            validate_regex_trigger("[unclosed"),
+            Err(RegexTriggerError::InvalidSyntax(_))
+        ));
+        assert!(matches!(
+            validate_regex_trigger("foo(?=bar)"),
+            Err(RegexTriggerError::InvalidSyntax(_))
+        ));
+    }
+
+    #[test]
+    fn espanso_yaml_imports_valid_and_invalid_regex_and_round_trips() {
+        let yaml = r#"
+matches:
+  - trigger: ":sig"
+    label: "Signature"
+    replace: "Best regards"
+  - regex: ":greet\\((?P<person>[^)]+)\\)"
+    label: "Greeting"
+    replace: "Hello {{person}}!"
+  - regex: "jira-(?<id>\\d+)"
+    replace: "https://jira.example.com/browse/JIRA-{{id}}"
+  - regex: "[unclosed"
+    label: "Broken regex"
+    replace: "Never fires"
+  - regex: "a*"
+    label: "Empty match regex"
+    replace: "Also rejected"
+"#;
+        let report = parse_imported_snippets_with_report(yaml, Some("matches.yml"), 100).unwrap();
+        assert_eq!(report.library.prompts.len(), 5);
+        assert_eq!(report.dropped_triggers, 2);
+
+        let sig = &report.library.prompts[0];
+        assert_eq!(sig.trigger_mode, TriggerMode::Literal);
+        assert_eq!(sig.trigger.as_deref(), Some(":sig"));
+
+        let greet = &report.library.prompts[1];
+        assert_eq!(greet.trigger_mode, TriggerMode::Regex);
+        assert_eq!(
+            greet.trigger.as_deref(),
+            Some(r":greet\((?P<person>[^)]+)\)")
+        );
+        assert_eq!(greet.text, "Hello {{person}}!");
+
+        let jira = &report.library.prompts[2];
+        assert_eq!(jira.trigger_mode, TriggerMode::Regex);
+        assert_eq!(jira.trigger.as_deref(), Some(r"jira-(?<id>\d+)"));
+
+        // Invalid regexes were dropped with structured warnings.
+        assert_eq!(report.library.prompts[3].trigger, None);
+        assert_eq!(report.library.prompts[4].trigger, None);
+        let invalid_regex_warnings: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|w| matches!(w.kind, QuickImportWarningKind::InvalidRegexTrigger { .. }))
+            .collect();
+        assert_eq!(invalid_regex_warnings.len(), 2);
+
+        // Inline composer prefix lookup skips regex prompts.
+        assert!(match_inline_triggers_at(&report.library.prompts, None, ":greet", 6).is_none());
+        assert!(match_inline_triggers_at(&report.library.prompts, None, ":si", 3).is_some());
+
+        // Export round-trips valid regex prompts with `regex:` keys and literal with `trigger:`.
+        let exported = export_espanso_yaml(&QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![sig.clone(), greet.clone(), jira.clone()],
+        });
+        assert_eq!(exported.exported, 3);
+        assert!(exported.content.contains("- trigger: \":sig\""));
+        assert!(
+            exported
+                .content
+                .contains("- regex: \":greet\\\\((?P<person>[^)]+)\\\\)\"")
+        );
+        assert!(exported.content.contains("- regex: \"jira-(?<id>\\\\d+)\""));
+
+        let reimported =
+            parse_imported_snippets_with_report(&exported.content, Some("matches.yml"), 200)
+                .unwrap();
+        assert_eq!(reimported.dropped_triggers, 0);
+        assert_eq!(
+            reimported.library.prompts[0].trigger_mode,
+            TriggerMode::Literal
+        );
+        assert_eq!(
+            reimported.library.prompts[1].trigger_mode,
+            TriggerMode::Regex
+        );
+        assert_eq!(
+            reimported.library.prompts[1].trigger.as_deref(),
+            Some(r":greet\((?P<person>[^)]+)\)")
+        );
+        assert_eq!(reimported.library.prompts[1].text, "Hello {{person}}!");
+        assert_eq!(
+            reimported.library.prompts[2].trigger_mode,
+            TriggerMode::Regex
+        );
+        assert_eq!(
+            reimported.library.prompts[2].trigger.as_deref(),
+            Some(r"jira-(?<id>\d+)")
         );
     }
 }

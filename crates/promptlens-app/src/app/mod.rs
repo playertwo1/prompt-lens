@@ -698,9 +698,18 @@ impl PromptLens {
         self.inp.quick_title.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_title_label"), window, cx)
         });
-        self.inp.quick_trigger.update(cx, |i, cx| {
-            i.set_placeholder(l.t("ui.quick_trigger_placeholder"), window, cx)
-        });
+        let quick_trigger_ph = if self
+            .quick_edit
+            .as_ref()
+            .is_some_and(|e| e.trigger_mode.is_regex())
+        {
+            l.t("ui.quick_trigger_regex_placeholder")
+        } else {
+            l.t("ui.quick_trigger_placeholder")
+        };
+        self.inp
+            .quick_trigger
+            .update(cx, |i, cx| i.set_placeholder(quick_trigger_ph, window, cx));
         self.inp.quick_include_apps.update(cx, |i, cx| {
             i.set_placeholder(l.t("ui.quick_app_filter_placeholder"), window, cx)
         });

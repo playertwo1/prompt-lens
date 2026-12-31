@@ -127,6 +127,7 @@ impl AppState {
             warning.snippet_title = fallback_title.clone();
             match &mut warning.kind {
                 QuickImportWarningKind::InvalidTrigger { .. }
+                | QuickImportWarningKind::InvalidRegexTrigger { .. }
                 | QuickImportWarningKind::DuplicateTriggerInFile { .. }
                 | QuickImportWarningKind::CollidingTriggerInLibrary { .. } => false,
                 QuickImportWarningKind::UnsupportedPlaceholders { tokens } => {

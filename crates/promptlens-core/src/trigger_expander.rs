@@ -5,17 +5,22 @@
 //! navegação, atalhos com modificadores ou inatividade.
 
 use crate::quick::{
-    AppFilter, QuickFolder, QuickLibrary, QuickPrompt, effective_app_filter_for_prompt,
-    has_form_fields_with_prompts,
+    AppFilter, QuickFolder, QuickLibrary, QuickPrompt, REGEX_TRIGGER_DFA_SIZE_LIMIT,
+    REGEX_TRIGGER_SIZE_LIMIT, TriggerMode, compile_end_anchored_trigger_regex,
+    effective_app_filter_for_prompt, has_form_fields_with_prompts,
 };
 use crate::variables::{Variables, cursor_rewind_steps, extract_cursor};
-use std::collections::HashMap;
+use regex::{Regex, RegexSet, RegexSetBuilder};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Tamanho máximo em caracteres do buffer deslizante em memória.
 pub const MAX_ROLLING_BUFFER_CHARS: usize = 64;
+
+const REGEX_SET_SIZE_LIMIT: usize = REGEX_TRIGGER_SIZE_LIMIT * 4;
+const REGEX_SET_DFA_SIZE_LIMIT: usize = REGEX_TRIGGER_DFA_SIZE_LIMIT * 4;
 
 /// Tempo de inatividade após o qual o buffer deslizante é limpo automaticamente.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -173,6 +178,8 @@ pub struct TriggerExpansionMatch {
     pub trailing_delimiter: Option<char>,
     /// `true` quando o snippet tem campos de formulário ou `confirm_2_clicks` ativo.
     pub requires_overlay: bool,
+    /// Grupos de captura nomeados extraídos de um gatilho regex (vazio para gatilhos literais).
+    pub captures: BTreeMap<String, String>,
 }
 
 /// Estado em memória para desfazer a expansão automática mais recente com um único `Backspace`.
@@ -295,11 +302,41 @@ impl PendingExpansionUndo {
     }
 }
 
+#[derive(Debug, Clone)]
+struct RegexTriggerEntry {
+    prompt: QuickPrompt,
+    pattern: String,
+    regex: Regex,
+    effective_app_filter: AppFilter,
+    requires_overlay: bool,
+}
+
+impl PartialEq for RegexTriggerEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.prompt == other.prompt
+            && self.pattern == other.pattern
+            && self.effective_app_filter == other.effective_app_filter
+            && self.requires_overlay == other.requires_overlay
+    }
+}
+
+impl Eq for RegexTriggerEntry {}
+
 /// Snapshot imutável dos gatilhos aplicáveis ao escopo ativo (global + projeto atual).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct TriggerSnapshot {
     entries: HashMap<String, Vec<TriggerEntry>>,
+    regex_set: Option<RegexSet>,
+    regex_entries: Vec<RegexTriggerEntry>,
 }
+
+impl PartialEq for TriggerSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries && self.regex_entries == other.regex_entries
+    }
+}
+
+impl Eq for TriggerSnapshot {}
 
 impl TriggerSnapshot {
     /// Constrói um snapshot respeitando o escopo global e `project_key` (sem filtros de pasta).
@@ -321,6 +358,7 @@ impl TriggerSnapshot {
         project_key: Option<&str>,
     ) -> Self {
         let mut grouped: HashMap<String, Vec<(&QuickPrompt, String, AppFilter)>> = HashMap::new();
+        let mut regex_entries: Vec<RegexTriggerEntry> = Vec::new();
         for prompt in prompts {
             if !prompt.scope.applies_to(project_key) {
                 continue;
@@ -328,20 +366,39 @@ impl TriggerSnapshot {
             let Some(trigger) = prompt.trigger.as_deref() else {
                 continue;
             };
-            let trimmed = trigger.trim();
-            if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
-                continue;
-            }
-            let key = trimmed.to_lowercase();
             let effective_filter = effective_app_filter_for_prompt(
                 folders,
                 prompt.folder_id.as_deref(),
                 &prompt.app_filter,
             );
-            grouped
-                .entry(key)
-                .or_default()
-                .push((prompt, trimmed.to_string(), effective_filter));
+            match prompt.trigger_mode {
+                TriggerMode::Literal => {
+                    let trimmed = trigger.trim();
+                    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+                        continue;
+                    }
+                    let key = trimmed.to_lowercase();
+                    grouped.entry(key).or_default().push((
+                        prompt,
+                        trimmed.to_string(),
+                        effective_filter,
+                    ));
+                }
+                TriggerMode::Regex => {
+                    let Ok((pattern, regex)) = compile_end_anchored_trigger_regex(trigger) else {
+                        continue;
+                    };
+                    let requires_overlay =
+                        prompt.confirm_2_clicks || has_form_fields_with_prompts(prompt, prompts);
+                    regex_entries.push(RegexTriggerEntry {
+                        prompt: prompt.clone(),
+                        pattern,
+                        regex,
+                        effective_app_filter: effective_filter,
+                        requires_overlay,
+                    });
+                }
+            }
         }
 
         let all_keys: Vec<String> = grouped.keys().cloned().collect();
@@ -377,15 +434,43 @@ impl TriggerSnapshot {
             });
             entries.insert(key, entry_list);
         }
-        Self { entries }
+
+        regex_entries.sort_by(|a, b| {
+            b.effective_app_filter
+                .has_allowlist()
+                .cmp(&a.effective_app_filter.has_allowlist())
+                .then_with(|| (!b.prompt.scope.is_global()).cmp(&(!a.prompt.scope.is_global())))
+                .then_with(|| b.prompt.updated_at.cmp(&a.prompt.updated_at))
+                .then_with(|| a.prompt.id.cmp(&b.prompt.id))
+        });
+
+        let regex_set = if regex_entries.is_empty() {
+            None
+        } else {
+            let anchored_patterns: Vec<String> = regex_entries
+                .iter()
+                .map(|entry| format!("(?:{})\\z", entry.pattern))
+                .collect();
+            RegexSetBuilder::new(&anchored_patterns)
+                .size_limit(REGEX_SET_SIZE_LIMIT)
+                .dfa_size_limit(REGEX_SET_DFA_SIZE_LIMIT)
+                .build()
+                .ok()
+        };
+
+        Self {
+            entries,
+            regex_set,
+            regex_entries,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.regex_entries.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.len() + self.regex_entries.len()
     }
 
     fn select_candidate(&self, key: &str, target_exe: Option<&str>) -> Option<&TriggerEntry> {
@@ -407,10 +492,10 @@ impl TriggerSnapshot {
 
     /// Avalia o conteúdo atual do buffer deslizante para o executável em foco `target_exe` e
     /// retorna uma correspondência exata quando:
-    /// 1. O buffer termina com um delimitador (`' '` ou `'\t'`) imediatamente após um gatilho
-    ///    exato delimitado no início; ou
-    /// 2. O buffer termina diretamente com um gatilho exato delimitado no início e nenhum outro
-    ///    gatilho ativo para `target_exe` tem esse texto como prefixo estrito.
+    /// 1. Um gatilho literal casa no fim do buffer (com delimitador `' '` / `'\t'` ou imediato
+    ///    sem irmão de prefixo mais longo); ou
+    /// 2. Nenhum gatilho literal dispara e um gatilho regex ativo casa no fim do buffer sem
+    ///    quebrar fronteira de palavra.
     pub fn match_buffer(
         &self,
         buffer: &TriggerRollingBuffer,
@@ -419,8 +504,12 @@ impl TriggerSnapshot {
         self.match_str(buffer.as_str(), target_exe)
     }
 
-    pub fn match_str(&self, raw: &str, target_exe: Option<&str>) -> Option<TriggerExpansionMatch> {
-        if self.entries.is_empty() || raw.is_empty() {
+    fn match_literal_str(
+        &self,
+        raw: &str,
+        target_exe: Option<&str>,
+    ) -> Option<TriggerExpansionMatch> {
+        if self.entries.is_empty() {
             return None;
         }
 
@@ -438,6 +527,7 @@ impl TriggerSnapshot {
                         backspace_count: entry.trigger_graphemes.saturating_add(1),
                         trailing_delimiter: Some(last),
                         requires_overlay: entry.requires_overlay,
+                        captures: BTreeMap::new(),
                     });
                 }
             }
@@ -458,8 +548,81 @@ impl TriggerSnapshot {
             backspace_count: entry.trigger_graphemes,
             trailing_delimiter: None,
             requires_overlay: entry.requires_overlay,
+            captures: BTreeMap::new(),
         })
     }
+
+    fn match_regex_str(
+        &self,
+        raw: &str,
+        target_exe: Option<&str>,
+    ) -> Option<TriggerExpansionMatch> {
+        if self.regex_entries.is_empty() {
+            return None;
+        }
+        if let Some(ref set) = self.regex_set {
+            for idx in set.matches(raw).into_iter() {
+                if let Some(entry) = self.regex_entries.get(idx)
+                    && let Some(matched) = try_match_regex_entry(entry, raw, target_exe)
+                {
+                    return Some(matched);
+                }
+            }
+            return None;
+        }
+        for entry in &self.regex_entries {
+            if let Some(matched) = try_match_regex_entry(entry, raw, target_exe) {
+                return Some(matched);
+            }
+        }
+        None
+    }
+
+    pub fn match_str(&self, raw: &str, target_exe: Option<&str>) -> Option<TriggerExpansionMatch> {
+        if self.is_empty() || raw.is_empty() {
+            return None;
+        }
+        self.match_literal_str(raw, target_exe)
+            .or_else(|| self.match_regex_str(raw, target_exe))
+    }
+}
+
+fn try_match_regex_entry(
+    entry: &RegexTriggerEntry,
+    raw: &str,
+    target_exe: Option<&str>,
+) -> Option<TriggerExpansionMatch> {
+    if !entry.effective_app_filter.matches_exe(target_exe) {
+        return None;
+    }
+    let caps = entry.regex.captures(raw)?;
+    let full = caps.get(0)?;
+    let matched_text = full.as_str();
+    if matched_text.is_empty() {
+        return None;
+    }
+    if full.start() > 0
+        && raw[..full.start()]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric)
+    {
+        return None;
+    }
+    let mut captures = BTreeMap::new();
+    for name in entry.regex.capture_names().flatten() {
+        if let Some(m) = caps.name(name) {
+            captures.insert(name.to_string(), m.as_str().to_string());
+        }
+    }
+    Some(TriggerExpansionMatch {
+        prompt: entry.prompt.clone(),
+        trigger: matched_text.to_string(),
+        backspace_count: matched_text.graphemes(true).count(),
+        trailing_delimiter: None,
+        requires_overlay: entry.requires_overlay,
+        captures,
+    })
 }
 
 /// Extrai o token final de `text` quando ele começa no início da string ou logo após espaço em
@@ -517,7 +680,12 @@ pub fn plan_direct_expansion_with_library(
     };
     let uses_clipboard =
         crate::variables::mentions_clipboard_with_snippets(&matched.prompt.text, &lookup);
-    let vars = base_vars.clone().with_now();
+    let vars = base_vars.clone().with_now().with_captures(
+        matched
+            .captures
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str())),
+    );
     let run = crate::quick::run_quick_with_library(&matched.prompt, library, &vars);
     let (mut clean, cursor_offset) = extract_cursor(&run.text);
     let mut cursor_rewind = cursor_rewind_steps(&clean, cursor_offset);
@@ -1074,5 +1242,150 @@ mod tests {
                 .id,
             "a-tie"
         );
+    }
+
+    fn regex_prompt(id: &str, pattern: &str, text: &str) -> QuickPrompt {
+        let mut p = QuickPrompt::new(id, id, text, 100);
+        p.trigger = Some(pattern.to_string());
+        p.trigger_mode = TriggerMode::Regex;
+        p
+    }
+
+    #[test]
+    fn regex_trigger_expands_named_captures_and_restores_exact_text_on_undo() {
+        let greet = regex_prompt(
+            "p-greet",
+            r":greet\((?P<person>[^)]+)\)",
+            "Hello {{person}}",
+        );
+        let lib = QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![greet.clone()],
+        };
+        let snap = TriggerSnapshot::from_library(&lib.prompts, None);
+        let t0 = Instant::now();
+
+        let mut buf = TriggerRollingBuffer::default();
+        type_text(&mut buf, 1, "say :greet(Ada)", t0);
+        let matched = snap
+            .match_buffer(&buf, Some("notepad.exe"))
+            .expect("should match :greet(Ada)");
+        assert_eq!(matched.prompt.id, "p-greet");
+        assert_eq!(matched.trigger, ":greet(Ada)");
+        assert_eq!(matched.backspace_count, 11);
+        assert_eq!(matched.trailing_delimiter, None);
+        assert_eq!(
+            matched.captures.get("person").map(String::as_str),
+            Some("Ada")
+        );
+
+        let plan = plan_direct_expansion_with_library(&matched, &lib, &Variables::default());
+        assert_eq!(plan.text, "Hello Ada");
+        assert_eq!(plan.original_text, ":greet(Ada)");
+        assert_eq!(plan.backspace_count, 11);
+
+        let undo = PendingExpansionUndo::from_plan(1, 7, &plan, t0).expect("undo should be valid");
+        assert_eq!(undo.original_text(), ":greet(Ada)");
+        assert!(format!("{undo:?}").contains("<redacted>"));
+        assert!(!format!("{undo:?}").contains("Ada"));
+    }
+
+    #[test]
+    fn regex_captures_work_with_live_vars_modifiers_and_never_reexpand() {
+        let p = regex_prompt(
+            "p-jira",
+            r"jira-(?<num>\d+):(?P<tag>[^;]+);",
+            "[{{date}}] JIRA-{{num}} ({{tag | trim | uppercase}}) on {{branch}}",
+        );
+        let lib = QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![p],
+        };
+        let snap = TriggerSnapshot::from_library(&lib.prompts, None);
+
+        let matched = snap
+            .match_str("fix jira-1234: urgent ;", None)
+            .expect("should match jira regex with spaces");
+        let base_vars = Variables {
+            branch: Some("main".into()),
+            ..Default::default()
+        };
+        let plan = plan_direct_expansion_with_library(&matched, &lib, &base_vars);
+        assert!(plan.text.ends_with("] JIRA-1234 (URGENT) on main"));
+
+        // Captured variable syntax like {{branch}} must be inserted literally.
+        let p_lit = regex_prompt("p-lit", r":echo\((?P<val>[^)]+)\)", "Val={{val}}");
+        let lib_lit = QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![p_lit],
+        };
+        let snap_lit = TriggerSnapshot::from_library(&lib_lit.prompts, None);
+        let m_lit = snap_lit
+            .match_str(":echo({{branch}})", None)
+            .expect("should match");
+        let plan_lit = plan_direct_expansion_with_library(&m_lit, &lib_lit, &base_vars);
+        assert_eq!(plan_lit.text, "Val={{branch}}");
+    }
+
+    #[test]
+    fn regex_matching_respects_literal_first_app_filter_precedence_boundaries_and_empty_rejection()
+    {
+        let lit = prompt("p-literal", "jira-100", "Literal match");
+        let mut rx_global = regex_prompt("z-global", r"jira-(?P<id>\d+)", "Global {{id}}");
+        rx_global.updated_at = 500;
+
+        let mut rx_project = regex_prompt("m-project", r"jira-(?P<id>\d+)", "Project {{id}}");
+        rx_project.scope = QuickScope::project("c:/work/repo");
+        rx_project.updated_at = 200;
+
+        let mut rx_code = regex_prompt("c-code", r"jira-(?P<id>\d+)", "Code {{id}}");
+        rx_code.app_filter = AppFilter::new(vec!["code.exe".into()], Vec::new());
+        rx_code.updated_at = 100;
+
+        // Invalid and empty-matching regexes must be ignored at compile time.
+        let rx_empty = regex_prompt("p-empty", "a*", "Never");
+        let rx_invalid = regex_prompt("p-bad", "[unclosed", "Never");
+
+        let snap = TriggerSnapshot::from_library(
+            &[lit, rx_global, rx_project, rx_code, rx_empty, rx_invalid],
+            Some("c:/work/repo"),
+        );
+
+        // Literal trigger wins over regex on exact match.
+        assert_eq!(
+            snap.match_str("jira-100", Some("code.exe"))
+                .unwrap()
+                .prompt
+                .id,
+            "p-literal"
+        );
+        // Allowlisted app wins over project/global fallback regexes.
+        assert_eq!(
+            snap.match_str("jira-42", Some("code.exe"))
+                .unwrap()
+                .prompt
+                .id,
+            "c-code"
+        );
+        // Project scope wins over global fallback when app allowlist doesn't match.
+        assert_eq!(
+            snap.match_str("jira-42", Some("notepad.exe"))
+                .unwrap()
+                .prompt
+                .id,
+            "m-project"
+        );
+        // Mid-word match is rejected to prevent accidental expansions.
+        assert!(snap.match_str("myjira-42", Some("notepad.exe")).is_none());
+        // Preceded by punctuation or whitespace is allowed.
+        assert_eq!(
+            snap.match_str("(jira-42", Some("notepad.exe"))
+                .unwrap()
+                .prompt
+                .id,
+            "m-project"
+        );
+        // Empty-matching regex never fires on arbitrary text.
+        assert!(snap.match_str("hello", Some("notepad.exe")).is_none());
     }
 }

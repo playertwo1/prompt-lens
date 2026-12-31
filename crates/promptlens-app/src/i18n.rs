@@ -1273,6 +1273,11 @@ const TABLE: &[Entry] = &[
         "Invalid trigger dropped: {trigger}",
     ),
     (
+        "ui.quick_import_warn_invalid_regex_trigger",
+        "Gatilho regex inválido descartado: {trigger} ({reason})",
+        "Invalid regex trigger dropped: {trigger} ({reason})",
+    ),
+    (
         "ui.quick_import_warn_duplicate_trigger",
         "Gatilho duplicado no arquivo: {trigger}",
         "Duplicate trigger in file: {trigger}",
@@ -2065,10 +2070,22 @@ const TABLE: &[Entry] = &[
     ("ui.quick_folder_name", "Nome da pasta", "Folder name"),
     ("ui.quick_title_label", "Título", "Title"),
     ("ui.quick_trigger_label", "Gatilho", "Trigger"),
+    ("ui.quick_trigger_mode_literal", "Literal", "Literal"),
+    ("ui.quick_trigger_mode_regex", "Regex", "Regex"),
     (
         "ui.quick_trigger_placeholder",
         ":review (opcional)",
         ":review (optional)",
+    ),
+    (
+        "ui.quick_trigger_regex_placeholder",
+        ":greet\\((?P<nome>[^)]+)\\)",
+        ":greet\\((?P<name>[^)]+)\\)",
+    ),
+    (
+        "ui.quick_trigger_captures_label",
+        "Variáveis capturadas",
+        "Captured variables",
     ),
     ("ui.quick_include_apps_label", "Só nos apps", "Only in apps"),
     (
@@ -2085,6 +2102,21 @@ const TABLE: &[Entry] = &[
         "ui.err_quick_trigger_whitespace",
         "O gatilho não pode conter espaços.",
         "Trigger cannot contain spaces.",
+    ),
+    (
+        "ui.err_quick_trigger_regex_invalid",
+        "Padrão regex inválido.",
+        "Invalid regex pattern.",
+    ),
+    (
+        "ui.err_quick_trigger_regex_empty_match",
+        "O padrão regex não pode casar texto vazio.",
+        "Regex pattern must not match empty text.",
+    ),
+    (
+        "ui.err_quick_trigger_regex_too_long",
+        "O padrão regex excede o limite de 128 caracteres.",
+        "Regex pattern exceeds the 128-character limit.",
     ),
     (
         "ui.err_quick_trigger_duplicate",
