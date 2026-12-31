@@ -248,6 +248,66 @@ class OverlayBubbleTest {
     }
 
     @Test
+    fun hidingOverlayPreservesDraftAndRestoresLiveUpdates() {
+        startBubbleOverHome()
+        val lens = balaoWindows().single()
+        shell("input tap ${(lens.left + lens.right) / 2} ${(lens.top + lens.bottom) / 2}")
+        waitUntil { balaoWindows().size == 1 && balaoWindows().single().height > lens.height }
+        waitBubbleReady()
+
+        graph.editor.updateText("rascunho antes de ocultar")
+        waitValue { findNodeBounds(textOrDesc = "rascunho antes de ocultar") }
+
+        OverlayGate.setAppVisible(true)
+        waitUntil { balaoWindows().isEmpty() }
+
+        graph.editor.updateText("rascunho atualizado oculto")
+        OverlayGate.setAppVisible(false)
+        waitUntil { balaoWindows().size == 1 }
+        waitBubbleReady()
+
+        val restoredLens = balaoWindows().single()
+        shell("input tap ${(restoredLens.left + restoredLens.right) / 2} ${(restoredLens.top + restoredLens.bottom) / 2}")
+        waitUntil { balaoWindows().size == 1 && balaoWindows().single().height > restoredLens.height }
+        waitBubbleReady()
+
+        waitValue { findNodeBounds(textOrDesc = "rascunho atualizado oculto") }
+        graph.editor.updateText("rascunho ao vivo")
+        waitValue { findNodeBounds(textOrDesc = "rascunho ao vivo") }
+        assertEquals("rascunho ao vivo", graph.editor.snapshot().text)
+    }
+
+    @Test
+    fun screenOffAndOnPreservesDraftAndRestoresLiveUpdates() {
+        startBubbleOverHome()
+        val lens = balaoWindows().single()
+        shell("input tap ${(lens.left + lens.right) / 2} ${(lens.top + lens.bottom) / 2}")
+        waitUntil { balaoWindows().size == 1 && balaoWindows().single().height > lens.height }
+        waitBubbleReady()
+
+        graph.editor.updateText("rascunho antes da tela apagar")
+        waitValue { findNodeBounds(textOrDesc = "rascunho antes da tela apagar") }
+
+        shell("input keyevent KEYCODE_SLEEP")
+        waitUntil { balaoWindows().singleOrNull()?.height == lens.height }
+
+        graph.editor.updateText("rascunho com tela apagada")
+        shell("input keyevent KEYCODE_WAKEUP")
+        waitUntil { balaoWindows().size == 1 }
+        waitBubbleReady()
+
+        val wokenLens = balaoWindows().single()
+        shell("input tap ${(wokenLens.left + wokenLens.right) / 2} ${(wokenLens.top + wokenLens.bottom) / 2}")
+        waitUntil { balaoWindows().size == 1 && balaoWindows().single().height > wokenLens.height }
+        waitBubbleReady()
+
+        waitValue { findNodeBounds(textOrDesc = "rascunho com tela apagada") }
+        graph.editor.updateText("rascunho apos acordar")
+        waitValue { findNodeBounds(textOrDesc = "rascunho apos acordar") }
+        assertEquals("rascunho apos acordar", graph.editor.snapshot().text)
+    }
+
+    @Test
     fun attachFromRealBubbleHidesOverlayDuringPickerAndRestoresPanelWithoutMainActivity() {
         TestAttachmentProvider.clear()
         resetSimulatedAgentState()

@@ -15,12 +15,15 @@ import androidx.savedstate.SavedStateRegistryOwner
  * Donos de lifecycle, saved state, ViewModelStore e Voltar para o ComposeView da janela.
  * Um Service não tem Activity: estes objetos são criados aqui e destruídos junto com a janela.
  */
-class OverlayComposeOwner :
-    LifecycleOwner,
+class OverlayComposeOwner internal constructor(
+    registryFactory: (LifecycleOwner) -> LifecycleRegistry,
+) : LifecycleOwner,
     SavedStateRegistryOwner,
     ViewModelStoreOwner,
     OnBackPressedDispatcherOwner {
-    private val lifecycleRegistry = LifecycleRegistry(this)
+    constructor() : this(::LifecycleRegistry)
+
+    private val lifecycleRegistry = registryFactory(this)
     private val savedStateController = SavedStateRegistryController.create(this)
     private val store = ViewModelStore()
     override val onBackPressedDispatcher = OnBackPressedDispatcher { }
@@ -30,27 +33,40 @@ class OverlayComposeOwner :
     init {
         savedStateController.performAttach()
         savedStateController.performRestore(null)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        lifecycleRegistry.currentState = Lifecycle.State.CREATED
     }
 
     override val lifecycle: Lifecycle get() = lifecycleRegistry
     override val savedStateRegistry: SavedStateRegistry get() = savedStateController.savedStateRegistry
     override val viewModelStore: ViewModelStore get() = store
 
-    /** Ativa a composição (START/RESUME). Chamado ao mostrar a janela. */
+    /** Ativa a composição (RESUMED). Idempotente; ignorado após [destroy]. */
     fun resume() {
         if (destroyed) return
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        lifecycleRegistry.currentState = Lifecycle.State.RESUMED
     }
 
-    /** Pausa e destrói: remove observadores e limpa o ViewModelStore. Idempotente. */
+    /** Pausa a composição para STARTED sem subir a partir de CREATED. Idempotente. */
+    fun pause() {
+        if (destroyed) return
+        if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            lifecycleRegistry.currentState = Lifecycle.State.STARTED
+        }
+    }
+
+    /** Para a composição (CREATED), cancelando coletas e relógio de quadros sem destruir o estado. Idempotente. */
+    fun stop() {
+        if (destroyed) return
+        if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            lifecycleRegistry.currentState = Lifecycle.State.CREATED
+        }
+    }
+
+    /** Destrói: encerra observadores a partir do estado atual e limpa o ViewModelStore. Idempotente. */
     fun destroy() {
         if (destroyed) return
         destroyed = true
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
         store.clear()
     }
 }

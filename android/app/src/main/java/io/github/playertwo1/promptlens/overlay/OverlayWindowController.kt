@@ -94,6 +94,7 @@ class OverlayWindowController(
     private var owner: OverlayComposeOwner? = null
     private var params: WindowManager.LayoutParams? = null
     private var attached = false
+    private var screenOff = false
     private var animator: ValueAnimator? = null
     private var dragOriginX = 0
     private var dragOriginY = 0
@@ -127,7 +128,6 @@ class OverlayWindowController(
         )
         host = root
         owner = lifecycle
-        lifecycle.resume()
         if (!attach()) {
             destroy()
             return false
@@ -146,6 +146,7 @@ class OverlayWindowController(
             addWindow(root, lp)
             params = lp
             attached = true
+            syncLifecycle()
             true
         } catch (denied: SecurityException) {
             Log.w(TAG, "Janela do balão negada pelo sistema", denied)
@@ -177,6 +178,7 @@ class OverlayWindowController(
         val root = host ?: return
         if (attached) removeNow(root)
         attached = false
+        syncLifecycle()
     }
 
     private fun removeNow(root: OverlayHostView) {
@@ -206,6 +208,22 @@ class OverlayWindowController(
     fun setHiddenByPicker(hidden: Boolean) {
         panelFlow.value = panelFlow.value.withHiddenByPicker(hidden)
         if (hidden) detach() else attach()
+    }
+
+    /** Para a composição e animações enquanto a tela está apagada; retoma quando acender e a janela estiver anexada. */
+    fun setScreenOff(off: Boolean) {
+        if (off) {
+            animator?.cancel()
+            animator = null
+        }
+        if (screenOff == off) return
+        screenOff = off
+        syncLifecycle()
+    }
+
+    private fun syncLifecycle() {
+        val lifecycle = owner ?: return
+        if (attached && !screenOff) lifecycle.resume() else lifecycle.stop()
     }
 
     /** Rotação, recorte e barras: recalcula a área útil e reposiciona a lente ou o painel. */
@@ -400,6 +418,7 @@ class OverlayWindowController(
             windowManager.updateViewLayout(root, lp)
         } catch (gone: IllegalArgumentException) {
             attached = false
+            syncLifecycle()
         }
     }
 
