@@ -151,10 +151,15 @@ object SkillDynamicPromptBuilder {
         val (sanitizedSkillBodies, skillMasked) = sanitizeSkillBodies(mode, resolvedSkills, redactor)
         maskedTotal += skillMasked
 
+        val (catalogSummary, autoIds) = if (mode == SkillSelectionMode.Auto) {
+            buildCatalogSummary(resolvedSkills, redactor) { maskedTotal += it }
+        } else {
+            "" to emptyList()
+        }
         val system = buildSystemPrompt(
             mode = mode,
             resolvedSkills = resolvedSkills,
-            availableSkills = pool.effectivePool,
+            catalogSummary = catalogSummary,
             sanitizedSkillBodies = sanitizedSkillBodies,
             conflictReport = conflictReport,
             selectedReferences = selectedRefs,
@@ -165,7 +170,7 @@ object SkillDynamicPromptBuilder {
         }
         val user = buildUserMessage(inputs.safeRequest, inputs.safeAdjustment, warnings)
         val includedFull = isManualOrCombined(mode) && resolvedSkills.isNotEmpty()
-        val eligibleIds = if (mode == SkillSelectionMode.Off) emptyList() else resolvedSkills.map { it.id }.distinct()
+        val eligibleIds = if (mode == SkillSelectionMode.Auto) autoIds else resolvedSkills.map { it.id }.distinct()
 
         return SkillDynamicPrompt(
             system = system,
@@ -216,24 +221,21 @@ object SkillDynamicPromptBuilder {
         availableSkills: List<Skill>,
         context: SkillActivationContext?,
     ): PoolSelection {
+        if (mode == SkillSelectionMode.Auto && rawRequest.isNotBlank()) {
+            val shortlist = SkillShortlistRanker.rank(
+                request = redactedRequestText,
+                availableSkills = availableSkills.distinctBy { it.id },
+                context = context ?: SkillActivationContext(),
+                summaryBudgetChars = MAX_CATALOG_SUMMARY_CHARS,
+            )
+            return PoolSelection(shortlist.selected.map { it.skill }, shortlist.excluded, shortlist)
+        }
         val filterResult = if (context != null && mode != SkillSelectionMode.Off) {
             SkillActivation.filterForContext(availableSkills, context)
         } else {
             null
         }
-        val effectivePool = filterResult?.eligible ?: availableSkills
-        val shortlist = if (mode == SkillSelectionMode.Auto && rawRequest.isNotBlank()) {
-            SkillShortlistRanker.rank(
-                request = redactedRequestText,
-                availableSkills = effectivePool,
-                context = null,
-                summaryBudgetChars = MAX_CATALOG_SUMMARY_CHARS,
-            )
-        } else {
-            null
-        }
-        val excluded = filterResult?.excluded.orEmpty() + shortlist?.excluded.orEmpty()
-        return PoolSelection(effectivePool, excluded, shortlist)
+        return PoolSelection(filterResult?.eligible ?: availableSkills, filterResult?.excluded.orEmpty(), null)
     }
 
     private fun resolveSkillsForMode(
@@ -532,7 +534,7 @@ object SkillDynamicPromptBuilder {
     private fun buildSystemPrompt(
         mode: SkillSelectionMode,
         resolvedSkills: List<Skill>,
-        availableSkills: List<Skill>,
+        catalogSummary: String,
         sanitizedSkillBodies: List<Pair<Skill, String>>,
         conflictReport: SkillConflictReport? = null,
         selectedReferences: List<SelectedReference> = emptyList(),
@@ -576,13 +578,18 @@ object SkillDynamicPromptBuilder {
             }
             SkillSelectionMode.Auto -> {
                 appendLine("Modo: AUTOMÁTICO.")
-                appendLine("Avalie objetivo, complexidade e lacunas do pedido. Escolha 0, 1 ou mais skills do catálogo abaixo.")
-                appendLine("Em pedidos simples e diretos, recomende não aplicar skill (nenhuma) ou aplicar apenas `revisar-prompt`.")
-                appendLine("Catálogo disponível:")
-                val summary = buildCatalogSummary(availableSkills, redactor, addMasked)
-                appendLine(DATA_START)
-                appendLine(summary)
-                appendLine(DATA_END)
+                if (catalogSummary.isEmpty()) {
+                    appendLine("Nenhuma skill do catálogo se destaca para este pedido. Gere o prompt diretamente.")
+                    if (includeResponseContract) {
+                        appendLine("Responda com SKILLS: nenhuma. Se houver justificativa concreta para uma estratégia adicional, explique-a no MOTIVO sem atribuir IDs.")
+                    }
+                } else {
+                    appendLine("Avalie objetivo, complexidade e lacunas. Escolha somente IDs dos candidatos abaixo quando agregarem valor ao pedido.")
+                    appendLine("Candidatos do catálogo:")
+                    appendLine(DATA_START)
+                    appendLine(catalogSummary)
+                    appendLine(DATA_END)
+                }
             }
             SkillSelectionMode.Off -> Unit
         }
@@ -622,19 +629,20 @@ object SkillDynamicPromptBuilder {
         availableSkills: List<Skill>,
         redactor: (String) -> RedactionReport,
         addMasked: (Int) -> Unit,
-    ): String {
-        val raw = availableSkills
-            .filter { it.usableForPrompt }
-            .joinToString("\n") { skill ->
-                val descReport = redactor(
-                    skill.description.ifBlank { skill.instructions.lineSequence().firstOrNull().orEmpty() },
-                )
-                addMasked(descReport.count)
-                val desc = descReport.text.replace('\n', ' ').trim().take(MAX_SUMMARY_DESC_CHARS)
-                val note = if (skill.referencesExternalToolsOrScripts) " [cita tools/scripts]" else ""
-                "- ${skill.id} | ${skill.name} (${skill.origin.name})$note: $desc"
-            }
-        return sanitizeDelimited(SkillTextCondenser.condenseForBudget(raw, MAX_CATALOG_SUMMARY_CHARS))
+    ): Pair<String, List<String>> {
+        val summary = StringBuilder()
+        val ids = mutableListOf<String>()
+        for (skill in availableSkills.distinctBy { it.id }) {
+            val descReport = redactor(skill.visibleSummary)
+            val desc = descReport.text.replace('\n', ' ').trim().take(MAX_SUMMARY_DESC_CHARS)
+            val note = if (skill.referencesExternalToolsOrScripts) " [cita tools/scripts]" else ""
+            val line = sanitizeDelimited("- ${skill.id} | ${skill.name} (${skill.origin.name})$note: $desc")
+            if (summary.length + line.length + 1 > MAX_CATALOG_SUMMARY_CHARS) continue
+            summary.appendLine(line)
+            ids += skill.id
+            addMasked(descReport.count)
+        }
+        return summary.toString().trimEnd() to ids
     }
 
     private fun buildUserMessage(

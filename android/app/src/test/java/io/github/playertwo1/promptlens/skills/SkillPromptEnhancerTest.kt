@@ -71,7 +71,7 @@ class SkillPromptEnhancerTest {
     }
 
     @Test
-    fun autoModeSendsCatalogSummaryAndGuidesSimpleRequests() = runTest {
+    fun autoModeSendsOnlyTheRelevantCatalogSummary() = runTest {
         val fake = FakeImprover {
             ImprovedText(
                 text = """
@@ -90,7 +90,7 @@ class SkillPromptEnhancerTest {
             improver = fake,
         )
         val result = enhancer.enhance(
-            request = "Escreva um e-mail curto de boas-vindas",
+            request = "Quero revisar texto do prompt autorizado",
             mode = SkillSelectionMode.Auto,
         )
         assertTrue(result is SkillEnhanceResult.Success)
@@ -102,7 +102,33 @@ class SkillPromptEnhancerTest {
         assertTrue(output.markdown.contains("# Objetivo"))
         assertTrue(fake.lastPayload!!.system.contains("Modo: AUTOMÁTICO"))
         assertTrue(fake.lastPayload!!.system.contains("revisar-prompt"))
-        assertTrue(fake.lastPayload!!.system.contains("pedidos simples"))
+        val system = fake.lastPayload!!.system
+        assertEquals(listOf(BuiltInSkills.REVIEW), BuiltInSkills.all.map { it.id }.filter { "- $it |" in system })
+    }
+
+    @Test
+    fun autoSendsNoSkillsForASimpleColorChangeAndRejectsUnsentIds() = runTest {
+        val request = "Troque a cor do botao para azul sem alterar o layout."
+        val built = SkillDynamicPromptBuilder.build(request, SkillSelectionMode.Auto, BuiltInSkills.all)
+        assertEquals(true, built.shortlist?.noneRecommended)
+        assertTrue(built.eligibleSkillIds.isEmpty())
+        assertTrue(built.system.contains("Nenhuma skill do catálogo se destaca"))
+        assertTrue(built.system.contains("Responda com SKILLS: nenhuma"))
+        assertTrue(BuiltInSkills.all.none { "- ${it.id} |" in built.system })
+
+        val fake = FakeImprover {
+            ImprovedText(
+                text = "SKILLS: revisar-prompt\nPROMPT:\nTroque somente a cor do botão.",
+                source = ResultSource.Provider("FakeAI"),
+            )
+        }
+        val enhancer = SkillPromptEnhancer(availableSkills = { BuiltInSkills.all }, improver = fake)
+        val result = enhancer.enhance(request, SkillSelectionMode.Auto) as SkillEnhanceResult.Success
+        assertEquals(built.system, fake.lastPayload!!.system)
+        assertTrue(result.output.appliedSkillIds.isEmpty())
+        assertEquals(null, result.output.provenance)
+        assertTrue(result.output.hasSelectionHeader)
+        assertTrue(result.output.markdown.contains("Troque somente a cor do botão."))
     }
 
     @Test
@@ -271,11 +297,12 @@ class SkillPromptEnhancerTest {
         assertTrue(manual.includedFullInstructions)
 
         val auto = SkillDynamicPromptBuilder.build(
-            request = "Melhorar texto",
+            request = "Montar plano executável",
             mode = SkillSelectionMode.Auto,
             availableSkills = BuiltInSkills.all,
         )
-        assertEquals(BuiltInSkills.all.filter { it.usableForPrompt }.map { it.id }, auto.eligibleSkillIds)
+        assertEquals(listOf(BuiltInSkills.PLAN), auto.eligibleSkillIds)
+        assertEquals(auto.eligibleSkillIds, auto.shortlist?.selectedIds)
         assertFalse(auto.includedFullInstructions)
     }
 
