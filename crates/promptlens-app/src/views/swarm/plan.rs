@@ -603,7 +603,14 @@ fn input_field(
     field_block(
         ui,
         label,
-        area::field_frame(ui, 4., Input::new(state).cleanable(false)),
+        area::field_frame(
+            ui,
+            4.,
+            Input::new(state)
+                .cleanable(false)
+                .appearance(false)
+                .bordered(false),
+        ),
     )
 }
 
@@ -612,7 +619,15 @@ fn textarea_field(
     label: impl Into<gpui::SharedString>,
     state: &gpui::Entity<TextareaState>,
 ) -> Div {
-    field_block(ui, label, area::field_frame(ui, 4., Textarea::new(state)))
+    field_block(
+        ui,
+        label,
+        area::field_frame(
+            ui,
+            4.,
+            Textarea::new(state).appearance(false).bordered(false),
+        ),
+    )
 }
 
 pub fn conversation_notes(conversation: &Conversation, l: L) -> Vec<SwarmContextNote> {

@@ -48,20 +48,49 @@ private const val BLADE_SWEEP = 360f / IRIS_BLADES
  */
 internal data class IrisBlade(val inner: Offset, val innerNext: Offset, val outer: Offset, val outerNext: Offset)
 
-/** Lâminas de uma íris de raio [radius] com furo de raio [hole] (até o vértice) girado [rotation] graus. */
-internal fun irisBlades(radius: Float, hole: Float, rotation: Float): List<IrisBlade> {
+private fun irisVertexInner(open: Float, baseRad: Float, sweepRad: Float, index: Int): Offset {
+    val angle = baseRad + index * sweepRad
+    return Offset(open * cos(angle), open * sin(angle))
+}
+
+private fun irisVertexOuter(inner: Offset, reach: Float, baseRad: Float, sweepRad: Float, index: Int): Offset {
+    val next = baseRad + (index + 1) * sweepRad
+    return inner + Offset(reach * cos(next), reach * sin(next))
+}
+
+/**
+ * Itera pelas 6 lâminas de uma íris sem alocar listas intermediárias por quadro de animação.
+ * Os vértices seguem exatamente a geometria de [irisBlades].
+ */
+private inline fun forEachIrisBlade(
+    radius: Float,
+    hole: Float,
+    rotation: Float,
+    action: (index: Int, inner: Offset, innerNext: Offset, outer: Offset, outerNext: Offset) -> Unit,
+) {
     val open = hole.coerceIn(0f, radius)
     // Distância do vértice até o aro, na direção do lado seguinte do hexágono.
     val reach = -open / 2 + sqrt(max(0f, radius * radius - 0.75f * open * open))
-    val points = List(IRIS_BLADES) { index ->
-        val angle = (rotation + index * BLADE_SWEEP).toRadians()
-        val next = angle + BLADE_SWEEP.toRadians()
-        val inner = Offset(open * cos(angle), open * sin(angle))
-        inner to inner + Offset(reach * cos(next), reach * sin(next))
+    val sweepRad = BLADE_SWEEP.toRadians()
+    val baseRad = rotation.toRadians()
+
+    val firstInner = irisVertexInner(open, baseRad, sweepRad, 0)
+    val firstOuter = irisVertexOuter(firstInner, reach, baseRad, sweepRad, 0)
+    var curInner = firstInner
+    var curOuter = firstOuter
+    for (index in 0 until IRIS_BLADES) {
+        val nextInner = if (index + 1 < IRIS_BLADES) irisVertexInner(open, baseRad, sweepRad, index + 1) else firstInner
+        val nextOuter = if (index + 1 < IRIS_BLADES) irisVertexOuter(nextInner, reach, baseRad, sweepRad, index + 1) else firstOuter
+        action(index, curInner, nextInner, curOuter, nextOuter)
+        curInner = nextInner
+        curOuter = nextOuter
     }
-    return points.mapIndexed { index, (inner, outer) ->
-        val (innerNext, outerNext) = points[(index + 1) % IRIS_BLADES]
-        IrisBlade(inner, innerNext, outer, outerNext)
+}
+
+/** Lâminas de uma íris de raio [radius] com furo de raio [hole] (até o vértice) girado [rotation] graus. */
+internal fun irisBlades(radius: Float, hole: Float, rotation: Float): List<IrisBlade> = buildList(IRIS_BLADES) {
+    forEachIrisBlade(radius, hole, rotation) { _, inner, innerNext, outer, outerNext ->
+        add(IrisBlade(inner, innerNext, outer, outerNext))
     }
 }
 
@@ -71,36 +100,52 @@ internal fun Offset.angleDegrees(): Float = atan2(y, x) * 180f / PI.toFloat()
 
 /** Desenha a íris centrada na área de desenho. [path] é reaproveitado entre quadros. */
 internal fun DrawScope.drawIris(radius: Float, hole: Float, rotation: Float, path: Path) {
-    irisBlades(radius, hole, rotation).forEachIndexed { index, blade -> drawBlade(index, blade, radius, path) }
+    forEachIrisBlade(radius, hole, rotation) { index, inner, innerNext, _, outerNext ->
+        drawBlade(index, inner, innerNext, outerNext, radius, path)
+    }
 }
 
 /** Íris com uma cor por lâmina ([colorOf]) e uma fresta de [gap] px entre elas, para cada lâmina contar sozinha. */
 internal fun DrawScope.drawIris(radius: Float, hole: Float, rotation: Float, path: Path, gap: Float, colorOf: (Int) -> Color) {
-    irisBlades(radius - gap, hole, rotation).forEachIndexed { index, blade ->
+    val insetRadius = radius - gap
+    forEachIrisBlade(insetRadius, hole, rotation) { index, inner, innerNext, outer, outerNext ->
         // Afasta a lâmina do centro na direção do próprio meio.
-        val middle = (blade.inner + blade.innerNext + blade.outer + blade.outerNext) / 4f
+        val middle = (inner + innerNext + outer + outerNext) / 4f
         val shift = middle / middle.getDistance() * gap
         translate(shift.x, shift.y) {
-            bladePath(blade, radius - gap, path)
+            bladePath(inner, innerNext, outerNext, insetRadius, path)
             drawPath(path, colorOf(index))
         }
     }
 }
 
-private fun DrawScope.drawBlade(index: Int, blade: IrisBlade, radius: Float, path: Path) {
-    bladePath(blade, radius, path)
+private fun DrawScope.drawBlade(
+    index: Int,
+    inner: Offset,
+    innerNext: Offset,
+    outerNext: Offset,
+    radius: Float,
+    path: Path,
+) {
+    bladePath(inner, innerNext, outerNext, radius, path)
     val color = LensBrand.Blades[index % LensBrand.Blades.size]
     drawPath(path, color)
     // O contorno na mesma cor fecha a fresta que a suavização deixa entre lâminas vizinhas.
     drawPath(path, color, style = Stroke(width = 1f))
 }
 
-private fun DrawScope.bladePath(blade: IrisBlade, radius: Float, path: Path) {
+private fun DrawScope.bladePath(
+    inner: Offset,
+    innerNext: Offset,
+    outerNext: Offset,
+    radius: Float,
+    path: Path,
+) {
     path.rewind()
-    path.moveTo(center.x + blade.inner.x, center.y + blade.inner.y)
-    path.lineTo(center.x + blade.innerNext.x, center.y + blade.innerNext.y)
-    path.lineTo(center.x + blade.outerNext.x, center.y + blade.outerNext.y)
-    path.arcTo(Rect(center, radius), blade.outerNext.angleDegrees(), -BLADE_SWEEP, forceMoveTo = false)
+    path.moveTo(center.x + inner.x, center.y + inner.y)
+    path.lineTo(center.x + innerNext.x, center.y + innerNext.y)
+    path.lineTo(center.x + outerNext.x, center.y + outerNext.y)
+    path.arcTo(Rect(center, radius), outerNext.angleDegrees(), -BLADE_SWEEP, forceMoveTo = false)
     path.close()
 }
 
@@ -124,12 +169,12 @@ internal fun LensBrokenIris(size: Dp, modifier: Modifier = Modifier) {
     Canvas(modifier.size(size).clearAndSetSemantics {}) {
         // Folga para a lâmina solta não sair da área do desenho.
         val radius = this.size.minDimension / 2 * BROKEN_FIT
-        irisBlades(radius, radius * BROKEN_HOLE, BROKEN_TURN).forEachIndexed { index, blade ->
+        forEachIrisBlade(radius, radius * BROKEN_HOLE, BROKEN_TURN) { index, inner, innerNext, _, outerNext ->
             val slip = bladeSlip(index, fall.value)
             withTransform({
                 translate(slip.x * radius, slip.y * radius)
                 rotate(slip.degrees, center)
-            }) { drawBlade(index, blade, radius, path) }
+            }) { drawBlade(index, inner, innerNext, outerNext, radius, path) }
         }
     }
 }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -27,9 +28,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -312,23 +317,19 @@ private fun TokenTreeCard(root: TokenTreeNode) {
             } else {
                 rows.forEach { (node, depth) ->
                     val isCollapsed = node.isDir && node.path in collapsedDirs
-                    val glyph = when {
-                        !node.isDir -> "  "
-                        isCollapsed -> "▸ "
-                        else -> "▾ "
-                    }
+                    val folderState = stringResource(if (isCollapsed) R.string.state_collapsed else R.string.state_expanded)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .let { mod ->
                                 if (node.isDir) {
-                                    mod.clickable {
+                                    mod.defaultMinSize(minHeight = 48.dp).clickable(role = Role.Button) {
                                         collapsedDirs = if (node.path in collapsedDirs) {
                                             collapsedDirs - node.path
                                         } else {
                                             collapsedDirs + node.path
                                         }
-                                    }
+                                    }.semantics { stateDescription = folderState }
                                 } else {
                                     mod
                                 }
@@ -336,8 +337,18 @@ private fun TokenTreeCard(root: TokenTreeNode) {
                             .padding(start = (depth * 14).dp, top = 3.dp, bottom = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+                            if (node.isDir) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_arrow_right),
+                                    contentDescription = null,
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(12.dp).graphicsLayer { rotationZ = if (isCollapsed) 0f else 90f },
+                                )
+                            }
+                        }
                         Text(
-                            text = "$glyph${node.name}",
+                            text = node.name,
                             style = LensTheme.type.code,
                             fontWeight = if (node.isDir) FontWeight.SemiBold else FontWeight.Normal,
                             color = colors.text,

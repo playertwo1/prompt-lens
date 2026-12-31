@@ -3,19 +3,17 @@ package io.github.playertwo1.promptlens.ui.components
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -27,8 +25,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -38,10 +36,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
@@ -58,9 +55,7 @@ fun LensSectionTitle(text: String, modifier: Modifier = Modifier, action: (@Comp
     ) {
         Text(
             text = text,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.3).sp,
+            style = LensTheme.type.sectionTitle,
             color = LensTheme.colors.text,
             modifier = Modifier.semantics { heading() },
         )
@@ -94,9 +89,7 @@ fun LensExpandTitle(
     ) {
         Text(
             text = text,
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.3).sp,
+            style = LensTheme.type.sectionTitle,
             color = LensTheme.colors.text,
             modifier = Modifier.weight(1f),
         )
@@ -105,7 +98,7 @@ fun LensExpandTitle(
             painter = painterResource(R.drawable.ic_arrow_right),
             contentDescription = null,
             tint = LensTheme.colors.accent,
-            modifier = Modifier.size(18.dp).rotate(turn),
+            modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = turn },
         )
     }
 }
@@ -151,26 +144,22 @@ fun LensNote(
     borderColor: Color = LensTheme.colors.accent,
     action: (@Composable () -> Unit)? = null,
 ) {
-    Row(
+    val shape = RoundedCornerShape(12.dp)
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .clip(RoundedCornerShape(12.dp))
-            .background(LensTheme.colors.navigation)
-            .semantics { liveRegion = LiveRegionMode.Polite },
+            .background(LensTheme.colors.navigation, shape)
+            .border(1.dp, borderColor.copy(alpha = 0.5f), shape)
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(Modifier.width(3.dp).fillMaxHeight().background(borderColor))
-        Column(
-            modifier = Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = text,
-                style = LensTheme.type.body,
-                color = LensTheme.colors.text,
-            )
-            action?.invoke()
-        }
+        Text(
+            text = text,
+            style = LensTheme.type.body,
+            color = LensTheme.colors.text,
+        )
+        action?.invoke()
     }
 }
 
@@ -237,7 +226,7 @@ fun LensEmptyState(
         )
         Text(
             text = body,
-            style = LensTheme.type.body,
+            style = LensTheme.type.body.copy(lineBreak = LineBreak.Heading),
             color = colors.textSecondary,
             textAlign = TextAlign.Center,
         )

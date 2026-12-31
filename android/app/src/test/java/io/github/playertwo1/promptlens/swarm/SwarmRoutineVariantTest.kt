@@ -1,24 +1,16 @@
 package io.github.playertwo1.promptlens.swarm
 
 import io.github.playertwo1.promptlens.agent.AccountRef
-import io.github.playertwo1.promptlens.agent.AgentEvent
 import io.github.playertwo1.promptlens.agent.history.Decoded
 import io.github.playertwo1.promptlens.agent.writeFileAtomically
-import io.github.playertwo1.promptlens.sources.SourceCheck
-import io.github.playertwo1.promptlens.sources.SourceGate
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
@@ -115,9 +107,6 @@ class SwarmRoutineVariantTest {
         val hub = SwarmHub(
             scope = scope,
             store = store,
-            send = { flowOf(AgentEvent.Completed("{}")) },
-            isUsable = { true },
-            redact = { it },
             io = dispatcher,
         )
 
@@ -174,83 +163,7 @@ class SwarmRoutineVariantTest {
     }
 
     @Test
-    fun revisaoInseridaReprovadaImpedeEtapaSeguinteEAprovadaLibera() = runTest {
-        val base = pilotRoutine()
-        val variant = privacyReviewVariant(base, "proj-a")
-        val composed = (applyRoutineVariant(base, variant, maxCallsBudget = 4) as RoutineVariantApplication.Applied).spec
-        val plan = routinePlan(basePlan(), composed, seat)
-
-        // Caso 1: revisão de privacidade reprova -> entrega (revisar) é bloqueada e não roda.
-        val rejectedCalls = mutableListOf<String>()
-        val scope1 = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
-        var seq1 = 0
-        val engine1 = SwarmEngine(
-            send = { req ->
-                val body = req.history.joinToString("\n") { it.text }
-                val step = when {
-                    body.contains("/esclarecer") -> "esclarecer"
-                    body.contains("/planejar") -> "planejar"
-                    body.contains("/$PRIVACY_REVIEW_STEP_ID") -> PRIVACY_REVIEW_STEP_ID
-                    else -> "revisar"
-                }
-                rejectedCalls += step
-                val reply = when (step) {
-                    "esclarecer" -> """{"escopo":"E","criterios":["C1"]}"""
-                    "planejar" -> """{"plano":"P","etapas":["E1"]}"""
-                    PRIVACY_REVIEW_STEP_ID -> """{"parecer":"reject","pendencias":["Vaza dado pessoal"]}"""
-                    else -> """{"parecer":"approve","pendencias":[]}"""
-                }
-                flowOf(AgentEvent.Completed(reply))
-            },
-            scope = scope1,
-            ids = { "r1-${seq1++}" },
-            clock = { 100L },
-            persist = { true },
-        )
-        assertTrue(engine1.start(plan))
-        advanceUntilIdle()
-        assertEquals(listOf("esclarecer", "planejar", PRIVACY_REVIEW_STEP_ID), rejectedCalls)
-        val run1 = requireNotNull(engine1.state.value)
-        assertEquals(SwarmOutcome.Partial, run1.outcome)
-        assertEquals(SwarmTaskStatus.Blocked, run1.tasks.getValue("${base.id}/revisar").status)
-        assertEquals(ROUTINE_REVIEW_REJECTED, run1.tasks.getValue("${base.id}/revisar").lastFailure)
-        scope1.cancel()
-
-        // Caso 2: revisão de privacidade aprova -> entrega (revisar) roda depois dela.
-        val approvedCalls = mutableListOf<String>()
-        val scope2 = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
-        var seq2 = 0
-        val engine2 = SwarmEngine(
-            send = { req ->
-                val body = req.history.joinToString("\n") { it.text }
-                val step = when {
-                    body.contains("/esclarecer") -> "esclarecer"
-                    body.contains("/planejar") -> "planejar"
-                    body.contains("/$PRIVACY_REVIEW_STEP_ID") -> PRIVACY_REVIEW_STEP_ID
-                    else -> "revisar"
-                }
-                approvedCalls += step
-                val reply = when (step) {
-                    "esclarecer" -> """{"escopo":"E","criterios":["C1"]}"""
-                    "planejar" -> """{"plano":"P","etapas":["E1"]}"""
-                    else -> """{"parecer":"approve","pendencias":[]}"""
-                }
-                flowOf(AgentEvent.Completed(reply))
-            },
-            scope = scope2,
-            ids = { "r2-${seq2++}" },
-            clock = { 200L },
-            persist = { true },
-        )
-        assertTrue(engine2.start(plan))
-        advanceUntilIdle()
-        assertEquals(listOf("esclarecer", "planejar", PRIVACY_REVIEW_STEP_ID, "revisar"), approvedCalls)
-        assertEquals(SwarmOutcome.Complete, engine2.state.value?.outcome)
-        scope2.cancel()
-    }
-
-    @Test
-    fun cps18BaseMudouConflitoBloqueiaDisparoNaoMoveParaOFimEDesfazerRestauraBase() = runTest {
+    fun cps18BaseMudouConflitoBloqueiaDisparoNaoMoveParaOFimEDesfazerRestauraBase() {
         val base = pilotRoutine()
         val initial = privacyReviewVariant(base, "proj-a")
         val applied = resolveRoutineVariant(base, initial, "proj-a", maxCallsBudget = 4) as RoutineVariantResolution.Applied
@@ -285,7 +198,7 @@ class SwarmRoutineVariantTest {
         assertTrue(conflictChanged is RoutineVariantResolution.Conflict)
         assertTrue((conflictChanged as RoutineVariantResolution.Conflict).errors.any { it is RoutineVariantError.AnchorChanged })
 
-        // Disparo da variante em conflito fica bloqueado com 0 chamadas.
+        // Plano com conflito de variante falha na validação.
         val blockedPlan = routinePlan(basePlan(), applied.spec, seat).let { p ->
             p.copy(routine = p.routine!!.copy(variantConflict = true))
         }
@@ -294,49 +207,19 @@ class SwarmRoutineVariantTest {
                 it is PlanValidationError.RoutineInvalid && it.error == RoutineValidationError.VariantConflict
             },
         )
-        val calls = AtomicInteger(0)
-        val scope = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
-        val engine = SwarmEngine(
-            send = {
-                calls.incrementAndGet()
-                flowOf(AgentEvent.Completed("{}"))
-            },
-            scope = scope,
-            ids = { "c-${calls.get()}" },
-            clock = { 300L },
-            persist = { true },
-        )
-        assertFalse(engine.start(blockedPlan))
-        advanceUntilIdle()
-        assertEquals(0, calls.get())
-        scope.cancel()
     }
 
     @Test
-    fun modoPrivadoNaoGravaVarianteEExecucaoEmCursoMantemPlanoAoDesfazer() = runTest {
+    fun modoPrivadoNaoGravaVarianteEDesfazerRestauraOrdemBase() = runTest {
         val base = pilotRoutine()
         val variant = privacyReviewVariant(base, "proj-a")
         val dir = folder.newFolder()
         val store = SwarmRunStore(dir)
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = CoroutineScope(dispatcher + Job())
-        val started = CompletableDeferred<Unit>()
         val hub = SwarmHub(
             scope = scope,
             store = store,
-            send = { req ->
-                val body = req.history.joinToString("\n") { it.text }
-                when {
-                    body.contains("/esclarecer") -> flowOf(AgentEvent.Completed("""{"escopo":"E","criterios":["C1"]}"""))
-                    body.contains("/planejar") -> flow {
-                        started.complete(Unit)
-                        awaitCancellation()
-                    }
-                    else -> flowOf(AgentEvent.Completed("""{"parecer":"approve","pendencias":[]}"""))
-                }
-            },
-            isUsable = { true },
-            redact = { it },
             io = dispatcher,
         )
 
@@ -354,22 +237,9 @@ class SwarmRoutineVariantTest {
         val decodedFile = RoutineVariantCodec.decodeFile(variantFile.readText())
         assertTrue(decodedFile is Decoded.Ok && decodedFile.value.size == 1)
 
-        // Inicia execução com a variante (4 etapas, orçamento 4).
-        val composed = (savedRes as RoutineVariantApplication.Applied).spec
-        val variantPlan = routinePlan(basePlan(), composed, seat)
-        hub.setDraft(SwarmDraft(variantPlan))
-        val startResult = hub.start()
-        assertTrue(startResult is SwarmHub.Result.Started)
-        val runId = (startResult as SwarmHub.Result.Started).id
-        advanceUntilIdle()
-        assertTrue(started.isCompleted)
-
-        // Desfazer apaga a variante do projeto, mas a execução em curso mantém seu plano de 4 etapas.
+        // Desfazer apaga a variante do projeto.
         hub.deleteRoutineVariant(base.id, "proj-a")
         assertNull(hub.routineVariant(base.id, "proj-a"))
-        val running = requireNotNull(hub.runs.value[runId])
-        assertEquals(4, running.plan.tasks.size)
-        assertEquals(4, running.plan.budget.maxCalls)
 
         // Novo plano no projeto volta à ordem e orçamento da base (3 etapas, 3 chamadas).
         val baseAgain = routinePlan(basePlan(), base, seat)
@@ -377,12 +247,11 @@ class SwarmRoutineVariantTest {
         assertEquals(3, estimateCalls(baseAgain))
         assertEquals(3, baseAgain.budget.maxCalls)
 
-        hub.cancel(runId)
         scope.cancel()
     }
 
     // =========================================================================
-    // S18 · testes dos achados da auditoria (1 a 8)
+    // S18 · testes dos achados da auditoria (1 a 7)
     // =========================================================================
 
     @Test
@@ -392,174 +261,31 @@ class SwarmRoutineVariantTest {
         val store = SwarmRunStore(dir)
         val dispatcher = StandardTestDispatcher(testScheduler)
         val scope = CoroutineScope(dispatcher + Job())
-        val dispatched = mutableListOf<String>()
         val hub = SwarmHub(
             scope = scope,
             store = store,
-            send = { req ->
-                val body = req.history.joinToString("\n") { it.text }
-                val step = when {
-                    body.contains("/esclarecer") -> "esclarecer"
-                    body.contains("/planejar") -> "planejar"
-                    body.contains("/$PRIVACY_REVIEW_STEP_ID") -> PRIVACY_REVIEW_STEP_ID
-                    else -> "revisar"
-                }
-                dispatched += step
-                val reply = when (step) {
-                    "esclarecer" -> """{"escopo":"E","criterios":["C1"]}"""
-                    "planejar" -> """{"plano":"P","etapas":["E1"]}"""
-                    else -> """{"parecer":"approve","pendencias":[]}"""
-                }
-                flowOf(AgentEvent.Completed(reply))
-            },
-            isUsable = { true },
-            redact = { it },
             io = dispatcher,
         )
 
         val saved = hub.saveRoutineVariant(base, privacyReviewVariant(base, "proj-a"), isPrivate = false, maxCallsBudget = 4)
         assertTrue(saved is RoutineVariantApplication.Applied)
 
-        // Plano novo no projeto A nasce com a variante resolvida e despacha revisão de privacidade antes da entrega.
+        // Plano novo no projeto A nasce com a variante resolvida (4 etapas).
         val planA = resolvedRoutinePlan(basePlan("proj-a", "Projeto A"), base, hub.variants.value, seat)
-        hub.setDraft(SwarmDraft(planA))
-        val startA = hub.start()
-        assertTrue(startA is SwarmHub.Result.Started)
-        advanceUntilIdle()
-        assertEquals(listOf("esclarecer", "planejar", PRIVACY_REVIEW_STEP_ID, "revisar"), dispatched)
+        assertEquals(listOf("esclarecer", "planejar", PRIVACY_REVIEW_STEP_ID, "revisar"), planA.routine!!.spec.steps.map { it.id })
 
-        // Plano novo no projeto B roda sem a revisão de privacidade (3 chamadas).
+        // Plano novo no projeto B fica sem a revisão de privacidade (3 etapas).
         val planB = resolvedRoutinePlan(basePlan("proj-b", "Projeto B"), base, hub.variants.value, seat)
-        hub.setDraft(SwarmDraft(planB))
-        val startB = hub.start()
-        assertTrue(startB is SwarmHub.Result.Started)
-        advanceUntilIdle()
-        assertEquals(7, dispatched.size)
-        assertEquals(listOf("esclarecer", "planejar", "revisar"), dispatched.drop(4))
+        assertEquals(listOf("esclarecer", "planejar", "revisar"), planB.routine!!.spec.steps.map { it.id })
 
         // Troca de projeto no rascunho recalcula usando a mesma decisão única.
-        val draftA = resolvedRoutinePlan(basePlan("proj-a", "Projeto A"), base, hub.variants.value, seat)
-        assertEquals(4, draftA.tasks.size)
-        hub.setDraft(SwarmDraft(draftA))
+        assertEquals(4, planA.tasks.size)
+        hub.setDraft(SwarmDraft(planA))
         hub.project = SwarmProject("proj-b", "Projeto B")
         assertEquals(3, hub.draft.value!!.plan.tasks.size)
         hub.project = SwarmProject("proj-a", "Projeto A")
         assertEquals(4, hub.draft.value!!.plan.tasks.size)
 
-        scope.cancel()
-    }
-
-    @Test
-    fun achado2HubStartRecusaConflitoEPlanoSemVarianteComZeroChamadasEPermiteEtapaIsolada() = runTest {
-        val base = pilotRoutine()
-        val dir = folder.newFolder()
-        val store = SwarmRunStore(dir)
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val scope = CoroutineScope(dispatcher + Job())
-        val calls = AtomicInteger(0)
-        val hub = SwarmHub(
-            scope = scope,
-            store = store,
-            send = {
-                calls.incrementAndGet()
-                flowOf(AgentEvent.Completed("""{"escopo":"E","criterios":["C1"]}"""))
-            },
-            isUsable = { true },
-            redact = { it },
-            io = dispatcher,
-        )
-
-        assertTrue(hub.saveRoutineVariant(base, privacyReviewVariant(base, "proj-a"), isPrivate = false, maxCallsBudget = 4) is RoutineVariantApplication.Applied)
-
-        // Plano do projeto A montado sem a variante salva válida -> recusa com 0 chamadas.
-        val stalePlan = routinePlan(basePlan("proj-a", "Projeto A"), base, seat)
-        hub.setDraft(SwarmDraft(stalePlan))
-        assertEquals(SwarmHub.Result.Refused(SwarmStart.VariantOutdated), hub.start())
-        assertEquals(0, calls.get())
-
-        // Base remove a âncora -> plano novo nasce com variantConflict = true e hub.start recusa com 0 chamadas.
-        val baseWithoutAnchor = base.copy(
-            version = 2,
-            steps = base.steps.filterNot { it.id == "revisar" },
-            budget = base.budget.copy(maxCalls = 2),
-        )
-        hub.setBaseRoutine { id -> if (id == PILOT_ROUTINE_ID) baseWithoutAnchor else null }
-        val conflictPlan = resolvedRoutinePlan(basePlan("proj-a", "Projeto A"), baseWithoutAnchor, hub.variants.value, seat)
-        assertTrue(conflictPlan.routine!!.variantConflict)
-        hub.setDraft(SwarmDraft(conflictPlan))
-        assertEquals(SwarmHub.Result.Refused(SwarmStart.VariantConflict), hub.start())
-        assertEquals(0, calls.get())
-
-        // Mesmo plano antigo sem flag variantConflict é recusado pelo hub.start com 0 chamadas.
-        hub.setDraft(SwarmDraft(stalePlan))
-        assertEquals(SwarmHub.Result.Refused(SwarmStart.VariantConflict), hub.start())
-        assertEquals(0, calls.get())
-
-        // Etapa isolada continua permitida mesmo em conflito (1 chamada).
-        val isolated = conflictPlan.withIsolatedRoutineStep("esclarecer-planejar-revisar/esclarecer")
-        assertTrue(validatePlan(isolated).isEmpty())
-        hub.setDraft(SwarmDraft(isolated))
-        val isoResult = hub.start()
-        assertTrue(isoResult is SwarmHub.Result.Started)
-        advanceUntilIdle()
-        assertEquals(1, calls.get())
-
-        scope.cancel()
-    }
-
-    @Test
-    fun achado3PromptDaRevisaoDePrivacidadeCobraPrivacidadeEReprovaExposicaoSemJustificativa() = runTest {
-        val base = pilotRoutine()
-        val variant = privacyReviewVariant(base, "proj-a")
-        val composed = (applyRoutineVariant(base, variant, maxCallsBudget = 4) as RoutineVariantApplication.Applied).spec
-        val plan = routinePlan(basePlan(), composed, seat)
-
-        val systemPrompts = mutableMapOf<String, String>()
-        val calls = AtomicInteger(0)
-        val scope = CoroutineScope(StandardTestDispatcher(testScheduler) + Job())
-        val engine = SwarmEngine(
-            send = { req ->
-                calls.incrementAndGet()
-                val body = req.history.joinToString("\n") { it.text }
-                val step = when {
-                    body.contains("/esclarecer") -> "esclarecer"
-                    body.contains("/planejar") -> "planejar"
-                    body.contains("/$PRIVACY_REVIEW_STEP_ID") -> PRIVACY_REVIEW_STEP_ID
-                    else -> "revisar"
-                }
-                systemPrompts[step] = req.system.orEmpty()
-                val reply = when (step) {
-                    "esclarecer" -> """{"escopo":"E","criterios":["C1"]}"""
-                    "planejar" -> """{"plano":"P","etapas":["E1"]}"""
-                    else -> """{"parecer":"approve","pendencias":[]}"""
-                }
-                flowOf(AgentEvent.Completed(reply))
-            },
-            scope = scope,
-            ids = { "p-${calls.get()}" },
-            clock = { 100L },
-            persist = { true },
-        )
-        assertTrue(engine.start(plan))
-        advanceUntilIdle()
-        assertEquals(4, calls.get())
-
-        val privacySys = requireNotNull(systemPrompts[PRIVACY_REVIEW_STEP_ID])
-        val genericSys = requireNotNull(systemPrompts["revisar"])
-        assertNotEquals(privacySys, genericSys)
-        for (required in listOf(
-            "dados pessoais",
-            "segredos e credenciais",
-            "permissões",
-            "coleta",
-            "retenção",
-            "compartilhamento",
-            "reprove",
-            "sem justificativa",
-        )) {
-            assertTrue("Prompt de privacidade deveria conter '$required': $privacySys", required in privacySys)
-        }
-        assertFalse("revisão de privacidade" in genericSys)
         scope.cancel()
     }
 
@@ -579,9 +305,6 @@ class SwarmRoutineVariantTest {
         val hub = SwarmHub(
             scope = scope,
             store = store,
-            send = { flowOf(AgentEvent.Completed("{}")) },
-            isUsable = { true },
-            redact = { it },
             io = dispatcher,
         )
 
@@ -622,9 +345,6 @@ class SwarmRoutineVariantTest {
             val hub = SwarmHub(
                 scope = scope,
                 store = store,
-                send = { flowOf(AgentEvent.Completed("{}")) },
-                isUsable = { true },
-                redact = { it },
                 io = dispatcher,
             )
 
@@ -678,9 +398,6 @@ class SwarmRoutineVariantTest {
         val hub = SwarmHub(
             scope = scope,
             store = store,
-            send = { flowOf(AgentEvent.Completed("{}")) },
-            isUsable = { true },
-            redact = { it },
             io = dispatcher,
         )
 
@@ -707,60 +424,6 @@ class SwarmRoutineVariantTest {
     }
 
     @Test
-    fun achado8VarianteReaplicadaGravaVersaoEDigestNovosAoUsarForaDoModoPrivado() = runTest {
-        val baseV1 = pilotRoutine()
-        val baseV2 = baseV1.copy(version = 2)
-        val digestV1 = routineDigest(baseV1)
-        val digestV2 = routineDigest(baseV2)
-        assertNotEquals(digestV1, digestV2)
-
-        val dir = folder.newFolder()
-        val store = SwarmRunStore(dir)
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val scope = CoroutineScope(dispatcher + Job())
-        val hub = SwarmHub(
-            scope = scope,
-            store = store,
-            send = { req ->
-                val body = req.history.joinToString("\n") { it.text }
-                val reply = when {
-                    body.contains("/esclarecer") -> """{"escopo":"E","criterios":["C1"]}"""
-                    body.contains("/planejar") -> """{"plano":"P","etapas":["E1"]}"""
-                    else -> """{"parecer":"approve","pendencias":[]}"""
-                }
-                flowOf(AgentEvent.Completed(reply))
-            },
-            isUsable = { true },
-            redact = { it },
-            io = dispatcher,
-        )
-
-        assertTrue(hub.saveRoutineVariant(baseV1, privacyReviewVariant(baseV1, "proj-a"), isPrivate = false, maxCallsBudget = 4) is RoutineVariantApplication.Applied)
-        hub.setBaseRoutine { id -> if (id == PILOT_ROUTINE_ID) baseV2 else null }
-
-        val planV2 = resolvedRoutinePlan(basePlan("proj-a", "Projeto A"), baseV2, hub.variants.value, seat)
-
-        // Modo privado: usa o plano, mas não grava versão/digest novos em disco.
-        hub.setDraft(SwarmDraft(planV2, isPrivate = true))
-        assertTrue(hub.start() is SwarmHub.Result.Started)
-        advanceUntilIdle()
-        val diskAfterPriv = store.loadVariants()
-        assertEquals(1, diskAfterPriv.single().version)
-        assertEquals(digestV1, diskAfterPriv.single().digest)
-
-        // Modo normal: ao usar o plano, grava versão e digest novos em disco.
-        hub.setDraft(SwarmDraft(planV2, isPrivate = false))
-        assertTrue(hub.start() is SwarmHub.Result.Started)
-        advanceUntilIdle()
-        val diskAfterNormal = store.loadVariants()
-        assertEquals(2, diskAfterNormal.single().version)
-        assertEquals(digestV2, diskAfterNormal.single().digest)
-        assertEquals(2, hub.routineVariant(baseV1.id, "proj-a")?.version)
-        assertEquals(digestV2, hub.routineVariant(baseV1.id, "proj-a")?.digest)
-        scope.cancel()
-    }
-
-    @Test
     fun salvamentosParalelosDeProjetosDistintosPreservamTodasAsVariantes() = runBlocking {
         val base = pilotRoutine()
         val dir = folder.newFolder()
@@ -780,9 +443,6 @@ class SwarmRoutineVariantTest {
         val hub = SwarmHub(
             scope = scope,
             store = store,
-            send = { flowOf(AgentEvent.Completed("{}")) },
-            isUsable = { true },
-            redact = { it },
             io = Dispatchers.IO,
         )
 
@@ -832,9 +492,6 @@ class SwarmRoutineVariantTest {
         val hub = SwarmHub(
             scope = scope,
             store = store,
-            send = { flowOf(AgentEvent.Completed("{}")) },
-            isUsable = { true },
-            redact = { it },
             io = Dispatchers.IO,
         )
 
@@ -881,9 +538,6 @@ class SwarmRoutineVariantTest {
         val hubA = SwarmHub(
             scope = scopeA,
             store = storeA,
-            send = { flowOf(AgentEvent.Completed("{}")) },
-            isUsable = { true },
-            redact = { it },
             io = Dispatchers.IO,
         )
 
@@ -918,9 +572,6 @@ class SwarmRoutineVariantTest {
         val hubB = SwarmHub(
             scope = scopeB,
             store = storeB,
-            send = { flowOf(AgentEvent.Completed("{}")) },
-            isUsable = { true },
-            redact = { it },
             io = Dispatchers.IO,
         )
 
@@ -945,69 +596,6 @@ class SwarmRoutineVariantTest {
     }
 
     @Test
-    fun desfazerDuranteStartNaoRessuscitaVarianteReaplicada() = runTest {
-        val baseV1 = pilotRoutine()
-        val baseV2 = baseV1.copy(version = 2)
-        val dir = folder.newFolder()
-        val store = SwarmRunStore(dir)
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val scope = CoroutineScope(dispatcher + Job())
-        val enteredGate = CompletableDeferred<Unit>()
-        val releaseGate = CompletableDeferred<Unit>()
-        val hub = SwarmHub(
-            scope = scope,
-            store = store,
-            send = { req ->
-                val body = req.history.joinToString("\n") { it.text }
-                val reply = when {
-                    body.contains("/esclarecer") -> """{"escopo":"E","criterios":["C1"]}"""
-                    body.contains("/planejar") -> """{"plano":"P","etapas":["E1"]}"""
-                    else -> """{"parecer":"approve","pendencias":[]}"""
-                }
-                flowOf(AgentEvent.Completed(reply))
-            },
-            isUsable = { true },
-            sourceGate = SourceGate {
-                enteredGate.complete(Unit)
-                releaseGate.await()
-                SourceCheck.Ok
-            },
-            redact = { it },
-            io = dispatcher,
-        )
-
-        assertTrue(
-            hub.saveRoutineVariant(baseV1, privacyReviewVariant(baseV1, "proj-a"), isPrivate = false, maxCallsBudget = 4)
-                is RoutineVariantApplication.Applied,
-        )
-        hub.setBaseRoutine { id -> if (id == PILOT_ROUTINE_ID) baseV2 else null }
-
-        val planV2 = resolvedRoutinePlan(
-            basePlan("proj-a", "Projeto A").copy(
-                context = listOf(SwarmContext(id = "fonte-1", name = "Nota", text = "Contexto")),
-            ),
-            baseV2,
-            hub.variants.value,
-            seat,
-        )
-        hub.setDraft(SwarmDraft(planV2, isPrivate = false))
-
-        val startJob = async(dispatcher) { hub.start() }
-        enteredGate.await()
-
-        assertTrue(hub.deleteRoutineVariant(baseV1.id, "proj-a"))
-        assertNull(hub.routineVariant(baseV1.id, "proj-a"))
-
-        releaseGate.complete(Unit)
-        assertTrue(startJob.await() is SwarmHub.Result.Started)
-        advanceUntilIdle()
-
-        assertNull(hub.routineVariant(baseV1.id, "proj-a"))
-        assertTrue(store.loadVariants().isEmpty())
-        scope.cancel()
-    }
-
-    @Test
     fun desfazerComArquivoIlegivelMarcaVariantsUnreadableEMantemDiscoIntacto() = runTest {
         val base = pilotRoutine()
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -1022,9 +610,6 @@ class SwarmRoutineVariantTest {
         val hubA = SwarmHub(
             scope = scopeA,
             store = SwarmRunStore(dirA),
-            send = { flowOf(AgentEvent.Completed("{}")) },
-            isUsable = { true },
-            redact = { it },
             io = dispatcher,
         )
         assertFalse(hubA.deleteRoutineVariant(base.id, "proj-a"))
@@ -1039,9 +624,6 @@ class SwarmRoutineVariantTest {
         val hubB = SwarmHub(
             scope = scopeB,
             store = SwarmRunStore(dirB),
-            send = { flowOf(AgentEvent.Completed("{}")) },
-            isUsable = { true },
-            redact = { it },
             io = dispatcher,
         )
         assertTrue(

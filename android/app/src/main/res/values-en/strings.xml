@@ -296,7 +296,10 @@
     <string name="cap_tools">tools</string>
     <string name="cap_resume">resume</string>
     <string name="cap_cancel">cancel</string>
-    <string name="settings_accounts_ready">%1$d account(s) ready</string>
+    <plurals name="settings_accounts_ready">
+        <item quantity="one">%1$d account ready</item>
+        <item quantity="other">%1$d accounts ready</item>
+    </plurals>
     <string name="failure_browser">The browser could not open for sign-in. Check that a browser is installed and try again.</string>
     <string name="failure_login_timeout">Sign-in did not finish in time. Try again.</string>
     <string name="failure_chosen_unavailable">The chosen account is paused or disconnected. Choose another in Accounts and models. Your draft stays here.</string>

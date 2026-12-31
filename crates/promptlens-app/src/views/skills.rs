@@ -1013,12 +1013,25 @@ fn generator_panel(
         .child(area::field_block(
             ui,
             ui.l.t("ui.skills_gen_request"),
-            area::field_frame(ui, 6., Textarea::new(&v.gen_request)),
+            area::field_frame(
+                ui,
+                6.,
+                Textarea::new(&v.gen_request)
+                    .appearance(false)
+                    .bordered(false),
+            ),
         ))
         .child(area::field_block(
             ui,
             ui.l.t("ui.skills_gen_refinement"),
-            area::field_frame(ui, 4., Input::new(&v.gen_refinement).cleanable(false)),
+            area::field_frame(
+                ui,
+                4.,
+                Input::new(&v.gen_refinement)
+                    .cleanable(false)
+                    .appearance(false)
+                    .bordered(false),
+            ),
         ))
         .child(run_row);
 
@@ -1077,7 +1090,13 @@ fn generator_panel(
         panel = panel.child(area::field_block(
             ui,
             ui.l.t("ui.skills_gen_result"),
-            area::field_frame(ui, 6., Textarea::new(&v.gen_result_editor)),
+            area::field_frame(
+                ui,
+                6.,
+                Textarea::new(&v.gen_result_editor)
+                    .appearance(false)
+                    .bordered(false),
+            ),
         ));
         if armed && let Some(notice) = v.gen_notice {
             panel = panel.child(area::notice(ui, ui.l.t(notice)));

@@ -30,11 +30,20 @@ private val JetBrainsMonoFamily = FontFamily(
 data class LensType(
     val title: TextStyle,
     val appName: TextStyle,
+    val sectionTitle: TextStyle = DefaultSectionTitle,
     val editor: TextStyle,
     val body: TextStyle,
     val action: TextStyle,
     val caption: TextStyle,
     val code: TextStyle,
+)
+
+private val DefaultSectionTitle = TextStyle(
+    fontFamily = InterFamily,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 17.sp,
+    lineHeight = 23.sp,
+    letterSpacing = (-0.3).sp,
 )
 
 val DefaultLensType = LensType(
@@ -47,6 +56,7 @@ val DefaultLensType = LensType(
         letterSpacing = (-0.6).sp,
     ),
     appName = TextStyle(fontFamily = FamiljenFamily, fontWeight = FontWeight.SemiBold, fontSize = 19.sp, lineHeight = 26.sp),
+    sectionTitle = DefaultSectionTitle,
     editor = TextStyle(fontFamily = InterFamily, fontWeight = FontWeight.Normal, fontSize = 18.sp, lineHeight = 27.sp),
     body = TextStyle(fontFamily = InterFamily, fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 22.sp),
     action = TextStyle(fontFamily = InterFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 22.sp),

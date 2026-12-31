@@ -296,7 +296,10 @@
     <string name="cap_tools">ferramentas</string>
     <string name="cap_resume">retomar</string>
     <string name="cap_cancel">cancelar</string>
-    <string name="settings_accounts_ready">%1$d conta(s) pronta(s)</string>
+    <plurals name="settings_accounts_ready">
+        <item quantity="one">%1$d conta pronta</item>
+        <item quantity="other">%1$d contas prontas</item>
+    </plurals>
     <string name="failure_browser">Não foi possível abrir o navegador para o login. Confira se há um navegador instalado e tente de novo.</string>
     <string name="failure_login_timeout">O login não foi concluído a tempo. Tente de novo.</string>
     <string name="failure_chosen_unavailable">A conta escolhida está pausada ou desconectada. Escolha outra em Contas e modelos. Seu rascunho continua aqui.</string>

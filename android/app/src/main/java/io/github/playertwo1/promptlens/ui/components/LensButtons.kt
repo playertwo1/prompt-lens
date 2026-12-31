@@ -48,16 +48,9 @@ fun LensPrimaryButton(
     val colors = LensTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val scale = rememberPressScale(interactionSource, enabled)
-    val buttonModifier = modifier
-        .defaultMinSize(minHeight = 52.dp)
-        .let { if (fillMaxWidth) it.fillMaxWidth() else it }
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
     Button(
         onClick = onClick,
-        modifier = buttonModifier,
+        modifier = modifier.lensButtonChrome(scale, fillMaxWidth),
         enabled = enabled,
         shape = CircleShape,
         contentPadding = ButtonPadding,
@@ -85,16 +78,9 @@ fun LensSecondaryButton(
     val colors = LensTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val scale = rememberPressScale(interactionSource, enabled)
-    val buttonModifier = modifier
-        .defaultMinSize(minHeight = 52.dp)
-        .let { if (fillMaxWidth) it.fillMaxWidth() else it }
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
     OutlinedButton(
         onClick = onClick,
-        modifier = buttonModifier,
+        modifier = modifier.lensButtonChrome(scale, fillMaxWidth),
         enabled = enabled,
         shape = CircleShape,
         contentPadding = ButtonPadding,
@@ -111,8 +97,16 @@ fun LensSecondaryButton(
     }
 }
 
+private fun Modifier.lensButtonChrome(scale: Float, fillMaxWidth: Boolean): Modifier = this
+    .defaultMinSize(minHeight = 52.dp)
+    .let { if (fillMaxWidth) it.fillMaxWidth() else it }
+    .graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+
 @Composable
-private fun rememberPressScale(interactionSource: MutableInteractionSource, enabled: Boolean): Float {
+internal fun rememberPressScale(interactionSource: MutableInteractionSource, enabled: Boolean = true): Float {
     val pressed by interactionSource.collectIsPressedAsState()
     val reduceMotion = rememberSystemReduceMotion()
     val scale by animateFloatAsState(

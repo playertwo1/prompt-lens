@@ -6,6 +6,7 @@ mod cache;
 mod engine;
 mod expander;
 mod i18n;
+mod icons;
 mod markdown;
 mod prefs;
 mod state;

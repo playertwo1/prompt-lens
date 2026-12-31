@@ -13,7 +13,7 @@
 |---|---|---|
 | **Prova local** | **PASS** (inspeção estática de código em `9b4bc034`) | Leitura direta de `E6-ENXAME.md`, `SwarmRoutes.kt`, `SwarmRunScreens.kt`, `SwarmRunParts.kt`, `SwarmEngine.kt`, `SwarmHub.kt`, `PayloadBuilder.kt`, `ResultContent.kt` e `FidelityPanel.kt`. |
 | **Execução no destino** | **NOT_RUN** | Proibido retomar sessões reais nesta etapa; auditoria apenas estática. |
-| **Aceite humano** | **NOT_RUN** | Aguarda decisão pendente sobre o destino do histórico antigo de execuções (`SwarmRunContent` / `SwarmEngine`). |
+| **Aceite humano** | **PASS (decisão Opção C implementada)** | Decisão do dono registrada e aplicada em `refactor/android-e6-static-history`: histórico congelado/migrado para formato puramente estático somente leitura e `SwarmEngine` aposentado e removido. |
 
 ---
 
@@ -84,10 +84,11 @@ Mesmo sem UI de criação de novas execuções (`SwarmPlanScreens.kt` removida),
 | **Pausar (`swarm_pause`) / Cancelar (`swarm_cancel`)** | `SwarmRunScreens.kt:485-506` → `SwarmRoutes.kt:181, 183` | `hub.pause(id)` / `hub.cancel(id)` → `SwarmEngine.pause()` / `cancel()` (`SwarmEngine.kt:113-130, 163-181`) | `status == Running` (ou `paused` para Cancelar). |
 | **Motor legado completo (`SwarmEngine`)** | `SwarmEngine.kt:1-1926` | `start()`, `runRoutine()`, `runParallel()`, `runBoost()`, `runTeamwork()`, `runDebate()` | Mantido em `android/app`, embora `SwarmHub.start()` não tenha mais chamador de UI em `main`. |
 
-### (c) Decisão pendente sobre o histórico (registrada sem alterar comportamento)
+### (c) Decisão tomada e implementada — **Opção C** (30/12/2026)
 
-Como `E6-ENXAME.md` descreve o histórico como *"somente leitura"*, mas `SwarmRunContent` ainda expõe `onResume`, `onRetry`, `onAnswer` e `onAddRound` ligados ao `SwarmEngine`, fica registrada a **decisão pendente para o dono do produto** (sem alterar código na C0):
+O dono do produto escolheu a **Opção C**, implementada na branch `refactor/android-e6-static-history`:
 
-1. **Opção A — Tornar o histórico estritamente somente leitura (alinhar código ao doc):** ocultar/desativar `onResume`, `onRetry`, `onAnswer`, `onAddRound` (e manter apenas leitura, copiar/inserir/salvar e excluir).
-2. **Opção B — Manter retomada de execuções antigas (alinhar doc ao código):** atualizar `E6-ENXAME.md` deixando explícito que execuções salvas ainda podem ser retomadas/repetidas se o usuário tocar nos controles, mesmo sem criação de novos planos.
-3. **Opção C — Congelar/migrar o histórico e aposentar `SwarmEngine` em fase futura:** exportar/converter execuções salvas para formato puramente estático antes de remover `SwarmEngine`.
+1. **Migração/congelamento idempotente (`SwarmRun.kt`, `SwarmModels.kt`, `SwarmRunStore.kt`):** ao carregar execuções legadas do disco, `freezeAsStaticHistory()` marca `archived = true`, desativa `paused`, converte status ativos (`Running`, `Pending`) para `Interrupted`, converte `outcome = NeedsInput` para `Interrupted` e marca chamadas `Running` como `Uncertain`, preservando integralmente artefatos, versões/diffs (`inputRefs`), pareceres, objeções, `finalSummary`, `pendingQuestion`, `minorityArguments` e `ownerAnswers`. Arquivos legados são regravados uma única vez no disco de forma idempotente.
+2. **UI 100% somente leitura + reuso de texto + exclusão (`SwarmRoutes.kt`, `SwarmRunScreens.kt`, `SwarmRunParts.kt`, `SwarmHost.kt`):** removidos todos os controles e callbacks de execução ativa (`onPause`, `onResume`, `onCancel`, `onRetry`, `onAnswer`, `onAddRound`, `swarm_pause`, `swarm_resume`, `swarm_cancel`, `swarm_retry_*`, `swarm_answer`). Preservados visualização completa em `SwarmRunContent` e `SwarmArtifactContent`, copiar/inserir no editor, salvar na biblioteca, enviar texto pronto para nova conversa com confirmação (`SendToAgentConfirm`) e excluir registro local com confirmação (`AlertDialog`).
+3. **Aposentadoria de `SwarmEngine` (`SwarmEngine.kt` removido, `SwarmHub.kt`, `AppGraph.kt`):** `SwarmEngine.kt` foi excluído do projeto (`0` referências em `android/app/src/main`). `SwarmHub` atua exclusivamente como fachada de histórico estático, rascunhos do criador de prompts e variantes locais de rotina (S17/S18), sem nenhuma capacidade de iniciar ou retomar agentes.
+4. **Cobertura de testes (`SwarmStaticHistoryTest.kt` + suíte Android):** os testes unitários do motor legado foram substituídos por `SwarmStaticHistoryTest.kt`, validando migração idempotente de JSON legado, preservação de dados, retenção/revogação de fontes/exclusão local e garantia estrutural de ausência de métodos de execução em `SwarmHub` e `SwarmRunActions`.

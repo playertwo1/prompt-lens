@@ -1035,7 +1035,7 @@ fn render_tools(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLen
                                             .flex_col()
                                             .gap(px(4.))
                                             .pl(px(8.))
-                                            .border_l_2()
+                                            .border_l_1()
                                             .border_color(p.border())
                                             .children(server.tools.iter().enumerate().map(
                                                 |(ti, tool)| {

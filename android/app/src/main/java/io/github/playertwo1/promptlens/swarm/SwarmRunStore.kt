@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.swarm
 
 import io.github.playertwo1.promptlens.agent.history.Decoded
+import io.github.playertwo1.promptlens.agent.history.SessionCodec
 import io.github.playertwo1.promptlens.agent.writeFileAtomically
 import java.io.File
 import java.io.IOException
@@ -16,11 +17,21 @@ open class SwarmRunStore(private val dir: File) {
 
     open fun saveVariants(variants: List<RoutineVariant>): Boolean = variantsStore.save(variants)
 
-    /** Execuções legíveis e quantas não puderam ser lidas. Arquivo ilegível ou de versão nova fica intacto. */
+    /**
+     * Execuções legíveis (congeladas para formato estático somente leitura) e quantas não puderam ser lidas.
+     * Arquivos legados com estados ativos ou sem marcação `archived` são migrados no disco de forma idempotente;
+     * arquivo ilegível ou de versão nova fica intacto.
+     */
     fun load(): Pair<List<SwarmRun>, Int> {
         val decoded = dir.listFiles { file -> file.name.endsWith(SUFFIX) }.orEmpty().map { file ->
             try {
-                (SwarmCodec.decodeRun(file.readText()) as? Decoded.Ok)?.value
+                val root = SessionCodec.parse(file.readText()) ?: return@map null
+                val ok = SwarmCodec.decodeRunWithMigrationFlag(root) as? Decoded.Ok ?: return@map null
+                val (frozen, migrated) = ok.value
+                if (migrated) {
+                    save(frozen)
+                }
+                frozen
             } catch (unreadable: IOException) {
                 null
             }

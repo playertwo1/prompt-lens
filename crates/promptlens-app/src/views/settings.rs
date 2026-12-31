@@ -3,6 +3,7 @@
 use crate::app::{
     CustomStyleEdit, HotkeyRebindError, HotkeyStatus, PromptLens, framed_input_state,
 };
+use crate::i18n::L;
 use crate::prefs::MiniAnchor;
 use crate::state::{AppState, Mode, SyncAction, Tab, clamp_timeout_seconds};
 use crate::theme::ThemePref;
@@ -159,8 +160,11 @@ fn divided(ui: &Ui, rows: Vec<AnyElement>) -> impl IntoElement {
 
 impl PromptLens {
     /// Atalho global realmente ativo (pode ser o de reserva `Ctrl+Alt+P`).
-    pub fn hotkey_hint(&self) -> String {
-        crate::app::active_hotkey().unwrap_or_else(|| HotkeySpec::default_hotkey().to_string())
+    pub fn hotkey_hint(&self, l: L) -> String {
+        crate::app::active_hotkey().map_or_else(
+            || l.t("ui.hotkey_inactive").to_string(),
+            |hotkey| format!("{}: {hotkey}", l.t("ui.global_hotkey")),
+        )
     }
 
     pub(crate) fn start_new_custom_style(
@@ -1630,12 +1634,9 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
     let mut custom_style_rows: Vec<AnyElement> = vec![
         div()
             .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
+            .justify_end()
             .px(px(14.))
             .py(px(10.))
-            .child(ui.label(ui.l.t("style.custom_section")))
             .child(
                 ui.btn_primary(
                     "custom-style-new",

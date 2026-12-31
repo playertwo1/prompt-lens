@@ -321,7 +321,7 @@ fn filter_button(
                 .flex_none()
                 .text_size(px(TEXT_MICRO))
                 .text_color(if active { p.primary() } else { p.muted() })
-                .child("▾"),
+                .child(crate::icons::mark("▾")),
         )
         .on_activate_at(cx, move |this, anchor, window, cx| {
             this.open_pop_at(pop, anchor, window, cx);
@@ -367,11 +367,7 @@ fn row(
         .border_b_1()
         .border_color(p.border())
         .cursor_pointer()
-        .when(selected, |d| {
-            d.bg(p.primary_tint())
-                .border_l_2()
-                .border_color(p.primary())
-        })
+        .when(selected, |d| d.bg(p.primary_tint()))
         .when(!selected, |d| d.hover(|d| d.bg(p.hover())))
         .focusable_ring(focus, p)
         .child(

@@ -57,15 +57,17 @@ import io.github.playertwo1.promptlens.sources.SourceCache
 import io.github.playertwo1.promptlens.sources.SourceKind
 import io.github.playertwo1.promptlens.sources.SourceState
 import io.github.playertwo1.promptlens.sources.SourceStore
+import io.github.playertwo1.promptlens.swarm.SwarmArtifact
+import io.github.playertwo1.promptlens.swarm.SwarmAttempt
 import io.github.playertwo1.promptlens.swarm.SwarmBudget
-import io.github.playertwo1.promptlens.swarm.SwarmDraft
-import io.github.playertwo1.promptlens.swarm.SwarmHub
 import io.github.playertwo1.promptlens.swarm.SwarmMode
 import io.github.playertwo1.promptlens.swarm.SwarmPlan
+import io.github.playertwo1.promptlens.swarm.SwarmRole
 import io.github.playertwo1.promptlens.swarm.SwarmRun
-import io.github.playertwo1.promptlens.swarm.SwarmSeat
+import io.github.playertwo1.promptlens.swarm.SwarmRunStore
+import io.github.playertwo1.promptlens.swarm.SwarmTaskSpec
+import io.github.playertwo1.promptlens.swarm.SwarmTaskState
 import io.github.playertwo1.promptlens.swarm.SwarmTaskStatus
-import io.github.playertwo1.promptlens.swarm.crewPlan
 import io.github.playertwo1.promptlens.ui.navigation.DetailFrame
 import io.github.playertwo1.promptlens.ui.navigation.LensApp
 import io.github.playertwo1.promptlens.ui.project.ProjectSourcesContent
@@ -213,37 +215,17 @@ class JourneyFlowTest {
         // Teamwork com uma objeção, corrigida na segunda versão.
         again.clearScripts()
         again.enqueue(
-            reply("Fila, primeira versão"),
-            reply("""{"verdict":"reject","objections":["$OBJECTION"]}"""),
-            reply("Fila, segunda versão"),
-            reply(APPROVE),
-            reply("Aviso de prazo"),
-            reply(APPROVE),
+            reply("MODELOS: teamwork\nMOTIVO: revisão em etapas\nAVISOS: nenhum\nPROMPT:\n/teamwork ${plan.trim()}"),
         )
-        val sent = again.receivedRequests.size
         press(str(R.string.shortcut_swarm))
         tap("swarm_mode_teamwork")
         tap("swarm_define")
         waitTag("swarm_goal")
         assertEquals(plan.trim(), second.swarm.draft.value?.plan?.goal)
-        // O Criador só gera o prompt; a execução parte do mesmo rascunho, pelo motor.
-        startFromDraft(second, SwarmMode.Teamwork, plan.trim())
-        waitDone(second)
-        reopen(second)
-        openFromList(plan.trim())
-        waitTag("swarm_insert")
-        val run = second.run()
-        assertEquals(project.name, run.plan.projectName)
-        assertEquals(SwarmTaskStatus.Completed, run.status)
-        assertTrue(run.openObjections().isEmpty())
-        val calls = again.receivedRequests.drop(sent)
-        assertEquals(6, calls.size)
-        assertTrue(OBJECTION in calls[2].history.single().text)
-        val result = checkNotNull(run.finalSummary)
-        assertTrue(result, "segunda versão" in result && "Aviso de prazo" in result)
-        assertFalse(result, "primeira versão" in result)
-        tap("swarm_insert")
-        rule.waitUntil(WAIT) { second.editor.state.value.draft.text == result }
+        assertEquals(project.name, second.swarm.draft.value?.plan?.projectName)
+        tap("swarm_enhance_ai")
+        tap("swarm_open_editor")
+        rule.waitUntil(WAIT) { "/teamwork ${plan.trim()}" == second.editor.state.value.draft.text }
     }
 
     // ---- 2. modelo retirado ----------------------------------------------------------------------
@@ -314,41 +296,68 @@ class JourneyFlowTest {
         assertEquals(2, second.session().messages.size)
     }
 
-    // ---- 4. trabalhador interrompido -------------------------------------------------------------
+    // ---- 4. trabalhador interrompido (histórico estático Opção C) --------------------------------
 
     @Test
-    fun interruptedWorkerIsUncertainAndRetryMakesOnlyTheMissingCalls() {
-        val agent = FakeAgent()
-        val first = open(agent)
-        agent.enqueue(reply("Requisitos prontos"), FakeAgent.Script.hang())
-        startSwarm(first, SwarmMode.Parallel, "Plano interrompido")
-        rule.waitUntil(WAIT) {
-            agent.requestCount.get() == 2 && first.run().tasks.values.any { it.status == SwarmTaskStatus.Completed }
-        }
-        waitStored("Requisitos prontos")
-        val started = first.run()
-        val hung = started.tasks.values.single { it.status == SwarmTaskStatus.Running }.taskId
-        val done = started.tasks.values.single { it.status == SwarmTaskStatus.Completed }.taskId
+    fun interruptedLegacyRunFreezesToStaticHistoryWithoutResending() {
+        val store = SwarmRunStore(File(context.noBackupFilesDir, "swarm"))
+        val legacyPlan = SwarmPlan(
+            id = "plan-interrupted",
+            version = 1,
+            mode = SwarmMode.Parallel,
+            goal = "Plano interrompido",
+            budget = SwarmBudget(maxCalls = 4, maxConcurrency = 2, maxIterations = 1),
+            tasks = listOf(
+                SwarmTaskSpec("done", "Requisitos", SwarmRole.Worker, "", SIMULATED, "simulado-rapido"),
+                SwarmTaskSpec("hung", "Riscos", SwarmRole.Worker, "", SIMULATED, "simulado-rapido"),
+            ),
+        )
+        val legacy = SwarmRun(
+            id = "run-interrupted",
+            plan = legacyPlan,
+            status = SwarmTaskStatus.Running,
+            outcome = null,
+            paused = true,
+            callsSpent = 2,
+            tasks = mapOf(
+                "done" to SwarmTaskState(
+                    taskId = "done",
+                    status = SwarmTaskStatus.Completed,
+                    latestArtifactId = "done",
+                    latestArtifactVersion = 1,
+                ),
+                "hung" to SwarmTaskState(
+                    taskId = "hung",
+                    status = SwarmTaskStatus.Running,
+                    attempts = listOf(
+                        SwarmAttempt("att-1", "req-1", "hung", 1, SwarmTaskStatus.Running, startedAt = 100L),
+                    ),
+                ),
+            ),
+            artifacts = listOf(
+                SwarmArtifact("done", 1, "done", SwarmRole.Worker, SIMULATED, "simulado-rapido", "Requisitos prontos", createdAt = 100L),
+            ),
+            finalSummary = "Requisitos prontos",
+            createdAt = 100L,
+            updatedAt = System.currentTimeMillis(),
+            archived = false,
+        )
+        assertTrue(store.save(legacy))
 
         val again = FakeAgent()
-        val second = restart(again)
+        val second = open(again)
         rule.waitUntil(WAIT) { second.swarm.loaded.value }
-        assertEquals(started.id, second.run().id)
-        assertEquals(SwarmTaskStatus.Uncertain, second.run().tasks.getValue(hung).status)
+        val loaded = second.run()
+        assertEquals("run-interrupted", loaded.id)
+        assertTrue(loaded.archived)
+        assertFalse(loaded.paused)
+        assertEquals(SwarmTaskStatus.Interrupted, loaded.status)
+        assertEquals(SwarmTaskStatus.Uncertain, loaded.tasks.getValue("hung").status)
         openFromList("Plano interrompido")
-        Thread.sleep(1_000)
-        rule.waitForIdle()
-        assertEquals(0, again.requestCount.get())
-
-        again.enqueue(reply("Riscos prontos"), reply("Resultado integrado"), reply(APPROVE))
-        assertTrue(rule.runOnIdle { second.swarm.retry(started.id, hung) })
-        rule.waitUntil(WAIT) { second.run().status == SwarmTaskStatus.Completed }
         waitTag("swarm_insert")
-        // A entrega que faltava, o integrador e o verificador; a pronta não se repete.
-        assertEquals(3, again.requestCount.get())
-        assertEquals(1, second.run().tasks.getValue(done).attempts.size)
-        assertEquals(2, second.run().tasks.getValue(hung).attempts.size)
-        assertEquals("Resultado integrado", second.run().finalSummary)
+        assertTrue(rule.onAllNodes(hasTestTag("swarm_resume")).fetchSemanticsNodes().isEmpty())
+        assertTrue(rule.onAllNodes(hasTestTag("swarm_retry_hung")).fetchSemanticsNodes().isEmpty())
+        assertEquals(0, again.requestCount.get())
     }
 
     // ---- 5. privacidade --------------------------------------------------------------------------
@@ -372,16 +381,10 @@ class JourneyFlowTest {
         rule.waitUntil(WAIT) { first.sessions.sessions.value.first { it.id == private }.messages.count { it.state == MessageState.Completed } >= 4 }
         rule.onNode(hasSetTextAction()).performTextInput("$SECRET rascunho")
 
-        agent.enqueue(reply("$SECRET um"), reply("$SECRET dois"), reply("$SECRET resultado"), reply(APPROVE))
         rule.onNode(hasContentDescription(str(R.string.conversa_swarm))).performClick()
         tap("swarm_define")
         rule.onNodeWithTag("swarm_goal").performScrollTo().performTextInput("$SECRET objetivo")
-        startFromDraft(first, SwarmMode.Parallel, "$SECRET objetivo")
-        waitDone(first)
-        reopen(first)
-        openFromList("$SECRET objetivo")
-        tap("swarm_insert")
-        rule.waitUntil(WAIT) { SECRET in first.editor.state.value.draft.text }
+        assertTrue(first.swarm.draft.value?.isPrivate == true)
 
         val second = restart(FakeAgent())
         rule.waitUntil(WAIT) { second.swarm.loaded.value }
@@ -549,48 +552,6 @@ class JourneyFlowTest {
     private fun AppGraph.session(): ChatSession = sessions.sessions.value.single()
 
     private fun AppGraph.run(): SwarmRun = swarm.runs.value.values.single()
-
-    private fun waitDone(app: AppGraph) = rule.waitUntil(WAIT) {
-        app.swarm.runs.value.values.singleOrNull()?.status.let { it != null && it != SwarmTaskStatus.Running }
-    }
-
-    private fun startSwarm(app: AppGraph, mode: SwarmMode, goal: String) {
-        val empty = SwarmPlan(
-            id = app.swarm.newId(),
-            version = 1,
-            mode = mode,
-            goal = goal,
-            budget = SwarmBudget(1, 2, 2),
-            tasks = emptyList(),
-        )
-        val seat = SwarmSeat(SIMULATED, "simulado-rapido", "Simulado", "Simulado rápido")
-        val plan = crewPlan(empty, mode, seat, app.swarm::newId) { role, number -> "${role.wireName} $number" }
-        val result = runBlocking(Dispatchers.Main) {
-            app.swarm.setDraft(SwarmDraft(plan))
-            app.swarm.start()
-        }
-        assertTrue("$result", result is SwarmHub.Result.Started)
-    }
-
-    /** Inicia o plano em montagem (contexto, projeto e privacidade incluídos) com a equipe do modo. */
-    private fun startFromDraft(app: AppGraph, mode: SwarmMode, goal: String) {
-        val draft = checkNotNull(app.swarm.draft.value)
-        val seat = SwarmSeat(SIMULATED, "simulado-rapido", "Simulado", "Simulado rápido")
-        val base = draft.plan.copy(goal = goal, budget = SwarmBudget(1, 2, 2))
-        val plan = crewPlan(base, mode, seat, app.swarm::newId) { role, number -> "${role.wireName} $number" }
-        val result = runBlocking(Dispatchers.Main) {
-            app.swarm.setDraft(draft.copy(plan = plan))
-            app.swarm.editDraft { it.copy(consented = it.transfers()) }
-            app.swarm.start()
-        }
-        assertTrue("$result", result is SwarmHub.Result.Started)
-    }
-
-    /** Interface nova sobre o mesmo aplicativo, para sair do Criador e abrir a execução pela lista. */
-    private fun reopen(app: AppGraph) {
-        rule.runOnIdle { graph = null }
-        rule.runOnIdle { graph = app }
-    }
 
     /** Arquivos do contexto isolado, inclusive as preferências, que contêm [text]. */
     private fun filesWith(text: String): List<String> {

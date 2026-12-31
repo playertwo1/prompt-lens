@@ -217,7 +217,7 @@ data class RoleContractValidationResult(
     val isValid: Boolean get() = issues.isEmpty()
 }
 
-/** Prévia renderizada localmente (nunca inicia agentes nem chama [SwarmEngine]). */
+/** Prévia renderizada localmente (nunca inicia agentes nem executa enxame). */
 data class RoleContractPreview(
     val target: SwarmTarget,
     val renderMode: RoleContractMode,

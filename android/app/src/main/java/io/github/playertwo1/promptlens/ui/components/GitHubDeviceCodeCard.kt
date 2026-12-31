@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
@@ -84,6 +85,7 @@ fun GitHubDeviceCodeCard(
                     modifier = Modifier
                         .defaultMinSize(minHeight = 48.dp)
                         .clickable(
+                            role = Role.Button,
                             onClickLabel = copyCodeLabel,
                             onClick = copyUserCode,
                         ),

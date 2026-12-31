@@ -11,14 +11,23 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.sp
+import io.github.playertwo1.promptlens.ui.components.rememberDeviceReduceMotion
 
 enum class ThemeMode { System, Light, Dark }
+
+/** Tema escuro em vigor: a escolha do app vale mais que a do aparelho. */
+@Composable
+internal fun ThemeMode.isDark(): Boolean = when (this) {
+    ThemeMode.System -> isSystemInDarkTheme()
+    ThemeMode.Light -> false
+    ThemeMode.Dark -> true
+}
 
 private val LocalLensColors = staticCompositionLocalOf { LightLensColors }
 private val LocalLensType = staticCompositionLocalOf { DefaultLensType }
 private val LocalLensShapes = staticCompositionLocalOf { DefaultLensShapes }
 
-/** Movimento reduzido escolhido nos Ajustes do app. O do aparelho é lido em separado. */
+/** Movimento reduzido efetivo (Ajustes do app ou escala de animação zerada no aparelho). */
 internal val LocalReduceMotion = staticCompositionLocalOf { false }
 
 /** Acesso aos tokens do PromptLens dentro de composables. */
@@ -45,17 +54,14 @@ fun PromptLensTheme(
     reduceMotion: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val dark = when (mode) {
-        ThemeMode.System -> isSystemInDarkTheme()
-        ThemeMode.Light -> false
-        ThemeMode.Dark -> true
-    }
+    val dark = mode.isDark()
     val colors = if (dark) DarkLensColors else LightLensColors
+    val effectiveReduceMotion = reduceMotion || rememberDeviceReduceMotion()
     CompositionLocalProvider(
         LocalLensColors provides colors,
         LocalLensType provides DefaultLensType,
         LocalLensShapes provides DefaultLensShapes,
-        LocalReduceMotion provides reduceMotion,
+        LocalReduceMotion provides effectiveReduceMotion,
     ) {
         MaterialTheme(
             colorScheme = colors.toColorScheme(dark),

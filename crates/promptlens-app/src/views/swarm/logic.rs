@@ -216,7 +216,7 @@ pub fn template_glyph(id: SwarmTemplateId) -> &'static str {
         SwarmTemplateId::SwarmInvestigation => "⌕",
         SwarmTemplateId::SwarmTestRepair => "✓",
         SwarmTemplateId::Boost => "⚡",
-        SwarmTemplateId::Teamwork => "◎",
+        SwarmTemplateId::Teamwork => "⚇",
         SwarmTemplateId::Subagents => "↳",
     }
 }

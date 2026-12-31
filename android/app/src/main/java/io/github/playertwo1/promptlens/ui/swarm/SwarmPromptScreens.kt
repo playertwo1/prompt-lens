@@ -244,7 +244,8 @@ private fun TemplateRow(
     onSelect: () -> Unit,
 ) {
     LensListRow(
-        headline = "${stringResource(spec.id.titleRes)} (${spec.command})",
+        // U+2060 impede a quebra de linha entre a barra e o nome do comando.
+        headline = "${stringResource(spec.id.titleRes)} (${spec.command.replace("/", "/\u2060")})",
         supporting = stringResource(spec.id.whenRes),
         leading = { LensTile(spec.id.iconRes) },
         trailing = if (selected) ({ LensTile(R.drawable.ic_check, tint = LensTheme.colors.accent) }) else null,

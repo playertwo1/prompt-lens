@@ -10,7 +10,7 @@ pub fn brand(ui: &Ui) -> impl IntoElement {
             div()
                 .text_size(px(16.))
                 .text_color(ui.p.primary())
-                .child("◎"),
+                .child(crate::icons::mark("◎")),
         )
         .child(ui.title_md("PromptLens"))
 }
@@ -28,8 +28,8 @@ pub fn project_pill(
         .id("project-pill")
         .flex()
         .items_center()
-        .min_w_0()
-        .max_w(px(180.))
+        .flex_none()
+        .max_w(px(220.))
         .gap(px(6.))
         .px(px(10.))
         .py(px(4.))
@@ -48,7 +48,7 @@ pub fn project_pill(
                 .flex_none()
                 .text_size(px(TEXT_SMALL))
                 .text_color(p.text2())
-                .child("▣"),
+                .child(crate::icons::mark("▣")),
         )
         .child(ui.label(name).text_color(p.text()).min_w_0().truncate())
         .child(
@@ -56,7 +56,7 @@ pub fn project_pill(
                 .flex_none()
                 .text_size(px(TEXT_MICRO))
                 .text_color(p.muted())
-                .child("▾"),
+                .child(crate::icons::mark("▾")),
         )
         .on_activate(cx, |this, window, cx| {
             this.open_pop(Pop::Projects, window, cx)
@@ -89,7 +89,7 @@ pub fn level_pill(
             div()
                 .text_size(px(TEXT_SMALL))
                 .text_color(p.primary())
-                .child("≋"),
+                .child(crate::icons::mark("≋")),
         )
         .child(
             ui.mono(level_summary(ui, s.level), TEXT_MICRO)

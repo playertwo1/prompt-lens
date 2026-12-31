@@ -113,7 +113,7 @@ fun SettingsScreen(
             supporting = if (readyCount.isEmpty()) {
                 stringResource(R.string.settings_accounts_empty)
             } else {
-                stringResource(R.string.settings_accounts_ready, readyCount.size)
+                pluralStringResource(R.plurals.settings_accounts_ready, readyCount.size, readyCount.size)
             },
             leading = { LensTile(icon = R.drawable.ic_user) },
             trailing = { ChevronIcon() },
@@ -123,7 +123,7 @@ fun SettingsScreen(
         LensListRow(
             headline = stringResource(R.string.github_title),
             supporting = githubSupporting,
-            leading = { LensTile(icon = R.drawable.ic_nav_folder) },
+            leading = { LensTile(icon = R.drawable.ic_branch) },
             trailing = { ChevronIcon() },
             onClick = onOpenGitHub,
             horizontalPadding = 0.dp,

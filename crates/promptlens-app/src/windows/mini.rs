@@ -146,18 +146,21 @@ fn peek(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> A
                 d.border_b_0().rounded_t(px(RADIUS_MD))
             })
     };
-    pill.child(div().text_size(px(14.)).text_color(p.primary()).child("◎"))
-        .child(grip)
-        .tooltip(move |window, cx| {
-            gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-        })
-        .on_hover(cx.listener(|this, &hovered, window, cx| {
-            if hovered {
-                this.mini_expand(window, cx);
-            }
-        }))
-        .on_activate(cx, |this, window, cx| this.mini_expand(window, cx))
-        .into_any_element()
+    pill.child(
+        div()
+            .text_size(px(14.))
+            .text_color(p.primary())
+            .child(crate::icons::mark("◎")),
+    )
+    .child(grip)
+    .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+    .on_hover(cx.listener(|this, &hovered, window, cx| {
+        if hovered {
+            this.mini_expand(window, cx);
+        }
+    }))
+    .on_activate(cx, |this, window, cx| this.mini_expand(window, cx))
+    .into_any_element()
 }
 
 fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -> impl IntoElement {
@@ -185,7 +188,7 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
                 .flex_none()
                 .text_size(px(16.))
                 .text_color(p.primary())
-                .child("◎"),
+                .child(crate::icons::mark("◎")),
         )
         .child(
             div()
@@ -235,7 +238,7 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
                 })
                 .focusable_ring(this.focus.get("mini-auto-hide", cx), p)
                 .aria_label(pin_label.clone())
-                .child(if auto_hide { "◐" } else { "◉" })
+                .child(crate::icons::mark(if auto_hide { "◐" } else { "◉" }))
                 .tooltip(move |window, cx| {
                     gpui_component::tooltip::Tooltip::new(pin_label.clone()).build(window, cx)
                 })
@@ -260,7 +263,7 @@ fn header(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) ->
                 .hover(|h| h.bg(p.hover()).text_color(p.text()))
                 .focusable_ring(this.focus.get("mini-to-floating", cx), p)
                 .aria_label(ui.l.t("ui.floating_mode"))
-                .child("⤢")
+                .child(crate::icons::mark("⤢"))
                 .tooltip({
                     let tip = ui.l.t("ui.floating_mode");
                     move |window, cx| {
@@ -631,7 +634,7 @@ fn context_summary_bar(
                         .flex_none()
                         .text_size(px(TEXT_MICRO))
                         .text_color(if project_open { p.primary() } else { p.text2() })
-                        .child("▣"),
+                        .child(crate::icons::mark("▣")),
                 )
                 .child(
                     ui.micro(project_name)
@@ -650,7 +653,7 @@ fn context_summary_bar(
                         .flex_none()
                         .text_size(px(TEXT_MICRO))
                         .text_color(p.muted())
-                        .child("▾"),
+                        .child(crate::icons::mark("▾")),
                 )
                 .on_activate(cx, |this, window, cx| {
                     this.open_pop(Pop::Projects, window, cx)
@@ -686,7 +689,7 @@ fn context_summary_bar(
                         .flex_none()
                         .text_size(px(TEXT_MICRO))
                         .text_color(p.primary())
-                        .child("≋"),
+                        .child(crate::icons::mark("≋")),
                 )
                 .child(
                     ui.mono(level_short, TEXT_MICRO)
@@ -698,7 +701,7 @@ fn context_summary_bar(
                         .flex_none()
                         .text_size(px(TEXT_MICRO))
                         .text_color(p.muted())
-                        .child("▾"),
+                        .child(crate::icons::mark("▾")),
                 )
                 .on_activate(cx, |this, window, cx| this.open_pop(Pop::Level, window, cx)),
         )
@@ -736,7 +739,7 @@ fn context_summary_bar(
                         } else {
                             p.text2()
                         })
-                        .child("⎘"),
+                        .child(crate::icons::mark("⎘")),
                 )
                 .child(
                     ui.mono(attach_count_str, TEXT_MICRO)

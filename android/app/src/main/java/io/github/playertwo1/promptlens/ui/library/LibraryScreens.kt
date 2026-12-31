@@ -129,7 +129,7 @@ fun LibraryHomeContent(
     LensListRow(
         headline = stringResource(R.string.library_rules_title),
         supporting = stringResource(R.string.library_rules_detail, state.rules.count { it.enabled }),
-        leading = { LensTile(icon = R.drawable.ic_nav_folder, tint = colors.accent) },
+        leading = { LensTile(icon = R.drawable.ic_file, tint = colors.accent) },
         onClick = onOpenRules,
         horizontalPadding = 0.dp,
     )
@@ -170,7 +170,7 @@ fun QuickPromptsContent(
                 ) {
                     Text(
                         text = "%02d".format(slot),
-                        fontSize = 13.sp,
+                        style = LensTheme.type.caption,
                         fontWeight = FontWeight.Bold,
                         color = if (pinned != null) colors.accent else colors.textSecondary,
                     )
@@ -449,7 +449,7 @@ private fun PromptRevisionPreviewDialog(
                     Text(
                         text = stringResource(R.string.prompt_history_title_changed, revision.title),
                         color = colors.textSecondary,
-                        fontSize = 13.sp,
+                        style = LensTheme.type.caption,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
@@ -539,7 +539,7 @@ fun RulesContent(repo: LibraryRepository, state: LibraryState) {
     }
     if (state.rules.isEmpty() && !editorOpen) {
         LensEmptyState(
-            icon = R.drawable.ic_nav_folder,
+            icon = R.drawable.ic_file,
             title = stringResource(R.string.rules_empty_title),
             body = stringResource(R.string.rules_empty_body),
         )

@@ -905,7 +905,7 @@ pub(super) fn line(
                 .rounded(px(RADIUS_SM))
                 .bg(ui.p.card())
                 .text_color(ui.p.text())
-                .child(glyph),
+                .child(crate::icons::mark(glyph)),
         )
         .child(
             div()

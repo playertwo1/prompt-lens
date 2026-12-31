@@ -1044,24 +1044,6 @@ pub fn render_parsed_code_preview(
     box_div.into_any_element()
 }
 
-/// Bloco monospace escuro com numeração de linhas e destaque para placeholders `[REDACTED_*]`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "streaming uncached helper retained alongside cached preview renderer"
-    )
-)]
-pub fn redacted_code_preview(
-    ui: &Ui,
-    id: impl Into<gpui::ElementId>,
-    content: &str,
-    max_h: f32,
-) -> AnyElement {
-    let parsed = parse_code_preview(content);
-    render_parsed_code_preview(ui, id, &parsed, max_h)
-}
-
 /// Formata contagens compactas para UI (`850` -> `"850"`, `4200` -> `"4.2k"`).
 pub fn format_compact_count(count: usize) -> String {
     if count >= 1_000 {
@@ -1108,23 +1090,6 @@ pub fn format_packed_context_copied_toast_for(
             ("secrets", &secrets.to_string()),
         ],
     )
-}
-
-/// Toast localizado exibido após copiar o payload `<project_context>`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "XML-default wrapper retained for backwards compatibility and i18n unit tests"
-    )
-)]
-pub fn format_packed_context_copied_toast(
-    l: L,
-    items: usize,
-    tokens: usize,
-    secrets: usize,
-) -> String {
-    format_packed_context_copied_toast_for(l, ContextFormat::Xml, items, tokens, secrets)
 }
 
 /// Rótulo localizado do motivo de omissão retornado por `fit_budget_with_report`.
