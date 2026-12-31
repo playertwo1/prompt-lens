@@ -64,6 +64,7 @@ object SwarmDynamicPromptBuilder {
         adjustment: String? = null,
         lang: String = "pt-BR",
         redactor: (String) -> RedactionReport = ::redactSecretsDetailed,
+        roleContracts: List<RoleContract> = emptyList(),
     ): SwarmDynamicPrompt {
         var masked = 0
         fun safe(text: String, maxChars: Int): String {
@@ -93,6 +94,7 @@ object SwarmDynamicPromptBuilder {
                 appendLine("- Escreva o prompt final no idioma do pedido.")
                 appendLine()
                 appendStrategies(mode, openPoints = "em AVISOS e em `## Pontos em aberto`")
+                appendRoleContractsDirective(roleContracts, draft.target)
                 appendLine(commandRule(mode, draft.target, subagent))
                 if (mode == SwarmSelectionMode.Auto) appendLine("Explique em MOTIVO por que escolheu esses modelos ou nenhum.")
                 appendLine()
@@ -124,7 +126,11 @@ object SwarmDynamicPromptBuilder {
      * Diretiva para o [io.github.playertwo1.promptlens.editor.PayloadBuilder], sem contrato de cabeçalhos
      * de metadados. [activeCommand] é o comando já digitado pela pessoa, que o editor recoloca no início.
      */
-    fun resolveSystemDirective(mode: SwarmSelectionMode, activeCommand: String? = null): SwarmDirectiveResult {
+    fun resolveSystemDirective(
+        mode: SwarmSelectionMode,
+        activeCommand: String? = null,
+        roleContracts: List<RoleContract> = emptyList(),
+    ): SwarmDirectiveResult {
         if (mode == SwarmSelectionMode.Off) return SwarmDirectiveResult.Off
         if (mode != SwarmSelectionMode.Auto && mode.templates().isEmpty()) return SwarmDirectiveResult.EmptySelection
         val directive = buildString {
@@ -136,6 +142,7 @@ object SwarmDynamicPromptBuilder {
             appendLine("- Devolva somente o prompt final, sem metadados nem comentários sobre a escolha.")
             appendLine()
             appendStrategies(mode, openPoints = "em `## Pontos em aberto`")
+            appendRoleContractsDirective(roleContracts, SwarmTarget.Antigravity)
             appendLine(
                 if (activeCommand == null) {
                     commandRule(mode, SwarmTarget.Antigravity, subagent = null)
@@ -217,6 +224,26 @@ object SwarmDynamicPromptBuilder {
         appendLine("- Defina a quantidade de subagentes necessária e, para cada um: especialidade, objetivo, tarefas, entregável e critérios de validação. Inclua entradas e dependências só quando existirem.")
         appendLine("- Defina a coordenação: quem lidera, o que roda em paralelo, o que segue em sequência, quem faz a revisão cruzada e como o resultado é consolidado.")
         appendLine("- Se faltar informação, gere o prompt mesmo assim e registre as pendências em `## Pontos em aberto`.")
+    }
+
+    private fun StringBuilder.appendRoleContractsDirective(roleContracts: List<RoleContract>, target: SwarmTarget) {
+        if (roleContracts.isEmpty()) return
+        val validation = RoleContractValidator.validate(roleContracts, target = target)
+        appendLine()
+        appendLine("Contratos por papel (C4):")
+        appendLine("- ${RoleContractRenderer.NO_ASSUMED_SUCCESS_RULE}")
+        appendLine("- ${RoleContractRenderer.NO_ENFORCEMENT_DISCLAIMER}")
+        appendLine("- Mantenha um único comando inicial, um único prompt final e, somente se houver conflitos, uma só seção `## Pontos em aberto` sem verificações repetidas.")
+        appendLine("- Nomes internos (`esclarecer`, `planejar`, `revisar`) não equivalem automaticamente a IDs do catálogo.")
+        roleContracts.forEach { role ->
+            val skillText = role.skillRef?.let { "skill=${it.id}@v${it.version}" } ?: "sem-skill"
+            val scope = if (role.writePaths.isEmpty()) "somente-leitura" else "escrita=${role.writePaths.joinToString(",")}"
+            appendLine("- `${role.roleId}` ($skillText, ${role.producer}->${role.consumer}, $scope)")
+        }
+        if (validation.issues.isNotEmpty()) {
+            appendLine("Conflitos detectados localmente (registre em `## Pontos em aberto`):")
+            validation.issues.forEach { appendLine("- ${it.summary}") }
+        }
     }
 
     private fun StringBuilder.appendStrategies(mode: SwarmSelectionMode, openPoints: String) {
@@ -374,6 +401,7 @@ class SwarmPromptEnhancer(
         mode: SwarmSelectionMode,
         adjustment: String? = null,
         lang: String = "pt-BR",
+        roleContracts: List<RoleContract> = emptyList(),
     ): SwarmEnhanceResult {
         if (mode == SwarmSelectionMode.Off || (mode is SwarmSelectionMode.Combined && mode.templateIds.isEmpty())) {
             return SwarmEnhanceResult.Failed(FailureReason.SwarmUnavailable)
@@ -381,7 +409,7 @@ class SwarmPromptEnhancer(
         if (draft.goal.isBlank()) return SwarmEnhanceResult.Failed(FailureReason.Unexpected)
         val activeImprover = improver ?: return SwarmEnhanceResult.Failed(FailureReason.NoProvider)
         val prompt = try {
-            SwarmDynamicPromptBuilder.build(draft, mode, adjustment, lang, redactor)
+            SwarmDynamicPromptBuilder.build(draft, mode, adjustment, lang, redactor, roleContracts)
         } catch (_: RuntimeException) {
             return SwarmEnhanceResult.Failed(FailureReason.RedactionFailed)
         }

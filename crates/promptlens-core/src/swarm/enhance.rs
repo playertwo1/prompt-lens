@@ -252,6 +252,10 @@ pub fn swarm_context_blocks(
     for note in &draft.context_notes {
         push(&note.label, note.text.clone());
     }
+    if !draft.role_contracts.is_empty() {
+        let block = super::contracts::format_contracts_for_enhance(&draft.role_contracts, true);
+        push("contratos de papel e entrega", block);
+    }
     blocks
 }
 
@@ -488,6 +492,16 @@ pub fn try_build_swarm_system_directive(
     mode: &SwarmSelectionMode,
     lang: Lang,
 ) -> Result<Option<String>, SwarmEnhanceError> {
+    try_build_swarm_system_directive_with_contracts(mode, &[], lang)
+}
+
+/// Como [`try_build_swarm_system_directive`], incluindo contratos concisos de papel/entrega (C4.4)
+/// quando fornecidos. Não impõe contratos longos para tarefas simples.
+pub fn try_build_swarm_system_directive_with_contracts(
+    mode: &SwarmSelectionMode,
+    contracts: &[super::contracts::RoleStepContract],
+    lang: Lang,
+) -> Result<Option<String>, SwarmEnhanceError> {
     if mode.is_off() {
         return Ok(None);
     }
@@ -501,13 +515,21 @@ pub fn try_build_swarm_system_directive(
     let mode_rule = mode_rule(mode, pt);
     let rules = team_rules(&command_rule(mode, &selected, pt), pt);
     let strategies = sanitize_data_block(&catalog(ids, pt), SAFE_CONTEXT_CHARS);
+    let contracts_block = if contracts.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\n{}",
+            super::contracts::format_contracts_for_enhance(contracts, pt)
+        )
+    };
     Ok(Some(if pt {
         format!(
             "Enxame ativo, escolhido pelo usuário para este prompt. Quando houver uma equipe, esta escolha prevalece sobre a regra geral de não mandar delegar a subagentes e pode acrescentar seções de equipe e coordenação ao formato pedido.\n\
 {mode_rule}\n\
 {rules}\n\
 - Escreva os títulos no idioma do prompt final e devolva só o prompt, sem cabeçalhos de metadados nem explicação da escolha.\n\n\
-Estratégias de referência:\n{DATA_START}\n{strategies}\n{DATA_END}"
+Estratégias de referência:\n{DATA_START}\n{strategies}\n{DATA_END}{contracts_block}"
         )
     } else {
         format!(
@@ -515,7 +537,7 @@ Estratégias de referência:\n{DATA_START}\n{strategies}\n{DATA_END}"
 {mode_rule}\n\
 {rules}\n\
 - Write the headings in the language of the final prompt and return only the prompt, with no metadata headers and no explanation of the choice.\n\n\
-Reference strategies:\n{DATA_START}\n{strategies}\n{DATA_END}"
+Reference strategies:\n{DATA_START}\n{strategies}\n{DATA_END}{contracts_block}"
         )
     }))
 }
@@ -1065,5 +1087,26 @@ mod tests {
                 assert_eq!(directive.matches(DATA_END).count(), 1);
             }
         }
+    }
+
+    #[test]
+    fn c4_4_enhance_directive_integrates_contracts_without_bloating_simple_tasks() {
+        let mode = SwarmSelectionMode::Auto;
+        let plain = try_build_swarm_system_directive_with_contracts(&mode, &[], Lang::PtBr)
+            .unwrap()
+            .unwrap();
+        assert!(!plain.contains("Contratos de papel e entrega"));
+
+        let contracts = super::super::contracts::pilot_esclarecer_planejar_revisar_contracts();
+        let with_contracts =
+            try_build_swarm_system_directive_with_contracts(&mode, &contracts, Lang::PtBr)
+                .unwrap()
+                .unwrap();
+        assert!(with_contracts.contains("Contratos de papel e entrega"));
+        assert!(with_contracts.contains("não imponha contratos longos para tarefas simples"));
+        assert!(with_contracts.contains("um comando inicial"));
+        assert!(with_contracts.contains("nenhuma verificação repetida"));
+        assert!(with_contracts.contains("Não presuma sucesso de etapa dependente"));
+        assert!(!with_contracts.contains("[["));
     }
 }
