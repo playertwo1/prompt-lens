@@ -153,43 +153,18 @@ fn cached_line_diff_in(cache: &LineDiffCache, before: &str, after: &str) -> Rc<V
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PackedContextFingerprint {
-    hash: u64,
-    active_count: usize,
-    total_bytes: usize,
+    context_revision: u64,
     format: ContextFormat,
     line_numbers: bool,
     token_encoding: promptlens_core::tokens::TokenEncoding,
 }
 
 fn packed_context_fingerprint(s: &AppState) -> PackedContextFingerprint {
-    let mut hasher = DefaultHasher::new();
-    let mut active_count = 0usize;
-    let mut total_bytes = 0usize;
-    for item in s.context.iter().filter(|c| !s.excluded.contains(&c.id)) {
-        active_count += 1;
-        total_bytes += item.id.len()
-            + item.kind.len()
-            + item.label.len()
-            + item.note.as_deref().map_or(0, str::len)
-            + item.content.len();
-        item.id.hash(&mut hasher);
-        item.kind.hash(&mut hasher);
-        item.label.hash(&mut hasher);
-        item.note.as_deref().hash(&mut hasher);
-        item.content.hash(&mut hasher);
-    }
-    active_count.hash(&mut hasher);
-    s.context_export_format.hash(&mut hasher);
-    s.context_export_line_numbers.hash(&mut hasher);
-    let token_encoding = s.token_encoding();
-    token_encoding.hash(&mut hasher);
     PackedContextFingerprint {
-        hash: hasher.finish(),
-        active_count,
-        total_bytes,
+        context_revision: s.context_revision,
         format: s.context_export_format,
         line_numbers: s.context_export_line_numbers,
-        token_encoding,
+        token_encoding: s.token_encoding(),
     }
 }
 

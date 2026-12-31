@@ -1497,8 +1497,7 @@ pub fn packed_context_preview_panel(
                                         )
                                         .on_activate(cx, |this, _window, cx| {
                                             this.st.update(cx, |s, cx| {
-                                                if s.context_export_format != ContextFormat::Xml {
-                                                    s.context_export_format = ContextFormat::Xml;
+                                                if s.set_context_export_format(ContextFormat::Xml) {
                                                     cx.notify();
                                                 }
                                             });
@@ -1531,11 +1530,9 @@ pub fn packed_context_preview_panel(
                                         )
                                         .on_activate(cx, |this, _window, cx| {
                                             this.st.update(cx, |s, cx| {
-                                                if s.context_export_format
-                                                    != ContextFormat::Markdown
-                                                {
-                                                    s.context_export_format =
-                                                        ContextFormat::Markdown;
+                                                if s.set_context_export_format(
+                                                    ContextFormat::Markdown,
+                                                ) {
                                                     cx.notify();
                                                 }
                                             });
@@ -1566,8 +1563,7 @@ pub fn packed_context_preview_panel(
                                 )
                                 .on_activate(cx, |this, _window, cx| {
                                     this.st.update(cx, |s, cx| {
-                                        s.context_export_line_numbers =
-                                            !s.context_export_line_numbers;
+                                        s.toggle_context_export_line_numbers();
                                         cx.notify();
                                     });
                                 }),
@@ -1627,42 +1623,23 @@ pub fn packed_context_preview_panel(
         .into_any_element()
 }
 
-fn filter_token_tree_node(
-    node: &promptlens_core::context::TokenTreeNode,
-    min_tokens: usize,
-) -> Option<promptlens_core::context::TokenTreeNode> {
-    if node.tokens < min_tokens {
-        return None;
-    }
-    if !node.is_dir {
-        return Some(node.clone());
-    }
-    let children = node
-        .children
-        .iter()
-        .filter_map(|c| filter_token_tree_node(c, min_tokens))
-        .collect();
-    Some(promptlens_core::context::TokenTreeNode {
-        name: node.name.clone(),
-        path: node.path.clone(),
-        is_dir: true,
-        tokens: node.tokens,
-        chars: node.chars,
-        file_count: node.file_count,
-        children,
-    })
-}
-
-fn flatten_token_tree_rows<'a>(
+pub(super) fn flatten_token_tree_rows<'a>(
     node: &'a promptlens_core::context::TokenTreeNode,
     depth: usize,
+    min_tokens: usize,
     collapsed: &std::collections::HashSet<String>,
     out: &mut Vec<(&'a promptlens_core::context::TokenTreeNode, usize)>,
 ) {
+    if node.tokens < min_tokens {
+        return;
+    }
     for child in &node.children {
+        if child.tokens < min_tokens {
+            continue;
+        }
         out.push((child, depth));
         if child.is_dir && !collapsed.contains(&child.path) {
-            flatten_token_tree_rows(child, depth + 1, collapsed, out);
+            flatten_token_tree_rows(child, depth + 1, min_tokens, collapsed, out);
         }
     }
 }
@@ -1676,11 +1653,8 @@ fn render_token_tree_panel(
 ) -> AnyElement {
     let p = ui.p;
     let min_tokens = this.token_tree_min_tokens;
-    let filtered = filter_token_tree_node(root, min_tokens);
     let mut rows = Vec::new();
-    if let Some(ref tree) = filtered {
-        flatten_token_tree_rows(tree, 0, &this.collapsed_token_dirs, &mut rows);
-    }
+    flatten_token_tree_rows(root, 0, min_tokens, &this.collapsed_token_dirs, &mut rows);
 
     let thresholds: [(usize, String); 4] = [
         (0, ui.l.t("ui.token_tree_all").to_string()),

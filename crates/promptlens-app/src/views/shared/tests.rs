@@ -1175,3 +1175,140 @@ fn token_tree_visibility_requires_both_toggle_and_payload() {
     assert!(!should_show_token_tree(true, false));
     assert!(should_show_token_tree(true, true));
 }
+
+#[test]
+fn flatten_token_tree_rows_filters_thresholds_and_collapsed_dirs_by_reference() {
+    use promptlens_core::context::TokenTreeNode;
+    use std::collections::HashSet;
+
+    let leaf_tiny = TokenTreeNode {
+        name: "tiny.rs".into(),
+        path: "src/tiny.rs".into(),
+        is_dir: false,
+        tokens: 50,
+        chars: 200,
+        file_count: 1,
+        children: Vec::new(),
+    };
+    let leaf_medium = TokenTreeNode {
+        name: "medium.rs".into(),
+        path: "src/medium.rs".into(),
+        is_dir: false,
+        tokens: 250,
+        chars: 1_000,
+        file_count: 1,
+        children: Vec::new(),
+    };
+    let leaf_large = TokenTreeNode {
+        name: "large.rs".into(),
+        path: "src/large.rs".into(),
+        is_dir: false,
+        tokens: 700,
+        chars: 2_800,
+        file_count: 1,
+        children: Vec::new(),
+    };
+    let dir_src = TokenTreeNode {
+        name: "src".into(),
+        path: "src".into(),
+        is_dir: true,
+        tokens: 1_000,
+        chars: 4_000,
+        file_count: 3,
+        children: vec![leaf_tiny, leaf_medium, leaf_large],
+    };
+    let dir_docs = TokenTreeNode {
+        name: "docs".into(),
+        path: "docs".into(),
+        is_dir: true,
+        tokens: 1_200,
+        chars: 4_800,
+        file_count: 1,
+        children: vec![TokenTreeNode {
+            name: "guide.md".into(),
+            path: "docs/guide.md".into(),
+            is_dir: false,
+            tokens: 1_200,
+            chars: 4_800,
+            file_count: 1,
+            children: Vec::new(),
+        }],
+    };
+    let root = TokenTreeNode {
+        name: "root".into(),
+        path: String::new(),
+        is_dir: true,
+        tokens: 2_200,
+        chars: 8_800,
+        file_count: 4,
+        children: vec![dir_src, dir_docs],
+    };
+
+    let empty_collapsed = HashSet::new();
+
+    // Threshold 0 includes every node and borrows directly from `root`.
+    let mut rows_0 = Vec::new();
+    context_preview::flatten_token_tree_rows(&root, 0, 0, &empty_collapsed, &mut rows_0);
+    let paths_0: Vec<(&str, usize)> = rows_0.iter().map(|(n, d)| (n.path.as_str(), *d)).collect();
+    assert_eq!(
+        paths_0,
+        vec![
+            ("src", 0),
+            ("src/tiny.rs", 1),
+            ("src/medium.rs", 1),
+            ("src/large.rs", 1),
+            ("docs", 0),
+            ("docs/guide.md", 1),
+        ]
+    );
+    assert!(std::ptr::eq(rows_0[0].0, &root.children[0]));
+    assert!(std::ptr::eq(rows_0[1].0, &root.children[0].children[0]));
+
+    // Threshold 100 omits tiny.rs (50t).
+    let mut rows_100 = Vec::new();
+    context_preview::flatten_token_tree_rows(&root, 0, 100, &empty_collapsed, &mut rows_100);
+    let paths_100: Vec<&str> = rows_100.iter().map(|(n, _)| n.path.as_str()).collect();
+    assert_eq!(
+        paths_100,
+        vec![
+            "src",
+            "src/medium.rs",
+            "src/large.rs",
+            "docs",
+            "docs/guide.md"
+        ]
+    );
+
+    // Threshold 500 omits tiny.rs (50t) and medium.rs (250t).
+    let mut rows_500 = Vec::new();
+    context_preview::flatten_token_tree_rows(&root, 0, 500, &empty_collapsed, &mut rows_500);
+    let paths_500: Vec<&str> = rows_500.iter().map(|(n, _)| n.path.as_str()).collect();
+    assert_eq!(
+        paths_500,
+        vec!["src", "src/large.rs", "docs", "docs/guide.md"]
+    );
+
+    // Threshold 1000 keeps dirs >= 1000 and docs/guide.md (1200t), omitting src leaves (< 1000t).
+    let mut rows_1000 = Vec::new();
+    context_preview::flatten_token_tree_rows(&root, 0, 1_000, &empty_collapsed, &mut rows_1000);
+    let paths_1000: Vec<&str> = rows_1000.iter().map(|(n, _)| n.path.as_str()).collect();
+    assert_eq!(paths_1000, vec!["src", "docs", "docs/guide.md"]);
+
+    // Threshold above root.tokens yields no rows.
+    let mut rows_high = Vec::new();
+    context_preview::flatten_token_tree_rows(&root, 0, 5_000, &empty_collapsed, &mut rows_high);
+    assert!(rows_high.is_empty());
+
+    // Collapsing a directory hides its children while preserving the directory row itself.
+    let collapsed = HashSet::from(["src".to_string()]);
+    let mut rows_collapsed = Vec::new();
+    context_preview::flatten_token_tree_rows(&root, 0, 0, &collapsed, &mut rows_collapsed);
+    let paths_collapsed: Vec<(&str, usize)> = rows_collapsed
+        .iter()
+        .map(|(n, d)| (n.path.as_str(), *d))
+        .collect();
+    assert_eq!(
+        paths_collapsed,
+        vec![("src", 0), ("docs", 0), ("docs/guide.md", 1)]
+    );
+}

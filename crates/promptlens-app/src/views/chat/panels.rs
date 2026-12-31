@@ -94,12 +94,34 @@ pub(super) struct Excerpts {
     source: SourceRef,
     parts: Vec<String>,
     selected: BTreeSet<usize>,
+    selected_tokens: usize,
     stale: bool,
     truncated: bool,
     first_sheet_only: bool,
     changed: bool,
     masked: usize,
     error: Option<&'static str>,
+}
+
+impl Excerpts {
+    fn recompute_selected_tokens(&mut self) {
+        if self.selected.is_empty() {
+            self.selected_tokens = 0;
+            return;
+        }
+        let picked: Vec<usize> = self.selected.iter().copied().collect();
+        self.selected_tokens = tokens_of(&join_excerpts(&self.parts, &picked));
+    }
+
+    fn update_selection(&mut self, change: impl FnOnce(&mut Self)) {
+        self.error = None;
+        change(self);
+        self.recompute_selected_tokens();
+    }
+}
+
+fn excerpts_budget_tokens(chosen: &Excerpts) -> usize {
+    chosen.selected_tokens
 }
 
 fn open(
@@ -702,6 +724,7 @@ fn loaded(source: SourceRef, result: Option<SourceReadResult>) -> Sources {
         return Sources::Excerpts(Box::new(Excerpts {
             source: result.source,
             selected: BTreeSet::new(),
+            selected_tokens: 0,
             parts,
             stale: result.stale,
             truncated: result.truncated,
@@ -1279,8 +1302,7 @@ fn sources_view(
 
 fn set_selection(this: &mut PromptLens, change: impl FnOnce(&mut Excerpts)) {
     if let Panel::Sources(Sources::Excerpts(chosen)) = &mut this.areas.chat.panel {
-        chosen.error = None;
-        change(chosen);
+        chosen.update_selection(change);
     }
 }
 
@@ -1356,8 +1378,7 @@ fn excerpts(
                 }),
         );
     }
-    let picked: Vec<usize> = chosen.selected.iter().copied().collect();
-    let n = tokens_of(&join_excerpts(&chosen.parts, &picked)).to_string();
+    let n = excerpts_budget_tokens(chosen).to_string();
     out = out
         .child(ui.micro(ui.l.f("ui.chat_source_budget", &[("n", &n)])))
         .child(ui.body_sm(ui.l.t("ui.chat_source_only_selected")));
@@ -1685,4 +1706,93 @@ fn customize_section_view(
                 .when(can_restore, |b| b.on_activate(cx, restore_section)),
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use promptlens_core::agent_chat::AccountRef;
+
+    fn sample_source() -> SourceRef {
+        SourceRef {
+            id: "src-1".into(),
+            project_key: "proj-1".into(),
+            kind: SourceKind::GitHub,
+            account: AccountRef::new("github", "octocat"),
+            item_id: "owner/repo:README.md".into(),
+            name: "README.md".into(),
+            path: Some("README.md".into()),
+            revision: "abc1234".into(),
+            mime_type: "text/markdown".into(),
+            linked_at: 1_700_000_000_000,
+            read_at: Some(1_700_000_000_000),
+            container: Some("owner/repo".into()),
+            branch: Some("main".into()),
+        }
+    }
+
+    fn sample_excerpts() -> Excerpts {
+        let content = "First paragraph with several words.\n\nSecond paragraph with more words.\n\nThird paragraph at the end.";
+        let result = SourceReadResult {
+            state: SourceState::Ok,
+            source: sample_source(),
+            content: Some(content.into()),
+            masked: 0,
+            truncated: false,
+            first_sheet_only: false,
+            from_cache: false,
+            revision_changed: false,
+            stale: false,
+            discarded: false,
+        };
+        match loaded(sample_source(), Some(result)) {
+            Sources::Excerpts(excerpts) => *excerpts,
+            _ => panic!("expected Sources::Excerpts"),
+        }
+    }
+
+    #[test]
+    fn excerpts_selected_tokens_updates_on_select_all_toggle_and_clear() {
+        let mut excerpts = sample_excerpts();
+        assert!(excerpts.parts.len() >= 2);
+        assert_eq!(excerpts.selected_tokens, 0);
+
+        // Select all updates cached token count to match exact BPE count of joined parts.
+        excerpts.error = Some("ui.chat_source_too_large");
+        excerpts.update_selection(|e| e.selected = (0..e.parts.len()).collect());
+        let all_indices: Vec<usize> = (0..excerpts.parts.len()).collect();
+        let expected_all = tokens_of(&join_excerpts(&excerpts.parts, &all_indices));
+        assert!(expected_all > 0);
+        assert_eq!(excerpts.selected_tokens, expected_all);
+        assert_eq!(excerpts.error, None);
+
+        // Toggling off a single excerpt recomputes the cached count for remaining excerpts.
+        excerpts.update_selection(|e| {
+            e.selected.remove(&0);
+        });
+        let without_first: Vec<usize> = excerpts.selected.iter().copied().collect();
+        let expected_without_first = tokens_of(&join_excerpts(&excerpts.parts, &without_first));
+        assert_eq!(excerpts.selected_tokens, expected_without_first);
+        assert!(excerpts.selected_tokens < expected_all);
+
+        // Toggling that excerpt back on restores the full token count.
+        excerpts.update_selection(|e| {
+            e.selected.insert(0);
+        });
+        assert_eq!(excerpts.selected_tokens, expected_all);
+
+        // Clearing all resets selected_tokens to 0.
+        excerpts.update_selection(|e| e.selected.clear());
+        assert_eq!(excerpts.selected_tokens, 0);
+    }
+
+    #[test]
+    fn excerpts_render_budget_reads_cached_selected_tokens_without_recomputing() {
+        let mut excerpts = sample_excerpts();
+        excerpts.selected.insert(0);
+        // Set a sentinel value that does not match tokens_of(parts[0]) to prove
+        // render budget reads the cached field directly instead of calling tokens_of.
+        excerpts.selected_tokens = 9_999;
+        assert_eq!(excerpts_budget_tokens(&excerpts), 9_999);
+    }
 }

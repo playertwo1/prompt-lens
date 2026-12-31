@@ -1068,6 +1068,7 @@ impl PromptLens {
                 s.session_hydrated = true;
                 s.attachments = snap.attachments;
                 s.excluded = snap.excluded;
+                s.bump_context_revision();
                 s.project = snap.project;
                 s.level = snap.level;
                 s.quick = snap.quick;
