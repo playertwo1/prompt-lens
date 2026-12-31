@@ -337,6 +337,8 @@ pub struct PromptLens {
     pub show_omitted_context: bool,
     pub show_token_tree: bool,
     pub show_budget_popover: bool,
+    pub active_directive_popover: Option<crate::views::shared::DirectiveBadgeKind>,
+    pub ab_origins_open: bool,
     pub collapsed_token_dirs: std::collections::HashSet<String>,
     pub token_tree_min_tokens: usize,
     pub inspect_pre_send_secrets: bool,

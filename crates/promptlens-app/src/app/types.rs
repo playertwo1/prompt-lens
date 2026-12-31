@@ -1000,6 +1000,8 @@ impl PromptLens {
             show_omitted_context: false,
             show_token_tree: false,
             show_budget_popover: false,
+            active_directive_popover: None,
+            ab_origins_open: false,
             collapsed_token_dirs: std::collections::HashSet::new(),
             token_tree_min_tokens: 0,
             inspect_pre_send_secrets: false,

@@ -8,12 +8,12 @@ use crate::app::{Pop, PromptLens};
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, TEXT_MICRO, TITLEBAR_HEIGHT};
 use crate::views::shared::{
-    brand, composer_card, context_strip, delivery_bar, drag_region, dropped_attachments_banner,
-    expand_button, failure_view, fallback_log, level_pill, model_indicator,
-    optimization_target_toggle, overlay, paste_recovery_banner, progress_view, project_pill,
-    quick_pills, quick_prompts_trigger, result_badge, result_body_card, result_header,
-    secrets_banner, settings_button, setup_card, shortcut_hint, streaming_badge, truncation_banner,
-    window_controls,
+    active_directives_strip, brand, composer_card, context_strip, delivery_bar, drag_region,
+    dropped_attachments_banner, expand_button, failure_view, fallback_log, level_pill,
+    model_indicator, optimization_target_toggle, origins_panel, overlay, paste_recovery_banner,
+    progress_view, project_pill, quick_pills, quick_prompts_trigger, result_badge,
+    result_body_card, result_header, secrets_banner, settings_button, setup_card, shortcut_hint,
+    streaming_badge, truncation_banner, window_controls,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
@@ -231,6 +231,17 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                                 }),
                         )
                         .into_any_element()
+                })
+                .children(active_directives_strip(this, ui, s, "floating", false, cx))
+                .when(s.origins_preview_open, |d| {
+                    let prompt = this.composer_text(cx);
+                    let resolved = s.resolve_editor_instructions(&prompt);
+                    d.child(origins_panel(
+                        ui,
+                        "floating-origins-panel",
+                        &resolved.origins,
+                        180.,
+                    ))
                 })
                 .children(slots)
                 .child(match &s.phase {
