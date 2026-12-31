@@ -259,7 +259,7 @@ fun EditorPanel(
         modifier = modifier.animateContentSize(animationSpec = contentSpec),
         verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
     ) {
-        if (compact) targetSelector()
+        targetSelector()
         LensEditorField(
             state = fieldState,
             placeholder = stringResource(R.string.editor_placeholder),
@@ -380,10 +380,15 @@ fun EditorPanel(
             SkillDynamicPromptBuilder.allPromptSkills(catalogState?.imported.orEmpty())
         }
         if (compact) {
-            CompactActiveDirectivesChip(
+            CompactModeAndDirectivesBar(
+                activeMode = draft.mode,
+                modeLabels = modeLabels,
+                modes = modes,
+                structureId = draft.structureId,
                 skillSelection = draft.skillSelection,
                 swarmSelection = draft.swarmSelection,
                 availableSkills = availableSkills,
+                onSelectMode = session::setMode,
                 onOpenModes = onOpenModes,
             )
         }
@@ -483,7 +488,6 @@ fun EditorPanel(
             }
         }
         if (!compact) {
-            targetSelector()
             // Os atalhos levam o rascunho junto; sem texto, o Início já mostra as opções de começo.
             val written = draft.text.isNotBlank()
             Column {
@@ -619,6 +623,82 @@ private fun EditorSkillSelector(
                 if (selection.skillIds.isEmpty()) {
                     LensCaption(stringResource(R.string.skills_dynamic_pick_one))
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactModeAndDirectivesBar(
+    activeMode: EditorMode,
+    modeLabels: List<String>,
+    modes: List<EditorMode>,
+    structureId: String?,
+    skillSelection: SkillSelectionMode,
+    swarmSelection: SwarmSelectionMode,
+    availableSkills: List<Skill>,
+    onSelectMode: (EditorMode) -> Unit,
+    onOpenModes: () -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val activeIndex = modes.indexOf(activeMode).coerceAtLeast(0)
+    val baseModeLabel = modeLabels.getOrElse(activeIndex) { activeMode.name }
+    val chipLabel = if (structureId != null) {
+        stringResource(R.string.editor_mode_chip_structured, baseModeLabel)
+    } else {
+        baseModeLabel
+    }
+    val modeCd = stringResource(R.string.editor_mode_chip_cd, chipLabel)
+    val modeState = stringResource(if (expanded) R.string.state_expanded else R.string.state_collapsed)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LensFilterChip(
+                label = chipLabel,
+                selected = expanded || activeMode != EditorMode.Auto || structureId != null,
+                onClick = { expanded = !expanded },
+                modifier = Modifier
+                    .semantics {
+                        contentDescription = modeCd
+                        stateDescription = modeState
+                    }
+                    .testTag("compact_mode_chip"),
+            )
+            CompactActiveDirectivesChip(
+                skillSelection = skillSelection,
+                swarmSelection = swarmSelection,
+                availableSkills = availableSkills,
+                onOpenModes = onOpenModes,
+            )
+        }
+        if (expanded) {
+            FlowRow(
+                modifier = Modifier.testTag("compact_mode_selector"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                modes.forEachIndexed { index, mode ->
+                    LensFilterChip(
+                        label = modeLabels.getOrElse(index) { mode.name },
+                        selected = mode == activeMode,
+                        onClick = {
+                            onSelectMode(mode)
+                            expanded = false
+                        },
+                        modifier = Modifier.testTag("compact_mode_option_${mode.name.lowercase()}"),
+                    )
+                }
+                LensFilterChip(
+                    label = stringResource(R.string.action_modes_advanced),
+                    selected = false,
+                    onClick = {
+                        expanded = false
+                        onOpenModes()
+                    },
+                    modifier = Modifier.testTag("compact_open_modes_btn"),
+                )
             }
         }
     }

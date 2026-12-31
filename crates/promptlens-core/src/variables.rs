@@ -7,6 +7,7 @@
 
 use crate::rules::Structure;
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -20,6 +21,10 @@ pub struct Variables {
     pub time: Option<String>,
     pub datetime: Option<String>,
     pub selection: Option<String>,
+    /// Variáveis capturadas de grupos nomeados de gatilhos regex (`(?P<nome>...)`).
+    /// Variáveis vivas nativas (`branch`, `workspace`, `clipboard`, `date`, `time`, `datetime`,
+    /// `selection`) têm precedência explícita sobre capturas de mesmo nome.
+    pub captures: BTreeMap<String, String>,
 }
 
 impl Variables {
@@ -45,6 +50,7 @@ impl Variables {
             time: None,
             datetime: None,
             selection: None,
+            captures: BTreeMap::new(),
         }
     }
 
@@ -58,6 +64,18 @@ impl Variables {
         self
     }
 
+    /// Associa grupos nomeados capturados por gatilhos regex para resolução em `{{nome}}`.
+    /// Chaves são normalizadas em minúsculas para acompanhar a resolução case-insensitive.
+    pub fn with_captures(mut self, captures: impl IntoIterator<Item = (String, String)>) -> Self {
+        for (k, v) in captures {
+            let key = k.trim().to_ascii_lowercase();
+            if !key.is_empty() {
+                self.captures.insert(key, v);
+            }
+        }
+        self
+    }
+
     fn value(&self, name: &str) -> Option<&str> {
         match name {
             "branch" => self.branch.as_deref(),
@@ -67,7 +85,7 @@ impl Variables {
             "time" => self.time.as_deref(),
             "datetime" => self.datetime.as_deref(),
             "selection" => self.selection.as_deref(),
-            _ => None,
+            other => self.captures.get(other).map(String::as_str),
         }
     }
 }
@@ -929,6 +947,7 @@ mod tests {
             time: Some("14:35".into()),
             datetime: Some("2026-12-13 14:35".into()),
             selection: Some("let x = 1;".into()),
+            captures: BTreeMap::new(),
         }
     }
 

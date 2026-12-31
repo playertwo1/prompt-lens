@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -40,6 +41,7 @@ import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.agent.ChatSession
 import io.github.playertwo1.promptlens.agent.DraftAttachOutcome
 import io.github.playertwo1.promptlens.agent.SessionStore
+import io.github.playertwo1.promptlens.core.TokenEncoding
 import io.github.playertwo1.promptlens.core.redactSecretsDetailed
 import io.github.playertwo1.promptlens.editor.AttachOutcome
 import io.github.playertwo1.promptlens.editor.Attachment
@@ -71,6 +73,7 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -340,10 +343,20 @@ private fun UseExcerpts(
         )
     }
     val tokenEncoding by editor.tokenEncoding.collectAsStateWithLifecycle()
-    val tokens = remember(text, tokenEncoding) { estimateTokens(text, tokenEncoding) }
-    val over = chosen == null && tokens > budgetForLevel(editorState.draft.level)
+    val tokens by produceState<Int?>(initialValue = null, text, tokenEncoding) {
+        value = estimateSourcePreviewTokens(text, tokenEncoding)
+    }
+    val over = isSourceOverBudget(
+        tokens = tokens,
+        destinationIsEditor = chosen == null,
+        budget = budgetForLevel(editorState.draft.level),
+    )
+    val budgetCaption = when (val count = tokens) {
+        null -> stringResource(R.string.source_budget_calculating)
+        else -> stringResource(if (over) R.string.source_budget_over else R.string.source_budget, count)
+    }
     LensCaption(
-        stringResource(if (over) R.string.source_budget_over else R.string.source_budget, tokens),
+        budgetCaption,
         Modifier.padding(top = 10.dp, bottom = 12.dp),
     )
     LensNote(stringResource(R.string.source_only_selected))
@@ -382,6 +395,22 @@ private fun UseExcerpts(
 }
 
 private const val MAX_DESTINATIONS = 5
+
+/** Estima tokens fora da main thread para evitar travamentos com jtokkit em fontes grandes. */
+internal suspend fun estimateSourcePreviewTokens(
+    text: String,
+    tokenEncoding: TokenEncoding,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): Int = withContext(dispatcher) {
+    estimateTokens(text, tokenEncoding)
+}
+
+/** Só sinaliza estouro de orçamento depois que a contagem assíncrona termina. */
+internal fun isSourceOverBudget(
+    tokens: Int?,
+    destinationIsEditor: Boolean,
+    budget: Int,
+): Boolean = destinationIsEditor && tokens != null && tokens > budget
 
 @Composable
 private fun DestinationRow(name: String, detail: String, icon: Int, selected: Boolean, onSelect: () -> Unit) {

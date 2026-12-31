@@ -1300,6 +1300,11 @@ const TABLE: &[Entry] = &[
         "Invalid trigger dropped: {trigger}",
     ),
     (
+        "ui.quick_import_warn_invalid_regex_trigger",
+        "Regex inválido descartado ({trigger}): {reason}",
+        "Invalid regex trigger dropped ({trigger}): {reason}",
+    ),
+    (
         "ui.quick_import_warn_duplicate_trigger",
         "Gatilho duplicado no arquivo: {trigger}",
         "Duplicate trigger in file: {trigger}",
@@ -2118,6 +2123,43 @@ const TABLE: &[Entry] = &[
         "Já existe outro snippet com este gatilho neste escopo.",
         "Another snippet already uses this trigger in this scope.",
     ),
+    ("ui.quick_trigger_mode_literal", "Literal", "Literal"),
+    ("ui.quick_trigger_mode_regex", "Regex", "Regex"),
+    (
+        "ui.quick_trigger_regex_captures",
+        "Variáveis capturadas: {vars}",
+        "Captured variables: {vars}",
+    ),
+    (
+        "ui.err_quick_trigger_regex_invalid",
+        "Padrão regex inválido.",
+        "Invalid regex pattern.",
+    ),
+    (
+        "ui.err_quick_trigger_regex_empty_match",
+        "O padrão regex não pode casar com texto vazio.",
+        "Regex pattern must not match empty text.",
+    ),
+    (
+        "ui.err_quick_trigger_regex_too_long",
+        "O padrão regex excede o limite máximo de caracteres.",
+        "Regex pattern exceeds the maximum length.",
+    ),
+    (
+        "ui.err_quick_trigger_regex_multiline",
+        "O padrão regex não pode conter quebras de linha.",
+        "Regex pattern cannot contain line breaks.",
+    ),
+    (
+        "ui.err_folder_filter_trigger_conflict",
+        "Este filtro cria conflito de gatilho para: {triggers}",
+        "This filter creates a trigger conflict for: {triggers}",
+    ),
+    (
+        "ui.err_folder_delete_trigger_conflict",
+        "Não é possível excluir a pasta porque causaria conflito de gatilho para: {triggers}",
+        "Cannot delete folder because it would create a trigger conflict for: {triggers}",
+    ),
     ("ui.trigger_pop_title", "Triggers", "Triggers"),
     ("ui.trigger_pop_expand", "expandir", "expand"),
     ("ui.trigger_pop_close", "fechar", "close"),
@@ -2126,6 +2168,15 @@ const TABLE: &[Entry] = &[
     ("ui.mention_kind_file", "Arquivo", "File"),
     ("ui.mention_kind_folder", "Pasta", "Folder"),
     ("ui.mention_kind_git", "Git", "Git"),
+    ("ui.mention_kind_url", "URL", "URL"),
+    ("ui.url_mention_loading", "carregando…", "loading…"),
+    ("ui.url_mention_failed", "falhou", "failed"),
+    ("ui.url_mention_retry", "Tentar novamente", "Retry"),
+    (
+        "ui.url_mention_blocked",
+        "URL inválida ou bloqueada por segurança.",
+        "Invalid or blocked URL.",
+    ),
     ("ui.remove_mention", "Remover menção", "Remove mention"),
     (
         "ui.quick_insert_placeholder",

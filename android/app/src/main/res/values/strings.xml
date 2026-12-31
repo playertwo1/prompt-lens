@@ -13,7 +13,14 @@
     <string name="action_back_to_original">Voltar ao original</string>
     <string name="action_improve">Melhorar prompt</string>
     <string name="action_modes">Modos de melhoria</string>
+    <string name="action_modes_advanced">Mais modos…</string>
     <string name="action_open_accounts">Contas e modelos</string>
+    <string name="action_open_context">Abrir contexto</string>
+    <string name="action_open_modes">Abrir modos</string>
+    <string name="action_dismiss_error">Dispensar erro</string>
+    <string name="action_back_to_editor">Voltar ao editor</string>
+    <string name="editor_mode_chip_cd">Modo de melhoria: %1$s</string>
+    <string name="editor_mode_chip_structured">%1$s · Estrutura</string>
     <string name="action_open_settings">Abrir configurações</string>
     <string name="action_send_to_agent">Enviar ao agente</string>
     <string name="action_try_again">Tentar de novo</string>
@@ -681,6 +688,7 @@
     <string name="source_dest_editor_detail">Usado em Melhorar</string>
     <string name="source_dest_chat_detail">Conversa · %1$s</string>
     <string name="source_budget">Cerca de %1$d tokens</string>
+    <string name="source_budget_calculating">Calculando tokens…</string>
     <string name="source_budget_over">Cerca de %1$d tokens. O nível de contexto atual do editor vai cortar uma parte.</string>
     <string name="source_only_selected">Apenas os trechos marcados serão incluídos no rascunho. O envio ainda pede sua confirmação.</string>
     <string name="source_use">Usar no rascunho</string>

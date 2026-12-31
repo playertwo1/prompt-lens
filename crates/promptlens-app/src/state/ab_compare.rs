@@ -687,6 +687,7 @@ impl AppState {
         let request = self.context_request(&prompt);
         let preview = self.cached_preview_for(&prompt, request.root.as_deref(), false);
         let excluded = self.excluded.clone();
+        let url_mention_items = self.ready_url_mention_items();
         let project_key = self.project_key();
         let rules = applicable_rules(&self.rules, &request.workspace_name, project_key.as_deref());
         let (var_root, var_workspace) = (request.root.clone(), request.workspace_name.clone());
@@ -726,6 +727,11 @@ impl AppState {
                 return;
             };
 
+            for item in url_mention_items {
+                if !block.items.iter().any(|existing| existing.id == item.id) {
+                    block.items.push(item);
+                }
+            }
             filter_preview(&mut block, &excluded);
 
             let wants_clipboard = mentions_clipboard(&prompt)

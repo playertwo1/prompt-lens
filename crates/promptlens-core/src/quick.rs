@@ -23,6 +23,9 @@ pub const MAX_QUICK_TITLE_CHARS: usize = 80;
 pub const MAX_QUICK_NAME_CHARS: usize = 60;
 pub const MAX_QUICK_TEXT_CHARS: usize = 20_000;
 pub const MAX_QUICK_TRIGGER_CHARS: usize = 32;
+pub const MAX_QUICK_REGEX_TRIGGER_CHARS: usize = 128;
+pub const REGEX_TRIGGER_SIZE_LIMIT: usize = 256 * 1024;
+pub const REGEX_TRIGGER_DFA_SIZE_LIMIT: usize = 256 * 1024;
 pub const MAX_INLINE_TRIGGER_MATCHES: usize = 6;
 pub const MAX_PROJECT_PATH_CHARS: usize = 400;
 pub const MAX_QUICK_REVISIONS: usize = 20;
@@ -278,6 +281,194 @@ pub fn app_filters_conflict(a: &AppFilter, b: &AppFilter) -> bool {
     }
 }
 
+/// Detecta conflitos de gatilhos em uma biblioteca candidata usando as mesmas regras de
+/// `effective_app_filter_for_prompt`, `app_filters_conflict` e normalização de gatilhos
+/// usadas por [`sanitize_library`]. Devolve a lista única de gatilhos conflitantes em ordem.
+pub fn find_trigger_conflicts(lib: &QuickLibrary) -> Vec<String> {
+    find_trigger_conflicts_involving(lib, |_| true)
+}
+
+/// Detecta conflitos de gatilhos que afetam snippets pertencentes à pasta `folder` quando
+/// ela é salva (criada ou atualizada) na biblioteca.
+pub fn folder_save_trigger_conflicts(lib: &QuickLibrary, folder: &QuickFolder) -> Vec<String> {
+    let mut candidate = lib.clone();
+    let mut sanitized_folder = folder.clone();
+    sanitized_folder.app_filter = sanitized_folder.app_filter.sanitized();
+    if let Some(pos) = candidate
+        .folders
+        .iter()
+        .position(|f| f.id == sanitized_folder.id)
+    {
+        candidate.folders[pos] = sanitized_folder;
+    } else {
+        candidate.folders.push(sanitized_folder);
+    }
+    let target_id = folder.id.as_str();
+    find_trigger_conflicts_involving(&candidate, |p| p.folder_id.as_deref() == Some(target_id))
+}
+
+/// Detecta conflitos de gatilhos criados quando a pasta `folder_id` é excluída e seus snippets
+/// são movidos para a raiz (perdendo o `app_filter` herdado da pasta).
+pub fn folder_delete_trigger_conflicts(lib: &QuickLibrary, folder_id: &str) -> Vec<String> {
+    let member_ids: HashSet<&str> = lib
+        .prompts
+        .iter()
+        .filter(|p| p.folder_id.as_deref() == Some(folder_id))
+        .map(|p| p.id.as_str())
+        .collect();
+    if member_ids.is_empty() {
+        return Vec::new();
+    }
+    let mut candidate = lib.clone();
+    candidate.folders.retain(|f| f.id != folder_id);
+    for p in &mut candidate.prompts {
+        if p.folder_id.as_deref() == Some(folder_id) {
+            p.folder_id = None;
+        }
+    }
+    find_trigger_conflicts_involving(&candidate, |p| member_ids.contains(p.id.as_str()))
+}
+
+fn find_trigger_conflicts_involving(
+    lib: &QuickLibrary,
+    involves: impl Fn(&QuickPrompt) -> bool,
+) -> Vec<String> {
+    let mut seen: HashMap<(QuickScope, QuickTriggerMode, String), Vec<(AppFilter, bool)>> =
+        HashMap::new();
+    let mut conflicts: Vec<String> = Vec::new();
+    let mut seen_conflict_keys: HashSet<String> = HashSet::new();
+
+    for p in &lib.prompts {
+        let Some(raw_trig) = p.trigger.as_deref() else {
+            continue;
+        };
+        let normalized = match p.trigger_mode {
+            QuickTriggerMode::Literal => sanitize_trigger(raw_trig),
+            QuickTriggerMode::Regex => sanitize_regex_trigger(raw_trig),
+        };
+        let Some(valid) = normalized else {
+            continue;
+        };
+        let key_str = match p.trigger_mode {
+            QuickTriggerMode::Literal => valid.to_lowercase(),
+            QuickTriggerMode::Regex => valid.clone(),
+        };
+        let scope = clean_scope(p.scope.clone());
+        let effective_filter =
+            effective_app_filter_for_prompt(&lib.folders, p.folder_id.as_deref(), &p.app_filter);
+        let is_involved = involves(p);
+        let entry = seen
+            .entry((scope, p.trigger_mode, key_str.clone()))
+            .or_default();
+        let collides = entry.iter().any(|(existing_filter, existing_involved)| {
+            (is_involved || *existing_involved)
+                && app_filters_conflict(existing_filter, &effective_filter)
+        });
+        if collides && seen_conflict_keys.insert(key_str) {
+            conflicts.push(valid);
+        }
+        entry.push((effective_filter, is_involved));
+    }
+
+    conflicts
+}
+
+/// Modo de correspondência do gatilho de um Quick Prompt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QuickTriggerMode {
+    #[default]
+    Literal,
+    Regex,
+}
+
+impl QuickTriggerMode {
+    pub fn is_literal(&self) -> bool {
+        matches!(self, Self::Literal)
+    }
+
+    pub fn is_regex(&self) -> bool {
+        matches!(self, Self::Regex)
+    }
+}
+
+/// Erros de validação ao compilar ou higienizar um gatilho em modo regex.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegexTriggerError {
+    Empty,
+    TooLong,
+    Multiline,
+    EmptyMatch,
+    InvalidSyntax(String),
+}
+
+impl std::fmt::Display for RegexTriggerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => f.write_str("empty regex pattern"),
+            Self::TooLong => write!(
+                f,
+                "regex exceeds maximum length of {MAX_QUICK_REGEX_TRIGGER_CHARS} characters"
+            ),
+            Self::Multiline => f.write_str("regex trigger cannot contain newlines"),
+            Self::EmptyMatch => f.write_str("regex trigger must not match empty text"),
+            Self::InvalidSyntax(err) => f.write_str(err),
+        }
+    }
+}
+
+/// Normaliza um gatilho regex (permite espaços internos, recusa quebras de linha e respeita o
+/// limite [`MAX_QUICK_REGEX_TRIGGER_CHARS`]).
+pub fn sanitize_regex_trigger(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['\r', '\n'])
+        || trimmed.chars().count() > MAX_QUICK_REGEX_TRIGGER_CHARS
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Compila um padrão de gatilho regex ancorado no fim do buffer (`\z`) com limites rígidos de
+/// memória NFA/DFA e rejeitando padrões que casem com string vazia.
+pub fn compile_anchored_regex(raw: &str) -> Result<regex::Regex, RegexTriggerError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(RegexTriggerError::Empty);
+    }
+    if trimmed.contains(['\r', '\n']) {
+        return Err(RegexTriggerError::Multiline);
+    }
+    if trimmed.chars().count() > MAX_QUICK_REGEX_TRIGGER_CHARS {
+        return Err(RegexTriggerError::TooLong);
+    }
+    let anchored = format!("(?:{trimmed})\\z");
+    let compiled = regex::RegexBuilder::new(&anchored)
+        .size_limit(REGEX_TRIGGER_SIZE_LIMIT)
+        .dfa_size_limit(REGEX_TRIGGER_DFA_SIZE_LIMIT)
+        .build()
+        .map_err(|err| RegexTriggerError::InvalidSyntax(err.to_string()))?;
+    if compiled.is_match("") {
+        return Err(RegexTriggerError::EmptyMatch);
+    }
+    Ok(compiled)
+}
+
+/// Valida um gatilho regex e devolve os nomes únicos dos grupos nomeados (`(?P<nome>...)` ou
+/// `(?<nome>...)`) na ordem em que aparecem no padrão.
+pub fn validate_regex_trigger(raw: &str) -> Result<Vec<String>, RegexTriggerError> {
+    let compiled = compile_anchored_regex(raw)?;
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    for name in compiled.capture_names().flatten() {
+        if seen.insert(name) {
+            names.push(name.to_string());
+        }
+    }
+    Ok(names)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickFolder {
@@ -330,6 +521,9 @@ pub struct QuickPrompt {
     /// Gatilho digitado no composer para expansão inline (ex.: `:review`), ou `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<String>,
+    /// Modo de correspondência do gatilho (`literal` por padrão; `regex` para padrões com capturas).
+    #[serde(default, skip_serializing_if = "QuickTriggerMode::is_literal")]
+    pub trigger_mode: QuickTriggerMode,
     /// Alto impacto: exige dois cliques (o 1º arma, o 2º dispara).
     #[serde(default)]
     pub confirm_2_clicks: bool,
@@ -360,6 +554,7 @@ impl QuickPrompt {
             app_filter: AppFilter::default(),
             pin_slot: None,
             trigger: None,
+            trigger_mode: QuickTriggerMode::Literal,
             confirm_2_clicks: false,
             delivery_mode: DeliveryMode::Insert,
             updated_at: now,
@@ -411,6 +606,8 @@ fn resolve_snippet_title(title: &str, text: &str) -> String {
 pub enum QuickImportWarningKind {
     /// Gatilho descartado por ser inválido (ex.: contém espaços).
     InvalidTrigger { trigger: String },
+    /// Gatilho regex descartado por sintaxe inválida, limite excedido ou casamento vazio.
+    InvalidRegexTrigger { trigger: String, reason: String },
     /// Gatilho descartado por estar duplicado no mesmo arquivo importado.
     DuplicateTriggerInFile { trigger: String },
     /// Gatilho descartado por colidir com um snippet já existente na biblioteca no mesmo escopo.
@@ -547,7 +744,8 @@ fn sanitize_library_with_trigger_warnings(
 
     let mut seen = HashSet::new();
     let mut taken: HashSet<(QuickScope, u8)> = HashSet::new();
-    let mut taken_triggers: HashMap<(QuickScope, String), Vec<AppFilter>> = HashMap::new();
+    let mut taken_triggers: HashMap<(QuickScope, QuickTriggerMode, String), Vec<AppFilter>> =
+        HashMap::new();
     let mut prompts = Vec::new();
     let mut dropped_triggers = 0usize;
     let mut warnings = Vec::new();
@@ -579,37 +777,78 @@ fn sanitize_library_with_trigger_warnings(
         if let Some(raw_trig) = raw_trigger {
             let trimmed = raw_trig.trim();
             if !trimmed.is_empty() {
-                match sanitize_trigger(trimmed) {
-                    Some(valid) => {
-                        let key = (p.scope.clone(), valid.to_lowercase());
-                        let existing_filters = taken_triggers.entry(key).or_default();
-                        if existing_filters
-                            .iter()
-                            .any(|existing| app_filters_conflict(existing, &effective_filter))
-                        {
+                match p.trigger_mode {
+                    QuickTriggerMode::Literal => match sanitize_trigger(trimmed) {
+                        Some(valid) => {
+                            let key = (
+                                p.scope.clone(),
+                                QuickTriggerMode::Literal,
+                                valid.to_lowercase(),
+                            );
+                            let existing_filters = taken_triggers.entry(key).or_default();
+                            if existing_filters
+                                .iter()
+                                .any(|existing| app_filters_conflict(existing, &effective_filter))
+                            {
+                                dropped_triggers += 1;
+                                warnings.push(QuickImportWarning {
+                                    snippet_id: p.id.clone(),
+                                    snippet_title: p.title.clone(),
+                                    kind: QuickImportWarningKind::DuplicateTriggerInFile {
+                                        trigger: valid,
+                                    },
+                                });
+                            } else {
+                                existing_filters.push(effective_filter);
+                                p.trigger = Some(valid);
+                            }
+                        }
+                        None => {
                             dropped_triggers += 1;
                             warnings.push(QuickImportWarning {
                                 snippet_id: p.id.clone(),
                                 snippet_title: p.title.clone(),
-                                kind: QuickImportWarningKind::DuplicateTriggerInFile {
-                                    trigger: valid,
+                                kind: QuickImportWarningKind::InvalidTrigger {
+                                    trigger: trimmed.to_string(),
                                 },
                             });
-                        } else {
-                            existing_filters.push(effective_filter);
-                            p.trigger = Some(valid);
                         }
-                    }
-                    None => {
-                        dropped_triggers += 1;
-                        warnings.push(QuickImportWarning {
-                            snippet_id: p.id.clone(),
-                            snippet_title: p.title.clone(),
-                            kind: QuickImportWarningKind::InvalidTrigger {
-                                trigger: trimmed.to_string(),
-                            },
-                        });
-                    }
+                    },
+                    QuickTriggerMode::Regex => match validate_regex_trigger(trimmed) {
+                        Ok(_) => {
+                            let valid = trimmed.to_string();
+                            let key = (p.scope.clone(), QuickTriggerMode::Regex, valid.clone());
+                            let existing_filters = taken_triggers.entry(key).or_default();
+                            if existing_filters
+                                .iter()
+                                .any(|existing| app_filters_conflict(existing, &effective_filter))
+                            {
+                                dropped_triggers += 1;
+                                warnings.push(QuickImportWarning {
+                                    snippet_id: p.id.clone(),
+                                    snippet_title: p.title.clone(),
+                                    kind: QuickImportWarningKind::DuplicateTriggerInFile {
+                                        trigger: valid,
+                                    },
+                                });
+                            } else {
+                                existing_filters.push(effective_filter);
+                                p.trigger = Some(valid);
+                            }
+                        }
+                        Err(err) => {
+                            dropped_triggers += 1;
+                            p.trigger_mode = QuickTriggerMode::Literal;
+                            warnings.push(QuickImportWarning {
+                                snippet_id: p.id.clone(),
+                                snippet_title: p.title.clone(),
+                                kind: QuickImportWarningKind::InvalidRegexTrigger {
+                                    trigger: trimmed.to_string(),
+                                    reason: err.to_string(),
+                                },
+                            });
+                        }
+                    },
                 }
             }
         }
@@ -1930,10 +2169,22 @@ pub fn export_espanso_yaml(lib: &QuickLibrary) -> SnippetExport {
             continue;
         }
 
-        let trigger = espanso_trigger_slug(prompt, &mut used_triggers);
-        out.push_str("  - trigger: ");
-        out.push_str(&yaml_double_quoted(&trigger));
-        out.push('\n');
+        if prompt.trigger_mode.is_regex()
+            && let Some(pattern) = prompt
+                .trigger
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            out.push_str("  - regex: ");
+            out.push_str(&yaml_double_quoted(pattern));
+            out.push('\n');
+        } else {
+            let trigger = espanso_trigger_slug(prompt, &mut used_triggers);
+            out.push_str("  - trigger: ");
+            out.push_str(&yaml_double_quoted(&trigger));
+            out.push('\n');
+        }
 
         let title = prompt.title.trim();
         if !title.is_empty() {
@@ -2861,6 +3112,7 @@ struct EspansoVar {
 #[derive(Default)]
 struct EspansoMatch {
     trigger: Option<String>,
+    regex: Option<String>,
     label: Option<String>,
     replace: Option<String>,
     form: Option<String>,
@@ -3126,6 +3378,12 @@ fn parse_espanso_yaml_with_report(
                         entry.trigger = Some(v);
                     }
                 }
+                "regex" => {
+                    let v = unquote_yaml_scalar(val);
+                    if !v.is_empty() {
+                        entry.regex = Some(v);
+                    }
+                }
                 "triggers" => {
                     if let Some(v) = parse_inline_yaml_list_first(val) {
                         entry.trigger = Some(v);
@@ -3212,7 +3470,13 @@ fn parse_espanso_yaml_with_report(
             if text.trim().is_empty() {
                 return None;
             }
-            let trigger = m.trigger;
+            let (trigger, trigger_mode) = if let Some(trig) = m.trigger {
+                (Some(trig), QuickTriggerMode::Literal)
+            } else if let Some(regex) = m.regex {
+                (Some(regex), QuickTriggerMode::Regex)
+            } else {
+                (None, QuickTriggerMode::Literal)
+            };
             let title = m
                 .label
                 .or_else(|| trigger.clone())
@@ -3230,6 +3494,7 @@ fn parse_espanso_yaml_with_report(
             }
             let mut prompt = QuickPrompt::new(id, title, text, now);
             prompt.trigger = trigger;
+            prompt.trigger_mode = trigger_mode;
             Some(prompt)
         })
         .collect();
@@ -5192,6 +5457,138 @@ matches:
         assert_eq!(
             clean.prompts[3].trigger, None,
             "overlapping allowlist in same scope must still drop duplicate trigger"
+        );
+    }
+
+    #[test]
+    fn folder_save_and_delete_detect_trigger_conflicts_without_mutating() {
+        let mut work_folder = QuickFolder::new("f-work", "Work", 1);
+        work_folder.app_filter = AppFilter::new(vec!["slack.exe".into()], Vec::new());
+
+        let mut p_in_folder = QuickPrompt::new("p-work", "Slack sig", "Cheers!", 10);
+        p_in_folder.folder_id = Some("f-work".into());
+        p_in_folder.trigger = Some(":sig".into());
+
+        let mut p_root = QuickPrompt::new("p-root", "Global sig", "Regards,", 5);
+        p_root.trigger = Some(":sig".into());
+
+        let mut p_outlook = QuickPrompt::new("p-out", "Outlook sig", "Best,", 6);
+        p_outlook.trigger = Some(":sig".into());
+        p_outlook.app_filter = AppFilter::new(vec!["outlook.exe".into()], Vec::new());
+
+        let lib = QuickLibrary {
+            folders: vec![work_folder.clone()],
+            prompts: vec![p_in_folder, p_root, p_outlook],
+        };
+
+        // Saving folder with disjoint allowlist (teams.exe) produces zero conflicts.
+        let mut disjoint = work_folder.clone();
+        disjoint.app_filter = AppFilter::new(vec!["teams.exe".into()], Vec::new());
+        assert!(folder_save_trigger_conflicts(&lib, &disjoint).is_empty());
+
+        // Widening folder to overlap outlook.exe conflicts with p_outlook.
+        let mut overlaps_outlook = work_folder.clone();
+        overlaps_outlook.app_filter =
+            AppFilter::new(vec!["slack.exe".into(), "outlook.exe".into()], Vec::new());
+        let conflicts = folder_save_trigger_conflicts(&lib, &overlaps_outlook);
+        assert_eq!(conflicts, vec![":sig".to_owned()]);
+
+        // Removing folder allowlist turns p-work into a global fallback, conflicting with p-root.
+        let mut cleared = work_folder.clone();
+        cleared.app_filter = AppFilter::default();
+        let cleared_conflicts = folder_save_trigger_conflicts(&lib, &cleared);
+        assert_eq!(cleared_conflicts, vec![":sig".to_owned()]);
+
+        // Deleting f-work moves p-work to root (no filter), conflicting with p-root.
+        let delete_conflicts = folder_delete_trigger_conflicts(&lib, "f-work");
+        assert_eq!(delete_conflicts, vec![":sig".to_owned()]);
+    }
+
+    #[test]
+    fn regex_trigger_validation_and_espanso_yaml_round_trip() {
+        // Valid regex with named capture and internal space.
+        let valid = validate_regex_trigger(r":greet\s+(?P<person>\w+)").unwrap();
+        assert_eq!(valid, vec!["person".to_owned()]);
+
+        // Empty-matching regex is rejected.
+        assert_eq!(
+            validate_regex_trigger("(foo)?"),
+            Err(RegexTriggerError::EmptyMatch)
+        );
+
+        // Invalid syntax is rejected.
+        assert!(matches!(
+            validate_regex_trigger(":broken("),
+            Err(RegexTriggerError::InvalidSyntax(_))
+        ));
+
+        // Too-long regex is rejected.
+        assert_eq!(
+            validate_regex_trigger(&"a".repeat(MAX_QUICK_REGEX_TRIGGER_CHARS + 1)),
+            Err(RegexTriggerError::TooLong)
+        );
+
+        // Espanso YAML import preserves valid `regex:` and warns on invalid `regex:`.
+        let yaml = r#"
+matches:
+  - regex: ":greet\\((?P<person>[^)]+)\\)"
+    replace: "Hello {{person}}"
+    label: "Greet"
+  - regex: ":broken("
+    replace: "Should warn"
+  - regex: "(optional)?"
+    replace: "Empty match should warn"
+  - trigger: ":lit"
+    replace: "Literal body"
+"#;
+        let report = parse_imported_snippets_with_report(yaml, Some("regex.yml"), 100).unwrap();
+        assert_eq!(report.library.prompts.len(), 4);
+        assert_eq!(
+            report.library.prompts[0].trigger_mode,
+            QuickTriggerMode::Regex
+        );
+        assert_eq!(
+            report.library.prompts[0].trigger.as_deref(),
+            Some(r":greet\((?P<person>[^)]+)\)")
+        );
+        assert_eq!(report.library.prompts[1].trigger, None);
+        assert_eq!(report.library.prompts[2].trigger, None);
+        assert_eq!(
+            report.library.prompts[3].trigger_mode,
+            QuickTriggerMode::Literal
+        );
+        assert_eq!(report.library.prompts[3].trigger.as_deref(), Some(":lit"));
+        assert_eq!(
+            report
+                .warnings
+                .iter()
+                .filter(|w| matches!(w.kind, QuickImportWarningKind::InvalidRegexTrigger { .. }))
+                .count(),
+            2
+        );
+
+        // Round-trip export emits `regex:` for regex prompts and `trigger:` for literal prompts.
+        let valid_only = QuickLibrary {
+            folders: Vec::new(),
+            prompts: vec![
+                report.library.prompts[0].clone(),
+                report.library.prompts[3].clone(),
+            ],
+        };
+        let exported = export_espanso_yaml(&valid_only);
+        assert_eq!(exported.exported, 2);
+        assert!(exported.content.contains("regex:"));
+        assert!(exported.content.contains("trigger: \":lit\""));
+        let reparsed =
+            parse_imported_snippets_with_report(&exported.content, Some("rt.yml"), 200).unwrap();
+        assert_eq!(reparsed.library.prompts.len(), 2);
+        assert_eq!(
+            reparsed.library.prompts[0].trigger_mode,
+            QuickTriggerMode::Regex
+        );
+        assert_eq!(
+            reparsed.library.prompts[0].trigger,
+            report.library.prompts[0].trigger
         );
     }
 }

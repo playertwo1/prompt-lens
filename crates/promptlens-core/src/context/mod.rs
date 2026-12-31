@@ -27,6 +27,7 @@ pub mod relevance;
 pub mod secrets;
 pub mod stack;
 pub mod token_tree;
+pub mod url;
 
 pub use crate::tokens::{TokenEncoding, count_tokens, count_tokens_default, truncate_to_tokens};
 pub use cancel::{CancellationToken, Cancelled};
@@ -235,7 +236,7 @@ impl Default for Options {
     }
 }
 
-/// Referência efêmera (`@arquivo`, `@pasta/`, `@git-diff`) anexada apenas ao prompt atual.
+/// Referência efêmera (`@arquivo`, `@pasta/`, `@git-diff`, `@https://...`) anexada apenas ao prompt atual.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EphemeralMention {
     /// Caminho relativo de arquivo dentro do workspace.
@@ -244,6 +245,8 @@ pub enum EphemeralMention {
     Folder(String),
     /// Diff atual do repositório Git (`git diff`).
     GitDiff,
+    /// Página web HTTP/HTTPS resolvida de forma assíncrona fora do `ContextEngine` síncrono.
+    Url(String),
 }
 
 #[derive(Debug, Clone)]
@@ -1248,6 +1251,10 @@ impl ContextEngine {
                                 .with_redactions(diff.masked, diff.entries),
                         );
                     }
+                }
+                EphemeralMention::Url(_) => {
+                    // Resolvido de forma assíncrona pelo cache de URLs em segundo plano;
+                    // nunca bloqueia `ContextEngine::gather`.
                 }
             }
         }
