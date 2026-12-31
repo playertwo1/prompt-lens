@@ -36,9 +36,9 @@ class SwarmHost(
     val openStandalone: () -> Unit,
     /** O texto do editor vira o objetivo; os anexos dele, o contexto. */
     val openFromEditor: () -> Unit,
-    /** A conversa vira o contexto do plano. Conversa privada gera execução que não é guardada. */
+    /** A conversa vira o contexto do plano no criador de prompts. Conversa privada mantém o rascunho apenas em memória. */
     val openFromConversation: (ChatSession) -> Unit,
-    /** Um pedido pronto da conversa vira o objetivo. Nada é enviado até a pessoa iniciar a execução. */
+    /** Um pedido pronto da conversa vira o objetivo no criador de prompts (nunca inicia agentes). */
     val openWithGoal: (ChatSession, String) -> Unit,
     val openRun: (String) -> Unit,
 )

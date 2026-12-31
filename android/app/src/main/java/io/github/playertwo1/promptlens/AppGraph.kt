@@ -2,8 +2,6 @@ package io.github.playertwo1.promptlens
 
 import android.content.Context
 import io.github.playertwo1.promptlens.agent.AgentAdapter
-import io.github.playertwo1.promptlens.agent.AgentEvent
-import io.github.playertwo1.promptlens.agent.AgentFailure
 import io.github.playertwo1.promptlens.agent.AgentImprover
 import io.github.playertwo1.promptlens.agent.AgentPreferences
 import io.github.playertwo1.promptlens.agent.AgentUseCases
@@ -64,7 +62,6 @@ import io.github.playertwo1.promptlens.swarm.SwarmRunStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.File
@@ -165,18 +162,10 @@ class AppGraph(
     )
     val skills: SkillSessions = SkillSessions(sessions, skillCatalog, skillSections)
 
-    /** Execuções do enxame. Enviam pelo mesmo caminho da conversa: adaptador, portão de fontes e redação. */
+    /** Fachada estática do enxame: histórico congelado em leitura, rascunho do criador e variantes de rotina. */
     val swarm: SwarmHub = SwarmHub(
         scope = appScope,
         store = SwarmRunStore(File(context.noBackupFilesDir, "swarm")),
-        send = { request ->
-            sessions.adapterFor(request.account.providerId)?.send(request)
-                ?: flowOf(AgentEvent.Failed(AgentFailure.Unexpected))
-        },
-        isUsable = sessions::isUsable,
-        isRetired = sessions::isModelRetired,
-        sourceGate = sourceGate,
-        redact = { redactSecretsDetailed(it).text },
         promptDraftStore = SwarmPromptDraftStore(File(context.noBackupFilesDir, "swarm-prompt-draft.json")),
     )
 
