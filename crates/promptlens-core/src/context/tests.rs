@@ -1348,6 +1348,45 @@ fn invoked_capability_is_expanded_with_progressive_disclosure() {
 }
 
 #[test]
+fn c2_gather_and_assemble_agree_on_unique_alias_and_report_collision() {
+    let d = TempDir::new("c2-alias");
+    d.write(
+        ".claude/commands/frontend/polish.md",
+        "---\ndescription: Polish frontend\n---\nPolish the frontend layout carefully.",
+    );
+    let b = ContextEngine::new()
+        .gather(
+            &request(&d.0, "/frontend-polish header", Level::Standard),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        b.invoked_capability.as_deref(),
+        Some(".claude/commands/frontend/polish.md")
+    );
+    assert!(b.invoked_collision.is_none());
+    let skill_item = b.items.iter().find(|i| i.kind == "skill").expect("body");
+    assert!(skill_item.content.contains("Polish the frontend layout"));
+
+    // Add competing alias -> gather must NOT silently choose one.
+    d.write(
+        ".claude/commands/frontend_polish.md",
+        "---\ndescription: Competing polish\n---\nCompeting body.",
+    );
+    let b_col = ContextEngine::new()
+        .gather(
+            &request(&d.0, "/frontend-polish header", Level::Standard),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert!(b_col.invoked_capability.is_none());
+    assert!(b_col.notes.contains(&"note.capability_collision".to_string()));
+    let col = b_col.invoked_collision.expect("invoked_collision");
+    assert_eq!(col.trigger, "/frontend-polish");
+    assert_eq!(col.paths.len(), 2);
+}
+
+#[test]
 fn no_project_mode_gathers_only_workspace_and_agent() {
     let mut req = Request::new("explain closures in rust", Level::Max);
     req.agent = Some("codex".into());

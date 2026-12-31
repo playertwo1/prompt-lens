@@ -9,6 +9,40 @@ data class LeadCommand(
     val rest: String,
 )
 
+/** Estado da resolução de um comando inicial (C2.1). */
+enum class CommandResolutionStatus {
+    BUILTIN_SWARM,
+    EXACT,
+    UNIQUE_ALIAS,
+    COLLISION,
+    NAMESPACED,
+    UNKNOWN,
+}
+
+/** Candidato conhecido para resolução determinística de comandos e diagnóstico de colisão. */
+data class CommandCandidate(
+    val trigger: String,
+    val origin: String? = null,
+    val kind: String? = null,
+    val scope: String? = null,
+)
+
+/** Resultado estruturado da resolução de comando inicial (nunca desempata colisões em silêncio). */
+sealed class LeadCommandResolution {
+    data class Resolved(
+        val lead: LeadCommand,
+        val status: CommandResolutionStatus,
+        val matched: CommandCandidate? = null,
+    ) : LeadCommandResolution()
+
+    data class Collision(
+        val lead: LeadCommand,
+        val candidates: List<CommandCandidate>,
+    ) : LeadCommandResolution()
+
+    data object Unknown : LeadCommandResolution()
+}
+
 // Padrões do Rust em forma portátil (ver Rx). `$` do Rust virou `\z`.
 private val LEAD: Pattern = Rx.compile(
     "^([/$@][A-Za-z][A-Za-z0-9._:-]{0,63})(?:${Rx.SP}+([\\s\\S]*))?\\z",
@@ -45,44 +79,156 @@ private fun normalizeCmd(cmd: String): String {
     }
 }
 
-private fun isKnown(command: String, known: List<String>): Boolean {
-    val prefix = command[0]
-    val lower = command.lowercase()
-    val normalized = normalizeCmd(command)
-    val name = command.substring(1)
-    return known.any { trigger ->
-        if (trigger.lowercase() == lower) return@any true
-        val tPrefix = trigger.firstOrNull() ?: '/'
-        if (prefix == '@') {
-            if (tPrefix != '@') return@any false
-        } else if (tPrefix == '@') {
-            return@any false
-        }
-        if (prefix == '$' && tPrefix != '$' && !SKILL_NAME.matcher(name).find()) return@any false
-        normalizeCmd(trigger) == normalized
+/** Valida referência `$skill` (distinta de variáveis de ambiente como `$HOME`). */
+fun isValidSkillReference(command: String): Boolean {
+    if (!command.startsWith("$") || command.length < 2) return false
+    return SKILL_NAME.matcher(command.substring(1)).find()
+}
+
+private fun aliasCompatible(prefix: Char, name: String, trigger: String): Boolean {
+    val tPrefix = trigger.firstOrNull() ?: '/'
+    if (prefix == '@') {
+        if (tPrefix != '@') return false
+    } else if (tPrefix == '@') {
+        return false
     }
+    if (prefix == '$' && tPrefix != '$' && !SKILL_NAME.matcher(name).find()) return false
+    return true
 }
 
 private val BUILTIN_SWARM_COMMANDS = setOf("/swarm", "/boost", "/teamwork")
 
 /**
+ * Resolve o comando inicial aplicando a ordem C2.1:
+ * 1. Comandos embutidos (`/swarm`, `/boost`, `/teamwork`).
+ * 2. Correspondência exata no conjunto conhecido.
+ * 3. Alias único dentro do tipo/prefixo (normalizando `- _ :` ↔ `.`).
+ * 4. Em colisão (mais de um candidato concorrente), retorna [LeadCommandResolution.Collision]
+ *    sem desempate silencioso.
+ * 5. Sem lista lida (`listRead == false`), `/` aceita namespaces conhecidos ou `ns:nome`
+ *    que não pareçam arquivos.
+ */
+fun resolveLeadCommand(
+    prompt: String,
+    candidates: List<CommandCandidate>,
+    listRead: Boolean,
+): LeadCommandResolution {
+    val trimmed = prompt.rustTrim()
+    val m = LEAD.matcher(trimmed)
+    if (!m.matches()) return LeadCommandResolution.Unknown
+    val command = m.group(1)
+    val lead = LeadCommand(command, m.group(2) ?: "")
+    val lower = command.lowercase()
+    if (lower in BUILTIN_SWARM_COMMANDS) {
+        return LeadCommandResolution.Resolved(lead, CommandResolutionStatus.BUILTIN_SWARM)
+    }
+
+    val unique = candidates.distinctBy {
+        listOf(it.trigger.lowercase(), it.origin, it.kind, it.scope)
+    }
+
+    val exactMatches = unique.filter { it.trigger.lowercase() == lower }
+    if (exactMatches.size == 1) {
+        return LeadCommandResolution.Resolved(lead, CommandResolutionStatus.EXACT, exactMatches[0])
+    }
+    if (exactMatches.size > 1) {
+        return LeadCommandResolution.Collision(lead, exactMatches)
+    }
+
+    val prefix = command[0]
+    val name = command.substring(1)
+    val normalized = normalizeCmd(command)
+    val aliasMatches = unique.filter {
+        aliasCompatible(prefix, name, it.trigger) && normalizeCmd(it.trigger) == normalized
+    }
+    if (aliasMatches.size == 1) {
+        return LeadCommandResolution.Resolved(lead, CommandResolutionStatus.UNIQUE_ALIAS, aliasMatches[0])
+    }
+    if (aliasMatches.size > 1) {
+        return LeadCommandResolution.Collision(lead, aliasMatches)
+    }
+
+    if (listRead || !command.startsWith("/")) return LeadCommandResolution.Unknown
+    val namespaced = TOOL_NAMESPACED.matcher(name).find() || COLON_NAMESPACED.matcher(name).find()
+    return if (namespaced && !FILE_EXT.matcher(name).find()) {
+        LeadCommandResolution.Resolved(lead, CommandResolutionStatus.NAMESPACED)
+    } else {
+        LeadCommandResolution.Unknown
+    }
+}
+
+/** Conveniência de [resolveLeadCommand] quando há apenas a lista de gatilhos conhecidos. */
+@JvmName("resolveLeadCommandTriggers")
+fun resolveLeadCommand(
+    prompt: String,
+    knownTriggers: List<String>,
+    listRead: Boolean,
+): LeadCommandResolution = resolveLeadCommand(
+    prompt = prompt,
+    candidates = knownTriggers.map { CommandCandidate(trigger = it, origin = it) },
+    listRead = listRead,
+)
+
+/**
  * `splitLeadCommand`. [listRead] = a lista de comandos do projeto foi lida de fato; nesse caso só
  * comandos conhecidos valem. Comandos embutidos `/swarm`, `/boost` e `/teamwork` são sempre
  * reconhecidos. Sem lista, `/` aceita nomes de ferramentas conhecidas ou `ns:nome`, desde que não
- * pareçam arquivos.
+ * pareçam arquivos. Em colisão de aliases, retorna `null` (use [resolveLeadCommand] para diagnóstico).
  */
-fun splitLeadCommand(prompt: String, knownTriggers: List<String>, listRead: Boolean): LeadCommand? {
+fun splitLeadCommand(prompt: String, knownTriggers: List<String>, listRead: Boolean): LeadCommand? =
+    (resolveLeadCommand(prompt, knownTriggers, listRead) as? LeadCommandResolution.Resolved)?.lead
+
+/**
+ * Extrai argumentos após o comando preservando aspas (`"..."` / `'...'`), ordem e valores literais.
+ */
+fun extractCommandArguments(rest: String): List<String> {
+    val args = mutableListOf<String>()
+    var i = 0
+    val n = rest.length
+    while (i < n) {
+        while (i < n && isRustWhitespace(rest.codePointAt(i))) {
+            i += Character.charCount(rest.codePointAt(i))
+        }
+        if (i >= n) break
+        val quote = rest[i]
+        if (quote == '"' || quote == '\'') {
+            val start = i
+            i++
+            while (i < n) {
+                val c = rest[i]
+                if (c == '\\' && quote == '"' && i + 1 < n) {
+                    i += 2
+                    continue
+                }
+                i++
+                if (c == quote) break
+            }
+            args += rest.substring(start, i)
+        } else {
+            val start = i
+            while (i < n && !isRustWhitespace(rest.codePointAt(i))) {
+                i += Character.charCount(rest.codePointAt(i))
+            }
+            args += rest.substring(start, i)
+        }
+    }
+    return args
+}
+
+/**
+ * Troca explicitamente o prefixo de enxame (`/swarm`, `/boost`, `/teamwork`) preservando
+ * argumentos entre aspas e texto livre editável.
+ */
+fun switchSwarmCommandPrefix(prompt: String, targetCommand: String): String {
+    val target = targetCommand.rustTrim()
+    if (target.lowercase() !in BUILTIN_SWARM_COMMANDS) return prompt
     val trimmed = prompt.rustTrim()
     val m = LEAD.matcher(trimmed)
-    if (!m.matches()) return null
-    val command = m.group(1)
-    val lead = LeadCommand(command, m.group(2) ?: "")
-    if (command.lowercase() in BUILTIN_SWARM_COMMANDS) return lead
-    if (isKnown(command, knownTriggers)) return lead
-    if (listRead || !command.startsWith("/")) return null
-    val name = command.substring(1)
-    val namespaced = TOOL_NAMESPACED.matcher(name).find() || COLON_NAMESPACED.matcher(name).find()
-    return if (namespaced && !FILE_EXT.matcher(name).find()) lead else null
+    if (!m.matches()) return prompt
+    val current = m.group(1)
+    if (current.lowercase() !in BUILTIN_SWARM_COMMANDS) return prompt
+    val rest = m.group(2) ?: ""
+    return if (rest.isEmpty()) target else "$target $rest"
 }
 
 /** O prompt é só o comando (nada para melhorar). */
