@@ -25,8 +25,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -69,6 +67,8 @@ import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
+import io.github.playertwo1.promptlens.ui.components.LensSegmented
+import io.github.playertwo1.promptlens.ui.components.LensTextField
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.project.RowDivider
@@ -176,6 +176,7 @@ fun SwarmTemplateSelectorContent(
 
         ModeAdvisorPanel(onUseTemplate = onSelect)
 
+        SwarmFormation(selected.formation, Modifier.padding(top = 12.dp))
         LensSectionTitle(stringResource(R.string.swarm_tpl_group_swarm))
         Column(modifier = Modifier.fillMaxWidth().selectableGroup()) {
             swarmSpecs.forEachIndexed { index, spec ->
@@ -243,10 +244,11 @@ private fun TemplateRow(
     onSelect: () -> Unit,
 ) {
     LensListRow(
-        headline = "${stringResource(spec.id.titleRes)} (${spec.command})",
+        // U+2060 impede a quebra de linha entre a barra e o nome do comando.
+        headline = "${stringResource(spec.id.titleRes)} (${spec.command.replace("/", "/\u2060")})",
         supporting = stringResource(spec.id.whenRes),
         leading = { LensTile(spec.id.iconRes) },
-        trailing = if (selected) ({ LensTile(R.drawable.ic_check) }) else null,
+        trailing = if (selected) ({ LensTile(R.drawable.ic_check, tint = LensTheme.colors.accent) }) else null,
         modifier = Modifier
             .testTag("swarm_mode_${spec.id.wireName}")
             .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect),
@@ -294,26 +296,14 @@ fun SwarmPromptBuilderContent(
         SwarmModeSelector(state = state, template = draft.template, onTemplate = { id -> onEdit { it.copy(template = id) } })
 
         LensSectionTitle(stringResource(R.string.swarm_tpl_target_label))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).selectableGroup(),
-        ) {
-            SwarmTarget.entries.forEach { target ->
-                val selected = draft.target == target
-                LensChip(
-                    label = stringResource(target.labelRes),
-                    icon = if (selected) R.drawable.ic_check else null,
-                    modifier = Modifier
-                        .testTag("swarm_target_${target.wireName}")
-                        .selectable(
-                            selected = selected,
-                            role = Role.RadioButton,
-                            onClick = { onEdit { it.copy(target = target) } },
-                        ),
-                )
-            }
-        }
+        LensSegmented(
+            options = SwarmTarget.entries.map { stringResource(it.labelRes) },
+            selectedIndex = draft.target.ordinal,
+            onSelect = { index -> onEdit { it.copy(target = SwarmTarget.entries[index]) } },
+            wrap = true,
+            optionTags = SwarmTarget.entries.map { "swarm_target_${it.wireName}" },
+            modifier = Modifier.padding(bottom = 12.dp),
+        )
 
         PromptField(
             value = draft.goal,
@@ -347,7 +337,7 @@ fun SwarmPromptBuilderContent(
                 WorkspaceIsolation.entries.forEach { isolation ->
                     LensListRow(
                         headline = stringResource(isolation.labelRes),
-                        trailing = if (draft.workspaceIsolation == isolation) ({ LensTile(R.drawable.ic_check) }) else null,
+                        trailing = if (draft.workspaceIsolation == isolation) ({ LensTile(R.drawable.ic_check, tint = LensTheme.colors.accent) }) else null,
                         modifier = Modifier
                             .testTag("swarm_workspace_${isolation.name.lowercase(Locale.ROOT)}")
                             .selectable(
@@ -407,7 +397,7 @@ fun SwarmPromptBuilderContent(
                 TeamworkPath.entries.forEach { path ->
                     LensListRow(
                         headline = stringResource(path.labelRes),
-                        trailing = if (draft.teamworkPath == path) ({ LensTile(R.drawable.ic_check) }) else null,
+                        trailing = if (draft.teamworkPath == path) ({ LensTile(R.drawable.ic_check, tint = LensTheme.colors.accent) }) else null,
                         modifier = Modifier
                             .testTag("swarm_teamwork_path_${path.name.lowercase(Locale.ROOT)}")
                             .selectable(
@@ -648,16 +638,14 @@ internal fun PromptField(
     imeAction: ImeAction = ImeAction.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
-    val colors = LensTheme.colors
-    OutlinedTextField(
+    LensTextField(
         value = value,
         onValueChange = { next ->
             onChange(if (singleLine) sanitizeSingleLineInput(next) else next)
         },
-        modifier = modifier.fillMaxWidth().padding(bottom = 8.dp),
-        label = { Text(label) },
-        placeholder = hint?.let { { Text(it, style = LensTheme.type.body, color = colors.textSecondary) } },
-        textStyle = LensTheme.type.body,
+        modifier = modifier.padding(bottom = 8.dp),
+        label = label,
+        placeholder = hint,
         singleLine = singleLine,
         minLines = if (singleLine) 1 else minLines,
         keyboardOptions = KeyboardOptions(
@@ -665,16 +653,6 @@ internal fun PromptField(
             imeAction = imeAction,
         ),
         keyboardActions = keyboardActions,
-        shape = LensTheme.shapes.control,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = colors.text,
-            unfocusedTextColor = colors.text,
-            focusedBorderColor = colors.accent,
-            unfocusedBorderColor = colors.divider,
-            focusedLabelColor = colors.accent,
-            unfocusedLabelColor = colors.textSecondary,
-            cursorColor = colors.accent,
-        ),
     )
 }
 
@@ -727,7 +705,7 @@ private val SwarmTemplateId.verifyRes: Int
     }
 
 @get:DrawableRes
-private val SwarmTemplateId.iconRes: Int
+internal val SwarmTemplateId.iconRes: Int
     get() = when (this) {
         SwarmTemplateId.SwarmParallelImpl -> R.drawable.ic_grid
         SwarmTemplateId.SwarmCrossModel -> R.drawable.ic_code

@@ -91,6 +91,7 @@ class OverlayService : Service() {
             appContext = applicationContext,
             prefs = OverlayPrefs(this),
             openApp = { route -> openApp(route) },
+            reduceMotion = { graph.settings.reduceMotion.value },
         )
         ContextCompat.registerReceiver(
             this,
@@ -259,7 +260,8 @@ class OverlayService : Service() {
     @Composable
     private fun OverlayContent() {
         val mode by graph.settings.themeMode.collectAsStateWithLifecycle()
-        PromptLensTheme(mode = mode) {
+        val reduceMotion by graph.settings.reduceMotion.collectAsStateWithLifecycle()
+        PromptLensTheme(mode = mode, reduceMotion = reduceMotion) {
             val skillHost = remember {
                 SkillHost(
                     skills = graph.skills,

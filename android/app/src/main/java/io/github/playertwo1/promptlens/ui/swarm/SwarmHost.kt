@@ -27,6 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 
 /** Portas de entrada do enxame para as telas do app. Nulo fora da navegação (balão). */
@@ -36,9 +37,9 @@ class SwarmHost(
     val openStandalone: () -> Unit,
     /** O texto do editor vira o objetivo; os anexos dele, o contexto. */
     val openFromEditor: () -> Unit,
-    /** A conversa vira o contexto do plano. Conversa privada gera execução que não é guardada. */
+    /** A conversa vira o contexto do plano no criador de prompts. Conversa privada mantém o rascunho apenas em memória. */
     val openFromConversation: (ChatSession) -> Unit,
-    /** Um pedido pronto da conversa vira o objetivo. Nada é enviado até a pessoa iniciar a execução. */
+    /** Um pedido pronto da conversa vira o objetivo no criador de prompts (nunca inicia agentes). */
     val openWithGoal: (ChatSession, String) -> Unit,
     val openRun: (String) -> Unit,
 )
@@ -49,7 +50,8 @@ val LocalSwarmHost = staticCompositionLocalOf<SwarmHost?> { null }
 internal fun rememberSwarmHost(graph: AppGraph, navController: NavHostController): SwarmHost {
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    val loader = remember(scope) { SwarmDraftLoader(scope = scope) }
+    // O NavController só pode ser usado na thread principal, qualquer que seja o contexto da composição.
+    val loader = remember(scope) { SwarmDraftLoader(scope = scope + Dispatchers.Main.immediate) }
     return remember(graph, navController, resources, loader) {
         SwarmHost(
             hub = graph.swarm,

@@ -25,7 +25,7 @@ Base dos links: `docs/design/stitch/stitch_promptlens_desktop_ui_kit/<pasta>/cod
 | 15 | Input (Light) | [code.html](docs/design/stitch/stitch_promptlens_desktop_ui_kit/15._floating_command_bar_input_light/code.html) | Contraparte Light da tela 1 |
 | 16 | Segredos Mascarados & Fallback (Dark) | [code.html](docs/design/stitch/stitch_promptlens_desktop_ui_kit/16._floating_command_bar_segredos_mascarados_fallback_dark/code.html) | Banner `N segredos mascarados` + `Inspecionar`, placeholders `[REDACTED_*]`, `Fallback Log` (CLI → API) |
 
-### 1.2 Janela Completa — Workbench (`1440×900`, sidebar `200px`)
+### 1.2 Janela Completa — Workbench (`1440×900`, sidebar `240px`)
 
 | # | Tela | Arquivo | Cobre |
 |---|---|---|---|
@@ -112,7 +112,8 @@ Superfícies neutras **carbono/grafite** sem tom azulado, separadas por hairline
 
 - **Raios:** command bar `14px` (`lg`), cards/composer/painéis `10px` (`md`), botões/inputs/keycaps `6px` (`sm`), pills/status `9999px` (`full`).
 - **Elevação:** profundidade por **camadas tonais** (`surface` → `sidebar` → `card`) e hairline `1px` `border`; sem gradientes decorativos. Sombra suave + anel `primary/25` reservados à command bar e aos popovers.
-- **Espaçamento:** grade de `4px` (`4 · 8 · 12 · 16 · 24`, seção `32`). Workbench `1440×900` com sidebar fixa `200px` e titlebar mínima `40px`; command bar centralizada com `760px` de largura.
+- **Espaçamento:** grade de `4px` (`4 · 8 · 12 · 16 · 24`, seção `32`). Workbench `1440×900` com sidebar fixa `240px` e titlebar mínima `40px`; command bar centralizada com `760px` de largura.
+- **Ícones (Windows):** traço Lucide embutido em `crates/promptlens-app/assets/icons`, aplicado por `src/icons.rs`; nunca caractere Unicode desenhado pela fonte. Seleção em listas usa só o fundo `primary_tint`, sem barra lateral.
 - **Motion:** mudanças de estado `80ms ease-out`; entrada de overlay `140ms cubic-bezier(0.16, 1, 0.3, 1)`; saída `100ms ease-in`. Nada quica nem repete.
 
 ### Modo Flutuante

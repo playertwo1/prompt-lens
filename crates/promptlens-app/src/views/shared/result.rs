@@ -273,7 +273,7 @@ pub fn result_body_card(
                 .pl(px(2.))
                 .text_size(px(TEXT_SMALL))
                 .text_color(p.primary())
-                .child("✦"),
+                .child(crate::icons::mark("✦")),
         )
         .child(
             div().flex_1().min_w_0().child(
@@ -637,7 +637,7 @@ pub fn jump_to_latest_button(
         .text_color(p.primary())
         .hover(|h| h.bg(p.hover()))
         .focusable_ring(this.focus.get(id, cx), p)
-        .child("↓")
+        .child(crate::icons::mark("↓"))
         .child(crate::widgets::spoken(ui.l.t("ui.jump_to_latest")))
         .on_activate(cx, |this, _window, cx| this.jump_stream_to_latest(cx))
         .into_any_element()

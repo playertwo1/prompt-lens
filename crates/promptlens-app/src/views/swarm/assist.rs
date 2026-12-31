@@ -359,7 +359,12 @@ pub fn slices_extra(this: &PromptLens, ui: &Ui, cx: &Context<PromptLens>) -> Opt
                                 .bg(p.surface())
                                 .px(px(8.))
                                 .py(px(4.))
-                                .child(Input::new(input).cleanable(false)),
+                                .child(
+                                    Input::new(input)
+                                        .cleanable(false)
+                                        .appearance(false)
+                                        .bordered(false),
+                                ),
                         ),
                 );
             }

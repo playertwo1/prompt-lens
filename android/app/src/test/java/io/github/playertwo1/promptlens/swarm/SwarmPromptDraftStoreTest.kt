@@ -7,7 +7,6 @@ import io.github.playertwo1.promptlens.core.TeamworkPath
 import io.github.playertwo1.promptlens.core.WorkerSlice
 import io.github.playertwo1.promptlens.core.WorkspaceIsolation
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -93,9 +92,6 @@ class SwarmPromptDraftStoreTest {
         fun newHub(scope: TestScope) = SwarmHub(
             scope = scope,
             store = SwarmRunStore(runDir),
-            send = { emptyFlow() },
-            isUsable = { true },
-            redact = { it },
             io = dispatcher,
             promptDraftStore = draftStore,
         )
@@ -172,9 +168,6 @@ class SwarmPromptDraftStoreTest {
         val hub = SwarmHub(
             scope = this,
             store = SwarmRunStore(runDir),
-            send = { emptyFlow() },
-            isUsable = { true },
-            redact = { it },
             io = dispatcher,
             promptDraftStore = countingStore,
             promptDraftDebounceMs = 750L,
@@ -217,9 +210,6 @@ class SwarmPromptDraftStoreTest {
         val hub = SwarmHub(
             scope = this,
             store = SwarmRunStore(runDir),
-            send = { emptyFlow() },
-            isUsable = { true },
-            redact = { it },
             io = dispatcher,
             promptDraftStore = draftStore,
             promptDraftDebounceMs = 0L,

@@ -19,7 +19,6 @@
     <string name="action_try_again">Tentar de novo</string>
     <string name="agents_empty_title">Nenhuma conversa ainda</string>
     <string name="app_name">PromptLens</string>
-    <string name="appearance_title">Aparência</string>
     <string name="area_agentes">Agentes</string>
     <string name="area_biblioteca">Biblioteca</string>
     <string name="area_configuracoes">Configurações</string>
@@ -48,7 +47,6 @@
     <string name="context_token_tree_tokens">%1$d tok</string>
     <string name="context_depth">Profundidade</string>
 <string name="context_depth_value">%1$s · %2$d de %3$d</string>
-    <string name="context_level_number">%1$02d</string>
     <string name="context_level_summary">Contexto %1$d/5</string>
     <string name="context_no_project">Sem projeto</string>
     <string name="context_source_draft">Rascunho atual</string>
@@ -99,11 +97,9 @@
     <string name="settings_accounts_empty">Nenhuma conta conectada</string>
     <string name="settings_accounts_note">Sem conta, o editor funciona localmente. A melhoria precisa de uma conta conectada.</string>
     <string name="settings_section_accounts">Contas</string>
-    <string name="settings_section_appearance">Aparência</string>
-    <string name="settings_theme">Tema</string>
     <string name="settings_title">Configurações</string>
-    <string name="shortcut_skills">Skills</string>
-    <string name="shortcut_swarm">Enxame</string>
+    <string name="shortcut_skills">Ver catálogo</string>
+    <string name="shortcut_swarm">Montar enxame</string>
     <string name="start_balloon">Ativar balão</string>
     <string name="start_balloon_detail">Mostra a lente sobre outros apps para abrir o editor</string>
     <string name="start_select_project">Selecionar projeto</string>
@@ -111,11 +107,8 @@
     <string name="start_swarm_creator">Criador de prompt de enxame</string>
     <string name="start_swarm_creator_detail">Monte prompts multiagente localmente, sem precisar de conta</string>
     <string name="theme_dark">Escuro</string>
-    <string name="theme_dark_desc">Sempre escuro</string>
     <string name="theme_light">Claro</string>
-    <string name="theme_light_desc">Sempre claro</string>
     <string name="theme_system">Sistema</string>
-    <string name="theme_system_desc">Seguir o tema do aparelho</string>
 
     <!-- Textos de exemplo usados somente nas prévias de @Preview. -->
     <string name="preview_primary_action">Melhorar prompt</string>
@@ -303,7 +296,10 @@
     <string name="cap_tools">ferramentas</string>
     <string name="cap_resume">retomar</string>
     <string name="cap_cancel">cancelar</string>
-    <string name="settings_accounts_ready">%1$d conta(s) pronta(s)</string>
+    <plurals name="settings_accounts_ready">
+        <item quantity="one">%1$d conta pronta</item>
+        <item quantity="other">%1$d contas prontas</item>
+    </plurals>
     <string name="failure_browser">Não foi possível abrir o navegador para o login. Confira se há um navegador instalado e tente de novo.</string>
     <string name="failure_login_timeout">O login não foi concluído a tempo. Tente de novo.</string>
     <string name="failure_chosen_unavailable">A conta escolhida está pausada ou desconectada. Escolha outra em Contas e modelos. Seu rascunho continua aqui.</string>
@@ -462,8 +458,7 @@
     <string name="switch_role_agent">Agente</string>
     <string name="switch_confirm">Trocar e continuar</string>
     <string name="switch_failed">Não foi possível trocar. A conta escolhida não está pronta ou há uma resposta em andamento.</string>
-    <string name="settings_section_conversations">Conversas</string>
-    <string name="settings_retention_note">Apagar conversas e enxames parados há mais de. Favoritas nunca são apagadas.</string>
+    <string name="settings_retention_note">Apagar conversas e enxames parados há mais tempo que o prazo. Favoritas nunca são apagadas.</string>
     <string name="settings_retention_never">Nunca</string>
     <string name="settings_retention_30">30 dias</string>
     <string name="settings_retention_90">90 dias</string>
@@ -845,6 +840,9 @@
     <string name="clarify_answer_ph">Resposta opcional…</string>
     <string name="clarify_submit">Melhorar com respostas</string>
     <string name="clarify_skip">Seguir assim mesmo</string>
+    <string name="clarify_place">Pergunta %1$d de %2$d · opcional</string>
+    <string name="clarify_previous">Pergunta anterior</string>
+    <string name="clarify_next">Próxima pergunta</string>
     <string name="fresh_reader_btn">Leitor novo</string>
     <string name="fresh_reader_loading">Lendo como leitor novo…</string>
     <string name="fresh_reader_title">Leitor novo</string>

@@ -15,6 +15,11 @@ private val InterFamily = FontFamily(
     Font(R.font.inter_bold, FontWeight.Bold),
 )
 
+/** Familjen Grotesk SemiBold, em subconjunto latino: só títulos e o nome do app. */
+private val FamiljenFamily = FontFamily(
+    Font(R.font.familjen_grotesk_semibold, FontWeight.SemiBold),
+)
+
 /** JetBrains Mono variável; a instância padrão (400) é a usada pelo app. */
 private val JetBrainsMonoFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Normal),
@@ -25,6 +30,7 @@ private val JetBrainsMonoFamily = FontFamily(
 data class LensType(
     val title: TextStyle,
     val appName: TextStyle,
+    val sectionTitle: TextStyle = DefaultSectionTitle,
     val editor: TextStyle,
     val body: TextStyle,
     val action: TextStyle,
@@ -32,16 +38,25 @@ data class LensType(
     val code: TextStyle,
 )
 
+private val DefaultSectionTitle = TextStyle(
+    fontFamily = InterFamily,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 17.sp,
+    lineHeight = 23.sp,
+    letterSpacing = (-0.3).sp,
+)
+
 val DefaultLensType = LensType(
-    // Referência V2: títulos em peso forte e letter-spacing negativo (-0,6 px em 28 sp).
+    // Títulos com letter-spacing negativo (-0,6 px em 28 sp).
     title = TextStyle(
-        fontFamily = InterFamily,
-        fontWeight = FontWeight.Bold,
+        fontFamily = FamiljenFamily,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 28.sp,
         lineHeight = 33.sp,
         letterSpacing = (-0.6).sp,
     ),
-    appName = TextStyle(fontFamily = InterFamily, fontWeight = FontWeight.SemiBold, fontSize = 19.sp, lineHeight = 26.sp),
+    appName = TextStyle(fontFamily = FamiljenFamily, fontWeight = FontWeight.SemiBold, fontSize = 19.sp, lineHeight = 26.sp),
+    sectionTitle = DefaultSectionTitle,
     editor = TextStyle(fontFamily = InterFamily, fontWeight = FontWeight.Normal, fontSize = 18.sp, lineHeight = 27.sp),
     body = TextStyle(fontFamily = InterFamily, fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 22.sp),
     action = TextStyle(fontFamily = InterFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 22.sp),

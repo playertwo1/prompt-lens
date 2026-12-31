@@ -1,5 +1,21 @@
 # Roadmap — PromptLens
 
+## Próxima trilha · Composição de prompts, skills e enxames
+
+**C0–C5 concluídas em prova local** ([CPC0](docs/qa/composicao/C0/CPC0.md)–[CPC5](docs/qa/composicao/C5/CPC5.md)) · Execução no destino, promoção permanente dos pilotos C5 e aceite humano permanecem `NOT_RUN` · [Índice C0–C5](docs/roadmap/COMPOSICAO.md) · [Investigação e fontes](docs/roadmap/composicao/EVIDENCIAS.md)
+
+| Ordem | Entrega | Condição para avançar |
+|---|---|---|
+| 1 · [C0](docs/roadmap/composicao/C0-BASE.md) | Congelar os casos de Windows e Android e registrar divergências | CPC0 com evidência por fluxo |
+| 2 · [C1](docs/roadmap/composicao/C1-SELECAO.md) e [C2](docs/roadmap/composicao/C2-COMANDOS.md) em paralelo | Validar a seleção de skills e preservar comandos, escopo e argumentos | CPC1 e CPC2 independentes |
+| 3 · [C3](docs/roadmap/composicao/C3-CATALOGO.md) | Avaliar quando ativar, combinar ou dispensar skills | CPC3 com comparação contra a base |
+| 4 · [C4](docs/roadmap/composicao/C4-CONTRATOS.md) | Vincular métodos e entregas aos papéis no mesmo prompt | CPC4 com prévia validada |
+| 5 · [C5](docs/roadmap/composicao/C5-COLABORACAO.md) | Comparar acordo de interface e reconciliação por versão | CPC5 com decisão de adotar ou descartar por perfil |
+
+A nova trilha reaproveita R1–R13 e S17–S32. Não altera o aceite das entregas anteriores. O [prompt de execução E0–E9](#prompt-para-o-claude) permanece exclusivo daquela evolução.
+
+## Histórico e frentes de validação
+
 | Etapa | Objetivo | Estado | Índice |
 |---|---|---|---|
 | V1 Standalone | Transformar `playertwo1/orca-enhance-prompt` no app nativo Rust/GPUI Windows-first (modo híbrido, contexto 5 níveis, CLIs/LLM fallback, entrega universal + Quick Prompts) | Concluída 11/12 (P0–P5) | [V1-STANDALONE.md](docs/roadmap/V1-STANDALONE.md) |
@@ -11,7 +27,7 @@
 | Spec Kit · S6–S18 | Editor, entrevistas, diagnóstico e rotinas | S6–S7 concluídas · S8–S18 revalidadas em `78b1568` (0 falhas automatizadas; `.4` aberta apenas para `NOT_RUN` de aparelho/TalkBack/Narrador/aceite humano e piloto S18) | [Índice e evidências](docs/roadmap/SPEC-KIT.md) |
 | Contexto e qualidade · S19–S32 | Revisão, medição, retomada, QA e aprendizagem | Ondas 1 a 5 concluídas em prova sintética (variante por projeto S23 bloqueada; execução real e aceite humano NOT_RUN) | [Índice por onda](docs/roadmap/CONTEXTO.md) · [Preparação](docs/roadmap/contexto/BASE.md) |
 
-**Ponto de retomada** — Para a evolução, consultar o [aceite E3](docs/qa/evolucao-v1/E3.md). Na trilha S, fechar as verificações .4 pendentes conforme as dependências. Na trilha S19–S32, a [linha de base S32.1](docs/qa/contexto/linha-de-base/S32.1.md) está capturada e todas as cinco ondas (S19–S32) estão concluídas em prova sintética e auditadas, restando apenas execução real/aceite humano (`NOT_RUN`) e o piloto de variante por projeto de S23. O prompt do Claude abaixo continua restrito a E0–E9.
+**Pendências das trilhas anteriores** — Para a evolução, consultar o [aceite E3](docs/qa/evolucao-v1/E3.md). Na trilha S, fechar as verificações .4 pendentes conforme as dependências. Na trilha S19–S32, a [linha de base S32.1](docs/qa/contexto/linha-de-base/S32.1.md) está capturada e todas as cinco ondas (S19–S32) estão concluídas em prova sintética e auditadas, restando apenas execução real/aceite humano (`NOT_RUN`) e o piloto de variante por projeto de S23. O prompt do Claude abaixo continua restrito a E0–E9.
 
 ## Desenvolvimento orientado a especificações
 

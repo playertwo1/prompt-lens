@@ -153,7 +153,7 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
                                     .flex_none()
                                     .text_size(px(TEXT_SMALL))
                                     .text_color(if active { p.primary() } else { p.text2() })
-                                    .child(glyph),
+                                    .child(crate::icons::mark(glyph)),
                             )
                             .child(
                                 ui.label(ui.l.t(tab.label_key()))
@@ -191,7 +191,11 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
                     } else {
                         p.muted()
                     })
-                    .child(if project.pinned { "★" } else { "▣" }),
+                    .child(crate::icons::mark(if project.pinned {
+                        "★"
+                    } else {
+                        "▣"
+                    })),
             )
             .child(
                 ui.label(project.name.clone())
@@ -259,7 +263,7 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
                                     div()
                                         .text_size(px(TEXT_MICRO))
                                         .text_color(p.muted())
-                                        .child("○"),
+                                        .child(crate::icons::mark("○")),
                                 )
                                 .child(
                                     ui.label(ui.l.t("context.no_project"))
@@ -292,6 +296,6 @@ fn sidebar(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>) -
             div()
                 .px(px(14.))
                 .pb(px(8.))
-                .child(ui.micro(this.hotkey_hint())),
+                .child(ui.micro(this.hotkey_hint(ui.l))),
         )
 }

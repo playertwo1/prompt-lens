@@ -3,6 +3,7 @@
 use crate::app::{
     CustomStyleEdit, HotkeyRebindError, HotkeyStatus, PromptLens, framed_input_state,
 };
+use crate::i18n::L;
 use crate::prefs::MiniAnchor;
 use crate::state::{AppState, Mode, SyncAction, Tab, clamp_timeout_seconds};
 use crate::theme::ThemePref;
@@ -159,8 +160,11 @@ fn divided(ui: &Ui, rows: Vec<AnyElement>) -> impl IntoElement {
 
 impl PromptLens {
     /// Atalho global realmente ativo (pode ser o de reserva `Ctrl+Alt+P`).
-    pub fn hotkey_hint(&self) -> String {
-        crate::app::active_hotkey().unwrap_or_else(|| HotkeySpec::default_hotkey().to_string())
+    pub fn hotkey_hint(&self, l: L) -> String {
+        crate::app::active_hotkey().map_or_else(
+            || l.t("ui.hotkey_inactive").to_string(),
+            |hotkey| format!("{}: {hotkey}", l.t("ui.global_hotkey")),
+        )
     }
 
     pub(crate) fn start_new_custom_style(
@@ -921,6 +925,7 @@ fn system_trigger_expansion_row(
 ) -> AnyElement {
     let p = ui.p;
     let enabled = s.prefs.system_trigger_expansion;
+    let undo_backspace = s.prefs.trigger_undo_backspace;
     let saved_blocked = format_paste_override_apps(&s.prefs.trigger_blocked_apps);
     let blocked_dirty = is_text_setting_dirty(
         &this.inp.trigger_blocked_apps.read(cx).value(),
@@ -980,6 +985,40 @@ fn system_trigger_expansion_row(
         )
         .when(enabled, |d| {
             d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .pt(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(ui.label(ui.l.t("ui.trigger_undo_backspace")))
+                            .child(
+                                ui.toggle(
+                                    "t-trigger-undo-backspace",
+                                    ui.l.t("ui.trigger_undo_backspace"),
+                                    undo_backspace,
+                                    this.focus.get("t-trigger-undo-backspace", cx),
+                                )
+                                .on_activate(cx, |this, _w, cx| {
+                                    this.st.update(cx, |s, cx| {
+                                        s.prefs.trigger_undo_backspace =
+                                            !s.prefs.trigger_undo_backspace;
+                                        s.save_prefs(cx);
+                                    })
+                                }),
+                            ),
+                    )
+                    .child(
+                        ui.micro(ui.l.t("ui.trigger_undo_backspace_hint"))
+                            .text_color(p.muted()),
+                    ),
+            )
+            .child(
                 div()
                     .flex()
                     .flex_col()
@@ -1595,12 +1634,9 @@ pub fn render(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
     let mut custom_style_rows: Vec<AnyElement> = vec![
         div()
             .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
+            .justify_end()
             .px(px(14.))
             .py(px(10.))
-            .child(ui.label(ui.l.t("style.custom_section")))
             .child(
                 ui.btn_primary(
                     "custom-style-new",

@@ -38,6 +38,7 @@ import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import io.github.playertwo1.promptlens.skills.sanitizeOriginId
 import io.github.playertwo1.promptlens.skills.sanitizeProjectLabel
 import io.github.playertwo1.promptlens.skills.skillDigest
+import io.github.playertwo1.promptlens.swarm.RoleContract
 import io.github.playertwo1.promptlens.swarm.SwarmDynamicPromptBuilder
 import io.github.playertwo1.promptlens.swarm.SwarmSelectionMode
 import java.time.LocalDateTime
@@ -124,6 +125,8 @@ class PayloadBuilder(
     private val customTokenBudget: () -> Int? = { null },
     /** Catálogo disponível para diretivas dinâmicas de Skills (embutidas + importadas). */
     private val availableSkills: () -> List<Skill> = { BuiltInSkills.all },
+    /** Contratos opcionais por papel (C4.4). Vazio por padrão para não impor contratos a tarefas simples. */
+    private val roleContracts: () -> List<RoleContract> = { emptyList() },
 ) {
     private data class RedactedInputs(
         val draftReport: RedactionReport,
@@ -514,7 +517,13 @@ class PayloadBuilder(
                     return DirectivesResolution.Failed(FailureReason.SkillUnavailable)
             }
         }
-        when (val swarmResult = SwarmDynamicPromptBuilder.resolveSystemDirective(draft.swarmSelection, activeCommand)) {
+        when (
+            val swarmResult = SwarmDynamicPromptBuilder.resolveSystemDirective(
+                mode = draft.swarmSelection,
+                activeCommand = activeCommand,
+                roleContracts = roleContracts(),
+            )
+        ) {
             SwarmDynamicPromptBuilder.SwarmDirectiveResult.Off -> Unit
             is SwarmDynamicPromptBuilder.SwarmDirectiveResult.Ready -> swarmDirective = swarmResult.directive
             SwarmDynamicPromptBuilder.SwarmDirectiveResult.EmptySelection ->

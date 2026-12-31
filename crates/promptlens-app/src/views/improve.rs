@@ -240,7 +240,7 @@ fn select_button(
                     div()
                         .text_size(px(TEXT_MICRO))
                         .text_color(p.muted())
-                        .child("▾"),
+                        .child(crate::icons::mark("▾")),
                 )
                 .on_activate(cx, move |this, window, cx| this.open_pop(pop, window, cx)),
         )
@@ -858,7 +858,7 @@ fn context_checklist(
                                 .child(
                                     ui.icon_btn(
                                         ("ctx-preview", i),
-                                        if is_previewed { "◉" } else { "◎" },
+                                        "👁",
                                         ui.l.t("ui.preview_context"),
                                         true,
                                         this.focus.get(format!("ctx-preview:{}", c.id), cx),
@@ -2030,26 +2030,26 @@ mod tests {
     use crate::theme::{TITLEBAR_HEIGHT, WORKBENCH_MIN_SIZE};
 
     #[test]
-    fn right_pane_width_triggers_vertical_diff_stack_at_960px_and_side_by_side_at_520px_pane() {
-        // 960px Workbench (two columns): (960 - 200) / 2 = 380px < 520px -> stacked
-        let w_960 = right_pane_width(960.0, false);
-        assert_eq!(w_960, 380.0);
-        assert!(comparison::should_stack_sides(w_960));
+    fn right_pane_width_triggers_vertical_diff_stack_at_1000px_and_side_by_side_at_520px_pane() {
+        // 1000px Workbench (two columns): (1000 - 240) / 2 = 380px < 520px -> stacked
+        let w_1000 = right_pane_width(1000.0, false);
+        assert_eq!(w_1000, 380.0);
+        assert!(comparison::should_stack_sides(w_1000));
 
-        // 1080px Workbench (two columns): (1080 - 200) / 2 = 440px < 520px -> stacked
-        let w_1080 = right_pane_width(1080.0, false);
-        assert_eq!(w_1080, 440.0);
-        assert!(comparison::should_stack_sides(w_1080));
+        // 1120px Workbench (two columns): (1120 - 240) / 2 = 440px < 520px -> stacked
+        let w_1120 = right_pane_width(1120.0, false);
+        assert_eq!(w_1120, 440.0);
+        assert!(comparison::should_stack_sides(w_1120));
 
-        // 1240px Workbench (two columns): (1240 - 200) / 2 = 520px -> side-by-side
-        let w_1240 = right_pane_width(1240.0, false);
-        assert_eq!(w_1240, 520.0);
-        assert!(!comparison::should_stack_sides(w_1240));
+        // 1280px Workbench (two columns): (1280 - 240) / 2 = 520px -> side-by-side
+        let w_1280 = right_pane_width(1280.0, false);
+        assert_eq!(w_1280, 520.0);
+        assert!(!comparison::should_stack_sides(w_1280));
 
-        // 840px Workbench (single stacked column): 840 - 200 = 640px >= 520px -> side-by-side
-        let w_840 = right_pane_width(840.0, true);
-        assert_eq!(w_840, 640.0);
-        assert!(!comparison::should_stack_sides(w_840));
+        // 880px Workbench (single stacked column): 880 - 240 = 640px >= 520px -> side-by-side
+        let w_880 = right_pane_width(880.0, true);
+        assert_eq!(w_880, 640.0);
+        assert!(!comparison::should_stack_sides(w_880));
     }
 
     #[test]

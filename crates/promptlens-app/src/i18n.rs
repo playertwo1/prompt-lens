@@ -1636,8 +1636,8 @@ const TABLE: &[Entry] = &[
     ("ui.reuse", "Reutilizar no Composer", "Reuse in Composer"),
     (
         "ui.history_empty",
-        "Ainda não há nada aqui.",
-        "Nothing here yet.",
+        "Cada prompt que você melhorar aparece aqui, pronto para reutilizar.",
+        "Every prompt you improve shows up here, ready to reuse.",
     ),
     (
         "ui.history_empty_filtered",
@@ -1935,6 +1935,16 @@ const TABLE: &[Entry] = &[
         "ui.system_trigger_expansion_hint",
         "Opcional (desativado por padrão). Detecta gatilhos de Quick Prompts em outros apps sem gravar teclas em disco e pode ser pausado pela bandeja.",
         "Opt-in (off by default). Expands Quick Prompt triggers in external apps without logging keystrokes, and can be paused from the tray.",
+    ),
+    (
+        "ui.trigger_undo_backspace",
+        "Desfazer expansão com Backspace",
+        "Undo expansion with Backspace",
+    ),
+    (
+        "ui.trigger_undo_backspace_hint",
+        "Pressionar Backspace logo após expandir um gatilho restaura o texto original digitado.",
+        "Pressing Backspace right after a trigger expands restores the original typed trigger.",
     ),
     (
         "ui.trigger_blocked_apps",
@@ -3753,7 +3763,13 @@ fn packed_context_copy_and_omission_labels_localize_cleanly_in_both_languages() 
         assert!(!fallback.is_empty());
         assert_ne!(fallback.as_ref(), "unknown_future_kind");
 
-        let toast = crate::views::shared::format_packed_context_copied_toast(l, 4, 3_000, 2);
+        let toast = crate::views::shared::format_packed_context_copied_toast_for(
+            l,
+            promptlens_core::context::ContextFormat::Xml,
+            4,
+            3_000,
+            2,
+        );
         assert!(
             toast.contains("XML")
                 && toast.contains('4')

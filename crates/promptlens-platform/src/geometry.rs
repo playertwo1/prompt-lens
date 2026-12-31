@@ -963,18 +963,18 @@ mod tests {
 
     #[test]
     fn modal_size_clamps_across_workbench_floating_and_mini() {
-        // Workbench minimum (840x600): single-line & multiline quick forms fit within margins;
+        // Workbench minimum (880x600): single-line & multiline quick forms fit within margins;
         // provider modal (540x700) clamps vertically to 600 - 32 = 568.
         assert_eq!(
-            clamp_modal_size(840.0, 600.0, 380.0, 560.0, MODAL_MARGIN),
+            clamp_modal_size(880.0, 600.0, 380.0, 560.0, MODAL_MARGIN),
             (380.0, 560.0)
         );
         assert_eq!(
-            clamp_modal_size(840.0, 600.0, 440.0, 560.0, MODAL_MARGIN),
+            clamp_modal_size(880.0, 600.0, 440.0, 560.0, MODAL_MARGIN),
             (440.0, 560.0)
         );
         assert_eq!(
-            clamp_modal_size(840.0, 600.0, 540.0, 700.0, MODAL_MARGIN),
+            clamp_modal_size(880.0, 600.0, 540.0, 700.0, MODAL_MARGIN),
             (540.0, 568.0)
         );
 
@@ -999,10 +999,10 @@ mod tests {
 
     #[test]
     fn quick_card_width_adapts_across_workbench_floating_and_mini() {
-        // Workbench minimum (840px, 200px sidebar, 48px horizontal padding => 592px): 2 columns.
-        let wb_min = quick_card_width(840.0, 200.0, 48.0, 10.0, 260.0);
+        // Workbench minimum (880px, 240px sidebar, 48px horizontal padding => 592px): 2 columns.
+        let wb_min = quick_card_width(880.0, 240.0, 48.0, 10.0, 260.0);
         assert_eq!(wb_min, 291.0);
-        assert!(2.0 * wb_min + 10.0 <= 840.0 - 200.0 - 48.0);
+        assert!(2.0 * wb_min + 10.0 <= 880.0 - 240.0 - 48.0);
 
         // Workbench default (1280px => 1032px): 3 columns.
         let wb_default = quick_card_width(1280.0, 200.0, 48.0, 10.0, 260.0);

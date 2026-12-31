@@ -304,6 +304,11 @@ pub fn all_swarm_template_specs() -> &'static [SwarmPromptSpec] {
 }
 
 /// Contrato de uma fatia de trabalho. Só `owns` é obrigatório.
+///
+/// C4.1: os campos continuam estáveis para manter rascunhos antigos legíveis.
+/// Nomes internos de etapa (`esclarecer`, `planejar`, `revisar`) **não** equivalem
+/// automaticamente a IDs do catálogo de skills; use [`super::contracts::RoleStepContract`]
+/// em [`SwarmPromptDraft::role_contracts`] para vincular um `SkillRef` explícito.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkerSlice {
@@ -358,6 +363,10 @@ pub struct SwarmPromptDraft {
     #[serde(skip)]
     pub context_notes: Vec<SwarmContextNote>,
     pub lean_mode: bool,
+    /// Contratos opcionais de papel e entregas encadeadas (C4).
+    /// Mantido separado de `WorkerSlice` para compatibilidade total com rascunhos legados.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub role_contracts: Vec<super::contracts::RoleStepContract>,
 }
 
 impl SwarmPromptDraft {
@@ -402,6 +411,7 @@ impl Default for SwarmPromptDraft {
             subagent_target: "research".to_string(),
             context_notes: Vec::new(),
             lean_mode: false,
+            role_contracts: Vec::new(),
         }
     }
 }
@@ -1349,6 +1359,27 @@ pub fn render_swarm_prompt_with_mode(
         if pt { "Verificação" } else { "Verification" },
         &verify_body,
     );
+
+    if !draft.role_contracts.is_empty() {
+        let contract_opts = super::contracts::ContractValidationOptions {
+            target: draft.target,
+            ..Default::default()
+        };
+        let rendered = super::contracts::render_role_contracts_markdown(
+            &draft.role_contracts,
+            &contract_opts,
+            lang,
+        );
+        push_section(
+            &mut out,
+            if pt {
+                "Contratos de papel e entrega"
+            } else {
+                "Role and handoff contracts"
+            },
+            &rendered,
+        );
+    }
 
     if !draft.context_notes.is_empty() {
         let notes = draft

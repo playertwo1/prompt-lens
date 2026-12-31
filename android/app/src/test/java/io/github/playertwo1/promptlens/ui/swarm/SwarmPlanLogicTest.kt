@@ -18,7 +18,6 @@ import io.github.playertwo1.promptlens.swarm.SwarmRunStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -96,9 +95,6 @@ class SwarmPlanLogicTest {
     private fun newHub(dir: java.io.File): SwarmHub = SwarmHub(
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
         store = SwarmRunStore(dir),
-        send = { emptyFlow() },
-        isUsable = { true },
-        redact = { it },
         io = Dispatchers.Unconfined,
     )
 

@@ -384,6 +384,7 @@ object SwarmCodec {
         put("iterationsUsed", run.iterationsUsed)
         put("createdAt", run.createdAt)
         put("updatedAt", run.updatedAt)
+        if (run.archived) put("archived", true)
         run.finalSummary?.let { put("finalSummary", it) }
         run.pendingQuestion?.let { put("pendingQuestion", it) }
         if (run.minorityArguments.isNotEmpty()) {
@@ -517,37 +518,59 @@ object SwarmCodec {
     }
 
     /**
-     * Ao desserializar, qualquer estado `Running` vira `Interrupted` para garantir que nada
-     * seja reenviado automaticamente após morte de processo.
+     * Ao desserializar, congela qualquer estado ativo (`Running`, `Pending`, `NeedsInput`, `paused`)
+     * em histórico estático somente leitura para garantir que nada seja reenviado ou retomado.
      */
-    fun decodeRun(root: JsonObject): Decoded<SwarmRun> = versioned(root, SWARM_RUN_SCHEMA_VERSION) { obj ->
+    fun decodeRun(root: JsonObject): Decoded<SwarmRun> = decodeRunWithMigrationFlag(root).map { it.first }
+
+    /**
+     * Desserializa um [SwarmRun] congelado e informa se o JSON legado precisou de migração estática.
+     */
+    internal fun decodeRunWithMigrationFlag(root: JsonObject): Decoded<Pair<SwarmRun, Boolean>> = versioned(root, SWARM_RUN_SCHEMA_VERSION) { obj ->
         val planDecoded = decodePlan(obj.getValue("plan") as JsonObject)
         val plan = (planDecoded as? Decoded.Ok)?.value
             ?: throw IllegalArgumentException("plano da execução inválido")
 
         val rawRunStatus = SwarmTaskStatus.fromWire(obj.str("status"))
             ?: throw IllegalArgumentException("status desconhecido")
-        val wasRunning = rawRunStatus == SwarmTaskStatus.Running
-        val runStatus = if (wasRunning) SwarmTaskStatus.Interrupted else rawRunStatus
-
         val rawOutcome = obj.strOrNull("outcome")?.let {
             SwarmOutcome.fromWire(it) ?: throw IllegalArgumentException("resultado desconhecido")
         }
-        val outcome = if (wasRunning && rawOutcome == null) SwarmOutcome.Interrupted else rawOutcome
 
+        val raw = SwarmRun(
+            id = obj.str("id"),
+            plan = plan,
+            status = rawRunStatus,
+            outcome = rawOutcome,
+            paused = obj.flag("paused"),
+            callsSpent = (obj["callsSpent"] as? JsonPrimitive)?.intOrNull ?: 0,
+            iterationsUsed = (obj["iterationsUsed"] as? JsonPrimitive)?.intOrNull ?: 0,
+            tasks = decodeTasks(obj["tasks"] as? JsonArray),
+            artifacts = decodeArtifacts(obj["artifacts"] as? JsonArray),
+            reviews = decodeReviews(obj["reviews"] as? JsonArray),
+            objections = decodeObjections(obj["objections"] as? JsonArray),
+            finalSummary = obj.strOrNull("finalSummary"),
+            pendingQuestion = obj.strOrNull("pendingQuestion"),
+            minorityArguments = (obj["minorityArguments"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content },
+            ownerAnswers = (obj["ownerAnswers"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content },
+            createdAt = obj.long("createdAt"),
+            updatedAt = obj.long("updatedAt"),
+            archived = obj.flag("archived"),
+        )
+        val frozen = raw.freezeAsStaticHistory()
+        frozen to (frozen != raw)
+    }
+
+    private fun decodeTasks(array: JsonArray?): Map<String, SwarmTaskState> {
         val taskMap = linkedMapOf<String, SwarmTaskState>()
-        (obj["tasks"] as? JsonArray).orEmpty().forEach { item ->
+        array.orEmpty().forEach { item ->
             val tsObj = item as JsonObject
-            val tsStatus = restoredCallStatus(
-                SwarmTaskStatus.fromWire(tsObj.str("status"))
-                    ?: throw IllegalArgumentException("status de tarefa desconhecido"),
-            )
+            val tsStatus = SwarmTaskStatus.fromWire(tsObj.str("status"))
+                ?: throw IllegalArgumentException("status de tarefa desconhecido")
             val attempts = (tsObj["attempts"] as? JsonArray).orEmpty().map { attItem ->
                 val attObj = attItem as JsonObject
-                val attStatus = restoredCallStatus(
-                    SwarmTaskStatus.fromWire(attObj.str("status"))
-                        ?: throw IllegalArgumentException("status de tentativa desconhecido"),
-                )
+                val attStatus = SwarmTaskStatus.fromWire(attObj.str("status"))
+                    ?: throw IllegalArgumentException("status de tentativa desconhecido")
                 SwarmAttempt(
                     attemptId = attObj.str("attemptId"),
                     requestId = attObj.str("requestId"),
@@ -572,92 +595,73 @@ object SwarmCodec {
                 lastFailure = tsObj.strOrNull("lastFailure"),
             )
         }
+        return taskMap
+    }
 
-        val artifacts = (obj["artifacts"] as? JsonArray).orEmpty().map { item ->
-            val artObj = item as JsonObject
-            val refs = (artObj["inputRefs"] as? JsonArray).orEmpty().map { refItem ->
-                val refObj = refItem as JsonObject
-                ArtifactRef(refObj.str("artifactId"), refObj.intExact("version"))
-            }
-            SwarmArtifact(
-                id = artObj.str("id"),
-                version = artObj.intExact("version"),
-                taskId = artObj.str("taskId"),
-                authorRole = SwarmRole.fromWire(artObj.str("authorRole"))
-                    ?: throw IllegalArgumentException("papel do autor desconhecido"),
-                account = SessionCodec.decodeAccount(artObj.getValue("account") as JsonObject),
-                modelId = artObj.str("modelId"),
-                content = artObj.str("content"),
-                inputRefs = refs,
-                createdAt = artObj.long("createdAt"),
-                invalidated = artObj.flag("invalidated"),
-                step = artObj.strOrNull("step") ?: "",
-            )
+    private fun decodeArtifacts(array: JsonArray?): List<SwarmArtifact> = array.orEmpty().map { item ->
+        val artObj = item as JsonObject
+        val refs = (artObj["inputRefs"] as? JsonArray).orEmpty().map { refItem ->
+            val refObj = refItem as JsonObject
+            ArtifactRef(refObj.str("artifactId"), refObj.intExact("version"))
         }
-
-        val reviews = (obj["reviews"] as? JsonArray).orEmpty().map { item ->
-            val revObj = item as JsonObject
-            SwarmReview(
-                id = revObj.str("id"),
-                taskId = revObj.str("taskId"),
-                reviewerRole = SwarmRole.fromWire(revObj.str("reviewerRole"))
-                    ?: throw IllegalArgumentException("papel do revisor desconhecido"),
-                account = SessionCodec.decodeAccount(revObj.getValue("account") as JsonObject),
-                modelId = revObj.str("modelId"),
-                targetArtifactId = revObj.str("targetArtifactId"),
-                targetArtifactVersion = revObj.intExact("targetArtifactVersion"),
-                verdict = Verdict.fromWire(revObj.str("verdict"))
-                    ?: throw IllegalArgumentException("veredito desconhecido"),
-                objections = (revObj["objections"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content },
-                question = revObj.strOrNull("question"),
-                minority = (revObj["minority"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content },
-                rawText = revObj.strOrNull("rawText") ?: "",
-                createdAt = revObj.long("createdAt"),
-                invalidated = revObj.flag("invalidated"),
-            )
-        }
-
-        val objections = (obj["objections"] as? JsonArray).orEmpty().map { item ->
-            val oObj = item as JsonObject
-            SwarmObjection(
-                id = oObj.str("id"),
-                taskId = oObj.str("taskId"),
-                reviewerRole = SwarmRole.fromWire(oObj.str("reviewerRole"))
-                    ?: throw IllegalArgumentException("papel da objeção desconhecido"),
-                targetArtifactId = oObj.str("targetArtifactId"),
-                targetArtifactVersion = oObj.intExact("targetArtifactVersion"),
-                message = oObj.str("message"),
-                resolved = oObj.flag("resolved"),
-                invalidated = oObj.flag("invalidated"),
-            )
-        }
-
-        val minorityArguments = (obj["minorityArguments"] as? JsonArray).orEmpty()
-            .map { (it as JsonPrimitive).content }
-
-        SwarmRun(
-            id = obj.str("id"),
-            plan = plan,
-            status = runStatus,
-            outcome = outcome,
-            paused = obj.flag("paused"),
-            callsSpent = (obj["callsSpent"] as? JsonPrimitive)?.intOrNull ?: 0,
-            iterationsUsed = (obj["iterationsUsed"] as? JsonPrimitive)?.intOrNull ?: 0,
-            tasks = taskMap,
-            artifacts = artifacts,
-            reviews = reviews,
-            objections = objections,
-            finalSummary = obj.strOrNull("finalSummary"),
-            pendingQuestion = obj.strOrNull("pendingQuestion"),
-            minorityArguments = minorityArguments,
-            ownerAnswers = (obj["ownerAnswers"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content },
-            createdAt = obj.long("createdAt"),
-            updatedAt = obj.long("updatedAt"),
+        SwarmArtifact(
+            id = artObj.str("id"),
+            version = artObj.intExact("version"),
+            taskId = artObj.str("taskId"),
+            authorRole = SwarmRole.fromWire(artObj.str("authorRole"))
+                ?: throw IllegalArgumentException("papel do autor desconhecido"),
+            account = SessionCodec.decodeAccount(artObj.getValue("account") as JsonObject),
+            modelId = artObj.str("modelId"),
+            content = artObj.str("content"),
+            inputRefs = refs,
+            createdAt = artObj.long("createdAt"),
+            invalidated = artObj.flag("invalidated"),
+            step = artObj.strOrNull("step") ?: "",
         )
     }
 
-    /** O processo morreu com a chamada em curso: ela pode ter terminado e sido cobrada. Só repete a pedido. */
-    private fun restoredCallStatus(status: SwarmTaskStatus): SwarmTaskStatus = if (status == SwarmTaskStatus.Running) SwarmTaskStatus.Uncertain else status
+    private fun decodeReviews(array: JsonArray?): List<SwarmReview> = array.orEmpty().map { item ->
+        val revObj = item as JsonObject
+        SwarmReview(
+            id = revObj.str("id"),
+            taskId = revObj.str("taskId"),
+            reviewerRole = SwarmRole.fromWire(revObj.str("reviewerRole"))
+                ?: throw IllegalArgumentException("papel do revisor desconhecido"),
+            account = SessionCodec.decodeAccount(revObj.getValue("account") as JsonObject),
+            modelId = revObj.str("modelId"),
+            targetArtifactId = revObj.str("targetArtifactId"),
+            targetArtifactVersion = revObj.intExact("targetArtifactVersion"),
+            verdict = Verdict.fromWire(revObj.str("verdict"))
+                ?: throw IllegalArgumentException("veredito desconhecido"),
+            objections = (revObj["objections"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content },
+            question = revObj.strOrNull("question"),
+            minority = (revObj["minority"] as? JsonArray).orEmpty().map { (it as JsonPrimitive).content },
+            rawText = revObj.strOrNull("rawText") ?: "",
+            createdAt = revObj.long("createdAt"),
+            invalidated = revObj.flag("invalidated"),
+        )
+    }
+
+    private fun decodeObjections(array: JsonArray?): List<SwarmObjection> = array.orEmpty().map { item ->
+        val oObj = item as JsonObject
+        SwarmObjection(
+            id = oObj.str("id"),
+            taskId = oObj.str("taskId"),
+            reviewerRole = SwarmRole.fromWire(oObj.str("reviewerRole"))
+                ?: throw IllegalArgumentException("papel da objeção desconhecido"),
+            targetArtifactId = oObj.str("targetArtifactId"),
+            targetArtifactVersion = oObj.intExact("targetArtifactVersion"),
+            message = oObj.str("message"),
+            resolved = oObj.flag("resolved"),
+            invalidated = oObj.flag("invalidated"),
+        )
+    }
+
+    private inline fun <T, R> Decoded<T>.map(transform: (T) -> R): Decoded<R> = when (this) {
+        is Decoded.Ok -> Decoded.Ok(transform(value))
+        is Decoded.Future -> this
+        Decoded.Invalid -> Decoded.Invalid
+    }
 
     private fun JsonObject.intExact(key: String): Int {
         val primitive = getValue(key) as JsonPrimitive

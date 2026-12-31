@@ -39,7 +39,7 @@ import io.github.playertwo1.promptlens.ui.theme.ThemeMode
 /**
  * Campo de edição de prompt com contorno tangerina no foco.
  * [chips] fica numa linha acima do rodapé; [footer] à esquerda e [trailing] à direita do rodapé.
- * [counter] aparece à direita da linha de chips.
+ * [counter] aparece à direita da linha de chips. [framed] falso tira a moldura: o texto fica direto na tela.
  */
 @Composable
 fun LensEditorField(
@@ -51,9 +51,10 @@ fun LensEditorField(
     minHeight: androidx.compose.ui.unit.Dp = 120.dp,
     counter: String? = null,
     chips: (@Composable RowScope.() -> Unit)? = null,
-    footer: @Composable RowScope.() -> Unit = {},
-    trailing: @Composable RowScope.() -> Unit = {},
+    footer: (@Composable RowScope.() -> Unit)? = null,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
     fieldDescription: String = placeholder,
+    framed: Boolean = true,
 ) {
     val colors = LensTheme.colors
     val type = LensTheme.type
@@ -68,10 +69,17 @@ fun LensEditorField(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(colors.surface)
-            .border(if (focused) 2.dp else 1.dp, borderColor, shape)
-            .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 8.dp),
+            .then(
+                if (framed) {
+                    Modifier
+                        .clip(shape)
+                        .background(colors.surface)
+                        .border(if (focused) 2.dp else 1.dp, borderColor, shape)
+                        .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 8.dp)
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         BasicTextField(
             state = state,
@@ -111,17 +119,19 @@ fun LensEditorField(
         // Divisória entre o conteúdo (texto, chips, contador) e a barra de ferramentas (referência V2).
         HorizontalDivider(
             modifier = Modifier.padding(top = if (counter != null || chips != null) 8.dp else 0.dp),
-            color = colors.divider,
+            color = if (framed || !focused) colors.divider else colors.accent,
             thickness = 1.dp,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            footer()
-            Spacer(Modifier.weight(1f))
-            trailing()
+        if (footer != null || trailing != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                footer?.invoke(this)
+                Spacer(Modifier.weight(1f))
+                trailing?.invoke(this)
+            }
         }
     }
 }

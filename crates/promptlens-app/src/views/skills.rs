@@ -18,7 +18,7 @@ use promptlens_core::skills::catalog::{
     SkillOrigin, SkillPreview, built_in,
 };
 use promptlens_core::skills::enhance::{
-    SkillEnhanceError, SkillEnhanceRequest, SkillEnhanceResult, SkillSelectionMode,
+    SkillEnhanceError, SkillEnhanceRequest, SkillEnhanceResult, SkillProvenance, SkillSelectionMode,
 };
 use std::io::Read as _;
 use std::path::Path;
@@ -686,6 +686,24 @@ fn can_run_generate(busy: bool, request: &str, mode: GenMode, combined: &[String
     !busy && !request.trim().is_empty() && (mode != GenMode::Combined || !combined.is_empty())
 }
 
+fn provenance_key(provenance: SkillProvenance) -> &'static str {
+    match provenance {
+        SkillProvenance::SuggestedFromSummary => "ui.skills_gen_prov_summary",
+        SkillProvenance::InstructionsIncluded => "ui.skills_gen_prov_included",
+        SkillProvenance::InvocationConfirmed => "ui.skills_gen_prov_confirmed",
+    }
+}
+
+fn applied_skills_display(l: L, result: &SkillEnhanceResult) -> String {
+    if !result.applied_skills.is_empty() {
+        result.applied_skills.join(", ")
+    } else if result.header_present {
+        l.t("ui.skills_gen_none_applied").to_string()
+    } else {
+        l.t("ui.skills_gen_header_missing").to_string()
+    }
+}
+
 fn skill_enhance_error_message(l: L, err: &SkillEnhanceError) -> String {
     match err {
         SkillEnhanceError::EmptyRequest => l.t("ui.skills_gen_err_empty_request").to_string(),
@@ -824,6 +842,9 @@ fn run_generate(this: &mut PromptLens, window: &mut Window, cx: &mut Context<Pro
         mode,
         refinement: (!refinement_text.trim().is_empty()).then_some(refinement_text),
         language: lang,
+        context_filter: None,
+        reference_ids: Vec::new(),
+        reference_budget_chars: None,
     };
     let cancel = CancellationToken::new();
     let v = &mut this.areas.skills;
@@ -992,12 +1013,25 @@ fn generator_panel(
         .child(area::field_block(
             ui,
             ui.l.t("ui.skills_gen_request"),
-            area::field_frame(ui, 6., Textarea::new(&v.gen_request)),
+            area::field_frame(
+                ui,
+                6.,
+                Textarea::new(&v.gen_request)
+                    .appearance(false)
+                    .bordered(false),
+            ),
         ))
         .child(area::field_block(
             ui,
             ui.l.t("ui.skills_gen_refinement"),
-            area::field_frame(ui, 4., Input::new(&v.gen_refinement).cleanable(false)),
+            area::field_frame(
+                ui,
+                4.,
+                Input::new(&v.gen_refinement)
+                    .cleanable(false)
+                    .appearance(false)
+                    .bordered(false),
+            ),
         ))
         .child(run_row);
 
@@ -1016,11 +1050,16 @@ fn generator_panel(
     }
 
     if let Some(result) = &v.gen_result {
-        if !result.applied_skills.is_empty() {
+        panel = panel.child(area::summary_line(
+            ui,
+            ui.l.t("ui.skills_gen_applied"),
+            applied_skills_display(ui.l, result),
+        ));
+        if let Some(provenance) = result.provenance {
             panel = panel.child(area::summary_line(
                 ui,
-                ui.l.t("ui.skills_gen_applied"),
-                result.applied_skills.join(", "),
+                ui.l.t("ui.skills_gen_provenance"),
+                ui.l.t(provenance_key(provenance)).to_string(),
             ));
         }
         if let Some(reason) = &result.selection_reason {
@@ -1051,7 +1090,13 @@ fn generator_panel(
         panel = panel.child(area::field_block(
             ui,
             ui.l.t("ui.skills_gen_result"),
-            area::field_frame(ui, 6., Textarea::new(&v.gen_result_editor)),
+            area::field_frame(
+                ui,
+                6.,
+                Textarea::new(&v.gen_result_editor)
+                    .appearance(false)
+                    .bordered(false),
+            ),
         ));
         if armed && let Some(notice) = v.gen_notice {
             panel = panel.child(area::notice(ui, ui.l.t(notice)));
@@ -1247,6 +1292,44 @@ mod tests {
                     &SkillEnhanceError::ProviderFailed("HTTP 503".to_string())
                 )
                 .contains("HTTP 503")
+            );
+        }
+    }
+
+    #[test]
+    fn provenance_and_applied_display_distinguish_empty_legacy_and_evidence() {
+        for lang in [
+            promptlens_core::i18n::Lang::PtBr,
+            promptlens_core::i18n::Lang::En,
+        ] {
+            let l = L(lang);
+            let empty_valid = SkillEnhanceResult {
+                prompt_markdown: "ok".into(),
+                applied_skills: vec![],
+                selection_reason: None,
+                warnings: vec![],
+                provenance: None,
+                header_present: true,
+            };
+            let legacy_missing = SkillEnhanceResult {
+                header_present: false,
+                ..empty_valid.clone()
+            };
+            assert_ne!(
+                applied_skills_display(l, &empty_valid),
+                applied_skills_display(l, &legacy_missing)
+            );
+            assert_eq!(
+                provenance_key(SkillProvenance::SuggestedFromSummary),
+                "ui.skills_gen_prov_summary"
+            );
+            assert_eq!(
+                provenance_key(SkillProvenance::InstructionsIncluded),
+                "ui.skills_gen_prov_included"
+            );
+            assert_eq!(
+                provenance_key(SkillProvenance::InvocationConfirmed),
+                "ui.skills_gen_prov_confirmed"
             );
         }
     }

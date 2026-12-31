@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dial_mode_cd">Request mode</string>
+    <string name="dial_previous_cd">Previous mode</string>
+    <string name="dial_next_cd">Next mode</string>
+    <string name="draft_lens_hint">Drag the lens. In black, what was already in your draft.</string>
+    <string name="draft_lens_whole_hint">In black, what was already in your draft.</string>
+    <string name="draft_lens_show_all">Show all</string>
+    <string name="draft_lens_close">Back to lens</string>
+    <string name="approval_hold">Hold to approve</string>
+    <string name="swarm_art_new_words">Highlighted: words that were not in version %1$d.</string>
+    <string name="deck_place">%1$d of %2$d</string>
+    <string name="deck_previous">Previous prompt</string>
+    <string name="deck_next">Next prompt</string>
+    <string name="deck_use">Use in the editor</string>
+    <string name="overlay_petals_close">Close shortcuts</string>
+    <string name="overlay_open_agent">Open on the Agent tab</string>
+    <string name="overlay_petal_app">Open app</string>
+    <string name="settings_section_preferences">Preferences</string>
+    <string name="settings_retention_row">Keep conversations</string>
+    <string name="settings_reduce_motion">Reduce motion</string>
+    <string name="settings_reduce_motion_detail">Replaces animations with direct changes</string>
+    <string name="settings_reduce_motion_device">Already on in the device settings</string>
+    <string name="bubble_first_title">The lens over other apps</string>
+    <string name="bubble_gestures">Tap to open. Hold for shortcuts. Drag it anywhere: it sticks to the edge of the screen.</string>
+    <string name="failure_title_offline">No connection</string>
+    <string name="failure_title_limit">Usage limit reached</string>
+    <string name="failure_title_no_account">An account is needed</string>
+    <string name="failure_title_account">Check your account</string>
+    <string name="failure_title_not_sent">Sending stopped</string>
+    <string name="failure_title_generic">The improvement stopped</string>
+    <string name="failure_detail_offline">Try again when the network is back. Your draft is still here.</string>
+    <string name="failure_detail_limit">Try again later or use another account. Your draft is still here.</string>
+</resources>

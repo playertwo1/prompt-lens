@@ -71,6 +71,8 @@ class LensThemeTest {
         assertEquals(33f, type.title.lineHeight.value, 0f)
         assertEquals(19f, type.appName.fontSize.value, 0f)
         assertEquals(26f, type.appName.lineHeight.value, 0f)
+        assertEquals(17f, type.sectionTitle.fontSize.value, 0f)
+        assertEquals(23f, type.sectionTitle.lineHeight.value, 0f)
         assertEquals(18f, type.editor.fontSize.value, 0f)
         assertEquals(27f, type.editor.lineHeight.value, 0f)
         assertEquals(15f, type.body.fontSize.value, 0f)

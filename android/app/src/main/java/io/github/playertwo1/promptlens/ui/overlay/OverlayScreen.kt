@@ -1,13 +1,11 @@
 package io.github.playertwo1.promptlens.ui.overlay
 
-import android.view.MotionEvent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,28 +36,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,7 +72,6 @@ import io.github.playertwo1.promptlens.overlay.BackAction
 import io.github.playertwo1.promptlens.overlay.MoveDirection
 import io.github.playertwo1.promptlens.overlay.OverlayActions
 import io.github.playertwo1.promptlens.overlay.OverlayActivity
-import io.github.playertwo1.promptlens.overlay.OverlayGeometry
 import io.github.playertwo1.promptlens.overlay.OverlayLayout
 import io.github.playertwo1.promptlens.overlay.OverlayPanelState
 import io.github.playertwo1.promptlens.overlay.OverlayTab
@@ -90,13 +83,16 @@ import io.github.playertwo1.promptlens.ui.components.LARGE_FONT_SCALE
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensIconButton
+import io.github.playertwo1.promptlens.ui.components.LensMotion
 import io.github.playertwo1.promptlens.ui.components.LensNote
-import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
+import io.github.playertwo1.promptlens.ui.components.LensWorkingIris
 import io.github.playertwo1.promptlens.ui.components.rememberBrandIconPainter
+import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.editor.EditorPanel
 import io.github.playertwo1.promptlens.ui.editor.ImproveErrorBanner
 import io.github.playertwo1.promptlens.ui.editor.ResultContent
+import io.github.playertwo1.promptlens.ui.theme.LensBrand
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
 /**
@@ -148,11 +144,20 @@ fun OverlayScreen(controller: OverlayWindowController, session: EditorSession, a
             )
         }
     } else {
-        OverlayLens(
-            activity = activity,
-            actions = controller,
-            moveLabels = moveActionLabels(),
-        )
+        val petalWindow by controller.petalWindow.collectAsStateWithLifecycle()
+        val anchor by controller.anchor.collectAsStateWithLifecycle()
+        val window = petalWindow.takeIf { panel.petals }
+        // A mesma lente nos dois casos: o dedo que a segurou ainda está nela quando as pétalas abrem.
+        val lens = remember(controller) {
+            movableContentOf { modifier: Modifier, current: OverlayActivity, open: Boolean ->
+                OverlayLens(current, controller, moveActionLabels(), modifier, open)
+            }
+        }
+        if (window == null) {
+            lens(Modifier, activity, false)
+        } else {
+            OverlayPetals(window, anchor.side, controller) { modifier -> lens(modifier, activity, true) }
+        }
     }
 }
 
@@ -190,89 +195,6 @@ private fun OverlayActivityRegistry(onRequest: () -> Unit, content: @Composable 
 }
 
 /**
- * Lente recolhida: 56 dp, alvo tocável inteiro. Toque simples expande; arrasto acima do touchSlop
- * move a lente e encaixa na borda mais próxima ao soltar.
- */
-@Composable
-fun OverlayLens(
-    activity: OverlayActivity,
-    actions: OverlayActions,
-    moveLabels: List<Pair<String, MoveDirection>>,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LensTheme.colors
-    val slop = LocalViewConfiguration.current.touchSlop
-    val touch = remember { LensTouchState() }
-    val stateLabel = stateLabel(activity)
-    val lensDescription = stringResource(R.string.overlay_lens_cd)
-    val expandLabel = stringResource(R.string.overlay_expand_cd)
-    val moveActions = moveLabels.map { (label, direction) ->
-        CustomAccessibilityAction(label) {
-            actions.onMove(direction)
-            true
-        }
-    }
-    Box(
-        modifier = modifier
-            .size(56.dp)
-            .clip(CircleShape)
-            .background(colors.surface)
-            .border(2.dp, colors.accent, CircleShape)
-            .pointerInteropFilter { event -> handleLensTouch(touch, event, slop, actions) }
-            .semantics(mergeDescendants = true) {
-                contentDescription = lensDescription
-                role = Role.Button
-                stateDescription = stateLabel ?: expandLabel
-                this.customActions = moveActions
-                onClick(label = expandLabel) {
-                    actions.onLensTap()
-                    true
-                }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = painterResource(R.drawable.ic_lens),
-            contentDescription = null,
-            tint = Color.Unspecified,
-            modifier = Modifier.size(36.dp),
-        )
-        if (activity != OverlayActivity.Idle) {
-            ActivityBadge(activity = activity, modifier = Modifier.align(Alignment.BottomEnd))
-        }
-    }
-}
-
-/**
- * Ponto de estado: forma e cor diferentes, sem conteúdo do rascunho. Descrição por semantics.
- * Em andamento usa traço interrompido (sem animação, para respeitar movimento reduzido).
- */
-@Composable
-private fun ActivityBadge(activity: OverlayActivity, modifier: Modifier = Modifier) {
-    val colors = LensTheme.colors
-    val (background, glyph) = when (activity) {
-        OverlayActivity.Running -> colors.activity to R.drawable.ic_overlay_badge_running
-        OverlayActivity.Done -> colors.success to R.drawable.ic_check
-        OverlayActivity.Failed -> colors.error to R.drawable.ic_close
-        OverlayActivity.Idle -> return
-    }
-    Box(
-        modifier = modifier
-            .size(18.dp)
-            .clip(CircleShape)
-            .background(background),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = painterResource(glyph),
-            contentDescription = null,
-            tint = colors.background,
-            modifier = Modifier.size(12.dp),
-        )
-    }
-}
-
-/**
  * Painel expandido: alça, cabeçalho com a marca do app e recolher, três chips (Melhorar, Agente, Expandir)
  * e o corpo. Com melhoria pronta o corpo é o resultado (Usar, Copiar, Voltar ao original).
  * O corpo tem teto de altura próprio em dp: a rolagem nunca recebe altura infinita, mesmo dentro da janela.
@@ -293,15 +215,9 @@ private fun OverlayPanel(
     val running = editor.operation is ImproveState.Running
     val done = editor.operation is ImproveState.Done
     val failure = (editor.operation as? ImproveState.Failed)?.reason
-    val fadeIn = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        // Entrada em 340 ms; sem animação quando o sistema reduz movimento.
-        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
-            fadeIn.animateTo(1f, tween(durationMillis = PANEL_ENTER_MS))
-        } else {
-            fadeIn.snapTo(1f)
-        }
-    }
+    val enter = remember { Animatable(0f) }
+    val enterSpec = LensMotion.irisSpec(rememberSystemReduceMotion())
+    LaunchedEffect(Unit) { enter.animateTo(1f, enterSpec) }
     val isImprove = panel.tab == OverlayTab.Improve
     // Melhoria pronta abre o resultado no app; agente abre a área Agentes; o resto abre o Início.
     val expandRoute = when {
@@ -315,7 +231,14 @@ private fun OverlayPanel(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = maxHeight)
-            .graphicsLayer { alpha = fadeIn.value }
+            .graphicsLayer {
+                // Sobe da base e cresce até o tamanho final.
+                alpha = (enter.value * 2f).coerceIn(0f, 1f)
+                val scale = (ENTER_SCALE + (1f - ENTER_SCALE) * enter.value).coerceAtMost(1f)
+                scaleX = scale
+                scaleY = scale
+                transformOrigin = TransformOrigin(0.5f, 1f)
+            }
             .clip(shape)
             .background(colors.navigation)
             .border(1.dp, colors.divider, shape)
@@ -445,12 +368,11 @@ private fun OverlayRunningSection(draftText: String, onCancel: () -> Unit) {
     LensCard {
         Text(text = draftText, style = LensTheme.type.body, color = colors.text)
     }
-    Text(
-        text = stringResource(R.string.running_stage),
-        style = LensTheme.type.caption,
-        color = colors.textSecondary,
-    )
-    LensProgress(fraction = null)
+    val stage = stringResource(R.string.running_stage)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        LensWorkingIris(description = stage, size = 64.dp)
+        Text(text = stage, style = LensTheme.type.caption, color = colors.textSecondary)
+    }
     LensSecondaryButton(
         text = stringResource(R.string.action_cancel),
         onClick = onCancel,
@@ -471,7 +393,7 @@ private fun OverlayChip(
     val colors = LensTheme.colors
     val largeFont = LocalConfiguration.current.fontScale >= LARGE_FONT_SCALE
     val shape = if (largeFont) RoundedCornerShape(14.dp) else RoundedCornerShape(50)
-    val tint = if (selected) colors.accent else colors.textSecondary
+    val tint = if (selected) LensBrand.Ink else colors.textSecondary
     val clickModifier = if (isTab) {
         Modifier.selectable(selected = selected, role = Role.Tab, onClick = onClick)
     } else {
@@ -480,8 +402,8 @@ private fun OverlayChip(
     val chipModifier = modifier
         .defaultMinSize(minHeight = 48.dp)
         .clip(shape)
-        .background(if (selected) colors.accent.copy(alpha = 0.14f) else Color.Transparent)
-        .border(1.dp, if (selected) colors.accent else colors.divider, shape)
+        .background(if (selected) LensBrand.Orange else Color.Transparent)
+        .border(1.dp, if (selected) LensBrand.Orange else colors.divider, shape)
         .then(clickModifier)
         .padding(horizontal = if (largeFont) 8.dp else 10.dp, vertical = if (largeFont) 6.dp else 0.dp)
     val iconView: @Composable () -> Unit = {
@@ -547,58 +469,7 @@ private fun ActivityNote(
     }
 }
 
-@Composable
-private fun stateLabel(activity: OverlayActivity): String? = when (activity) {
-    OverlayActivity.Idle -> null
-    OverlayActivity.Running -> stringResource(R.string.overlay_state_running)
-    OverlayActivity.Done -> stringResource(R.string.overlay_state_done)
-    OverlayActivity.Failed -> stringResource(R.string.overlay_state_failed)
-}
-
-/**
- * Toques da lente. Usa coordenadas brutas da tela: a própria janela se move durante o arrasto, então
- * coordenadas locais oscilariam. Toque simples expande; arrasto acima do touchSlop move e encaixa ao soltar.
- */
-private class LensTouchState {
-    var downRawX = 0f
-    var downRawY = 0f
-    var dragging = false
-}
-
-private fun handleLensTouch(
-    touch: LensTouchState,
-    event: MotionEvent,
-    slop: Float,
-    actions: OverlayActions,
-): Boolean {
-    when (event.actionMasked) {
-        MotionEvent.ACTION_DOWN -> {
-            touch.downRawX = event.rawX
-            touch.downRawY = event.rawY
-            touch.dragging = false
-        }
-        MotionEvent.ACTION_MOVE -> {
-            val dx = event.rawX - touch.downRawX
-            val dy = event.rawY - touch.downRawY
-            if (!touch.dragging && OverlayGeometry.isDrag(dx, dy, slop)) {
-                touch.dragging = true
-                actions.onLensDragStart()
-            }
-            if (touch.dragging) actions.onLensDrag(dx, dy)
-        }
-        MotionEvent.ACTION_UP -> {
-            if (touch.dragging) actions.onLensDragEnd() else actions.onLensTap()
-            touch.dragging = false
-        }
-        MotionEvent.ACTION_CANCEL -> {
-            if (touch.dragging) actions.onLensDragEnd()
-            touch.dragging = false
-        }
-    }
-    return true
-}
-
-private const val PANEL_ENTER_MS = 340
+private const val ENTER_SCALE = 0.86f
 
 /** Altura do painel que não é corpo: alça, cabeçalho, chips e espaçamentos. Teto do corpo = total - isto. */
 private const val PANEL_CHROME_DP = 170

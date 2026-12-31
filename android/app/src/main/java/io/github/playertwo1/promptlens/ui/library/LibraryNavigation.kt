@@ -1,6 +1,7 @@
 package io.github.playertwo1.promptlens.ui.library
 
 import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -12,6 +13,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import io.github.playertwo1.promptlens.AppGraph
 import io.github.playertwo1.promptlens.R
+import io.github.playertwo1.promptlens.core.QuickPrompt
 import io.github.playertwo1.promptlens.core.runQuick
 import io.github.playertwo1.promptlens.editor.phoneVariables
 import io.github.playertwo1.promptlens.navigation.LensDestination
@@ -26,6 +28,33 @@ private val CLIPBOARD_TOKEN_REGEX = Regex(
     "\\{\\{\\s*clipboard(?:\\s*\\|[^}]*)?\\s*\\}\\}",
     RegexOption.IGNORE_CASE,
 )
+
+/**
+ * Põe [prompt] no rascunho, com as variáveis resolvidas. Devolve falso se não sobrou texto. Com
+ * `{{clipboard}}`, o rascunho atual vira o conteúdo da variável; sem rascunho, vale a área de transferência.
+ */
+private fun insertPrompt(context: Context, graph: AppGraph, prompt: QuickPrompt): Boolean {
+    val mentionsClipboard = CLIPBOARD_TOKEN_REGEX.containsMatchIn(prompt.text)
+    val activeDraft = graph.editor.state.value.draft.text
+    val wrapDraft = mentionsClipboard && activeDraft.isNotBlank()
+    val clipboardText = if (wrapDraft) {
+        activeDraft
+    } else if (mentionsClipboard) {
+        context.getSystemService(ClipboardManager::class.java)
+            ?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(context)
+            ?.toString()
+            .orEmpty()
+    } else {
+        null
+    }
+    val resolved = runQuick(prompt, phoneVariables(LocalDateTime.now()).copy(clipboard = clipboardText)).text
+    if (resolved.isBlank()) return false
+    if (wrapDraft) graph.editor.replaceText(resolved) else graph.editor.insertText(resolved)
+    return true
+}
 
 /**
  * Rotas da área Biblioteca: início, Prompts rápidos, editor de prompt e Regras.
@@ -43,12 +72,15 @@ fun NavGraphBuilder.libraryRoutes(
     composable(LensDestination.Biblioteca.id) {
         AreaFrame(onOpenSettings = onOpenSettings) {
             val state by repo.state.collectAsStateWithLifecycle()
+            val context = LocalContext.current
             LibraryPage {
                 LibraryHomeContent(
                     state = state,
                     onOpenPrompts = { navController.navigate(LensRoutes.BIBLIOTECA_PROMPTS) },
                     onOpenRules = { navController.navigate(LensRoutes.BIBLIOTECA_REGRAS) },
                     onOpenSkills = { navController.navigate(LensRoutes.BIBLIOTECA_SKILLS) },
+                    onInsertPrompt = { prompt -> if (insertPrompt(context, graph, prompt)) onOpenEditor() },
+                    onEditPrompt = { navController.navigate(LensRoutes.promptRoute(it.id, it.pinSlot)) },
                 )
             }
         }
@@ -107,34 +139,7 @@ fun NavGraphBuilder.libraryRoutes(
                     navController.navigate(LensRoutes.promptRoute(id ?: LensRoutes.NEW_PROMPT_ID, slot))
                 },
                 onRestoreStarters = { repo.restoreStarterPack() },
-                onInsertPrompt = { prompt ->
-                    val mentionsClipboard = CLIPBOARD_TOKEN_REGEX.containsMatchIn(prompt.text)
-                    val activeDraft = graph.editor.state.value.draft.text
-                    val wrapDraft = mentionsClipboard && activeDraft.isNotBlank()
-                    val clipboardText = if (wrapDraft) {
-                        activeDraft
-                    } else if (mentionsClipboard) {
-                        context.getSystemService(ClipboardManager::class.java)
-                            ?.primaryClip
-                            ?.takeIf { it.itemCount > 0 }
-                            ?.getItemAt(0)
-                            ?.coerceToText(context)
-                            ?.toString()
-                            .orEmpty()
-                    } else {
-                        null
-                    }
-                    val vars = phoneVariables(LocalDateTime.now()).copy(clipboard = clipboardText)
-                    val resolved = runQuick(prompt, vars).text
-                    if (resolved.isNotBlank()) {
-                        if (wrapDraft) {
-                            graph.editor.replaceText(resolved)
-                        } else {
-                            graph.editor.insertText(resolved)
-                        }
-                        onOpenEditor()
-                    }
-                },
+                onInsertPrompt = { prompt -> if (insertPrompt(context, graph, prompt)) onOpenEditor() },
             )
         }
     }

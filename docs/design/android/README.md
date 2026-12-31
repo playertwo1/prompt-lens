@@ -59,7 +59,7 @@ A V2 adota a direção Precision Pro. Os exemplos priorizam a leitura do conteú
 | Erro | #F87171 | #B91C1C | Falha e remoção no diff |
 | Atividade proposta | #70B9FF | #205CAD | Contador ativo do balão |
 
-**Tipografia.** Usar Inter para interface e JetBrains Mono para código, versões e medidas. Proposta de escala em sp com tamanho/entrelinha — título 28/33 semibold, nome do app 19/26 semibold, editor 18/27 regular, corpo 15/22 regular, ação 15/22 semibold, legenda 13/18 e código 13/23. Preservar redimensionamento do sistema. A galeria usa as fontes locais quando disponíveis.
+**Tipografia.** Usar Familjen Grotesk semibold nos títulos e no nome do app, Inter no resto da interface e JetBrains Mono para código, versões e medidas. Proposta de escala em sp com tamanho/entrelinha — título 28/33 semibold, nome do app 19/26 semibold, editor 18/27 regular, corpo 15/22 regular, ação 15/22 semibold, legenda 13/18 e código 13/23. Preservar redimensionamento do sistema. A galeria usa as fontes locais quando disponíveis.
 
 **Geometria.** Proposta de grade de 4 dp, margens de 16–20 dp, intervalos de 8–12 dp, seções de 20–24 dp, cantos do editor de 21 dp e painel de 26 dp. Alvo mínimo de toque de 48 dp, inclusive quando o desenho for menor. A lente parte de 56 dp. Reservar a tangerina para indicar foco, destino ativo e ação principal. Não alterar o desenho da marca. O fundo em papel representa um aplicativo externo fictício.
 

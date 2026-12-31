@@ -5,12 +5,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,9 +23,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -34,19 +37,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.swarm.ArtifactRef
+import io.github.playertwo1.promptlens.swarm.SwarmArtifact
 import io.github.playertwo1.promptlens.swarm.SwarmMode
 import io.github.playertwo1.promptlens.swarm.SwarmRun
 import io.github.playertwo1.promptlens.swarm.SwarmTaskStatus
 import io.github.playertwo1.promptlens.swarm.Verdict
 import io.github.playertwo1.promptlens.swarm.VerdictParser
-import io.github.playertwo1.promptlens.swarm.canAddRound
 import io.github.playertwo1.promptlens.ui.agent.ChevronIcon
+import io.github.playertwo1.promptlens.ui.components.InlineMarks
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensChip
+import io.github.playertwo1.promptlens.ui.components.LensFilterChip
 import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensMarkdown
 import io.github.playertwo1.promptlens.ui.components.LensNote
@@ -55,21 +61,17 @@ import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensSubHeader
 import io.github.playertwo1.promptlens.ui.components.LensTile
+import io.github.playertwo1.promptlens.ui.components.LocalInlineMarks
 import io.github.playertwo1.promptlens.ui.components.announces
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
+import io.github.playertwo1.promptlens.ui.editor.draftWords
+import io.github.playertwo1.promptlens.ui.editor.newRanges
+import io.github.playertwo1.promptlens.ui.theme.LensBrand
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
-/** Ações da pessoa sobre uma execução. */
+/** Ações somente leitura da pessoa sobre um registro histórico do enxame. */
 class SwarmRunActions(
-    val onPause: () -> Unit,
-    val onResume: () -> Unit,
-    val onCancel: () -> Unit,
-    val onRetry: (taskId: String) -> Unit,
-    val onAnswer: (String) -> Unit,
-    val onAddRound: () -> Unit,
     val onDelete: () -> Unit,
-    /** A execução é de outro projeto: dá para ler, não para continuar. */
-    val otherProject: Boolean = false,
 )
 
 /** Salvar o texto na Biblioteca. [diskFailed] avisa que a gravação no aparelho não deu certo. */
@@ -122,36 +124,15 @@ fun SwarmRunContent(
                 },
             )
         }
-        val inFlight = stoppedInFlight(run)
-        if (inFlight > 0) {
-            LensNote(
-                text = stringResource(R.string.swarm_note_in_flight, inFlight),
-                borderColor = LensTheme.colors.approval,
-            )
-        }
-        if (actions.otherProject) {
-            LensNote(
-                text = stringResource(R.string.swarm_run_other_project, run.plan.projectName.orEmpty()),
-                borderColor = LensTheme.colors.approval,
-            )
-        }
         when (run.plan.mode) {
             SwarmMode.Parallel -> ParallelBody(run, onOpenArtifact)
             SwarmMode.Boost -> BoostBody(run, onOpenArtifact)
             SwarmMode.Teamwork -> if (revised) RevisedBody(run, onOpenArtifact) else TeamworkBody(run, onOpenArtifact)
-            SwarmMode.Debate -> DebateBody(run, isPrivate, actions, onOpenArtifact)
+            SwarmMode.Debate -> DebateBody(run, onOpenArtifact)
         }
-        Problems(run, actions)
+        Problems(run)
         FinalResult(run, onInsert, onContinue, save)
-        if (canAddRound(run) && !actions.otherProject) {
-            val teamwork = run.plan.mode == SwarmMode.Teamwork
-            LensPrimaryButton(
-                text = stringResource(if (teamwork) R.string.swarm_run_return_executor else R.string.swarm_run_add_round),
-                onClick = actions.onAddRound,
-                icon = if (teamwork) R.drawable.ic_back else R.drawable.ic_bolt,
-            )
-        }
-        Controls(run, actions)
+        Controls(run, actions.onDelete)
     }
 }
 
@@ -200,8 +181,18 @@ fun SwarmArtifactContent(
                     )
                 }
             }
+            val previous = if (verdict == null) previousVersion(run, artifact) else null
+            if (previous != null) VersionSwitch(run, artifact, onOpenArtifact)
             if (!text.isNullOrBlank()) {
-                SelectionContainer { LensMarkdown(text) }
+                val marks = remember(previous, colors) {
+                    previous?.let { old ->
+                        val words = draftWords(old.content)
+                        InlineMarks(SpanStyle(background = LensBrand.Orange.copy(alpha = NEW_TEXT_ALPHA))) { newRanges(it, words) }
+                    }
+                }
+                CompositionLocalProvider(LocalInlineMarks provides marks) {
+                    SelectionContainer { LensMarkdown(text) }
+                }
             }
             if (artifact.inputRefs.isNotEmpty()) {
                 LensSectionTitle(stringResource(R.string.swarm_art_inputs))
@@ -248,6 +239,27 @@ fun SwarmArtifactContent(
             }
             if (verdict == null && artifact.content.isNotBlank()) UseButtons(readable, R.string.swarm_run_insert, onInsert, onContinue, save)
         }
+    }
+}
+
+private const val NEW_TEXT_ALPHA = 0.3f
+
+/** Todas as versões desta entrega, com o aviso do que o destaque quer dizer. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VersionSwitch(run: SwarmRun, artifact: SwarmArtifact, onOpen: (ArtifactRef) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            artifactVersions(run, artifact.id).forEach { version ->
+                val current = version.version == artifact.version
+                LensFilterChip(
+                    label = stringResource(R.string.swarm_art_version, version.version),
+                    selected = current,
+                    onClick = { if (!current) onOpen(version.ref()) },
+                )
+            }
+        }
+        previousVersion(run, artifact)?.let { LensCaption(stringResource(R.string.swarm_art_new_words, it.version)) }
     }
 }
 
@@ -316,9 +328,9 @@ private fun ModeChip(mode: SwarmMode) {
     }
 }
 
-/** Falhas, bloqueios e resultados incertos, com o motivo e a repetição só daquele ramo. */
+/** Falhas, bloqueios e resultados incertos registrados no histórico. */
 @Composable
-private fun Problems(run: SwarmRun, actions: SwarmRunActions) {
+private fun Problems(run: SwarmRun) {
     val problems = setOf(SwarmTaskStatus.Failed, SwarmTaskStatus.Blocked, SwarmTaskStatus.Uncertain)
     run.plan.tasks.filter { taskStatus(run, it.id) in problems || stoppedByLimit(run, it.id) }
         // No Teamwork, marco que só espera o anterior já tem o aviso próprio no corpo.
@@ -343,15 +355,6 @@ private fun Problems(run: SwarmRun, actions: SwarmRunActions) {
                     color = LensTheme.colors.text,
                 )
                 Text(text = stringResource(reason), style = LensTheme.type.body, color = LensTheme.colors.text)
-                if (canRetry(run, spec.id) && !actions.otherProject) {
-                    Spacer(Modifier.height(Gap))
-                    LensSecondaryButton(
-                        text = stringResource(R.string.swarm_run_retry, spec.title),
-                        onClick = { actions.onRetry(spec.id) },
-                        icon = R.drawable.ic_send,
-                        modifier = Modifier.testTag("swarm_retry_${spec.id}"),
-                    )
-                }
             }
         }
 }
@@ -433,36 +436,11 @@ private fun SavePrompt(text: String, save: SwarmSave) {
 }
 
 @Composable
-private fun Controls(run: SwarmRun, actions: SwarmRunActions) {
+private fun Controls(run: SwarmRun, onDelete: () -> Unit) {
     var confirming by rememberSaveable(run.id) { mutableStateOf(false) }
-    val running = run.status == SwarmTaskStatus.Running
     LensCaption(
         pluralStringResource(R.plurals.swarm_calls_used, run.plan.budget.maxCalls, run.callsSpent, run.plan.budget.maxCalls),
     )
-    if (running) {
-        LensSecondaryButton(
-            text = stringResource(R.string.swarm_run_pause),
-            onClick = actions.onPause,
-            icon = R.drawable.ic_clock,
-            modifier = Modifier.testTag("swarm_pause"),
-        )
-    }
-    if (canResume(run) && !actions.otherProject) {
-        LensSecondaryButton(
-            text = stringResource(R.string.swarm_run_resume),
-            onClick = actions.onResume,
-            icon = R.drawable.ic_send,
-            modifier = Modifier.testTag("swarm_resume"),
-        )
-    }
-    if (running || run.paused) {
-        LensSecondaryButton(
-            text = stringResource(R.string.swarm_run_cancel),
-            onClick = actions.onCancel,
-            icon = R.drawable.ic_close,
-            modifier = Modifier.testTag("swarm_cancel"),
-        )
-    }
     LensSecondaryButton(
         text = stringResource(R.string.swarm_run_delete),
         onClick = { confirming = true },
@@ -476,7 +454,7 @@ private fun Controls(run: SwarmRun, actions: SwarmRunActions) {
             confirmButton = {
                 TextButton(onClick = {
                     confirming = false
-                    actions.onDelete()
+                    onDelete()
                 }) { Text(stringResource(R.string.swarm_run_delete_confirm), color = LensTheme.colors.error) }
             },
             dismissButton = {

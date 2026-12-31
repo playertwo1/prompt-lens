@@ -60,6 +60,7 @@ import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
+import io.github.playertwo1.promptlens.ui.components.LensTextField
 import io.github.playertwo1.promptlens.ui.components.MarkdownBlocks
 import io.github.playertwo1.promptlens.ui.components.MdBlock
 import io.github.playertwo1.promptlens.ui.components.inlineMarkdown
@@ -196,7 +197,7 @@ fun ResultContent(
             onSelect = { tab = it },
         )
         when (tab) {
-            TAB_RESULT -> ResultSections(text = current)
+            TAB_RESULT -> if (compact) ResultSections(text = current) else DraftLens(draft = state.draft.text, result = current)
             TAB_ORIGINAL -> OriginalText(text = state.draft.text)
             else -> EditResult(value = current, onChange = session::editResult)
         }
@@ -384,44 +385,27 @@ private fun RefinementComposer(
     isRunning: Boolean,
     focusRequester: FocusRequester,
 ) {
-    val colors = LensTheme.colors
-    LensCard(modifier = Modifier.testTag("refinement_composer")) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            LensCaption(stringResource(R.string.result_refine_label))
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                enabled = !isRunning,
-                textStyle = LensTheme.type.body.copy(color = colors.text),
-                cursorBrush = SolidColor(colors.accent),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(focusRequester)
-                    .background(colors.surface, LensTheme.shapes.editor)
-                    .padding(12.dp)
-                    .testTag("refinement_input"),
-                decorationBox = { inner ->
-                    if (value.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.result_refine_hint),
-                            style = LensTheme.type.body,
-                            color = colors.textSecondary,
-                        )
-                    }
-                    inner()
-                },
-            )
-            LensSecondaryButton(
-                text = stringResource(if (isRunning) R.string.result_refining else R.string.result_refine_action),
-                onClick = onSubmit,
-                enabled = !isRunning && value.isNotBlank(),
-                icon = R.drawable.ic_spark,
-                modifier = Modifier.testTag("refinement_submit"),
-            )
-        }
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("refinement_composer"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        LensTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = !isRunning,
+            label = stringResource(R.string.result_refine_label),
+            placeholder = stringResource(R.string.result_refine_hint),
+            modifier = Modifier
+                .focusRequester(focusRequester)
+                .testTag("refinement_input"),
+        )
+        LensSecondaryButton(
+            text = stringResource(if (isRunning) R.string.result_refining else R.string.result_refine_action),
+            onClick = onSubmit,
+            enabled = !isRunning && value.isNotBlank(),
+            icon = R.drawable.ic_spark,
+            modifier = Modifier.testTag("refinement_submit"),
+        )
     }
 }
 

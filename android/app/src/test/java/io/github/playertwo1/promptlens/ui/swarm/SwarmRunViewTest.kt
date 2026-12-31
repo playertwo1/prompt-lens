@@ -116,39 +116,15 @@ class SwarmRunViewTest {
     }
 
     @Test
-    fun repetirSoFalhaOuIncertoComEnxameParado() {
-        val tasks = listOf(task("a", SwarmRole.Worker), task("b", SwarmRole.Worker), task("c", SwarmRole.Integrator))
-        val states = mapOf("a" to SwarmTaskStatus.Failed, "b" to SwarmTaskStatus.Uncertain, "c" to SwarmTaskStatus.Blocked)
-        val stopped = run(SwarmMode.Parallel, tasks, SwarmTaskStatus.Uncertain, states = states)
-
-        assertTrue(canRetry(stopped, "a"))
-        assertTrue(canRetry(stopped, "b"))
-        assertFalse(canRetry(stopped, "c"))
-        assertFalse(canRetry(stopped.copy(status = SwarmTaskStatus.Running), "a"))
-    }
-
-    @Test
-    fun paradaAvisaQuantasChamadasEstavamEmAndamento() {
-        val tasks = listOf(task("a", SwarmRole.Worker), task("b", SwarmRole.Worker), task("c", SwarmRole.Integrator))
-        val states = mapOf("b" to SwarmTaskStatus.Interrupted, "c" to SwarmTaskStatus.Pending)
-        val paused = run(SwarmMode.Parallel, tasks, SwarmTaskStatus.Interrupted, states = states)
-
-        assertEquals(1, stoppedInFlight(paused))
-        assertEquals(1, stoppedInFlight(paused.copy(status = SwarmTaskStatus.Cancelled)))
-        assertEquals(0, stoppedInFlight(paused.copy(status = SwarmTaskStatus.Running)))
-        assertEquals(0, stoppedInFlight(run(SwarmMode.Parallel, tasks, SwarmTaskStatus.Interrupted)))
-    }
-
-    @Test
-    fun tarefaParadaPeloLimitePodeSerRepetida() {
+    fun tarefaParadaPeloLimiteEIdentificadaNoHistorico() {
         val tasks = listOf(task("a", SwarmRole.Worker), task("v", SwarmRole.Verifier).copy(dependsOn = listOf("a")))
         val states = mapOf("v" to SwarmTaskStatus.Pending)
         val stopped = run(SwarmMode.Parallel, tasks, outcome = SwarmOutcome.Partial, states = states).copy(callsSpent = 8)
 
-        assertTrue(canRetry(stopped, "v"))
-        assertFalse(canRetry(stopped.copy(callsSpent = 7), "v"))
-        assertFalse(canRetry(stopped.copy(status = SwarmTaskStatus.Interrupted), "v"))
-        assertFalse(canRetry(stopped.copy(tasks = stopped.tasks + ("a" to SwarmTaskState("a"))), "v"))
+        assertTrue(stoppedByLimit(stopped, "v"))
+        assertFalse(stoppedByLimit(stopped.copy(callsSpent = 7), "v"))
+        assertFalse(stoppedByLimit(stopped.copy(status = SwarmTaskStatus.Interrupted), "v"))
+        assertFalse(stoppedByLimit(stopped.copy(tasks = stopped.tasks + ("a" to SwarmTaskState("a"))), "v"))
     }
 
     @Test

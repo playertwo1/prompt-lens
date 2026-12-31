@@ -216,7 +216,7 @@ pub fn template_glyph(id: SwarmTemplateId) -> &'static str {
         SwarmTemplateId::SwarmInvestigation => "⌕",
         SwarmTemplateId::SwarmTestRepair => "✓",
         SwarmTemplateId::Boost => "⚡",
-        SwarmTemplateId::Teamwork => "◎",
+        SwarmTemplateId::Teamwork => "⚇",
         SwarmTemplateId::Subagents => "↳",
     }
 }
@@ -1166,6 +1166,7 @@ mod tests {
                 source: None,
             }],
             lean_mode: true,
+            role_contracts: Vec::new(),
         };
         let new_notes = vec![SwarmContextNote {
             label: "New chat".to_string(),

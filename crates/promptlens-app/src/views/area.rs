@@ -318,7 +318,7 @@ fn icon(glyph: &'static str) -> Div {
         .flex_none()
         .text_size(px(TEXT_SMALL))
         .line_height(px(16.))
-        .child(glyph)
+        .child(crate::icons::mark(glyph))
 }
 
 /// "CONTEXTO DO PROJETO": mascaramento e fontes vinculadas ao projeto atual.
@@ -439,7 +439,7 @@ pub fn row(
                 .bg(p.card())
                 .text_size(px(TEXT_BODY))
                 .text_color(p.text())
-                .child(glyph),
+                .child(crate::icons::mark(glyph)),
         )
         .child(
             div()
@@ -502,20 +502,23 @@ pub fn panel(ui: &Ui) -> Div {
         .bg(ui.p.card())
 }
 
-/// Aviso com barra lateral de acento.
+/// Aviso com fundo e contorno na cor do acento.
 pub fn notice(ui: &Ui, text: impl Into<SharedString>) -> Div {
     let p = ui.p;
     div()
         .px(px(12.))
         .py(px(10.))
-        .border_l_2()
-        .border_color(p.primary())
-        .rounded_r(px(RADIUS_SM))
+        .border_1()
+        .border_color(p.alpha(p.primary, 0x55))
+        .rounded(px(RADIUS_SM))
         .bg(p.primary_tint())
         .child(ui.body_sm(text).text_color(p.text()))
 }
 
-/// Ação principal, na largura da coluna.
+/// Largura máxima da ação principal: em janela larga o botão não vira uma faixa.
+const CTA_MAX_W: f32 = 320.;
+
+/// Ação principal, na largura da coluna até [`CTA_MAX_W`].
 pub fn cta(
     ui: &Ui,
     id: impl Into<ElementId>,
@@ -525,6 +528,7 @@ pub fn cta(
 ) -> Stateful<Div> {
     ui.btn_primary_state(id, label, None, enabled, focus)
         .w_full()
+        .max_w(px(CTA_MAX_W))
         .justify_center()
         .py(px(9.))
         .font_weight(FontWeight::SEMIBOLD)
@@ -564,7 +568,7 @@ pub fn status_bar(ui: &Ui, s: &AppState) -> Div {
             div()
                 .text_size(px(TEXT_MICRO))
                 .text_color(color)
-                .child(glyph),
+                .child(crate::icons::mark(glyph)),
         )
         .child(
             ui.micro(format!("{} · {}", s.project_name(), ui.l.t(state)))

@@ -34,7 +34,7 @@ object LensRoutes {
     const val RESULT = "inicio/resultado"
     const val CONTEXT = "inicio/contexto"
     const val MODES = "inicio/modos"
-    const val APPEARANCE = "configuracoes/aparencia"
+    const val RETENTION = "configuracoes/conversas"
 
     /** Prompts rápidos: slots 1..8 e demais prompts salvos (tela 21). */
     const val BIBLIOTECA_PROMPTS = "biblioteca/prompts"

@@ -549,7 +549,7 @@ fn parse_code_preview_counts_all_lines_and_caps_parsed_rows_at_preview_max_lines
     );
 
     let ui = test_ui();
-    let _ = redacted_code_preview(&ui, "test-redacted-preview", &content, 180.0);
+    let _ = render_parsed_code_preview(&ui, "test-redacted-preview", &parsed, 180.0);
 }
 
 #[test]

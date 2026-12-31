@@ -1,8 +1,9 @@
 //! Montagem do prompt completo (sistema + usuário) integrada ao motor de contexto.
 
 use super::command::{
-    LeadCommand, clean_continuation_suffix, clean_output, has_lead_command, is_bare_command,
-    restore_lead_command, split_lead_command, stitch_continuation, strip_lead_command, strip_think,
+    CommandCollision, LeadCommand, clean_continuation_suffix, clean_output, find_command_collision,
+    has_lead_command, is_bare_command, restore_lead_command, split_lead_command,
+    stitch_continuation, strip_lead_command, strip_think,
 };
 use super::{OptimizationTarget, Style, SystemPromptInput, build_system_prompt};
 use crate::context::{AttachedImage, ContextBlock, build_user_message_for_target};
@@ -75,6 +76,8 @@ pub struct EnhanceInput {
     pub bypass: Option<String>,
     /// Prefixo parcial preservado durante uma continuação de resposta truncada.
     pub continuation_prefix: Option<String>,
+    /// Colisão de aliases/origens detectada no comando inicial, sem desempate silencioso.
+    pub command_collision: Option<CommandCollision>,
 }
 
 /// Pedido + contexto + regras do usuário viram o par `system`/`user`.
@@ -99,8 +102,10 @@ pub fn build_enhance_input(p: &EnhanceParams<'_>) -> EnhanceInput {
             request: trimmed.to_string(),
             bypass: Some(trimmed.to_string()),
             continuation_prefix: None,
+            command_collision: None,
         };
     }
+    let command_collision = find_command_collision(trimmed, &known);
     let (active_command, request) = match split_lead_command(trimmed, &known, p.list_read) {
         Some(LeadCommand { command, rest }) => (Some(command), rest),
         None => (None, trimmed.to_string()),
@@ -139,6 +144,7 @@ pub fn build_enhance_input(p: &EnhanceParams<'_>) -> EnhanceInput {
         continuation_prefix: is_continuing
             .then(|| p.prior_result.map(str::to_string))
             .flatten(),
+        command_collision,
     }
 }
 
@@ -199,6 +205,9 @@ mod tests {
                 kind: CapKind::Skill,
                 name: "tdd".into(),
                 trigger: "/tdd".into(),
+                declared_name: None,
+                argument_hint: None,
+                scope: String::new(),
                 description: String::new(),
                 path: ".claude/skills/tdd/SKILL.md".into(),
                 priority: 0,
@@ -554,5 +563,73 @@ mod tests {
         assert!(continued.user.contains(
             "The previous system prompt above was cut off at the token limit. Continue immediately from where it stopped and output only the missing remainder to finish the system prompt."
         ));
+    }
+
+    #[test]
+    fn c2_preserves_quoted_arguments_and_reports_alias_collision() {
+        let make_cap = |trigger: &str, path: &str| Capability {
+            kind: CapKind::Command,
+            name: trigger.trim_start_matches('/').to_string(),
+            trigger: trigger.to_string(),
+            declared_name: None,
+            argument_hint: Some("<arquivo> <formato>".into()),
+            scope: String::new(),
+            description: String::new(),
+            path: path.to_string(),
+            priority: 0,
+            personal: false,
+        };
+
+        // Quoted arguments with spaces and order are preserved across generate, refine, continue.
+        let ctx = ContextBlock {
+            items: vec![],
+            capabilities: vec![make_cap("/relatorio", ".claude/commands/relatorio.md")],
+            ..Default::default()
+        };
+        let prompt = "/relatorio \"Q4 final.csv\" json";
+        let generated = build_enhance_input(&EnhanceParams::new(prompt, &ctx));
+        assert_eq!(generated.active_command.as_deref(), Some("/relatorio"));
+        assert_eq!(generated.request, "\"Q4 final.csv\" json");
+        assert!(
+            generated
+                .user
+                .contains("<request>\n\"Q4 final.csv\" json\n</request>")
+        );
+        assert!(generated.command_collision.is_none());
+
+        let mut ref_p = EnhanceParams::new(prompt, &ctx);
+        ref_p.prior_result = Some("/relatorio \"Q4 final.csv\" json");
+        ref_p.refinement = Some("Manter curto");
+        let refined = build_enhance_input(&ref_p);
+        assert_eq!(refined.request, "\"Q4 final.csv\" json");
+        assert!(
+            refined
+                .user
+                .contains("<request>\n\"Q4 final.csv\" json\n</request>")
+        );
+
+        let mut cont_p = EnhanceParams::new(prompt, &ctx);
+        cont_p.prior_result = Some("/relatorio \"Q4 final.csv\"");
+        cont_p.continuation = true;
+        let cont = build_enhance_input(&cont_p);
+        assert_eq!(cont.request, "\"Q4 final.csv\" json");
+
+        // Competing aliases populate command_collision and never silently choose one.
+        let colliding_ctx = ContextBlock {
+            items: vec![],
+            capabilities: vec![
+                make_cap("/frontend:polish", ".claude/commands/frontend/polish.md"),
+                make_cap("/frontend_polish", ".claude/commands/frontend_polish.md"),
+            ],
+            ..Default::default()
+        };
+        let col_input = build_enhance_input(&EnhanceParams::new(
+            "/frontend-polish header",
+            &colliding_ctx,
+        ));
+        assert_eq!(col_input.active_command, None);
+        let col = col_input.command_collision.expect("collision reported");
+        assert_eq!(col.command, "/frontend-polish");
+        assert_eq!(col.candidates, vec!["/frontend:polish", "/frontend_polish"]);
     }
 }

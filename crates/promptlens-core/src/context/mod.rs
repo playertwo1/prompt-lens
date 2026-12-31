@@ -30,7 +30,10 @@ pub mod token_tree;
 
 pub use crate::tokens::{TokenEncoding, count_tokens, count_tokens_default, truncate_to_tokens};
 pub use cancel::{CancellationToken, Cancelled};
-pub use ecosystem::{CapKind, Capability, WorkspaceMcpDiscovery, discover_workspace_mcp_configs};
+pub use ecosystem::{
+    CapKind, Capability, CapabilityCollision, InvokedResolution, WorkspaceMcpDiscovery,
+    discover_workspace_mcp_configs,
+};
 pub use files::IgnoreFilesInfo;
 pub use format::{
     AttachedImage, ContextFormat, ContextFormatOptions, MIN_TRIM_ROOM_TOKENS, OmissionReason,
@@ -281,8 +284,10 @@ pub struct ContextBlock {
     pub notes: Vec<String>,
     pub root: Option<String>,
     pub capabilities: Vec<Capability>,
-    /// Caminho da capacidade acionada no prompt, se houver.
+    /// Caminho da capacidade acionada no prompt, se houver (apenas quando única).
     pub invoked_capability: Option<String>,
+    /// Colisão detectada ao resolver o comando inicial do prompt, sem desempate silencioso.
+    pub invoked_collision: Option<CapabilityCollision>,
     /// Quantos segredos foram mascarados ao montar o contexto.
     pub secrets_masked: usize,
     /// Nível efetivamente usado (pode ser rebaixado para `Basic`).
@@ -631,6 +636,7 @@ impl ContextEngine {
         let mut items: Vec<Item> = Vec::new();
         let mut capabilities: Vec<Capability> = Vec::new();
         let mut invoked_capability = None;
+        let mut invoked_collision = None;
 
         let root = req.root.as_deref();
         let name = if req.workspace_name.is_empty() {
@@ -759,14 +765,29 @@ impl ContextEngine {
         if let Some(st) = &st {
             capabilities = st.capabilities.clone();
         }
-        if let Some(cap_) = ecosystem::find_invoked(&req.prompt, &capabilities)
-            && let Some(base) = root
-            && let Some((item, m)) =
-                ecosystem::read_capability_body_with_mask(base, cap_, opts.mask_secrets)
-        {
-            masked += m;
-            invoked_capability = Some(cap_.path.clone());
-            items.push(item);
+        match ecosystem::find_invoked_detailed(&req.prompt, &capabilities) {
+            InvokedResolution::Unique(cap_) => {
+                if let Some(base) = root
+                    && let Some((item, m)) =
+                        ecosystem::read_capability_body_with_mask(base, cap_, opts.mask_secrets)
+                {
+                    masked += m;
+                    invoked_capability = Some(cap_.path.clone());
+                    items.push(item);
+                }
+            }
+            InvokedResolution::Collision(colliding) => {
+                let trigger = req
+                    .prompt
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let paths = colliding.into_iter().map(|c| c.path.clone()).collect();
+                invoked_collision = Some(CapabilityCollision { trigger, paths });
+                notes.push("note.capability_collision".to_string());
+            }
+            InvokedResolution::None => {}
         }
         cancel.check()?;
 
@@ -1004,6 +1025,7 @@ impl ContextEngine {
             root: root.map(|r| r.display().to_string()),
             capabilities,
             invoked_capability,
+            invoked_collision,
             secrets_masked: masked,
             level: Some(level),
             ignore_files,

@@ -65,9 +65,9 @@ impl Tab {
         match self {
             Tab::Improve => "✦",
             Tab::Quick => "✎",
-            Tab::Models => "⚙",
+            Tab::Models => "▥",
             Tab::Rules => "☰",
-            Tab::History => "↺",
+            Tab::History => "◷",
             Tab::Settings => "⛭",
             Tab::Agent | Tab::Tools => "◈",
             Tab::Skills => "⚡",
