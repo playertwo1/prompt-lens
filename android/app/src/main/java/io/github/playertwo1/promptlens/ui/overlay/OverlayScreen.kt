@@ -349,7 +349,10 @@ private fun OverlayPanel(
                     activity = activity,
                     failure = failure,
                     onOpenAccounts = { actions.onOpenApp(LensRoutes.CONTAS) },
+                    onOpenContext = { actions.onOpenApp(LensRoutes.CONTEXT) },
+                    onOpenModes = { actions.onOpenApp(LensRoutes.MODES) },
                     onRetry = session::improve,
+                    onDismiss = session::dismissFailure,
                 )
             }
         }
@@ -456,7 +459,10 @@ private fun ActivityNote(
     activity: OverlayActivity,
     failure: FailureReason?,
     onOpenAccounts: () -> Unit,
+    onOpenContext: () -> Unit,
+    onOpenModes: () -> Unit,
     onRetry: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
     when (activity) {
         OverlayActivity.Idle, OverlayActivity.Done -> Unit
@@ -465,6 +471,9 @@ private fun ActivityNote(
             reason = failure ?: FailureReason.Unexpected,
             onOpenAccounts = onOpenAccounts,
             onRetry = onRetry,
+            onOpenContext = onOpenContext,
+            onOpenModes = onOpenModes,
+            onDismiss = onDismiss,
         )
     }
 }

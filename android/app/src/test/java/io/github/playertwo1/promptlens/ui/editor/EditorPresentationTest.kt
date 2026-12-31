@@ -82,6 +82,7 @@ class EditorPresentationTest {
             FailureReason.ChosenUnavailable,
             FailureReason.ModelRemoved,
             FailureReason.Forbidden,
+            FailureReason.Refused,
         )
         openAccountsReasons.forEach { reason ->
             assertEquals(
@@ -96,6 +97,7 @@ class EditorPresentationTest {
             FailureReason.ServiceUnavailable,
             FailureReason.UsageLimit,
             FailureReason.Unexpected,
+            FailureReason.SourceUnconfirmed,
         )
         retryReasons.forEach { reason ->
             assertEquals(
@@ -105,23 +107,49 @@ class EditorPresentationTest {
             )
         }
 
-        val noActionReasons = listOf(
-            FailureReason.RedactionFailed,
-            FailureReason.Refused,
-            FailureReason.OutputLimit,
-            FailureReason.RequestTooLarge,
+        val openContextReasons = listOf(
             FailureReason.SourceBlocked,
-            FailureReason.SourceUnconfirmed,
             FailureReason.OriginsChanged,
+            FailureReason.RequestTooLarge,
+        )
+        openContextReasons.forEach { reason ->
+            assertEquals(
+                "Expected OpenContext for $reason",
+                ImproveRecoveryAction.OpenContext,
+                improveRecoveryAction(reason),
+            )
+        }
+
+        val openModesReasons = listOf(
             FailureReason.SkillUnavailable,
             FailureReason.SwarmUnavailable,
         )
-        noActionReasons.forEach { reason ->
-            assertEquals("Expected no action for $reason", null, improveRecoveryAction(reason))
+        openModesReasons.forEach { reason ->
+            assertEquals(
+                "Expected OpenModes for $reason",
+                ImproveRecoveryAction.OpenModes,
+                improveRecoveryAction(reason),
+            )
+        }
+
+        val dismissReasons = listOf(
+            FailureReason.OutputLimit,
+            FailureReason.RedactionFailed,
+        )
+        dismissReasons.forEach { reason ->
+            assertEquals(
+                "Expected Dismiss for $reason",
+                ImproveRecoveryAction.Dismiss,
+                improveRecoveryAction(reason),
+            )
         }
         assertEquals(
             FailureReason.entries.size,
-            openAccountsReasons.size + retryReasons.size + noActionReasons.size,
+            openAccountsReasons.size +
+                retryReasons.size +
+                openContextReasons.size +
+                openModesReasons.size +
+                dismissReasons.size,
         )
     }
 

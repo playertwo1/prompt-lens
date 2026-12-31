@@ -14,7 +14,11 @@
     <string name="action_improve">Melhorar prompt</string>
     <string name="action_modes">Modos de melhoria</string>
     <string name="action_open_accounts">Contas e modelos</string>
+    <string name="action_open_context">Contexto</string>
+    <string name="action_open_modes">Modos</string>
     <string name="action_open_settings">Abrir configurações</string>
+    <string name="action_dismiss_failure">Dispensar</string>
+    <string name="action_dismiss_failure_cd">Fechar aviso de erro</string>
     <string name="action_send_to_agent">Enviar ao agente</string>
     <string name="action_try_again">Tentar de novo</string>
     <string name="agents_empty_title">Nenhuma conversa ainda</string>
