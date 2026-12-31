@@ -119,4 +119,10 @@
     <string name="skills_dynamic_error_generic">Could not generate the prompt with AI right now.</string>
     <string name="skills_dynamic_pick_one">Select at least one skill.</string>
     <string name="skills_dynamic_tools_badge">reference only</string>
+    <string name="skills_dynamic_applied_label">Skills</string>
+    <string name="skills_dynamic_provenance_suggested">Suggested from summary</string>
+    <string name="skills_dynamic_provenance_included">Instructions included</string>
+    <string name="skills_dynamic_provenance_confirmed">Confirmed invocation</string>
+    <string name="skills_dynamic_none_attributed">No skill attributed.</string>
+    <string name="skills_dynamic_legacy_no_header">No selection header (no skill attributed).</string>
 </resources>
