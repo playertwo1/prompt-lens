@@ -744,6 +744,33 @@ const TABLE: &[Entry] = &[
     ),
     ("ui.token_budget_placeholder", "Ex.: 16000", "e.g. 16000"),
     (
+        "ui.directive_skill_prefix",
+        "Skill: {label}",
+        "Skill: {label}",
+    ),
+    (
+        "ui.directive_swarm_prefix",
+        "Enxame: {label}",
+        "Swarm: {label}",
+    ),
+    (
+        "ui.directive_clear_tip",
+        "Desativar diretiva",
+        "Turn directive off",
+    ),
+    ("ui.directive_mode_auto", "Automático", "Auto"),
+    ("ui.directive_mode_off", "Desligado", "Off"),
+    (
+        "ui.directive_open_workbench",
+        "Personalizar no Melhorar",
+        "Customize in Improve",
+    ),
+    (
+        "ui.directive_combined_count",
+        "{count} selecionados",
+        "{count} selected",
+    ),
+    (
         "ui.token_tree_empty",
         "Nenhum arquivo acima do limite de tokens selecionado.",
         "No files above the selected token threshold.",

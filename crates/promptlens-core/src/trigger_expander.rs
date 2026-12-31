@@ -521,15 +521,13 @@ pub fn plan_direct_expansion_with_library(
     let run = crate::quick::run_quick_with_library(&matched.prompt, library, &vars);
     let (mut clean, cursor_offset) = extract_cursor(&run.text);
     let mut cursor_rewind = cursor_rewind_steps(&clean, cursor_offset);
+    let mut original_text = matched.trigger.clone();
     if let Some(delim) = matched.trailing_delimiter {
         clean.push(delim);
+        original_text.push(delim);
         if cursor_rewind > 0 {
             cursor_rewind = cursor_rewind.saturating_add(1);
         }
-    }
-    let mut original_text = matched.trigger.clone();
-    if let Some(delim) = matched.trailing_delimiter {
-        original_text.push(delim);
     }
     let expanded_graphemes = clean.graphemes(true).count();
     DirectExpansionPlan {

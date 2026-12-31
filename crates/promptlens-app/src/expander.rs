@@ -254,6 +254,7 @@ fn run_consumer_loop(
     let mut buffer = TriggerRollingBuffer::default();
     let mut pending_undo: Option<PendingExpansionUndo> = None;
     let mut cached_exe: Option<(isize, Option<String>)> = None;
+
     while let Ok(raw_event) = rx.recv() {
         let Some(translated) = translate_raw_key_event(raw_event) else {
             // Foco no próprio PromptLens ou janela inválida: limpa o buffer, o cache de alvo e qualquer undo pendente.
@@ -271,6 +272,18 @@ fn run_consumer_loop(
         {
             pending_undo = None;
         }
+
+        // Resolve e faz cache do nome do executável por HWND em foco para evitar consultas Win32
+        // repetidas a cada tecla digitada.
+        let target_exe: Option<String> = match &cached_exe {
+            Some((cached_hwnd, exe)) if *cached_hwnd == window_id => exe.clone(),
+            _ => {
+                let exe = translated.target.target_executable_name();
+                cached_exe = Some((window_id, exe.clone()));
+                exe
+            }
+        };
+
         let pushed_char = match translated.kind {
             TranslatedKeyKind::Text(text) => {
                 pending_undo = None;
@@ -291,7 +304,6 @@ fn run_consumer_loop(
                     {
                         buffer.clear();
                         if !translated.target.is_target_elevated() {
-                            let target_exe = translated.target.target_executable_name();
                             let settings = shared.read().ok().map(|state| {
                                 let blocked = is_trigger_app_blocked(
                                     target_exe.as_deref(),
@@ -347,17 +359,6 @@ fn run_consumer_loop(
             continue;
         }
 
-        // Resolve e faz cache do nome do executável por HWND em foco para evitar consultas Win32
-        // repetidas a cada tecla digitada.
-        let target_exe: Option<String> = match &cached_exe {
-            Some((cached_hwnd, exe)) if *cached_hwnd == window_id => exe.clone(),
-            _ => {
-                let exe = translated.target.target_executable_name();
-                cached_exe = Some((window_id, exe.clone()));
-                exe
-            }
-        };
-
         let matched_state = {
             let Ok(state) = shared.read() else {
                 continue;
@@ -398,6 +399,7 @@ fn run_consumer_loop(
         wait_briefly_for_modifiers();
 
         if matched.requires_overlay {
+            pending_undo = None;
             if translated.target.validate_target().is_ok() && translated.target.is_foreground() {
                 on_overlay(ExternalTriggerOverlay {
                     prompt_id: matched.prompt.id,
@@ -440,7 +442,7 @@ fn wait_briefly_for_modifiers() {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "executes direct trigger expansion with target context, library prompts, paste policy, and live variables"
+    reason = "executes direct trigger expansion with target context, library folders/prompts, paste policy, and live variables"
 )]
 fn execute_direct_expansion(
     target: WindowsPasteBack,

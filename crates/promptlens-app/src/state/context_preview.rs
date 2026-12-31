@@ -393,6 +393,11 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn effective_context_budget(&self) -> usize {
+        self.custom_token_budget
+            .unwrap_or_else(|| self.level.budget())
+    }
+
     pub fn set_custom_token_budget(
         &mut self,
         budget: Option<usize>,
@@ -409,11 +414,6 @@ impl AppState {
         }
         self.refresh_context(prompt, cx);
         cx.notify();
-    }
-
-    pub fn effective_context_budget(&self) -> usize {
-        self.custom_token_budget
-            .unwrap_or_else(|| self.level.budget())
     }
 
     /// Recoleta o contexto em segundo plano (cancela a coleta anterior).
@@ -639,6 +639,19 @@ impl AppState {
         let project_key = self.project_key();
         let project_name = self.project.as_ref().map(|p| p.name.as_str());
         let workspace = project_name.unwrap_or("");
+        let skills_catalog: Vec<promptlens_core::skills::catalog::Skill> = self
+            .agents
+            .as_ref()
+            .map(|hub| {
+                hub.catalog(|c| {
+                    promptlens_core::skills::catalog::built_in()
+                        .iter()
+                        .chain(c.imported().iter())
+                        .cloned()
+                        .collect()
+                })
+            })
+            .unwrap_or_else(|| promptlens_core::skills::catalog::built_in().to_vec());
         resolve_editor(&EditorResolutionInput {
             rules: &self.rules,
             workspace,
@@ -646,6 +659,7 @@ impl AppState {
             project_name,
             project_accessible: self.project_accessible,
             mode_id,
+            target: self.settings.optimization_target,
             style,
             structure: structure.as_ref(),
             agent: self.settings.agent.as_deref(),
@@ -653,6 +667,10 @@ impl AppState {
             request_for_lang: prompt,
             custom_instructions: &custom_instructions,
             mask_rule_texts: self.prefs.mask_secrets,
+            skill_mode: Some(&self.improve_skill_mode),
+            skills_catalog: &skills_catalog,
+            swarm_mode: Some(&self.improve_swarm_mode),
+            lang: self.lang,
         })
     }
 

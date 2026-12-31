@@ -4687,6 +4687,7 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
                 prepared: None,
                 context_block: None,
                 assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+                origins: vec![],
                 skill_label: None,
                 swarm_label: None,
             });
@@ -4866,6 +4867,7 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
         prepared: None,
         context_block: None,
         assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+        origins: vec![],
         skill_label: None,
         swarm_label: None,
     };
@@ -5054,6 +5056,7 @@ fn adopt_ab_slot_state_is_idempotent_and_avoids_duplicate_undo() {
         prepared: None,
         context_block: None,
         assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+        origins: vec![],
         skill_label: None,
         swarm_label: None,
     });
@@ -5128,6 +5131,7 @@ fn is_enhance_or_ab_busy_covers_single_and_ab_flows() {
         prepared: None,
         context_block: None,
         assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+        origins: vec![],
         skill_label: None,
         swarm_label: None,
     });
@@ -5355,6 +5359,7 @@ fn retry_ab_slot_preserves_slot_quick_for_adopt_ab_slot_state() {
                 prepared: Some(prepared_for_test.clone()),
                 context_block: Some(ContextBlock::default()),
                 assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+                origins: vec![],
                 skill_label: None,
                 swarm_label: None,
             });
@@ -5479,6 +5484,7 @@ fn retry_ab_slot_persists_composer_models_only_in_models_mode_and_preserves_vari
             prepared: None,
             context_block: None,
             assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+            origins: vec![],
             skill_label: None,
             swarm_label: None,
         };
@@ -6621,6 +6627,7 @@ fn ab_compare_evaluates_deterministic_output_assertions_on_slot_completion() {
                         max_latency_ms: Some(500),
                         ..Default::default()
                     },
+                    origins: vec![],
                     skill_label: None,
                     swarm_label: None,
                 });
