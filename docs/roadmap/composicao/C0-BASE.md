@@ -1,6 +1,6 @@
 # C0 — Linha de base e divergências
 
-**Não iniciada** · CPC0 · [Índice](../COMPOSICAO.md) · [Evidências](EVIDENCIAS.md)
+**Concluída (prova local)** · CPC0 · [Índice](../COMPOSICAO.md) · [Evidências](EVIDENCIAS.md) · [Registro CPC0](../../qa/composicao/C0/CPC0.md)
 
 **Resultado** — Fixar casos de referência antes de alterar o produto. Separar lacunas de documentação, comportamento observado e hipóteses.
 
@@ -8,11 +8,11 @@
 
 ## Trabalho em ordem
 
-- [ ] **C0.1** Registrar revisão, cliente, idioma, entrada, seleção, destino, resultado esperado, resultado obtido e evidência por caso. Aproveitar [R1 e R13](../REFINAMENTO-PROMPTS.md) e a [base S32.1](../../qa/contexto/linha-de-base/S32.1.md). Usar dados fictícios e respostas simuladas para a primeira rodada.
-- [ ] **C0.2** Reproduzir no gerador dedicado a resposta com IDs repetidos, inexistentes e fora da seleção. No editor, testar a mesma intenção com apenas skill, apenas enxame, ambos e ambos desligados. Conferir o prompt final e os rótulos separadamente.
-- [ ] **C0.3** Congelar em PT e EN os casos de [argumentos e dependências](EVIDENCIAS.md#5-recomendações-para-prompts). Passar por gerar, encurtar e continuar. Incluir controles de autorização concedida, pedido de uma linha e prompt de sistema reutilizável.
-- [ ] **C0.4** Conferir [E6](../evolucao-v1/E6-ENXAME.md) contra SwarmRoutes, SwarmRunScreens e SwarmEngine. Verificar o preparo da correção do R5 em ResultContent. Registrar o que é histórico e o que ainda pode disparar uma execução. Não retomar sessões reais para este diagnóstico.
-- [ ] **C0.5** Comparar os casos de descoberta C2 com o índice de contexto Rust. No Android registrar quais origens realmente existem. Classificar o que for exclusivo de cliente como não aplicável, com justificativa.
+- [x] **C0.1** Registrar revisão, cliente, idioma, entrada, seleção, destino, resultado esperado, resultado obtido e evidência por caso. Aproveitar [R1 e R13](../REFINAMENTO-PROMPTS.md) e a [base S32.1](../../qa/contexto/linha-de-base/S32.1.md). Usar dados fictícios e respostas simuladas para a primeira rodada.
+- [x] **C0.2** Reproduzir no gerador dedicado a resposta com IDs repetidos, inexistentes e fora da seleção. No editor, testar a mesma intenção com apenas skill, apenas enxame, ambos e ambos desligados. Conferir o prompt final e os rótulos separadamente.
+- [x] **C0.3** Congelar em PT e EN os casos de [argumentos e dependências](EVIDENCIAS.md#5-recomendações-para-prompts). Passar por gerar, encurtar e continuar. Incluir controles de autorização concedida, pedido de uma linha e prompt de sistema reutilizável.
+- [x] **C0.4** Conferir [E6](../evolucao-v1/E6-ENXAME.md) contra SwarmRoutes, SwarmRunScreens e SwarmEngine. Verificar o preparo da correção do R5 em ResultContent. Registrar o que é histórico e o que ainda pode disparar uma execução. Não retomar sessões reais para este diagnóstico.
+- [x] **C0.5** Comparar os casos de descoberta C2 com o índice de contexto Rust. No Android registrar quais origens realmente existem. Classificar o que for exclusivo de cliente como não aplicável, com justificativa.
 
 ## CPC0
 

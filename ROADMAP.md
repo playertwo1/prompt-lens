@@ -2,7 +2,7 @@
 
 ## Próxima trilha · Composição de prompts, skills e enxames
 
-**Começar em [C0 — Linha de base](docs/roadmap/composicao/C0-BASE.md)** · Não iniciada · Próximo aceite **CPC0** · [Índice C0–C5](docs/roadmap/COMPOSICAO.md) · [Investigação e fontes](docs/roadmap/composicao/EVIDENCIAS.md)
+**Em andamento em [C1](docs/roadmap/composicao/C1-SELECAO.md) e [C2](docs/roadmap/composicao/C2-COMANDOS.md)** · C0 concluída em prova local ([CPC0](docs/qa/composicao/C0/CPC0.md)) · Próximos aceites **CPC1 e CPC2** · [Índice C0–C5](docs/roadmap/COMPOSICAO.md) · [Investigação e fontes](docs/roadmap/composicao/EVIDENCIAS.md)
 
 | Ordem | Entrega | Condição para avançar |
 |---|---|---|
