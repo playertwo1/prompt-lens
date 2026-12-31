@@ -52,10 +52,8 @@ import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensMarkdown
 import io.github.playertwo1.promptlens.ui.components.LensNote
-import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
-import io.github.playertwo1.promptlens.ui.components.LensTextField
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.components.plainMarkdown
 import io.github.playertwo1.promptlens.ui.components.previewLine
@@ -94,32 +92,14 @@ internal fun runState(run: SwarmRun): RunState = when {
 
 internal fun isOngoing(run: SwarmRun): Boolean = runState(run) == RunState.Running || runState(run) == RunState.Paused
 
-internal fun canResume(run: SwarmRun): Boolean = run.status == SwarmTaskStatus.Interrupted || run.status == SwarmTaskStatus.Cancelled
-
-/**
- * Chamadas em andamento quando a pessoa parou a execução. O resultado delas é desconhecido e retomar as
- * repete, então a tela avisa antes.
- */
-internal fun stoppedInFlight(run: SwarmRun): Int = if (!canResume(run)) {
-    0
-} else {
-    run.tasks.values.count { it.status == SwarmTaskStatus.Interrupted || it.status == SwarmTaskStatus.Cancelled }
-}
-
-/** A cota acabou antes desta tarefa, que já podia começar. Sem este aviso ela ficaria parada sem saída. */
+/** A cota acabou antes desta tarefa, que já podia começar. */
 internal fun stoppedByLimit(run: SwarmRun, taskId: String): Boolean = run.status != SwarmTaskStatus.Running &&
-    !canResume(run) &&
+    run.status != SwarmTaskStatus.Interrupted &&
+    run.status != SwarmTaskStatus.Cancelled &&
     run.outcome == SwarmOutcome.Partial &&
     run.callsSpent >= run.plan.budget.maxCalls &&
     taskStatus(run, taskId) == SwarmTaskStatus.Pending &&
     run.spec(taskId)?.dependsOn.orEmpty().all { taskStatus(run, it) == SwarmTaskStatus.Completed }
-
-/** Repetir vale só para o ramo que falhou, ficou incerto ou parou no limite, com o enxame parado. */
-internal fun canRetry(run: SwarmRun, taskId: String): Boolean {
-    if (run.status == SwarmTaskStatus.Running) return false
-    val status = run.tasks[taskId]?.status
-    return status == SwarmTaskStatus.Failed || status == SwarmTaskStatus.Uncertain || stoppedByLimit(run, taskId)
-}
 
 internal fun taskStatus(run: SwarmRun, taskId: String): SwarmTaskStatus = run.tasks[taskId]?.status ?: SwarmTaskStatus.Pending
 
@@ -700,7 +680,7 @@ internal fun RevisedBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
 }
 
 @Composable
-internal fun DebateBody(run: SwarmRun, isPrivate: Boolean, actions: SwarmRunActions, onOpen: (ArtifactRef) -> Unit) {
+internal fun DebateBody(run: SwarmRun, onOpen: (ArtifactRef) -> Unit) {
     val debaters = run.plan.tasks.filter { it.role.produces }
     if (isOngoing(run)) {
         val total = run.plan.tasks.size
@@ -756,30 +736,10 @@ internal fun DebateBody(run: SwarmRun, isPrivate: Boolean, actions: SwarmRunActi
             body = run.minorityArguments.joinToString("\n") { "• $it" },
         )
     }
-    if (runState(run) == RunState.NeedsInput) {
-        // O estado salvo pelo sistema vai ao disco: resposta de execução privada fica só na memória.
-        val answerState = if (isPrivate) remember(run.id) { mutableStateOf("") } else rememberSaveable(run.id) { mutableStateOf("") }
-        var answer by answerState
-        Text(
-            text = run.pendingQuestion?.ifBlank { null } ?: stringResource(R.string.swarm_run_question_default),
-            style = LensTheme.type.action,
-            color = LensTheme.colors.text,
-        )
-        LensTextField(
-            value = answer,
-            onValueChange = { answer = it },
-            label = stringResource(R.string.swarm_run_answer_label),
-            minLines = 2,
-        )
-        LensPrimaryButton(
-            text = stringResource(R.string.swarm_run_answer_send),
-            onClick = {
-                actions.onAnswer(answer)
-                answer = ""
-            },
-            enabled = answer.isNotBlank() && !actions.otherProject,
-            icon = R.drawable.ic_send,
-            modifier = Modifier.testTag("swarm_answer"),
+    run.pendingQuestion?.takeIf { it.isNotBlank() }?.let { question ->
+        TextCard(
+            title = stringResource(R.string.swarm_state_needs_input),
+            body = question,
         )
     }
 }

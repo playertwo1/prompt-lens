@@ -26,7 +26,6 @@ import io.github.playertwo1.promptlens.swarm.ArtifactRef
 import io.github.playertwo1.promptlens.swarm.SwarmProject
 import io.github.playertwo1.promptlens.swarm.SwarmPromptEnhancer
 import io.github.playertwo1.promptlens.swarm.SwarmRun
-import io.github.playertwo1.promptlens.swarm.belongsTo
 import io.github.playertwo1.promptlens.ui.agent.SendToAgentConfirm
 import io.github.playertwo1.promptlens.ui.components.LensProgress
 import io.github.playertwo1.promptlens.ui.navigation.DetailFrame
@@ -186,20 +185,10 @@ private fun NavGraphBuilder.swarmRunRoute(
     composable(LensRoutes.ENXAME) { entry ->
         val id = entry.arguments?.getString("id").orEmpty()
         RunScreen(navController, graph, id, onOpenSettings, onOpenEditor) { run, onInsert, onContinue, save ->
-            val projects by graph.projects.state.collectAsStateWithLifecycle()
             SwarmRunContent(
                 run = run,
                 isPrivate = hub.isPrivate(id),
-                actions = SwarmRunActions(
-                    onPause = { hub.pause(id) },
-                    onResume = { hub.resume(id) },
-                    onCancel = { hub.cancel(id) },
-                    onRetry = { hub.retry(id, it) },
-                    onAnswer = { hub.answer(id, it) },
-                    onAddRound = { hub.addRound(id) },
-                    onDelete = { hub.delete(id) },
-                    otherProject = !run.plan.belongsTo(projects.activeProject?.let { SwarmProject(it.id, it.name) }),
-                ),
+                actions = SwarmRunActions(onDelete = { hub.delete(id) }),
                 onOpenArtifact = { navController.openArtifact(id, it) },
                 onInsert = onInsert,
                 onContinue = onContinue,

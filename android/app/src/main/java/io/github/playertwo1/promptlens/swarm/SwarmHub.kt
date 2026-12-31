@@ -1,19 +1,14 @@
 package io.github.playertwo1.promptlens.swarm
 
 import io.github.playertwo1.promptlens.agent.AccountRef
-import io.github.playertwo1.promptlens.agent.AgentEvent
-import io.github.playertwo1.promptlens.agent.AgentRequest
 import io.github.playertwo1.promptlens.core.SwarmPromptDraft
 import io.github.playertwo1.promptlens.core.containsSecret
 import io.github.playertwo1.promptlens.sources.SourceAttachmentId
-import io.github.playertwo1.promptlens.sources.SourceCheck
-import io.github.playertwo1.promptlens.sources.SourceGate
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,13 +20,13 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-/** Plano em montagem. Vive só na memória até a pessoa iniciar. */
+/** Plano em montagem no criador de prompts. Vive só na memória. */
 data class SwarmDraft(
     val plan: SwarmPlan,
-    /** Conta da conversa de origem: mandar o contexto para outra conta pede consentimento. */
+    /** Conta da conversa de origem: preservada como metadado de origem do rascunho. */
     val originAccount: AccountRef? = null,
     val isPrivate: Boolean = false,
-    /** Contas aceitas pela pessoa para receber o contexto. Outra conta no plano pede de novo. */
+    /** Contas aceitas pela pessoa para receber o contexto. */
     val consented: Set<AccountRef> = emptySet(),
     /** Nomes dos anexos que ficaram de fora porque os dados sensíveis não puderam ser ocultados. */
     val leftOut: List<String> = emptyList(),
@@ -49,38 +44,22 @@ data class SwarmDraft(
     fun needsConsent(): Boolean = !consented.containsAll(transfers())
 }
 
-enum class SwarmStart {
-    InvalidPlan,
-    NeedsConsent,
-    AccountUnavailable,
-    SourceBlocked,
-    MaskFailed,
-    VariantConflict,
-    VariantOutdated,
-}
-
 /**
- * Execuções do enxame: uma por [SwarmEngine], guardadas no aparelho, menos as privadas. Nada volta a rodar
- * sozinho depois que o processo morre. Seguro para uso com [scope] em dispatcher de fundo e comandos da UI.
+ * Fachada do enxame no Android (Opção C · E6):
+ * - Lê e mantém em memória o histórico estático somente leitura de execuções antigas guardadas no aparelho,
+ *   congelando qualquer status ativo legado de forma idempotente (nunca inicia ou retoma agentes).
+ * - Gerencia o rascunho do criador de prompts e as variantes locais de rotina (S17/S18).
  */
 class SwarmHub(
     private val scope: CoroutineScope,
     private val store: SwarmRunStore,
-    private val send: (AgentRequest) -> Flow<AgentEvent>,
-    private val isUsable: (AccountRef) -> Boolean,
-    private val sourceGate: SourceGate = SourceGate.Open,
-    private val redact: (String) -> String,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val ids: () -> String = { UUID.randomUUID().toString() },
     private val io: CoroutineDispatcher = Dispatchers.IO,
-    private val isRetired: (AccountRef, String) -> Boolean = { _, _ -> false },
     private val promptDraftStore: SwarmPromptDraftStore? = null,
     private val promptDraftDebounceMs: Long = DEFAULT_PROMPT_DRAFT_DEBOUNCE_MS,
 ) {
-    private class Entry(val engine: SwarmEngine, val watcher: Job)
-
     private val hubLock = Any()
-    private val entries = HashMap<String, Entry>()
     private val privateIds = HashSet<String>()
 
     @Volatile
@@ -91,7 +70,7 @@ class SwarmHub(
         baseRoutineLookup = lookup
     }
 
-    /** Projeto aberto agora. Vale para retomar, repetir, responder, pedir outra rodada e atualizar o rascunho. */
+    /** Projeto aberto agora. Atualiza o rascunho em montagem no criador de prompts. */
     @Volatile
     var project: SwarmProject? = null
         set(value) {
@@ -224,7 +203,7 @@ class SwarmHub(
         }
     }
 
-    /** Desfaz a variante do projeto. Execuções em curso mantêm seu próprio plano gravado. */
+    /** Desfaz a variante do projeto. */
     suspend fun deleteRoutineVariant(routineId: String, projectId: String): Boolean = variantLock.withLock {
         ensureVariantsLoadedLocked()
         if (_variantsUnreadable.value) return@withLock false
@@ -346,7 +325,10 @@ class SwarmHub(
         }
     }
 
-    /** Traz as execuções guardadas. As vencidas pelo prazo de [retentionDays] são apagadas. */
+    /**
+     * Traz as execuções guardadas em formato estático somente leitura.
+     * As vencidas pelo prazo de [retentionDays] são apagadas.
+     */
     suspend fun restore(retentionDays: Int) {
         val (stored, unreadable) = withContext(io) { store.load() }
         val revisionBeforeLoad = synchronized(promptDraftSlotLock) { promptDraftRevision }
@@ -361,18 +343,37 @@ class SwarmHub(
         variantLock.withLock {
             val variantsLoad = withContext(io) { store.loadVariantsResult() }
             withContext(scope.coroutineContext.minusKey(Job)) {
-                val toRestore = synchronized(hubLock) {
-                    val early = droppedEarly.toSet()
+                val early = synchronized(hubLock) {
+                    val snapshot = droppedEarly.toSet()
                     droppedEarly.clear()
-                    stored.filter { it.id !in entries && it.id !in deleted } to early
+                    snapshot
                 }
-                val (runsToOpen, early) = toRestore
-                runsToOpen.forEach { run ->
-                    val engine = open(run.id)
-                    engine.restore(run)
-                    engine.dropContext { from(it, early) }
-                    // A retenção logo abaixo precisa enxergar a execução antes de o observador rodar.
-                    _runs.update { it + (run.id to checkNotNull(engine.state.value)) }
+                val restored = linkedMapOf<String, SwarmRun>()
+                val toPersist = mutableListOf<SwarmRun>()
+                stored.forEach { rawRun ->
+                    if (rawRun.id in deleted) return@forEach
+                    val frozen = rawRun.freezeAsStaticHistory()
+                    val cleaned = if (early.isNotEmpty()) stripContextSources(frozen, early) else frozen
+                    if (cleaned !== frozen) {
+                        toPersist += cleaned
+                    }
+                    restored[cleaned.id] = cleaned
+                }
+                if (toPersist.isNotEmpty()) {
+                    withContext(io) {
+                        toPersist.forEach { run ->
+                            if (run.id !in deleted) store.save(run)
+                        }
+                    }
+                }
+                _runs.update { current ->
+                    val merged = LinkedHashMap(current)
+                    restored.forEach { (id, run) ->
+                        if (id !in merged && id !in deleted) {
+                            merged[id] = run
+                        }
+                    }
+                    merged
                 }
                 _unreadable.value = unreadable
                 when (variantsLoad) {
@@ -401,123 +402,46 @@ class SwarmHub(
         val limit = clock() - retentionDays * DAY_MS
         val privates = synchronized(hubLock) { privateIds.toSet() }
         return _runs.value.values
-            .filter { it.updatedAt < limit && it.status != SwarmTaskStatus.Running && it.id !in privates }
+            .filter { it.updatedAt < limit && it.id !in privates }
             .map { it.id }
     }
 
-    /** Confere e inicia o plano em montagem. Devolve o id da execução ou o motivo de não ter começado. */
-    suspend fun start(): Result {
-        val draft = _draft.value ?: return Result.Refused(SwarmStart.InvalidPlan)
-        val plan = try {
-            withContext(Dispatchers.Default) { masked(draft.plan) }
-        } catch (failure: Exception) {
-            if (failure is kotlin.coroutines.cancellation.CancellationException) throw failure
-            return Result.Refused(SwarmStart.MaskFailed)
-        }
-
-        var reappliedVariant: Pair<RoutineVariant, RoutineVariant>? = null
-        val routine = plan.routine
-        if (routine != null && routine.isolatedStepId == null) {
-            val variantsSnapshot = _variants.value
-            val base = baseRoutineLookup(routine.spec.id) ?: routine.spec
-            when (
-                val resolved = resolveProjectRoutine(
-                    base = base,
-                    variants = variantsSnapshot,
-                    projectId = routineVariantProjectId(plan),
-                    subroutines = routine.subroutines,
-                )
-            ) {
-                is ResolvedProjectRoutine.Conflict -> return Result.Refused(SwarmStart.VariantConflict)
-                is ResolvedProjectRoutine.WithVariant -> {
-                    if (routine.variantConflict) return Result.Refused(SwarmStart.VariantConflict)
-                    if (!planMatchesResolvedVariant(plan, resolved.spec, routine.subroutines)) {
-                        return Result.Refused(SwarmStart.VariantOutdated)
-                    }
-                    if (resolved.reapplied && !draft.isPrivate && !_variantsUnreadable.value) {
-                        val previous = variantsSnapshot.firstOrNull {
-                            it.routine == resolved.variant.routine && it.project == resolved.variant.project
-                        }
-                        if (previous != null) {
-                            reappliedVariant = previous to resolved.variant
-                        }
-                    }
-                }
-                is ResolvedProjectRoutine.Base -> {
-                    if (routine.variantConflict) return Result.Refused(SwarmStart.VariantConflict)
-                }
-            }
-        }
-
-        if (validatePlan(plan).isNotEmpty()) return Result.Refused(SwarmStart.InvalidPlan)
-        if (draft.needsConsent()) return Result.Refused(SwarmStart.NeedsConsent)
-        if (plan.accounts().any { !isUsable(it) }) return Result.Refused(SwarmStart.AccountUnavailable)
-        if (sourceGate.check(plan.context.map { it.id }) != SourceCheck.Ok) return Result.Refused(SwarmStart.SourceBlocked)
-        // Dois toques no botão: só o primeiro encontra o plano que foi conferido.
-        if (!_draft.compareAndSet(draft, null)) return Result.Refused(SwarmStart.InvalidPlan)
-
-        val pending = "novo-${ids()}"
-        val engine = engine(pending, draft.isPrivate)
-        engine.start(plan)
-        val id = checkNotNull(engine.state.value).id
-        if (draft.isPrivate) synchronized(hubLock) { privateIds += id }
-        register(id, engine)
-
-        reappliedVariant?.let { (previous, updated) ->
-            variantLock.withLock {
-                val current = _variants.value
-                val stillUnchanged = !_variantsUnreadable.value &&
-                    current.firstOrNull { it.routine == updated.routine && it.project == updated.project } == previous
-                if (stillUnchanged) {
-                    val next = current.filterNot { it.routine == updated.routine && it.project == updated.project } + updated
-                    val ok = withContext(io) { store.saveVariants(next) }
-                    if (ok) _variants.value = next
-                }
-            }
-        }
-
-        return Result.Started(id)
-    }
-
-    sealed interface Result {
-        data class Started(val id: String) : Result
-        data class Refused(val reason: SwarmStart) : Result
-    }
-
-    fun pause(id: String) = withEngine(id) { it.pause() }
-
-    fun resume(id: String): Boolean = engineOf(id)?.resume() ?: false
-
-    fun cancel(id: String) = withEngine(id) { it.cancel() }
-
-    fun retry(id: String, taskId: String): Boolean = engineOf(id)?.retry(taskId) ?: false
-
-    fun answer(id: String, text: String): Boolean = engineOf(id)?.answer(text) ?: false
-
-    fun addRound(id: String): Boolean = engineOf(id)?.addRound() ?: false
-
     fun delete(id: String) {
-        val entry = synchronized(hubLock) {
-            val removed = entries.remove(id) ?: return
+        synchronized(hubLock) {
             privateIds -= id
-            removed
         }
         deleted += id
-        entry.engine.cancel()
-        entry.watcher.cancel()
         _runs.update { it - id }
         scope.launch(io) { store.delete(id) }
     }
 
-    /** O acesso a estas fontes acabou: o texto delas sai dos planos guardados e do plano em montagem. */
+    /** O acesso a estas fontes acabou: o texto delas sai dos registros históricos e do plano em montagem. */
     fun dropSources(sourceIds: Set<String>) {
+        if (sourceIds.isEmpty()) return
         val matches = { id: String -> from(id, sourceIds) }
         scope.launch {
-            val snapshotEngines = synchronized(hubLock) {
+            synchronized(hubLock) {
                 if (!_loaded.value) droppedEarly += sourceIds
-                entries.values.map { it.engine }
             }
-            snapshotEngines.forEach { it.dropContext(matches) }
+            val changed = mutableListOf<SwarmRun>()
+            _runs.update { current ->
+                val updated = LinkedHashMap<String, SwarmRun>(current.size)
+                current.forEach { (id, run) ->
+                    val stripped = stripContextSources(run, sourceIds)
+                    if (stripped !== run && !isPrivate(id) && id !in deleted) {
+                        changed += stripped
+                    }
+                    updated[id] = stripped
+                }
+                updated
+            }
+            if (changed.isNotEmpty()) {
+                withContext(io) {
+                    changed.forEach { run ->
+                        if (run.id !in deleted) store.save(run)
+                    }
+                }
+            }
             editDraft { draft -> draft.copy(plan = draft.plan.copy(context = draft.plan.context.filterNot { matches(it.id) })) }
             val currentDraft = _draft.value
             _promptDraft.update { current ->
@@ -532,71 +456,16 @@ class SwarmHub(
         }
     }
 
+    private fun stripContextSources(run: SwarmRun, sourceIds: Set<String>): SwarmRun {
+        val hasMatch = run.plan.context.any { from(it.id, sourceIds) && it.text.isNotEmpty() }
+        if (!hasMatch) return run
+        val updatedContext = run.plan.context.map { item ->
+            if (from(item.id, sourceIds)) item.copy(text = "") else item
+        }
+        return run.copy(plan = run.plan.copy(context = updatedContext))
+    }
+
     private fun from(contextId: String, sourceIds: Set<String>): Boolean = SourceAttachmentId.parse(contextId)?.sourceId in sourceIds
-
-    private fun engineOf(id: String): SwarmEngine? = synchronized(hubLock) { entries[id]?.engine }
-
-    private fun withEngine(id: String, action: (SwarmEngine) -> Unit) {
-        engineOf(id)?.let(action)
-    }
-
-    private fun masked(plan: SwarmPlan): SwarmPlan = plan.copy(
-        goal = redact(plan.goal.trim()),
-        criteria = plan.criteria.map { redact(it.trim()) }.filter { it.isNotEmpty() },
-        tasks = plan.tasks.map { it.copy(title = redact(it.title.trim()), instructions = redact(it.instructions.trim())) },
-        context = plan.context.map { it.copy(name = redact(it.name), text = redact(it.text)) },
-        routine = plan.routine?.let { r ->
-            r.copy(inputValues = r.inputValues.mapValues { (_, v) -> maskRoutineValue(v) })
-        },
-    )
-
-    private fun maskRoutineValue(element: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement = when (element) {
-        is kotlinx.serialization.json.JsonPrimitive ->
-            if (element.isString) kotlinx.serialization.json.JsonPrimitive(redact(element.content)) else element
-        is kotlinx.serialization.json.JsonArray ->
-            kotlinx.serialization.json.JsonArray(element.map(::maskRoutineValue))
-        is kotlinx.serialization.json.JsonObject ->
-            kotlinx.serialization.json.JsonObject(element.mapValues { (_, v) -> maskRoutineValue(v) })
-    }
-
-    private fun open(id: String): SwarmEngine = engine(id, isPrivate = false).also { register(id, it) }
-
-    private fun register(id: String, engine: SwarmEngine) {
-        val watcher = scope.launch {
-            engine.state.collect { run -> if (run != null && run.id !in deleted) _runs.update { it + (run.id to run) } }
-        }
-        synchronized(hubLock) {
-            entries[id] = Entry(engine, watcher)
-        }
-    }
-
-    private fun engine(id: String, isPrivate: Boolean) = SwarmEngine(
-        send = send,
-        scope = scope,
-        ids = ids,
-        clock = clock,
-        persist = { run ->
-            when {
-                isPrivate -> true
-                run.id in deleted -> false
-                else -> withContext(io) { store.save(run).also { if (run.id in deleted) store.delete(run.id) } }
-            }
-        },
-        redact = redact,
-        blocked = { spec, material -> blockReason(spec, material) },
-        canContinue = { it.belongsTo(project) },
-    )
-
-    private suspend fun blockReason(spec: SwarmTaskSpec, material: List<SwarmContext>): String? = when {
-        !isUsable(spec.account) -> BLOCK_ACCOUNT
-        isRetired(spec.account, spec.modelId) -> BLOCK_MODEL
-        material.any { it.text.isEmpty() } -> BLOCK_SOURCE
-        else -> when (sourceGate.check(material.map { it.id })) {
-            SourceCheck.Ok -> null
-            SourceCheck.Unconfirmed -> BLOCK_UNCONFIRMED
-            else -> BLOCK_SOURCE
-        }
-    }
 
     companion object {
         const val DEFAULT_PROMPT_DRAFT_DEBOUNCE_MS = 750L

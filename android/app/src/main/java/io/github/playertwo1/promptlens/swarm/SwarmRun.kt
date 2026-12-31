@@ -148,6 +148,8 @@ data class SwarmRun(
     val ownerAnswers: List<String> = emptyList(),
     val createdAt: Long,
     val updatedAt: Long,
+    /** Histórico congelado em formato estático somente leitura (Opção C · E6). */
+    val archived: Boolean = false,
 ) {
     /** Devolve o artefato mais recente e válido de [artifactId], ou nulo se não houver. */
     fun latestValidArtifact(artifactId: String): SwarmArtifact? = artifacts.lastOrNull { it.id == artifactId && !it.invalidated }
@@ -158,6 +160,45 @@ data class SwarmRun(
     /** Último parecer de [taskId] quando ele avaliou outra versão que não a recebida: não aprova nem reprova. */
     fun discardedReview(taskId: String): SwarmReview? = reviews.lastOrNull { it.taskId == taskId }?.takeIf { review ->
         review.invalidated && artifacts.any { "${it.id}@${it.version}" == review.id && !it.invalidated }
+    }
+
+    /**
+     * Congela qualquer estado ativo/retomável para histórico estático somente leitura.
+     * Operação idempotente: preserva integralmente artefatos, pareceres, objeções, diffs e texto final.
+     */
+    fun freezeAsStaticHistory(): SwarmRun {
+        val frozenStatus = when (status) {
+            SwarmTaskStatus.Running, SwarmTaskStatus.Pending -> SwarmTaskStatus.Interrupted
+            else -> status
+        }
+        val frozenOutcome = when {
+            outcome == SwarmOutcome.NeedsInput -> SwarmOutcome.Interrupted
+            outcome == null && (status == SwarmTaskStatus.Running || status == SwarmTaskStatus.Pending) ->
+                SwarmOutcome.Interrupted
+            else -> outcome
+        }
+        val frozenTasks = tasks.mapValues { (_, taskState) ->
+            val frozenTaskStatus = if (taskState.status == SwarmTaskStatus.Running) {
+                SwarmTaskStatus.Uncertain
+            } else {
+                taskState.status
+            }
+            val frozenAttempts = taskState.attempts.map { attempt ->
+                if (attempt.status == SwarmTaskStatus.Running) {
+                    attempt.copy(status = SwarmTaskStatus.Uncertain)
+                } else {
+                    attempt
+                }
+            }
+            taskState.copy(status = frozenTaskStatus, attempts = frozenAttempts)
+        }
+        return copy(
+            status = frozenStatus,
+            outcome = frozenOutcome,
+            paused = false,
+            tasks = frozenTasks,
+            archived = true,
+        )
     }
 }
 
