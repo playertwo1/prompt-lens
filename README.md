@@ -7,8 +7,8 @@
 <p align="center"><strong>Escreva uma ideia curta, receba um prompt pronto e cole de volta no app em que você estava. No Windows e no Android.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/playertwo1/prompt-lens/releases/tag/windows-v0.5.1"><img src="https://img.shields.io/badge/Windows-0.5.1-FB923C?style=for-the-badge" alt="Baixar para Windows, versão 0.5.1"></a>
-  <a href="https://github.com/playertwo1/prompt-lens/releases/tag/android-v0.5.1"><img src="https://img.shields.io/badge/Android-0.5.1-FB923C?style=for-the-badge" alt="Baixar para Android, versão 0.5.1"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/tag/windows-v0.5.2"><img src="https://img.shields.io/badge/Windows-0.5.2-FB923C?style=for-the-badge" alt="Baixar para Windows, versão 0.5.2"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/tag/android-v0.5.2"><img src="https://img.shields.io/badge/Android-0.5.2-FB923C?style=for-the-badge" alt="Baixar para Android, versão 0.5.2"></a>
   <a href="https://github.com/playertwo1/prompt-lens/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/playertwo1/prompt-lens/ci.yml?branch=main&style=for-the-badge&label=CI" alt="Estado do CI na branch main"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/Licen%C3%A7a-MIT-475569?style=for-the-badge" alt="Licença MIT"></a>
 </p>
@@ -24,7 +24,7 @@ O PromptLens pega um pedido como *"Corrija o erro de login"* e devolve um prompt
 - [Android](#android): [instalar](#instalar-no-android) · [usar](#usar-no-android) · [balão flutuante](#balão-flutuante)
 - [Skills e Enxame](#skills-e-enxame)
 - [Contexto e privacidade](#contexto-e-privacidade)
-- [Novidades da 0.5.1](#novidades-da-051)
+- [Novidades da 0.5.2](#novidades-da-052)
 - [Como funciona](#como-funciona)
 - [Compilar e contribuir](#compilar-e-contribuir)
 
@@ -43,7 +43,7 @@ O PromptLens pega um pedido como *"Corrija o erro de login"* e devolve um prompt
 
 ### Instalar no Windows
 
-1. Abra a [versão 0.5.1](https://github.com/playertwo1/prompt-lens/releases/tag/windows-v0.5.1), baixe `PromptLens-v0.5.1-windows-x64.zip` e extraia tudo em uma pasta.
+1. Abra a [versão 0.5.2](https://github.com/playertwo1/prompt-lens/releases/tag/windows-v0.5.2), baixe `PromptLens-v0.5.2-windows-x64.zip` e extraia tudo em uma pasta.
 2. No PowerShell, dentro dessa pasta, execute:
 
    ```powershell
@@ -99,7 +99,7 @@ O instalador copia o app para `%LOCALAPPDATA%\PromptLens` e cria atalhos no Menu
 
 Precisa de Android 8.0 ou mais novo.
 
-1. No celular, abra a [versão 0.5.1](https://github.com/playertwo1/prompt-lens/releases/tag/android-v0.5.1) e baixe `PromptLens-v0.5.1-android.apk`.
+1. No celular, abra a [versão 0.5.2](https://github.com/playertwo1/prompt-lens/releases/tag/android-v0.5.2) e baixe `PromptLens-v0.5.2-android.apk`.
 2. Abra o arquivo e permita a instalação por essa fonte quando o Android perguntar.
 
 ### Usar no Android
@@ -166,7 +166,16 @@ O nível define quanto do projeto pode ir junto com o pedido:
 
 Para ligar o GitHub ou servidores MCP, siga o [manual passo a passo para iniciantes](docs/MANUAL-MCP-E-GITHUB.md).
 
-## Novidades da 0.5.1
+## Novidades da 0.5.2
+
+- **Prompts longos** (Windows e Android): um pedido já detalhado é editado, em vez de reescrito, e tende a sair mais curto e mais rápido.
+- **Geração em segundo plano** (Android): Melhorar, Skills e Enxame continuam quando você sai do app, com uma notificação enquanto trabalham.
+- **Texto ao gerar** (Android): você acompanha o que a IA já escreveu, e Skills e Enxame têm botão **Cancelar**.
+- **Roda de modos** (Android): girar o seletor não move mais a página.
+- **Skills e Enxame** (Android): as opções escolhidas continuam lá ao voltar para a tela, e um plano novo não apaga outro que você ainda não viu.
+- **Notificações** (Android): a do login e a do balão não se substituem mais.
+
+### Novidades da 0.5.1
 
 - **Menu lateral legível** (Windows): os nomes aparecem inteiros e os ícones agora são desenhos, não caracteres de texto.
 - **Campos e botões ajustados** (Windows): sem moldura dupla, botões esticados ou nomes de projeto e slot cortados.

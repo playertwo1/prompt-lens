@@ -33,6 +33,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -74,7 +75,6 @@ import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.theme.LensColors
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Posições do anel: cada modo aparece duas vezes, para sempre haver um vizinho à vista. */
@@ -104,13 +104,6 @@ internal fun dialAngle(from: Float, index: Int, count: Int): Float {
     val forward = (index - stop).mod(count)
     val step = if (forward > count / 2) forward - count else forward
     return -(stop + step) * STOP_DEGREES
-}
-
-/** Verdadeiro quando o gesto gira o anel. Um gesto em direção ao centro ou para fora continua rolando a tela. */
-internal fun isTurning(fromCenter: Offset, moved: Offset): Boolean {
-    val radial = fromCenter.x * moved.x + fromCenter.y * moved.y
-    val tangential = fromCenter.x * moved.y - fromCenter.y * moved.x
-    return abs(tangential) > abs(radial)
 }
 
 /** Menor diferença entre dois ângulos, em graus. */
@@ -146,12 +139,18 @@ internal fun ModeDial(
                     color = LensTheme.colors.text,
                     textAlign = TextAlign.Center,
                 )
-                Text(
-                    text = descriptions[selectedIndex],
-                    style = LensTheme.type.caption,
-                    color = LensTheme.colors.textSecondary,
-                    textAlign = TextAlign.Center,
-                )
+                // Todas medidas, só a atual visível: a roda não sobe nem desce ao trocar de modo.
+                Box(contentAlignment = Alignment.TopCenter) {
+                    descriptions.forEachIndexed { index, description ->
+                        Text(
+                            text = description,
+                            style = LensTheme.type.caption,
+                            color = LensTheme.colors.textSecondary,
+                            textAlign = TextAlign.Center,
+                            modifier = if (index == selectedIndex) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
+                        )
+                    }
+                }
             }
             LensIconButton(
                 painter = painterResource(R.drawable.ic_arrow_right),
@@ -257,9 +256,8 @@ private fun Dial(
                         val middle = Offset(this.size.width / 2f, this.size.height / 2f)
                         val from = down.position - middle
                         if (from.getDistance() > this.size.width / 2f) return@awaitEachGesture
-                        val turning = awaitTouchSlopOrCancellation(down.id) { change, _ ->
-                            if (isTurning(from, change.position - down.position)) change.consume()
-                        }
+                        // Dentro do anel o arrasto é da roda em qualquer direção; a tela rola fora dele.
+                        val turning = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
                         if (turning == null) {
                             val up = currentEvent.changes.firstOrNull { it.id == down.id }
                             val tapped = up != null &&

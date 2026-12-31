@@ -1148,12 +1148,12 @@ mod tests {
     }
 
     #[test]
-    fn r1_case_file_has_twenty_usable_cases() {
+    fn r1_case_file_has_twenty_one_usable_cases() {
         let cases = parse_eval_cases_json(include_str!(
             "../../../docs/qa/refinamento/casos-melhorar.json"
         ))
         .unwrap();
-        assert_eq!(enabled(&cases).count(), 20);
+        assert_eq!(enabled(&cases).count(), 21);
         assert!(cases.iter().all(|c| !c.output_assertions.is_empty()));
         assert!(cases.iter().filter(|c| c.language == "pt").count() > 10);
     }

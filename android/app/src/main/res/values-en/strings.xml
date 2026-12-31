@@ -92,6 +92,9 @@
     <string name="result_title">Improved prompt</string>
     <string name="running_stage">Preparing result</string>
     <string name="running_title">Improving prompt</string>
+    <string name="running_writing">Writing: %1$d characters</string>
+    <string name="swarm_pending">Return to swarm: %1$s</string>
+    <string name="swarm_pending_private">Return to the swarm from another plan</string>
     <string name="send_to_agent_unavailable">Sending to agents arrives in a later release.</string>
     <string name="settings_accounts">Accounts and models</string>
     <string name="settings_accounts_empty">No account connected</string>
@@ -222,6 +225,9 @@
     <string name="failure_offline">No connection. Try again when the network returns.</string>
     <string name="failure_forbidden">The account is not allowed to do this.</string>
     <string name="failure_service">The service is unavailable right now. Try again.</string>
+    <string name="work_channel_name">Generation in progress</string>
+    <string name="work_title">PromptLens</string>
+    <string name="work_running_body">Generating. Tap to follow.</string>
     <string name="login_channel_name">Account sign-in</string>
     <string name="login_title">PromptLens</string>
     <string name="login_waiting_body">Finish signing in in the browser and come back to PromptLens.</string>

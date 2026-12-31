@@ -63,6 +63,7 @@ import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.components.LensTextField
 import io.github.playertwo1.promptlens.ui.components.MarkdownBlocks
 import io.github.playertwo1.promptlens.ui.components.MdBlock
+import io.github.playertwo1.promptlens.ui.components.PartialText
 import io.github.playertwo1.promptlens.ui.components.inlineMarkdown
 import io.github.playertwo1.promptlens.ui.components.parseMarkdown
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
@@ -216,6 +217,11 @@ fun ResultContent(
             isRunning = isRunning,
             focusRequester = refineFocus,
         )
+        // O resultado anterior continua acima, com as ações dele, até o novo ficar pronto.
+        if (isRunning) {
+            val partial by session.partial.collectAsStateWithLifecycle()
+            if (partial.isNotBlank()) PartialText(partial)
+        }
         if (compact) {
             LensPrimaryButton(
                 text = stringResource(R.string.action_use_result),

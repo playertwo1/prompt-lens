@@ -96,6 +96,8 @@ fun NavGraphBuilder.libraryRoutes(
                 catalog = graph.skillCatalog,
                 onOpenSkill = { navController.navigate(LensRoutes.skillRoute(it)) },
                 enhancer = graph.skillPromptEnhancer,
+                generation = graph.skillGeneration,
+                memory = graph.skillForm,
                 initialDraft = editor.draft.text,
                 onUseInEditor = { generated ->
                     graph.editor.replaceText(generated)

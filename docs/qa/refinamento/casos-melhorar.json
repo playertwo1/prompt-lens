@@ -164,6 +164,53 @@
       "language": "pt",
       "mustKeep": ["observacao", "logs/app.log"],
       "outputAssertions": { "contains": ["observacao", "logs/app.log"] }
+    },
+    {
+      "id": "pedido-longo-detalhado",
+      "name": "Pedido longo e já detalhado",
+      "request": "Preciso que você resolva um conjunto de problemas no serviço de agendamento da clínica (repositório agenda-api, Node 22 + TypeScript + PostgreSQL 16) antes da virada do mês. O front-end é React e não deve mudar, a não ser onde eu disser. A motivação é que na segunda passada tivemos 37 reclamações na recepção em um único dia e perdemos cerca de R$ 4.800 em consultas que ficaram marcadas em horários impossíveis.\n\n## Contexto rápido\n- API em `src/http/routes/`, regras de negócio em `src/domain/scheduling/`, acesso a dados em `src/infra/db/`.\n- Migrações ficam em `db/migrations/` e rodam com `pnpm db:migrate`.\n- Testes: `pnpm test` (unitários, Vitest) e `pnpm test:int -- --runInBand` (integração, sobe o Postgres com `docker compose -f compose.test.yml up -d`).\n- Homologação fica em https://hml.agenda.exemplo.local e o deploy é pelo pipeline, nunca manual.\n\n## Bug 1: agendamento duplicado\nQuando duas recepcionistas confirmam o mesmo horário com menos de 2 segundos de diferença, o `POST /v2/appointments` grava as duas consultas. O log mostra `23505 duplicate key value violates unique constraint \"appointments_pkey\"` só em alguns casos, o resto passa silenciosamente. Suspeito que a checagem em `src/domain/scheduling/availability.ts` (função `isSlotFree`) faz um SELECT fora de transação. Quero a garantia no banco, com uma constraint de exclusão sobre (professional_id, intervalo de tempo), e não só na aplicação. Consultas com status `cancelled` ou `no_show` não contam como ocupando o horário. A resposta para a segunda tentativa tem que ser HTTP 409 com o corpo `{\"error\":\"SLOT_TAKEN\"}`, porque o front já trata esse código.\n\n## Bug 2: fuso horário\nConsultas marcadas entre 21:00 e 23:59 aparecem no dia seguinte na agenda. A clínica fica em America/Sao_Paulo e o servidor roda em UTC. A coluna `appointments.starts_at` é `timestamp without time zone`, o que está errado. Precisa virar `timestamptz`, convertendo os dados existentes assumindo que o que está gravado hoje está em horário de São Paulo (confira isso com uma amostra antes; se não for verdade, pare e me avise). São aproximadamente 182.000 linhas. A migração precisa ter script de volta.\n\n## Bug 3: lembretes repetidos\nO job `src/jobs/sendReminders.ts` roda a cada 5 minutos e alguns pacientes recebem o mesmo SMS 3 vezes. Cada SMS custa R$ 0,11. Quando o provedor responde 429 ou estoura o timeout de 10 s, o job reprocessa o lote inteiro de 200 mensagens. Quero idempotência por `(appointment_id, reminder_type)`, com os tipos `d_minus_1` e `h_minus_2`, registrando o envio antes de marcar como concluído, e retentativa só do item que falhou, no máximo 4 vezes com backoff exponencial a partir de 30 s. Em caso de timeout não sabemos se o SMS saiu, então não reenvie automaticamente: marque como `unknown` para revisão manual.\n\n## Bug 4: relatório mensal lento\n`GET /v2/reports/monthly?month=2026-11` leva 48 segundos e às vezes dá 504 no nginx, que corta em 60 s. Meta: abaixo de 3 segundos no p95 com o volume atual. Olhe o `EXPLAIN (ANALYZE, BUFFERS)` antes de mexer. Há um N+1 conhecido ao buscar o convênio de cada consulta em `src/infra/db/reportRepository.ts`. Não crie cache em Redis, porque não temos Redis em produção e não quero mais uma peça para operar.\n\n## Bug 5: cancelamento cobra multa indevida\nO endpoint `DELETE /v2/appointments/:id` cobra a multa de R$ 60,00 mesmo quando o cancelamento é feito pela própria clínica (por exemplo, médico doente). Hoje a função `computeFee` em `src/domain/billing/fees.ts` só olha a diferença entre agora e o início. Ela precisa receber quem cancelou (`patient`, `clinic` ou `system`) e só cobrar quando for `patient` com menos de 24 h de antecedência. O campo novo `cancelled_by` entra na tabela com valor padrão `patient` para os registros antigos. Já vi 14 cobranças erradas em novembro; liste-as em `reports/multas-indevidas.csv`, mas não estorne nada sozinho, porque o estorno passa pelo financeiro.\n\n## Como reproduzir o Bug 1\n1. Suba o ambiente com `docker compose -f compose.test.yml up -d` e rode `pnpm db:migrate && pnpm db:seed`.\n2. Dispare duas chamadas em paralelo: `curl -s -X POST localhost:3333/v2/appointments -d '{\"professionalId\":7,\"startsAt\":\"2026-12-14T09:00:00-03:00\",\"durationMin\":30}' -H 'content-type: application/json'`.\n3. Consulte `SELECT professional_id, starts_at, count(*) FROM appointments GROUP BY 1,2 HAVING count(*) > 1;` e veja a duplicidade.\n\n## Observações sobre o ambiente\nO pool do banco está com `max: 10` em `src/infra/db/pool.ts` e o Postgres de produção aceita no máximo 100 conexões, divididas com o sistema de faturamento. Não aumente o pool para resolver lentidão. O CI leva cerca de 11 minutos e o job de integração às vezes falha por porta 5432 ocupada; se isso acontecer, rode de novo antes de concluir que o seu código quebrou algo.\n\n## Regras de negócio que não podem quebrar\n| Regra | Valor |\n| --- | --- |\n| Duração padrão da consulta | 30 min |\n| Primeira consulta | 50 min |\n| Intervalo entre consultas | 10 min |\n| Antecedência mínima para agendar online | 2 h |\n| Limite de cancelamento sem multa | 24 h |\n| Multa por falta | R$ 60,00 |\n| Horário de funcionamento | seg a sex 07:30–20:00, sáb 08:00–12:00 |\n\nEncaixe (`is_overbook = true`) é permitido apenas para o perfil `coordenador` e precisa continuar funcionando mesmo com a nova constraint, no máximo 1 encaixe por horário.\n\n## Restrições\n- Não mude o contrato público das rotas `/v1/*`: há um totem antigo que ainda usa e não podemos atualizar.\n- Não apague dados. Se encontrar duplicatas já gravadas que impedem criar a constraint, gere um CSV em `reports/duplicatas.csv` com id, profissional, início e status, e me pergunte o que fazer.\n- A migração em produção só pode rodar na janela de domingo, 02:00 às 04:00, e precisa caber em 15 minutos com o sistema no ar.\n- Nada de dependência nova sem me avisar. `date-fns-tz` já está instalado, use ele se precisar.\n- Não registre nome, telefone ou CPF de paciente em log; use só o id.\n- Não faça push na `main`; abra um PR separado por bug, a partir de `develop`, com o prefixo `fix/agenda-`.\n\n## Ordem\nFaça o Bug 2 primeiro, porque o Bug 1 depende do tipo correto da coluna. Depois 1, 3, 5 e 4. O 4 pode ficar para a semana que vem se faltar tempo, mas me diga o que descobriu.\n\n## Checklist de aceite\n- [ ] Teste de integração que dispara 20 requisições simultâneas para o mesmo horário e obtém exatamente 1 resposta 201 e 19 respostas 409.\n- [ ] Teste para consulta às 23:30 de 31/12 que continua aparecendo em 31/12.\n- [ ] Teste do job com provedor falso retornando 429 nas 2 primeiras tentativas, resultando em um único SMS.\n- [ ] Teste do job com timeout, resultando em status `unknown` e nenhum reenvio.\n- [ ] Encaixe do coordenador funciona; o segundo encaixe no mesmo horário é recusado.\n- [ ] Relatório de 2026-11 abaixo de 3 s, com o tempo antes e depois no texto do PR.\n- [ ] Script de rollback da migração testado numa cópia.\n- [ ] `pnpm lint`, `pnpm typecheck`, `pnpm test` e `pnpm test:int -- --runInBand` passando.\n\n## Métricas depois do deploy\nQuero acompanhar por 7 dias: quantidade de respostas 409 `SLOT_TAKEN` por dia, lembretes em `unknown`, e o p95 do relatório mensal. Use o logger que já existe em `src/infra/logger.ts` (pino), com um campo `event` por ocorrência (`slot_conflict`, `reminder_unknown`, `report_generated`); não crie painel novo. Se o 409 passar de 40 por dia, é sinal de que a tela da recepção está mostrando horário desatualizado, e eu quero saber disso no resumo, mas sem mexer no front agora. A versão em produção hoje é a 3.18.2; marque a sua como 3.19.0 no `CHANGELOG.md`, com uma linha por bug.\n\n## O que me entregar\nPara cada PR: causa raiz em 2 ou 3 frases, o que mudou, evidência (comando rodado e saída) e o que ficou pendente. Se alguma suspeita minha estiver errada, diga com clareza em vez de adaptar o código a ela. Antes de rodar qualquer coisa em homologação que altere dados, me pergunte.",
+      "language": "pt",
+      "mustKeep": [
+        "src/domain/scheduling/availability.ts",
+        "isSlotFree",
+        "SLOT_TAKEN",
+        "America/Sao_Paulo",
+        "timestamptz",
+        "182.000",
+        "src/jobs/sendReminders.ts",
+        "d_minus_1",
+        "unknown",
+        "src/infra/db/reportRepository.ts",
+        "R$ 60,00",
+        "is_overbook",
+        "reports/duplicatas.csv",
+        "date-fns-tz",
+        "reports/multas-indevidas.csv",
+        "3.19.0",
+        "pnpm test:int -- --runInBand"
+      ],
+      "outputAssertions": {
+        "contains": [
+          "src/domain/scheduling/availability.ts",
+          "isSlotFree",
+          "SLOT_TAKEN",
+          "America/Sao_Paulo",
+          "timestamptz",
+          "182.000",
+          "src/jobs/sendReminders.ts",
+          "d_minus_1",
+          "unknown",
+          "src/infra/db/reportRepository.ts",
+          "R$ 60,00",
+          "is_overbook",
+          "reports/duplicatas.csv",
+          "date-fns-tz",
+          "reports/multas-indevidas.csv",
+          "3.19.0",
+          "pnpm test:int -- --runInBand"
+        ],
+        "maxChars": 10000
+      }
     }
   ]
 }

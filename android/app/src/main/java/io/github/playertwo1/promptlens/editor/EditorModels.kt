@@ -184,6 +184,9 @@ interface PromptImprover {
     /** Texto bruto do modelo e a origem da conta que de fato respondeu. Pode lançar [NoProviderException]. */
     suspend fun improve(payload: PreparedPayload): ImprovedText
 
+    /** Como [improve], avisando todo o texto bruto recebido até agora. Quem não transmite só entrega o final. */
+    suspend fun improve(payload: PreparedPayload, onPartial: (String) -> Unit): ImprovedText = improve(payload)
+
     /**
      * Executa o teste opcional do leitor novo (R13) enviando apenas [candidate],
      * sem o pedido original, contexto ou histórico.
