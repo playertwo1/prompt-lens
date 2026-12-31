@@ -267,7 +267,7 @@ impl AppState {
         };
         self.url_mention_cache
             .insert(url.clone(), UrlMentionState::Loading);
-        let mask_secrets = self.settings.mask_secrets;
+        let mask_secrets = self.prefs.mask_secrets;
         let token_encoding = self.token_encoding();
         cx.spawn(async move |this, cx| {
             let url_bg = url.clone();

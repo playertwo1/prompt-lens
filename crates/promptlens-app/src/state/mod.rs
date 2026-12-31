@@ -120,7 +120,7 @@ use promptlens_platform::windows::{RegistryRunKey, WindowsFileOpener};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const HISTORY_CLEAR_UNDO_SECS: u64 = 8;
 
@@ -1036,6 +1036,10 @@ impl AppState {
         })
     }
 
+    pub fn bump_context_revision(&mut self) {
+        self.context_revision = self.context_revision.wrapping_add(1);
+    }
+
     // ------------------------------------------------------------------------------------
     // Segundo plano
 }
@@ -1117,10 +1121,6 @@ impl Drop for AppState {
     fn drop(&mut self) {
         self.fresh_reader.clear();
         let _ = self.flush_pending_history_clear();
-    }
-
-    pub fn bump_context_revision(&mut self) {
-        self.context_revision = self.context_revision.wrapping_add(1);
     }
 }
 

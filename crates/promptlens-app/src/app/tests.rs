@@ -4141,7 +4141,9 @@ fn indexed_mention_matching_preserves_ranking_and_handles_8000_files_fast() {
 
 #[test]
 fn url_mentions_match_without_project_and_sync_into_context() {
-    let empty_index = crate::state::ProjectMentionIndex::from_files(&[]);
+    use promptlens_core::context::EphemeralMention;
+
+    let empty_index = crate::state::ProjectMentionIndex::from_files(&[], 0);
 
     // Valid HTTPS URL suggests a URL mention candidate even when has_project is false.
     let text = "read @https://example.com/docs";
