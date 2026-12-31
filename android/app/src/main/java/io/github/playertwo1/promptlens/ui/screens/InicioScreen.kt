@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -214,30 +215,41 @@ private fun InicioEditorColumn(
         return
     }
     val firstAccess = draftText.isBlank()
-    // A falha traz a própria íris e o próprio título.
-    if (operation !is ImproveState.Failed) {
-        if (welcome) WelcomeIris()
-        LensScreenTitle(
-            text = stringResource(if (firstAccess) R.string.inicio_first_title else R.string.inicio_title),
-        )
-    }
-    when (notice) {
-        EditorNotice.StaleResultDiscarded -> LensNote(stringResource(R.string.notice_stale_result))
-        EditorNotice.AttachmentsLost -> LensNote(stringResource(R.string.notice_attachments_lost))
-        null -> Unit
-    }
-    // Falha e resultado pronto vêm antes do campo: abaixo do disco ficariam fora da vista.
-    if (operation is ImproveState.Failed) {
-        ImproveFailure(
-            reason = operation.reason,
-            onOpenAccounts = onOpenAccounts,
-            onRetry = session::improve,
-        )
-        Spacer(Modifier.height(20.dp))
-    }
-    if (showResultLink && operation is ImproveState.Done) {
-        ResultReadyRow(onClick = onOpenResult)
-        Spacer(Modifier.height(12.dp))
+    // Trocar de modo descarta aviso, falha e resultado: o espaço deles fica até o texto mudar, para a roda não andar.
+    // Melhoria nova e saída da tela também esquecem a altura, porque o slot sai da composição.
+    val slot = remember(draftText) { HeldHeight() }
+    Column(
+        modifier = Modifier.layout { measurable, constraints ->
+            val placeable = measurable.measure(constraints)
+            slot.px = maxOf(slot.px, placeable.height)
+            layout(placeable.width, slot.px) { placeable.place(0, 0) }
+        },
+    ) {
+        // A falha traz a própria íris e o próprio título.
+        if (operation !is ImproveState.Failed) {
+            if (welcome) WelcomeIris()
+            LensScreenTitle(
+                text = stringResource(if (firstAccess) R.string.inicio_first_title else R.string.inicio_title),
+            )
+        }
+        when (notice) {
+            EditorNotice.StaleResultDiscarded -> LensNote(stringResource(R.string.notice_stale_result))
+            EditorNotice.AttachmentsLost -> LensNote(stringResource(R.string.notice_attachments_lost))
+            null -> Unit
+        }
+        // Falha e resultado pronto vêm antes do campo: abaixo do disco ficariam fora da vista.
+        if (operation is ImproveState.Failed) {
+            ImproveFailure(
+                reason = operation.reason,
+                onOpenAccounts = onOpenAccounts,
+                onRetry = session::improve,
+            )
+            Spacer(Modifier.height(20.dp))
+        }
+        if (showResultLink && operation is ImproveState.Done) {
+            ResultReadyRow(onClick = onOpenResult)
+            Spacer(Modifier.height(12.dp))
+        }
     }
     EditorPanel(
         session = session,
@@ -250,6 +262,9 @@ private fun InicioEditorColumn(
         FirstAccessRows(onOpenProjects = onOpenProjects, onOpenBalloon = onOpenBalloon)
     }
 }
+
+/** Maior altura já medida; só é lida e escrita na medição, então não precisa ser estado observável. */
+private class HeldHeight(var px: Int = 0)
 
 /** Tela 51: o texto em edição, a íris em movimento e cancelar. Sem dados falsos de etapa. */
 @Composable
