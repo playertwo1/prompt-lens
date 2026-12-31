@@ -546,3 +546,124 @@ private fun restrictionPresent(stems: List<String>, clauses: List<Restriction>):
 
 /** Forma comparável: minúsculas, `\` como `/`, sem espaço e pontuação nas pontas. */
 private fun normalize(s: String): String = s.lowercase().replace('\\', '/').rustTrim().trim(::isEdge)
+
+/** Categoria de preservação determinística (C2.5). */
+enum class PreservationKind(val wire: String) {
+    QUOTED_ARG("quoted_arg"),
+    ARG_ORDER("arg_order"),
+    DEPENDENCY_ORDER("dependency_order"),
+    EXCEPTION("exception"),
+    PRIOR_APPROVAL("prior_approval"),
+}
+
+/** Violação determinística de preservação de argumentos ou condições (C2.5). */
+data class PreservationFinding(
+    val kind: PreservationKind,
+    val detail: String,
+)
+
+private val ORDER_MARKERS = listOf(
+    "antes de", "depois de", "primeiro", "em seguida", "somente após", "após", "depende de",
+    "before ", "after ", "first", "then ", "only after", "depends on",
+)
+private val EXCEPTION_MARKERS = listOf(
+    "exceto", "salvo", "a menos que", "menos ", "exceto quando",
+    "except", "unless", "excluding", "other than",
+)
+private val APPROVAL_MARKERS = listOf(
+    "peça autorização", "peca autorizacao", "pedir autorização", "pedir autorizacao",
+    "aprovação prévia", "aprovacao previa", "peça aprovação", "peca aprovacao",
+    "permissão antes", "permissao antes", "confirme antes", "aguarde confirmação", "aguarde confirmacao",
+    "ask before", "prior approval", "wait for confirmation", "get permission", "requires approval",
+)
+
+private fun hasAnyMarker(lowerText: String, markers: List<String>): Boolean =
+    markers.any { it in lowerText }
+
+private fun extractLeadCommandArgs(text: String): List<String>? {
+    val trimmed = text.rustTrim()
+    val firstSpace = trimmed.indexOfFirst { isSpace(it.code) }
+    if (firstSpace <= 0) return null
+    val head = trimmed.substring(0, firstSpace)
+    if (head.length < 2 || head[0] !in "/$@") return null
+    val args = extractCommandArguments(trimmed.substring(firstSpace))
+    return args.takeIf { it.isNotEmpty() }
+}
+
+private fun containsQuotedLiteral(haystack: String, quotedToken: String): Boolean =
+    quotedToken in haystack
+
+/**
+ * Verificação determinística C2.5 para preservação de:
+ * - aspas e ordem de argumentos em comandos iniciais (especialmente arquivos/valores com espaços);
+ * - dependências/ordem, exceções e autorização prévia em pedidos condicionados ao encurtar.
+ *
+ * Pedidos curtos simples de uma linha sem marcadores condicionais não são penalizados.
+ */
+fun checkPreservation(original: String, improved: String): List<PreservationFinding> {
+    val findings = mutableListOf<PreservationFinding>()
+
+    // 1. Preservação de aspas e ordem de argumentos de comandos iniciais.
+    val originalArgs = extractLeadCommandArgs(original)
+    if (originalArgs != null) {
+        val hasQuotedWithSpace = originalArgs.any { arg ->
+            (arg.startsWith('"') && arg.endsWith('"') || arg.startsWith('\'') && arg.endsWith('\'')) &&
+                arg.any { isSpace(it.code) }
+        }
+        if (hasQuotedWithSpace) {
+            for (arg in originalArgs) {
+                val isQuoted = (arg.startsWith('"') && arg.endsWith('"')) || (arg.startsWith('\'') && arg.endsWith('\''))
+                if (isQuoted && !containsQuotedLiteral(improved, arg)) {
+                    findings += PreservationFinding(
+                        PreservationKind.QUOTED_ARG,
+                        "Argumento entre aspas ausente ou sem aspas: $arg",
+                    )
+                }
+            }
+            var cursor = 0
+            var outOfOrder = false
+            for (arg in originalArgs) {
+                val idx = improved.indexOf(arg, startIndex = cursor)
+                if (idx >= 0) {
+                    cursor = idx + arg.length
+                } else {
+                    val existsEarlier = improved.indexOf(arg) >= 0
+                    if (existsEarlier) {
+                        outOfOrder = true
+                        break
+                    }
+                }
+            }
+            if (outOfOrder) {
+                findings += PreservationFinding(
+                    PreservationKind.ARG_ORDER,
+                    "Ordem dos argumentos do comando foi alterada",
+                )
+            }
+        }
+    }
+
+    // 2. Preservação de dependências/ordem, exceções e autorização prévia em pedidos condicionados.
+    val origLower = original.lowercase()
+    val impLower = improved.lowercase()
+    if (hasAnyMarker(origLower, ORDER_MARKERS) && !hasAnyMarker(impLower, ORDER_MARKERS)) {
+        findings += PreservationFinding(
+            PreservationKind.DEPENDENCY_ORDER,
+            "Marcador de ordem ou dependência perdido ao encurtar",
+        )
+    }
+    if (hasAnyMarker(origLower, EXCEPTION_MARKERS) && !hasAnyMarker(impLower, EXCEPTION_MARKERS)) {
+        findings += PreservationFinding(
+            PreservationKind.EXCEPTION,
+            "Exceção explícita perdida ao encurtar",
+        )
+    }
+    if (hasAnyMarker(origLower, APPROVAL_MARKERS) && !hasAnyMarker(impLower, APPROVAL_MARKERS)) {
+        findings += PreservationFinding(
+            PreservationKind.PRIOR_APPROVAL,
+            "Exigência de autorização prévia perdida ao encurtar",
+        )
+    }
+
+    return findings
+}

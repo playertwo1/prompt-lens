@@ -40,7 +40,7 @@ pub struct LeadCommand {
 }
 
 /// `normalizeCmd`: sem o prefixo e com `- _ :` iguais a `.`, em minúsculas.
-fn normalize_cmd(cmd: &str) -> String {
+pub fn normalize_cmd(cmd: &str) -> String {
     let body = cmd.strip_prefix(['/', '$', '@']).unwrap_or(cmd);
     body.chars()
         .map(|c| {
@@ -53,33 +53,121 @@ fn normalize_cmd(cmd: &str) -> String {
         .collect()
 }
 
-fn is_known(command: &str, known: &[String]) -> bool {
-    let prefix = command.chars().next().unwrap_or('/');
+/// Valida se o nome após `$` é identificador de skill (rejeita variáveis como `$HOME`).
+pub fn is_skill_identifier(name: &str) -> bool {
+    SKILL_NAME.is_match(name)
+}
+
+/// Indica se dois gatilhos pertencem ao mesmo escopo de prefixo:
+/// `@` só casa com `@`; `$` só cruza com `/` quando `is_skill_identifier` é verdadeiro.
+pub fn triggers_compatible(query: &str, candidate: &str) -> bool {
+    let prefix = query.chars().next().unwrap_or('/');
+    let t_prefix = candidate.chars().next().unwrap_or('/');
+    if prefix == '@' {
+        if t_prefix != '@' {
+            return false;
+        }
+    } else if t_prefix == '@' {
+        return false;
+    }
+    if prefix == '$' && t_prefix != '$' {
+        let name = query.strip_prefix('$').unwrap_or(query);
+        if !is_skill_identifier(name) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Resultado da resolução unificada de um gatilho contra a lista conhecida.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TriggerMatch<'a> {
+    None,
+    Unique(&'a str),
+    /// Múltiplas origens/aliases concorrentes empatam sem desempate silencioso.
+    Collision(Vec<&'a str>),
+}
+
+/// Colisão de comando reportada durante a montagem ou coleta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandCollision {
+    pub command: String,
+    pub candidates: Vec<String>,
+}
+
+/// Resolve um comando contra `known`:
+/// 1. Primeiro tenta grafia exata (case-insensitive, mesmo prefixo).
+/// 2. Se não houver match exato, tenta alias normalizado (`- _ :` ↔ `.`) no mesmo escopo.
+/// Em qualquer etapa, mais de um candidato retorna `TriggerMatch::Collision` sem desempate silencioso.
+pub fn resolve_trigger<'a>(command: &str, known: &'a [String]) -> TriggerMatch<'a> {
     let lower = command.to_lowercase();
+    let exact: Vec<&'a str> = known
+        .iter()
+        .filter(|t| t.to_lowercase() == lower)
+        .map(String::as_str)
+        .collect();
+    if exact.len() == 1 {
+        return TriggerMatch::Unique(exact[0]);
+    }
+    if exact.len() > 1 {
+        return TriggerMatch::Collision(exact);
+    }
+
     let normalized = normalize_cmd(command);
-    let name = &command[1..];
-    known.iter().any(|trigger| {
-        if trigger.to_lowercase() == lower {
-            return true;
-        }
-        let t_prefix = trigger.chars().next().unwrap_or('/');
-        if prefix == '@' {
-            if t_prefix != '@' {
-                return false;
-            }
-        } else if t_prefix == '@' {
-            return false;
-        }
-        if prefix == '$' && t_prefix != '$' && !SKILL_NAME.is_match(name) {
-            return false;
-        }
-        normalize_cmd(trigger) == normalized
-    })
+    let aliases: Vec<&'a str> = known
+        .iter()
+        .filter(|t| triggers_compatible(command, t) && normalize_cmd(t) == normalized)
+        .map(String::as_str)
+        .collect();
+    match aliases.len() {
+        0 => TriggerMatch::None,
+        1 => TriggerMatch::Unique(aliases[0]),
+        _ => TriggerMatch::Collision(aliases),
+    }
+}
+
+/// Se o primeiro token de `prompt` colide com múltiplos gatilhos conhecidos, retorna a colisão.
+pub fn find_command_collision(prompt: &str, known_triggers: &[String]) -> Option<CommandCollision> {
+    let trimmed = prompt.trim();
+    let caps = LEAD.captures(trimmed)?;
+    let command = caps.get(1)?.as_str();
+    if is_built_in_swarm_command(command) {
+        return None;
+    }
+    match resolve_trigger(command, known_triggers) {
+        TriggerMatch::Collision(candidates) => Some(CommandCollision {
+            command: command.to_string(),
+            candidates: candidates.into_iter().map(str::to_string).collect(),
+        }),
+        TriggerMatch::None | TriggerMatch::Unique(_) => None,
+    }
+}
+
+/// Troca explicitamente o prefixo de enxame (`/swarm`, `/boost`, `/teamwork`) preservando
+/// argumentos, aspas, espaços e ordem do restante do texto.
+pub fn replace_swarm_prefix(text: &str, new_swarm_command: &str) -> String {
+    let trimmed = text.trim();
+    if !is_built_in_swarm_command(new_swarm_command) {
+        return trimmed.to_string();
+    }
+    if let Some(caps) = LEAD.captures(trimmed)
+        && let Some(cmd_match) = caps.get(1)
+        && is_built_in_swarm_command(cmd_match.as_str())
+    {
+        let rest = caps.get(2).map_or("", |m| m.as_str());
+        return if rest.is_empty() {
+            new_swarm_command.trim().to_string()
+        } else {
+            format!("{} {rest}", new_swarm_command.trim())
+        };
+    }
+    trimmed.to_string()
 }
 
 /// `splitLeadCommand`. `list_read` = a lista de comandos/skills do projeto foi lida de fato;
 /// nesse caso só comandos conhecidos valem. Sem lista, `/` aceita nomes de ferramentas
 /// conhecidas (`speckit.*`...) ou `ns:nome`, desde que não pareçam arquivos.
+/// Em caso de colisão entre aliases concorrentes, retorna `None` (sem desempate silencioso).
 pub fn split_lead_command(
     prompt: &str,
     known_triggers: &[String],
@@ -93,8 +181,13 @@ pub fn split_lead_command(
         command: command.to_string(),
         rest,
     };
-    if is_built_in_swarm_command(command) || is_known(command, known_triggers) {
+    if is_built_in_swarm_command(command) {
         return Some(lead);
+    }
+    match resolve_trigger(command, known_triggers) {
+        TriggerMatch::Unique(_) => return Some(lead),
+        TriggerMatch::Collision(_) => return None,
+        TriggerMatch::None => {}
     }
     if list_read || !command.starts_with('/') {
         return None;
@@ -518,6 +611,63 @@ mod tests {
         assert_eq!(
             clean_continuation_suffix("```markdown\n and add retry.\n```"),
             " and add retry."
+        );
+    }
+
+    #[test]
+    fn c2_resolve_trigger_collision_and_exact_precedence() {
+        // Unique alias resolves.
+        let single = known(&["/frontend:polish"]);
+        assert_eq!(
+            resolve_trigger("/frontend-polish", &single),
+            TriggerMatch::Unique("/frontend:polish")
+        );
+
+        // Two competing aliases return Collision with no silent tie-break.
+        let competing = known(&["/frontend:polish", "/frontend_polish"]);
+        assert_eq!(
+            resolve_trigger("/frontend-polish", &competing),
+            TriggerMatch::Collision(vec!["/frontend:polish", "/frontend_polish"])
+        );
+        assert_eq!(split_lead_command("/frontend-polish x", &competing, true), None);
+        assert_eq!(
+            find_command_collision("/frontend-polish x", &competing),
+            Some(CommandCollision {
+                command: "/frontend-polish".into(),
+                candidates: known(&["/frontend:polish", "/frontend_polish"]),
+            })
+        );
+
+        // Exact match takes precedence over normalized alias.
+        let with_exact = known(&["/frontend:polish", "/frontend-polish"]);
+        assert_eq!(
+            resolve_trigger("/frontend-polish", &with_exact),
+            TriggerMatch::Unique("/frontend-polish")
+        );
+        assert_eq!(
+            split_lead_command("/frontend-polish x", &with_exact, true),
+            lead("/frontend-polish", "x")
+        );
+    }
+
+    #[test]
+    fn c2_preserves_quoted_args_and_explicit_swarm_prefix_switch() {
+        let k = known(&["/relatorio"]);
+        assert_eq!(
+            split_lead_command("/relatorio \"Q4 final.csv\" json", &k, true),
+            lead("/relatorio", "\"Q4 final.csv\" json")
+        );
+        assert_eq!(
+            restore_lead_command("/relatorio", "\"Q4 final.csv\" json"),
+            "/relatorio \"Q4 final.csv\" json"
+        );
+        assert_eq!(
+            replace_swarm_prefix("/swarm processar \"Q4 final.csv\" json", "/boost"),
+            "/boost processar \"Q4 final.csv\" json"
+        );
+        assert_eq!(
+            replace_swarm_prefix("/boost \"Q4 final.csv\" json", "/teamwork"),
+            "/teamwork \"Q4 final.csv\" json"
         );
     }
 }
