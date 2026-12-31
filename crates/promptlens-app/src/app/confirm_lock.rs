@@ -106,8 +106,18 @@ impl PromptLens {
         if !self.confirm_click(&format!("qf-del:{id}"), cx) {
             return false;
         }
+        let result = self.st.update(cx, |s, cx| s.delete_quick_folder(id, cx));
+        if let Err(conflicts) = result {
+            let triggers = conflicts.join(", ");
+            let msg = self.st.read(cx).l().f(
+                "ui.err_folder_delete_trigger_conflict",
+                &[("triggers", &triggers)],
+            );
+            self.st.update(cx, |s, cx| s.notify_user(msg, cx));
+            cx.notify();
+            return false;
+        }
         invalidate_folder_edit(&mut self.folder_edit, &mut self.quick_edit, id);
-        self.st.update(cx, |s, cx| s.delete_quick_folder(id, cx));
         true
     }
 

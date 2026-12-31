@@ -90,10 +90,10 @@ use promptlens_core::quick::{
     QuickFolder, QuickImportReport, QuickImportWarning, QuickImportWarningKind, QuickLibrary,
     QuickMergeReport, QuickPrompt, QuickScopeFilter, QuickSearchIndex, SLOT_COUNT,
     STARTER_PACK_VERSION, apply_quick_prompt_update, assign_slot, context_quality_starter_pack,
-    export_espanso_yaml, export_quick_library_json, lookup_snippet_in_prompts,
-    merge_imported_library, merge_imported_library_with_report, merge_starter_pack,
-    parse_imported_snippets_with_report, resolve_slots, restore_quick_revision, sanitize_library,
-    starter_pack,
+    export_espanso_yaml, export_quick_library_json, find_trigger_conflicts,
+    lookup_snippet_in_prompts, merge_imported_library, merge_imported_library_with_report,
+    merge_starter_pack, parse_imported_snippets_with_report, resolve_slots, restore_quick_revision,
+    sanitize_library, starter_pack,
 };
 use promptlens_core::rules::{
     Rule, Structure, applicable_rules, built_in_structures, find_structure, project_scope,

@@ -278,6 +278,70 @@ pub fn app_filters_conflict(a: &AppFilter, b: &AppFilter) -> bool {
     }
 }
 
+/// Detecta conflitos de gatilhos em uma [`QuickLibrary`] candidata usando as mesmas regras de
+/// filtro efetivo e comparação case-insensitive de [`sanitize_library_with_trigger_warnings`].
+///
+/// Retorna os nomes únicos dos gatilhos conflitantes em ordem de aparição.
+pub fn find_trigger_conflicts(lib: &QuickLibrary) -> Vec<String> {
+    let mut seen_ids = HashSet::new();
+    let mut taken_triggers: HashMap<(QuickScope, String), Vec<AppFilter>> = HashMap::new();
+    let mut seen_conflicts: HashSet<String> = HashSet::new();
+    let mut conflicts = Vec::new();
+
+    for p in &lib.prompts {
+        let id = p.id.trim();
+        if id.is_empty() || p.text.trim().is_empty() || !seen_ids.insert(id) {
+            continue;
+        }
+        let Some(valid) = p.trigger.as_deref().and_then(sanitize_trigger) else {
+            continue;
+        };
+        let scope = clean_scope(p.scope.clone());
+        let effective_filter =
+            effective_app_filter_for_prompt(&lib.folders, p.folder_id.as_deref(), &p.app_filter);
+        let lower = valid.to_lowercase();
+        let existing_filters = taken_triggers.entry((scope, lower.clone())).or_default();
+        if existing_filters
+            .iter()
+            .any(|existing| app_filters_conflict(existing, &effective_filter))
+        {
+            if seen_conflicts.insert(lower) {
+                conflicts.push(valid);
+            }
+        } else {
+            existing_filters.push(effective_filter);
+        }
+    }
+
+    conflicts
+}
+
+/// Avalia se salvar `folder` na biblioteca causaria conflitos de gatilhos entre snippets no mesmo
+/// escopo. Retorna os gatilhos conflitantes (vazio se não houver conflito).
+pub fn folder_save_trigger_conflicts(lib: &QuickLibrary, folder: &QuickFolder) -> Vec<String> {
+    let mut candidate = lib.clone();
+    match candidate.folders.iter_mut().find(|f| f.id == folder.id) {
+        Some(existing) => *existing = folder.clone(),
+        None => candidate.folders.push(folder.clone()),
+    }
+    find_trigger_conflicts(&candidate)
+}
+
+/// Avalia se excluir a pasta `folder_id` (movendo seus snippets para a raiz) causaria conflitos de
+/// gatilhos no mesmo escopo. Retorna os gatilhos conflitantes (vazio se não houver conflito).
+pub fn folder_delete_trigger_conflicts(lib: &QuickLibrary, folder_id: &str) -> Vec<String> {
+    let mut candidate = lib.clone();
+    candidate.folders.retain(|f| f.id != folder_id);
+    for p in candidate
+        .prompts
+        .iter_mut()
+        .filter(|p| p.folder_id.as_deref() == Some(folder_id))
+    {
+        p.folder_id = None;
+    }
+    find_trigger_conflicts(&candidate)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickFolder {
@@ -5193,5 +5257,98 @@ matches:
             clean.prompts[3].trigger, None,
             "overlapping allowlist in same scope must still drop duplicate trigger"
         );
+    }
+
+    #[test]
+    fn folder_save_trigger_conflicts_blocks_widening_and_filter_removal() {
+        let mut folder_a = QuickFolder::new("f-a", "Code", 1);
+        folder_a.app_filter = AppFilter::new(vec!["code.exe".into()], Vec::new());
+
+        let mut folder_b = QuickFolder::new("f-b", "Slack", 2);
+        folder_b.app_filter = AppFilter::new(vec!["slack.exe".into()], Vec::new());
+
+        let mut p_root = QuickPrompt::new("p-root", "Fallback", "Generic review", 1);
+        p_root.trigger = Some(":rev".into());
+
+        let mut p_a = QuickPrompt::new("p-a", "Code review", "Code review", 2);
+        p_a.folder_id = Some("f-a".into());
+        p_a.trigger = Some(":REV".into());
+
+        let mut p_b = QuickPrompt::new("p-b", "Slack review", "Slack review", 3);
+        p_b.folder_id = Some("f-b".into());
+        p_b.trigger = Some(":rev".into());
+
+        let lib = QuickLibrary {
+            folders: vec![folder_a.clone(), folder_b],
+            prompts: vec![p_root, p_a, p_b],
+        };
+
+        // Baseline has disjoint allowlists + fallback: no conflicts.
+        assert!(find_trigger_conflicts(&lib).is_empty());
+
+        // Widening folder_a to overlap folder_b's allowlist conflicts on :rev.
+        let mut widened = folder_a.clone();
+        widened.app_filter =
+            AppFilter::new(vec!["code.exe".into(), "SLACK.EXE".into()], Vec::new());
+        assert_eq!(folder_save_trigger_conflicts(&lib, &widened), vec![":rev"]);
+
+        // Removing folder_a's allowlist turns p_a into fallback, conflicting with p_root.
+        let mut cleared = folder_a.clone();
+        cleared.app_filter = AppFilter::default();
+        assert_eq!(folder_save_trigger_conflicts(&lib, &cleared), vec![":REV"]);
+
+        // Editing name, icon, color, scope, or a disjoint allowlist does not conflict.
+        let mut non_overlapping = folder_a.clone();
+        non_overlapping.name = "Editors".into();
+        non_overlapping.icon = "★".into();
+        non_overlapping.color = "success".into();
+        non_overlapping.scope = QuickScope::project("repo-a");
+        non_overlapping.app_filter =
+            AppFilter::new(vec!["code.exe".into(), "zed.exe".into()], Vec::new());
+        assert!(folder_save_trigger_conflicts(&lib, &non_overlapping).is_empty());
+
+        // Creating a brand-new folder has no member snippets and never conflicts.
+        let new_folder = QuickFolder::new("f-new", "New", 4);
+        assert!(folder_save_trigger_conflicts(&lib, &new_folder).is_empty());
+    }
+
+    #[test]
+    fn folder_delete_trigger_conflicts_handles_root_move_and_non_conflicts() {
+        let mut folder = QuickFolder::new("f-code", "Code", 1);
+        folder.app_filter = AppFilter::new(vec!["code.exe".into()], Vec::new());
+
+        let mut empty_folder = QuickFolder::new("f-empty", "Empty", 2);
+        empty_folder.app_filter = AppFilter::new(vec!["teams.exe".into()], Vec::new());
+
+        let mut p_member = QuickPrompt::new("p-code", "Code sig", "Code sig", 1);
+        p_member.folder_id = Some("f-code".into());
+        p_member.trigger = Some(":sig".into());
+
+        // Case 1: root has fallback with same trigger -> deleting folder strips allowlist and collides.
+        let mut p_root_fallback = QuickPrompt::new("p-root", "Default sig", "Default sig", 2);
+        p_root_fallback.trigger = Some(":sig".into());
+
+        let lib_with_fallback = QuickLibrary {
+            folders: vec![folder.clone(), empty_folder.clone()],
+            prompts: vec![p_root_fallback, p_member.clone()],
+        };
+        assert_eq!(
+            folder_delete_trigger_conflicts(&lib_with_fallback, "f-code"),
+            vec![":sig"]
+        );
+        // Deleting an empty folder never produces a false conflict.
+        assert!(folder_delete_trigger_conflicts(&lib_with_fallback, "f-empty").is_empty());
+
+        // Case 2: root has an allowlist -> moving member to root makes it fallback, which does NOT
+        // conflict with an allowlist snippet.
+        let mut p_root_allowlist = QuickPrompt::new("p-slack", "Slack sig", "Slack sig", 3);
+        p_root_allowlist.trigger = Some(":sig".into());
+        p_root_allowlist.app_filter = AppFilter::new(vec!["slack.exe".into()], Vec::new());
+
+        let lib_with_allowlist = QuickLibrary {
+            folders: vec![folder],
+            prompts: vec![p_root_allowlist, p_member],
+        };
+        assert!(folder_delete_trigger_conflicts(&lib_with_allowlist, "f-code").is_empty());
     }
 }

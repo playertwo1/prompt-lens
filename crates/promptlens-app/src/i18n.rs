@@ -2224,6 +2224,16 @@ const TABLE: &[Entry] = &[
         "Folder name is required.",
     ),
     (
+        "ui.err_folder_filter_trigger_conflict",
+        "Este filtro gera conflito de gatilho neste escopo: {triggers}.",
+        "This filter creates a trigger conflict in this scope: {triggers}.",
+    ),
+    (
+        "ui.err_folder_delete_trigger_conflict",
+        "Não foi possível excluir a pasta: os gatilhos entrariam em conflito na raiz ({triggers}).",
+        "Could not delete folder: triggers would conflict at root ({triggers}).",
+    ),
+    (
         "ui.err_field_required",
         "Preencha este campo.",
         "This field is required.",

@@ -1508,6 +1508,7 @@ impl PromptLens {
                         color: f.color.clone(),
                         project_only,
                         error: None,
+                        filter_error: None,
                         initial,
                     },
                 )
@@ -1531,6 +1532,7 @@ impl PromptLens {
                         color: String::new(),
                         project_only: false,
                         error: None,
+                        filter_error: None,
                         initial,
                     },
                 )
@@ -1584,11 +1586,11 @@ impl PromptLens {
             cx.notify();
             return;
         }
-        let Some(edit) = self.folder_edit.take() else {
+        let Some(edit_ref) = self.folder_edit.as_ref() else {
             return;
         };
-        let scope = self.st.read(cx).quick_scope(edit.project_only);
-        let existing = edit.id.as_ref().and_then(|id| {
+        let scope = self.st.read(cx).quick_scope(edit_ref.project_only);
+        let existing = edit_ref.id.as_ref().and_then(|id| {
             self.st
                 .read(cx)
                 .quick_lib
@@ -1600,11 +1602,28 @@ impl PromptLens {
         let mut folder =
             existing.unwrap_or_else(|| QuickFolder::new(String::new(), name.clone(), 0));
         folder.name = name;
-        folder.icon = edit.icon;
-        folder.color = edit.color;
+        folder.icon = edit_ref.icon.clone();
+        folder.color = edit_ref.color.clone();
         folder.scope = scope;
         folder.app_filter = app_filter;
-        self.st.update(cx, |s, cx| s.save_quick_folder(folder, cx));
+        let result = self.st.update(cx, |s, cx| s.save_quick_folder(folder, cx));
+        if let Err(conflicts) = result {
+            let triggers = conflicts.join(", ");
+            let msg = self.st.read(cx).l().f(
+                "ui.err_folder_filter_trigger_conflict",
+                &[("triggers", &triggers)],
+            );
+            if let Some(edit) = &mut self.folder_edit {
+                edit.error = None;
+                edit.filter_error = Some(msg);
+            }
+            self.inp
+                .quick_folder_include_apps
+                .update(cx, |i, cx| i.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        self.folder_edit = None;
         self.refocus(window, cx);
         cx.notify();
     }
@@ -2501,6 +2520,9 @@ fn folder_editor(
             &this.inp.quick_folder_include_apps,
             &this.inp.quick_folder_exclude_apps,
         ))
+        .when_some(edit.filter_error.clone(), |d, msg| {
+            d.child(ui.field_error(msg))
+        })
         .child(pick_row(ui, "ui.quick_icon_label", icon_chips))
         .child(
             div().flex().items_center().gap(px(8.)).child(
