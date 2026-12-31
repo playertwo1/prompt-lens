@@ -2230,16 +2230,8 @@ pub fn provider_modal(
                                         .gap(px(8.))
                                         .cursor_pointer()
                                         .when(idx > 0, |r| r.border_t_1().border_color(p.border()))
-                                        .when(active, |r| {
-                                            r.bg(p.primary_tint())
-                                                .border_l_2()
-                                                .border_color(p.primary())
-                                        })
-                                        .when(!active && highlighted, |r| {
-                                            r.bg(p.hover())
-                                                .border_l_2()
-                                                .border_color(p.border_control())
-                                        })
+                                        .when(active, |r| r.bg(p.primary_tint()))
+                                        .when(!active && highlighted, |r| r.bg(p.hover()))
                                         .when(!active && !highlighted, |r| {
                                             r.hover(|r| r.bg(p.hover()))
                                         })

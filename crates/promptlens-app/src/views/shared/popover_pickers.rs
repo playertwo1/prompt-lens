@@ -39,7 +39,6 @@ pub fn projects_popover(
             this.focus.get(format!("pop-proj:{}", project.key), cx),
         )
         .justify_between()
-        .when(active, |d| d.border_l_2().border_color(p.primary()))
         .child(
             div()
                 .flex()
@@ -168,9 +167,6 @@ pub fn projects_popover(
                         this.pop_sel == none_index,
                         this.focus.get("pop-proj-none", cx),
                     )
-                    .when(this.pop_sel == none_index, |d| {
-                        d.border_l_2().border_color(p.primary())
-                    })
                     .flex_col()
                     .items_start()
                     .gap(px(0.))
@@ -196,9 +192,6 @@ pub fn projects_popover(
                         this.pop_sel == none_index + 1,
                         this.focus.get("pop-proj-add", cx),
                     )
-                    .when(this.pop_sel == none_index + 1, |d| {
-                        d.border_l_2().border_color(p.primary())
-                    })
                     .justify_between()
                     .child(ui.label(ui.l.t("ui.add_folder")).text_color(p.text()))
                     .child(ui.kbd("Ctrl+O"))
@@ -334,12 +327,7 @@ pub fn quick_prompts_popover(
             )
             .justify_between()
             .gap(px(8.))
-            .when(active && !armed, |d| {
-                d.border_l_2().border_color(p.primary())
-            })
-            .when(armed, |d| {
-                d.bg(p.danger_tint()).border_l_2().border_color(p.danger())
-            })
+            .when(armed, |d| d.bg(p.danger_tint()))
             .child(
                 div()
                     .flex()
@@ -593,7 +581,7 @@ pub fn level_popover(
                                 .flex()
                                 .justify_end()
                                 .text_color(p.primary())
-                                .child("✓"),
+                                .child(crate::icons::mark("✓")),
                         )
                     })
                     .on_activate(cx, move |this, window, cx| {
@@ -963,7 +951,12 @@ pub fn menu_popover(
                                         )),
                                 )
                                 .when(selected, |d| {
-                                    d.child(div().text_color(p.primary()).flex_none().child("✓"))
+                                    d.child(
+                                        div()
+                                            .text_color(p.primary())
+                                            .flex_none()
+                                            .child(crate::icons::mark("✓")),
+                                    )
                                 })
                                 .on_activate(cx, move |this, window, cx| {
                                     pop_apply(this, pop, i, window, cx)

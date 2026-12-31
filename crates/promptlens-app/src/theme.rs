@@ -22,12 +22,12 @@ pub const RADIUS_FULL: f32 = 9999.0;
 pub const FLOATING_SIZE: (f32, f32) = (760.0, 460.0);
 pub const FLOATING_MAX_HEIGHT: f32 = 560.0;
 pub const WORKBENCH_SIZE: (f32, f32) = (1280.0, 820.0);
-pub const WORKBENCH_MIN_SIZE: (f32, f32) = (840.0, 600.0);
+pub const WORKBENCH_MIN_SIZE: (f32, f32) = (880.0, 600.0);
 /// Modo Mini expandido / recolhido (aba/pílula orientada à borda), em pixels lógicos.
 pub const MINI_SIZE: (f32, f32) = (380.0, 320.0);
 pub const MINI_PEEK_VERTICAL_SIZE: (f32, f32) = (26.0, 88.0);
 pub const MINI_PEEK_HORIZONTAL_SIZE: (f32, f32) = (88.0, 26.0);
-pub const SIDEBAR_WIDTH: f32 = 200.0;
+pub const SIDEBAR_WIDTH: f32 = 240.0;
 pub const TITLEBAR_HEIGHT: f32 = 40.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

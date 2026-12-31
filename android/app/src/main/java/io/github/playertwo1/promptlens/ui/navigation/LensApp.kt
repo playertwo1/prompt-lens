@@ -683,7 +683,7 @@ internal fun ProjetosContent(
             LensListRow(
                 headline = stringResource(R.string.github_projects_entry),
                 supporting = stringResource(R.string.github_projects_entry_supporting),
-                leading = { LensTile(icon = R.drawable.ic_nav_folder) },
+                leading = { LensTile(icon = R.drawable.ic_branch) },
                 trailing = {
                     Icon(
                         painter = painterResource(R.drawable.ic_arrow_right),

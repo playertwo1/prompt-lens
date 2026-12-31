@@ -1636,8 +1636,8 @@ const TABLE: &[Entry] = &[
     ("ui.reuse", "Reutilizar no Composer", "Reuse in Composer"),
     (
         "ui.history_empty",
-        "Ainda não há nada aqui.",
-        "Nothing here yet.",
+        "Cada prompt que você melhorar aparece aqui, pronto para reutilizar.",
+        "Every prompt you improve shows up here, ready to reuse.",
     ),
     (
         "ui.history_empty_filtered",

@@ -1,10 +1,13 @@
 package io.github.playertwo1.promptlens
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -20,6 +23,11 @@ import io.github.playertwo1.promptlens.overlay.OverlayGate
 import io.github.playertwo1.promptlens.overlay.OverlayPickerCleanup
 import io.github.playertwo1.promptlens.ui.navigation.LensApp
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
+import io.github.playertwo1.promptlens.ui.theme.isDark
+
+// Fundo da barra de três botões, com os mesmos valores padrão de enableEdgeToEdge.
+private val NAV_SCRIM_LIGHT = Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
+private val NAV_SCRIM_DARK = Color.argb(0x80, 0x1b, 0x1b, 0x1b)
 
 class MainActivity : ComponentActivity() {
     private val graph: AppGraph
@@ -40,6 +48,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             val themeMode by graph.settings.themeMode.collectAsStateWithLifecycle()
             val reduceMotion by graph.settings.reduceMotion.collectAsStateWithLifecycle()
+            val dark = themeMode.isDark()
+            // Ícones das barras do sistema seguem o tema do app, que pode ser diferente do tema do aparelho.
+            LaunchedEffect(dark) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark },
+                    navigationBarStyle = SystemBarStyle.auto(NAV_SCRIM_LIGHT, NAV_SCRIM_DARK) { dark },
+                )
+            }
             PromptLensTheme(mode = themeMode, reduceMotion = reduceMotion) {
                 LensApp(
                     graph = graph,

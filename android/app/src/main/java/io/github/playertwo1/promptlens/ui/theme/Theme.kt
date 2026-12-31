@@ -15,6 +15,14 @@ import io.github.playertwo1.promptlens.ui.components.rememberDeviceReduceMotion
 
 enum class ThemeMode { System, Light, Dark }
 
+/** Tema escuro em vigor: a escolha do app vale mais que a do aparelho. */
+@Composable
+internal fun ThemeMode.isDark(): Boolean = when (this) {
+    ThemeMode.System -> isSystemInDarkTheme()
+    ThemeMode.Light -> false
+    ThemeMode.Dark -> true
+}
+
 private val LocalLensColors = staticCompositionLocalOf { LightLensColors }
 private val LocalLensType = staticCompositionLocalOf { DefaultLensType }
 private val LocalLensShapes = staticCompositionLocalOf { DefaultLensShapes }
@@ -46,11 +54,7 @@ fun PromptLensTheme(
     reduceMotion: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val dark = when (mode) {
-        ThemeMode.System -> isSystemInDarkTheme()
-        ThemeMode.Light -> false
-        ThemeMode.Dark -> true
-    }
+    val dark = mode.isDark()
     val colors = if (dark) DarkLensColors else LightLensColors
     val effectiveReduceMotion = reduceMotion || rememberDeviceReduceMotion()
     CompositionLocalProvider(

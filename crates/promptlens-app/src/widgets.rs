@@ -2,6 +2,7 @@
 //! `theme.rs`. Nada aqui usa cor fora da paleta nem texto abaixo de `11px`.
 
 use crate::i18n::L;
+use crate::icons::{labeled, mark, mono_text};
 use crate::theme::{
     Fonts, Palette, RADIUS_FULL, RADIUS_MD, RADIUS_SM, TEXT_BODY, TEXT_HEADLINE_LG,
     TEXT_HEADLINE_MD, TEXT_MICRO, TEXT_SMALL,
@@ -380,7 +381,7 @@ impl Ui {
             .text_size(px(TEXT_SMALL))
             .line_height(px(18.))
             .text_color(self.p.text2())
-            .child(spoken(s))
+            .child(labeled(s))
     }
 
     /// `label-md`: 12px / 500.
@@ -390,7 +391,7 @@ impl Ui {
             .line_height(px(16.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(self.p.text2())
-            .child(spoken(s))
+            .child(labeled(s))
     }
 
     /// `label-sm`: 11px / 500 (piso tipográfico).
@@ -400,7 +401,7 @@ impl Ui {
             .line_height(px(14.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(self.p.text2())
-            .child(spoken(s))
+            .child(labeled(s))
     }
 
     pub fn title_md(&self, s: impl Into<SharedString>) -> Div {
@@ -437,7 +438,7 @@ impl Ui {
             .text_size(px(size.max(TEXT_MICRO)))
             .line_height(px(size.max(TEXT_MICRO) + 6.))
             .text_color(self.p.text())
-            .child(spoken(s))
+            .child(mono_text(s))
     }
 
     /// Keycap (`Ctrl+Enter`, `Esc`...).
@@ -503,7 +504,7 @@ impl Ui {
             })
             .focusable_ring(focus, p)
             .aria_toggled(Toggled::from(active))
-            .child(spoken(label))
+            .child(labeled(label))
     }
 
     /// Chip de contexto com caixa de seleção (`✓ AGENTS.md`).
@@ -532,11 +533,11 @@ impl Ui {
             .role(Role::CheckBox)
             .aria_toggled(Toggled::from(checked))
             .child(self.checkbox_mark(checked))
-            .child(
-                self.mono(label, TEXT_MICRO)
-                    .text_color(if checked { p.text() } else { p.muted() })
-                    .when(!checked, |d| d.line_through()),
-            )
+            .child(self.mono(label, TEXT_MICRO).text_color(if checked {
+                p.text()
+            } else {
+                p.muted()
+            }))
     }
 
     pub fn checkbox_mark(&self, checked: bool) -> Div {
@@ -554,7 +555,7 @@ impl Ui {
                 d.bg(p.primary())
                     .border_color(p.primary())
                     .text_color(p.on_primary())
-                    .child("✓")
+                    .child(crate::icons::mark("✓"))
             })
             .when(!checked, |d| d.border_color(p.border_control()))
     }
@@ -605,7 +606,7 @@ impl Ui {
                     .opacity(0.45)
             })
             .role(Role::Button)
-            .child(spoken(label))
+            .child(labeled(label))
             .when_some(key.map(str::to_string), |d, key| {
                 d.child(
                     div()
@@ -689,7 +690,7 @@ impl Ui {
             })
             .when(!enabled, |d| d.text_color(p.muted()).opacity(0.45))
             .role(Role::Button)
-            .child(spoken(label))
+            .child(labeled(label))
     }
 
     pub fn btn_ghost(
@@ -741,7 +742,7 @@ impl Ui {
             })
             .when(!enabled, |d| d.text_color(p.muted()).opacity(0.45))
             .role(Role::Button)
-            .child(spoken(label))
+            .child(labeled(label))
     }
 
     /// Trava de 2 cliques (D13): desarmado é um `btn_danger`; armado (1º clique dado) fica com
@@ -876,7 +877,7 @@ impl Ui {
             .when(!enabled, |d| d.text_color(p.muted()).opacity(0.35))
             .role(Role::Button)
             .aria_label(tip.clone())
-            .child(glyph.into())
+            .child(mark(glyph))
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
@@ -1086,7 +1087,7 @@ impl Ui {
             .line_height(px(14.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(self.p.danger())
-            .child("⚠")
+            .child(crate::icons::mark("⚠"))
             .child(msg.into())
     }
 }

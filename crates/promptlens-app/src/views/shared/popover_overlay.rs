@@ -243,7 +243,6 @@ pub fn pin_file_popover(
                         this.focus.get(format!("pop-pin-file:{i}"), cx),
                     )
                     .justify_between()
-                    .when(active, |d| d.border_l_2().border_color(p.primary()))
                     .child(
                         ui.mono(label, TEXT_SMALL)
                             .text_color(if is_custom || already_pinned {
@@ -410,7 +409,6 @@ pub fn model_popover(
                     )
                     .justify_between()
                     .gap(px(8.))
-                    .when(active, |d| d.border_l_2().border_color(p.primary()))
                     .child(ui.label(display).min_w_0().truncate().text_color(if ready {
                         p.text()
                     } else {
@@ -435,9 +433,6 @@ pub fn model_popover(
                         this.focus.get("pop-model-configure", cx),
                     )
                     .justify_between()
-                    .when(this.pop_sel == configure_idx, |d| {
-                        d.border_l_2().border_color(p.primary())
-                    })
                     .child(ui.label(ui.l.t("ui.configure_models")).text_color(p.text()))
                     .child(ui.micro("⚙").text_color(p.muted()))
                     .on_activate(cx, move |this, window, cx| {

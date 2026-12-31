@@ -239,7 +239,7 @@ pub fn dropped_attachments_banner(
                                     .flex_none()
                                     .text_size(px(TEXT_SMALL))
                                     .text_color(p.warning())
-                                    .child("⚠"),
+                                    .child(crate::icons::mark("⚠")),
                             )
                             .child(
                                 div()
@@ -546,7 +546,7 @@ pub(super) fn secrets_banner_from_data(
                                 div()
                                     .text_size(px(icon_size))
                                     .text_color(p.warning())
-                                    .child("⚠"),
+                                    .child(crate::icons::mark("⚠")),
                             )
                             .child(summary_el),
                     )

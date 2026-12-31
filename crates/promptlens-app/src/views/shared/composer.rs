@@ -98,7 +98,7 @@ pub fn composer_card(
                                     div()
                                         .text_size(px(TEXT_MICRO))
                                         .text_color(p.text2())
-                                        .child("⎘"),
+                                        .child(crate::icons::mark("⎘")),
                                 )
                                 .child(ui.mono(a.name.clone(), TEXT_MICRO))
                                 .child(
@@ -389,14 +389,8 @@ pub fn inline_trigger_popover(
                     .py(px(row_py))
                     .cursor_pointer()
                     .when(i > 0, |d| d.border_t_1().border_color(p.border()))
-                    .when(active && !armed, |d| {
-                        d.bg(p.primary_tint())
-                            .border_l_2()
-                            .border_color(p.primary())
-                    })
-                    .when(armed, |d| {
-                        d.bg(p.danger_tint()).border_l_2().border_color(p.danger())
-                    })
+                    .when(active && !armed, |d| d.bg(p.primary_tint()))
+                    .when(armed, |d| d.bg(p.danger_tint()))
                     .when(!active && !armed, |d| d.hover(move |s| s.bg(p.hover())))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -478,11 +472,7 @@ pub fn inline_trigger_popover(
                     .py(px(row_py))
                     .cursor_pointer()
                     .when(i > 0, |d| d.border_t_1().border_color(p.border()))
-                    .when(active, |d| {
-                        d.bg(p.primary_tint())
-                            .border_l_2()
-                            .border_color(p.primary())
-                    })
+                    .when(active, |d| d.bg(p.primary_tint()))
                     .when(!active, |d| d.hover(move |s| s.bg(p.hover())))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -693,7 +683,7 @@ pub fn quick_prompts_trigger(
         let tip = ui.l.t("ui.quick_open_picker");
         trigger
             .aria_label(tip.clone())
-            .child("✦")
+            .child(crate::icons::mark("✦"))
             .child(ui.mono("Ctrl+K", TEXT_MICRO).text_color(if open {
                 p.primary()
             } else {

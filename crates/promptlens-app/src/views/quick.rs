@@ -1675,7 +1675,7 @@ pub fn slots_bar(
             let id = slot.as_ref().map(|q| q.id.clone());
             let label = slot.as_ref().map_or_else(
                 || ui.l.t("ui.quick_slot_empty").to_string(),
-                |q| quick_preview_line(&q.title, 14),
+                |q| quick_preview_line(&q.title, 20),
             );
             let accent = slot.as_ref().map_or(p.primary(), |q| tone(p, &q.color));
             Some(
@@ -1684,7 +1684,7 @@ pub fn slots_bar(
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .max_w(px(112.))
+                    .max_w(px(160.))
                     .px(px(8.))
                     .py(px(3.))
                     .rounded(px(RADIUS_SM))
@@ -1700,6 +1700,7 @@ pub fn slots_bar(
                     })
                     .when(armed, |d| d.border_color(p.danger()).bg(p.danger_tint()))
                     .focusable_ring(this.focus.get(format!("slot:{i}"), cx), p)
+                    .aria_label(format!("{n}: {label}"))
                     .child(ui.kbd(n.to_string()))
                     .child(
                         div()
@@ -1821,7 +1822,7 @@ fn item_card(
                         .flex_none()
                         .text_size(px(TEXT_SMALL))
                         .text_color(accent)
-                        .child(icon.to_string()),
+                        .child(crate::icons::mark(icon.to_string())),
                 )
                 .child(ui.label(q.title.clone()).min_w_0().truncate()),
         )
@@ -2804,14 +2805,14 @@ pub fn render(
                         .w(px(12.))
                         .text_size(px(TEXT_SMALL))
                         .text_color(p.text2())
-                        .child(if collapsed { "▸" } else { "▾" }),
+                        .child(crate::icons::mark(if collapsed { "▸" } else { "▾" })),
                 )
                 .child(
                     div()
                         .flex_none()
                         .text_size(px(TEXT_SMALL))
                         .text_color(p.primary())
-                        .child(icon.to_string()),
+                        .child(crate::icons::mark(icon.to_string())),
                 )
                 .child(ui.title_md(folder.name.clone()).min_w_0().truncate())
                 .child(
@@ -3184,7 +3185,7 @@ fn quick_import_warnings_banner(
                                     .text_size(px(TEXT_SMALL))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.warning())
-                                    .child("⚠"),
+                                    .child(crate::icons::mark("⚠")),
                             )
                             .child(ui.label(headline).text_color(p.text())),
                     )
