@@ -901,13 +901,42 @@ pub(crate) fn match_mention_triggers_indexed(
 ) -> Option<MentionLookup> {
     const MAX_MENTION_RESULTS: usize = 12;
 
-    if !has_project {
-        return None;
-    }
     let (token, range) = extract_mention_token(text, cursor)?;
-    let query = token[1..].to_ascii_lowercase();
+    let raw_query = &token[1..];
+    let query = raw_query.to_ascii_lowercase();
 
     let mut matches = Vec::with_capacity(MAX_MENTION_RESULTS);
+
+    // Suporte a `@http://...`, `@https://...` e `@url:https://...` mesmo sem projeto aberto.
+    let url_candidate_raw = if query.starts_with("http://") || query.starts_with("https://") {
+        Some(raw_query)
+    } else if query.starts_with("url:") {
+        Some(raw_query[4..].trim())
+    } else {
+        None
+    };
+    if let Some(raw_url) = url_candidate_raw
+        && let Ok(canonical) = promptlens_core::context::url::validate_mention_url_str(raw_url)
+    {
+        let label = promptlens_core::context::url::format_url_chip_label(&canonical);
+        matches.push(MentionCandidate {
+            mention: promptlens_core::context::EphemeralMention::Url(canonical),
+            label,
+            kind_key: "ui.mention_kind_url",
+        });
+    }
+
+    if !has_project {
+        if matches.is_empty() {
+            return None;
+        }
+        return Some(MentionLookup {
+            token: token.to_owned(),
+            range,
+            matches,
+        });
+    }
+
     if query.is_empty() || "git-diff".contains(&query) || "diff".contains(&query) {
         matches.push(MentionCandidate {
             mention: promptlens_core::context::EphemeralMention::GitDiff,

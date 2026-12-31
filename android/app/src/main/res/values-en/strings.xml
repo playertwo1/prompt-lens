@@ -13,7 +13,14 @@
     <string name="action_back_to_original">Back to original</string>
     <string name="action_improve">Improve prompt</string>
     <string name="action_modes">Improvement modes</string>
+    <string name="action_modes_advanced">More modes…</string>
     <string name="action_open_accounts">Accounts and models</string>
+    <string name="action_open_context">Open context</string>
+    <string name="action_open_modes">Open modes</string>
+    <string name="action_dismiss_error">Dismiss error</string>
+    <string name="action_back_to_editor">Back to editor</string>
+    <string name="editor_mode_chip_cd">Improvement mode: %1$s</string>
+    <string name="editor_mode_chip_structured">%1$s · Structure</string>
     <string name="action_open_settings">Open settings</string>
     <string name="action_send_to_agent">Send to agent</string>
     <string name="action_try_again">Try again</string>
@@ -642,6 +649,7 @@
     <string name="source_dest_editor_detail">Used by Improve</string>
     <string name="source_dest_chat_detail">Chat · %1$s</string>
     <string name="source_budget">About %1$d tokens</string>
+    <string name="source_budget_calculating">Calculating tokens…</string>
     <string name="source_budget_over">About %1$d tokens. The editor’s current context level will cut part of it.</string>
     <string name="source_only_selected">Only the selected excerpts go into the draft. Sending still needs your confirmation.</string>
     <string name="source_use">Use in draft</string>

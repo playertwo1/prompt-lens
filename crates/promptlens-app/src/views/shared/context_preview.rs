@@ -1627,42 +1627,20 @@ pub fn packed_context_preview_panel(
         .into_any_element()
 }
 
-fn filter_token_tree_node(
-    node: &promptlens_core::context::TokenTreeNode,
-    min_tokens: usize,
-) -> Option<promptlens_core::context::TokenTreeNode> {
-    if node.tokens < min_tokens {
-        return None;
-    }
-    if !node.is_dir {
-        return Some(node.clone());
-    }
-    let children = node
-        .children
-        .iter()
-        .filter_map(|c| filter_token_tree_node(c, min_tokens))
-        .collect();
-    Some(promptlens_core::context::TokenTreeNode {
-        name: node.name.clone(),
-        path: node.path.clone(),
-        is_dir: true,
-        tokens: node.tokens,
-        chars: node.chars,
-        file_count: node.file_count,
-        children,
-    })
-}
-
 fn flatten_token_tree_rows<'a>(
     node: &'a promptlens_core::context::TokenTreeNode,
     depth: usize,
+    min_tokens: usize,
     collapsed: &std::collections::HashSet<String>,
     out: &mut Vec<(&'a promptlens_core::context::TokenTreeNode, usize)>,
 ) {
     for child in &node.children {
+        if child.tokens < min_tokens {
+            continue;
+        }
         out.push((child, depth));
         if child.is_dir && !collapsed.contains(&child.path) {
-            flatten_token_tree_rows(child, depth + 1, collapsed, out);
+            flatten_token_tree_rows(child, depth + 1, min_tokens, collapsed, out);
         }
     }
 }
@@ -1676,10 +1654,9 @@ fn render_token_tree_panel(
 ) -> AnyElement {
     let p = ui.p;
     let min_tokens = this.token_tree_min_tokens;
-    let filtered = filter_token_tree_node(root, min_tokens);
     let mut rows = Vec::new();
-    if let Some(ref tree) = filtered {
-        flatten_token_tree_rows(tree, 0, &this.collapsed_token_dirs, &mut rows);
+    if root.tokens >= min_tokens {
+        flatten_token_tree_rows(root, 0, min_tokens, &this.collapsed_token_dirs, &mut rows);
     }
 
     let thresholds: [(usize, String); 4] = [
@@ -1810,4 +1787,86 @@ fn render_token_tree_panel(
             )
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod token_tree_tests {
+    use super::flatten_token_tree_rows;
+    use promptlens_core::context::TokenTreeNode;
+    use std::collections::HashSet;
+
+    fn sample_tree() -> TokenTreeNode {
+        TokenTreeNode {
+            name: "root".into(),
+            path: String::new(),
+            is_dir: true,
+            tokens: 1850,
+            chars: 7400,
+            file_count: 3,
+            children: vec![
+                TokenTreeNode {
+                    name: "src".into(),
+                    path: "src".into(),
+                    is_dir: true,
+                    tokens: 1650,
+                    chars: 6600,
+                    file_count: 2,
+                    children: vec![
+                        TokenTreeNode {
+                            name: "big.rs".into(),
+                            path: "src/big.rs".into(),
+                            is_dir: false,
+                            tokens: 1200,
+                            chars: 4800,
+                            file_count: 1,
+                            children: Vec::new(),
+                        },
+                        TokenTreeNode {
+                            name: "mid.rs".into(),
+                            path: "src/mid.rs".into(),
+                            is_dir: false,
+                            tokens: 450,
+                            chars: 1800,
+                            file_count: 1,
+                            children: Vec::new(),
+                        },
+                    ],
+                },
+                TokenTreeNode {
+                    name: "small.md".into(),
+                    path: "small.md".into(),
+                    is_dir: false,
+                    tokens: 200,
+                    chars: 800,
+                    file_count: 1,
+                    children: Vec::new(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn flatten_token_tree_rows_filters_thresholds_and_collapsed_dirs_without_cloning() {
+        let root = sample_tree();
+        let empty = HashSet::new();
+
+        for (threshold, expected) in [
+            (0usize, vec!["src", "src/big.rs", "src/mid.rs", "small.md"]),
+            (100, vec!["src", "src/big.rs", "src/mid.rs", "small.md"]),
+            (500, vec!["src", "src/big.rs"]),
+            (1000, vec!["src", "src/big.rs"]),
+        ] {
+            let mut rows = Vec::new();
+            flatten_token_tree_rows(&root, 0, threshold, &empty, &mut rows);
+            let paths: Vec<&str> = rows.iter().map(|(n, _)| n.path.as_str()).collect();
+            assert_eq!(paths, expected, "threshold={threshold}");
+        }
+
+        let mut collapsed = HashSet::new();
+        collapsed.insert("src".to_owned());
+        let mut rows = Vec::new();
+        flatten_token_tree_rows(&root, 0, 0, &collapsed, &mut rows);
+        let paths: Vec<&str> = rows.iter().map(|(n, _)| n.path.as_str()).collect();
+        assert_eq!(paths, vec!["src", "small.md"]);
+    }
 }

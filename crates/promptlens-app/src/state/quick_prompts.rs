@@ -127,6 +127,7 @@ impl AppState {
             warning.snippet_title = fallback_title.clone();
             match &mut warning.kind {
                 QuickImportWarningKind::InvalidTrigger { .. }
+                | QuickImportWarningKind::InvalidRegexTrigger { .. }
                 | QuickImportWarningKind::DuplicateTriggerInFile { .. }
                 | QuickImportWarningKind::CollidingTriggerInLibrary { .. } => false,
                 QuickImportWarningKind::UnsupportedPlaceholders { tokens } => {
@@ -177,9 +178,18 @@ impl AppState {
         }
     }
 
-    pub fn save_quick_folder(&mut self, mut folder: QuickFolder, cx: &mut Context<Self>) {
+    pub fn save_quick_folder(
+        &mut self,
+        mut folder: QuickFolder,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Vec<String>> {
         if folder.id.is_empty() {
             folder.id = new_id();
+        }
+        let conflicts =
+            promptlens_core::quick::folder_save_trigger_conflicts(&self.quick_lib, &folder);
+        if !conflicts.is_empty() {
+            return Err(conflicts);
         }
         folder.updated_at = now_ms();
         let mut lib = self.quick_lib.clone();
@@ -188,10 +198,20 @@ impl AppState {
             None => lib.folders.push(folder),
         }
         self.persist_quick(lib, cx);
+        Ok(())
     }
 
     /// Exclui a pasta; os snippets dela vão para a raiz (nunca são apagados junto).
-    pub fn delete_quick_folder(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn delete_quick_folder(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Vec<String>> {
+        let conflicts =
+            promptlens_core::quick::folder_delete_trigger_conflicts(&self.quick_lib, id);
+        if !conflicts.is_empty() {
+            return Err(conflicts);
+        }
         let now = now_ms();
         let mut lib = self.quick_lib.clone();
         lib.folders.retain(|f| f.id != id);
@@ -204,6 +224,7 @@ impl AppState {
             p.updated_at = now;
         }
         self.persist_quick(lib, cx);
+        Ok(())
     }
 
     pub fn toggle_quick_folder(&mut self, id: &str, cx: &mut Context<Self>) {

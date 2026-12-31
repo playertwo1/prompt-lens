@@ -120,7 +120,7 @@ use promptlens_platform::windows::{RegistryRunKey, WindowsFileOpener};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const HISTORY_CLEAR_UNDO_SECS: u64 = 8;
 
@@ -402,9 +402,15 @@ pub struct AppState {
     pub attachments: Vec<SavedAttachment>,
     /// Menções `@` efêmeras anexadas apenas ao prompt atual (nunca persistidas em `always_include`).
     pub ephemeral_mentions: Vec<EphemeralMention>,
+    /// Cache em memória (com TTL) de páginas web buscadas para menções `@url`.
+    pub url_mention_cache: HashMap<String, UrlMentionState>,
+    /// Cliente HTTP compartilhado para busca assíncrona de menções `@url`.
+    pub(super) url_mention_fetcher: Option<promptlens_core::context::url::UrlMentionFetcher>,
     pub context: Vec<CtxEntry>,
     pub omitted_context: Vec<OmittedItem>,
     pub excluded: HashSet<String>,
+    /// Revisão monotônica incrementada sempre que `context` ou `excluded` muda.
+    pub context_revision: u64,
     pub context_export_format: ContextFormat,
     pub context_export_line_numbers: bool,
     pub context_compress_code: bool,
@@ -809,9 +815,12 @@ impl AppState {
             improve_swarm_mode: promptlens_core::swarm::SwarmSelectionMode::Off,
             attachments: Vec::new(),
             ephemeral_mentions: Vec::new(),
+            url_mention_cache: HashMap::new(),
+            url_mention_fetcher: None,
             context: Vec::new(),
             omitted_context: Vec::new(),
             excluded: HashSet::new(),
+            context_revision: 0,
             context_export_format: ContextFormat::Xml,
             context_export_line_numbers: false,
             context_compress_code: false,
@@ -1027,6 +1036,10 @@ impl AppState {
         })
     }
 
+    pub fn bump_context_revision(&mut self) {
+        self.context_revision = self.context_revision.wrapping_add(1);
+    }
+
     // ------------------------------------------------------------------------------------
     // Segundo plano
 }
@@ -1109,6 +1122,17 @@ impl Drop for AppState {
         self.fresh_reader.clear();
         let _ = self.flush_pending_history_clear();
     }
+}
+
+/// Estado de busca assíncrona de uma menção `@url` no cache em memória.
+#[derive(Debug, Clone)]
+pub enum UrlMentionState {
+    Loading,
+    Ready {
+        item: promptlens_core::context::Item,
+        fetched_at: Instant,
+    },
+    Failed,
 }
 
 fn filter_preview(block: &mut ContextBlock, excluded: &HashSet<String>) {

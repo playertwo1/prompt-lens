@@ -94,12 +94,24 @@ pub(super) struct Excerpts {
     source: SourceRef,
     parts: Vec<String>,
     selected: BTreeSet<usize>,
+    selected_tokens: usize,
     stale: bool,
     truncated: bool,
     first_sheet_only: bool,
     changed: bool,
     masked: usize,
     error: Option<&'static str>,
+}
+
+impl Excerpts {
+    fn recompute_selected_tokens(&mut self) {
+        if self.selected.is_empty() {
+            self.selected_tokens = 0;
+            return;
+        }
+        let picked: Vec<usize> = self.selected.iter().copied().collect();
+        self.selected_tokens = tokens_of(&join_excerpts(&self.parts, &picked));
+    }
 }
 
 fn open(
@@ -702,6 +714,7 @@ fn loaded(source: SourceRef, result: Option<SourceReadResult>) -> Sources {
         return Sources::Excerpts(Box::new(Excerpts {
             source: result.source,
             selected: BTreeSet::new(),
+            selected_tokens: 0,
             parts,
             stale: result.stale,
             truncated: result.truncated,
@@ -1281,6 +1294,7 @@ fn set_selection(this: &mut PromptLens, change: impl FnOnce(&mut Excerpts)) {
     if let Panel::Sources(Sources::Excerpts(chosen)) = &mut this.areas.chat.panel {
         chosen.error = None;
         change(chosen);
+        chosen.recompute_selected_tokens();
     }
 }
 
@@ -1356,8 +1370,7 @@ fn excerpts(
                 }),
         );
     }
-    let picked: Vec<usize> = chosen.selected.iter().copied().collect();
-    let n = tokens_of(&join_excerpts(&chosen.parts, &picked)).to_string();
+    let n = chosen.selected_tokens.to_string();
     out = out
         .child(ui.micro(ui.l.f("ui.chat_source_budget", &[("n", &n)])))
         .child(ui.body_sm(ui.l.t("ui.chat_source_only_selected")));
@@ -1685,4 +1698,66 @@ fn customize_section_view(
                 .when(can_restore, |b| b.on_activate(cx, restore_section)),
             ),
     )
+}
+
+#[cfg(test)]
+mod excerpts_tests {
+    use super::*;
+
+    fn sample_excerpts() -> Excerpts {
+        Excerpts {
+            source: SourceRef {
+                id: "doc-1".into(),
+                project_key: "proj".into(),
+                kind: promptlens_core::remote::SourceKind::Drive,
+                account: promptlens_core::remote::AccountRef::new("google", "1"),
+                item_id: "item-1".into(),
+                name: "Doc".into(),
+                path: None,
+                revision: "rev-1".into(),
+                mime_type: "text/plain".into(),
+                linked_at: 0,
+                read_at: None,
+                container: None,
+                branch: None,
+            },
+            parts: vec![
+                "First paragraph with enough words to count tokens.".into(),
+                "Second paragraph with additional content for selection.".into(),
+            ],
+            selected: BTreeSet::new(),
+            selected_tokens: 0,
+            stale: false,
+            truncated: false,
+            first_sheet_only: false,
+            changed: false,
+            masked: 0,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn excerpts_selected_tokens_updates_on_toggle_select_all_and_clear() {
+        let mut ex = sample_excerpts();
+        assert_eq!(ex.selected_tokens, 0);
+
+        // Single-item toggle on
+        ex.selected.insert(0);
+        ex.recompute_selected_tokens();
+        let single_tokens = tokens_of(&join_excerpts(&ex.parts, &[0]));
+        assert_eq!(ex.selected_tokens, single_tokens);
+        assert!(ex.selected_tokens > 0);
+
+        // Select all
+        ex.selected = (0..ex.parts.len()).collect();
+        ex.recompute_selected_tokens();
+        let all_tokens = tokens_of(&join_excerpts(&ex.parts, &[0, 1]));
+        assert_eq!(ex.selected_tokens, all_tokens);
+        assert!(ex.selected_tokens > single_tokens);
+
+        // Clear all
+        ex.selected.clear();
+        ex.recompute_selected_tokens();
+        assert_eq!(ex.selected_tokens, 0);
+    }
 }

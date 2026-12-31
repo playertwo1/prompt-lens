@@ -15,12 +15,15 @@ import androidx.savedstate.SavedStateRegistryOwner
  * Donos de lifecycle, saved state, ViewModelStore e Voltar para o ComposeView da janela.
  * Um Service não tem Activity: estes objetos são criados aqui e destruídos junto com a janela.
  */
-class OverlayComposeOwner :
-    LifecycleOwner,
+class OverlayComposeOwner internal constructor(
+    registryFactory: (LifecycleOwner) -> LifecycleRegistry,
+) : LifecycleOwner,
     SavedStateRegistryOwner,
     ViewModelStoreOwner,
     OnBackPressedDispatcherOwner {
-    private val lifecycleRegistry = LifecycleRegistry(this)
+    constructor() : this(::LifecycleRegistry)
+
+    private val lifecycleRegistry = registryFactory(this)
     private val savedStateController = SavedStateRegistryController.create(this)
     private val store = ViewModelStore()
     override val onBackPressedDispatcher = OnBackPressedDispatcher { }
@@ -37,19 +40,45 @@ class OverlayComposeOwner :
     override val savedStateRegistry: SavedStateRegistry get() = savedStateController.savedStateRegistry
     override val viewModelStore: ViewModelStore get() = store
 
-    /** Ativa a composição (START/RESUME). Chamado ao mostrar a janela. */
+    /** Ativa a composição (START/RESUME) quando anexada e com a tela ligada. Idempotente. */
     fun resume() {
         if (destroyed) return
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        if (!lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        }
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+    }
+
+    /** Pausa a composição para STARTED sem descartar o estado. Idempotente. */
+    fun pause() {
+        if (destroyed) return
+        if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        }
+    }
+
+    /** Leva a composição a CREATED para interromper fluxos e animações sem destruir a árvore. Idempotente. */
+    fun stop() {
+        if (destroyed) return
+        if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        }
+        if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        }
     }
 
     /** Pausa e destrói: remove observadores e limpa o ViewModelStore. Idempotente. */
     fun destroy() {
         if (destroyed) return
         destroyed = true
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+        }
+        if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        }
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         store.clear()
     }

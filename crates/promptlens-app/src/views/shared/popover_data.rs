@@ -963,6 +963,7 @@ mod tests {
             prepared: None,
             context_block: None,
             assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+            origins: vec![],
             skill_label: None,
             swarm_label: None,
         };

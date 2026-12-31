@@ -94,6 +94,7 @@ class OverlayWindowController(
     private var owner: OverlayComposeOwner? = null
     private var params: WindowManager.LayoutParams? = null
     private var attached = false
+    private var screenOff = false
     private var animator: ValueAnimator? = null
     private var dragOriginX = 0
     private var dragOriginY = 0
@@ -127,7 +128,6 @@ class OverlayWindowController(
         )
         host = root
         owner = lifecycle
-        lifecycle.resume()
         if (!attach()) {
             destroy()
             return false
@@ -146,6 +146,7 @@ class OverlayWindowController(
             addWindow(root, lp)
             params = lp
             attached = true
+            syncLifecycle()
             true
         } catch (denied: SecurityException) {
             Log.w(TAG, "Janela do balão negada pelo sistema", denied)
@@ -177,6 +178,25 @@ class OverlayWindowController(
         val root = host ?: return
         if (attached) removeNow(root)
         attached = false
+        syncLifecycle()
+    }
+
+    /** Tela desligada: cancela animação de encaixe e para o lifecycle do Compose até a tela religar. */
+    fun setScreenOff(off: Boolean) {
+        screenOff = off
+        if (off) {
+            animator?.cancel()
+            animator = null
+        }
+        syncLifecycle()
+    }
+
+    private fun syncLifecycle() {
+        if (attached && !screenOff) {
+            owner?.resume()
+        } else {
+            owner?.stop()
+        }
     }
 
     private fun removeNow(root: OverlayHostView) {
@@ -400,6 +420,7 @@ class OverlayWindowController(
             windowManager.updateViewLayout(root, lp)
         } catch (gone: IllegalArgumentException) {
             attached = false
+            syncLifecycle()
         }
     }
 

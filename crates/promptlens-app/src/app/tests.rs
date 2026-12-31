@@ -1879,6 +1879,7 @@ fn quick_and_folder_edit_dirty_checks() {
     let quick_initial = QuickEditSnapshot {
         title: "Review".into(),
         trigger: ":rev".into(),
+        trigger_mode: promptlens_core::quick::QuickTriggerMode::Literal,
         text: "Review {{file}}".into(),
         include_apps: "code.exe".into(),
         exclude_apps: String::new(),
@@ -1896,6 +1897,7 @@ fn quick_and_folder_edit_dirty_checks() {
         slot: quick_initial.slot,
         icon: quick_initial.icon.clone(),
         color: quick_initial.color.clone(),
+        trigger_mode: quick_initial.trigger_mode,
         project_only: quick_initial.project_only,
         confirm_2_clicks: quick_initial.confirm_2_clicks,
         send: quick_initial.send,
@@ -1995,6 +1997,7 @@ fn quick_and_folder_edit_dirty_checks() {
         color: folder_initial.color.clone(),
         project_only: folder_initial.project_only,
         error: None,
+        filter_error: None,
         initial: folder_initial,
     };
     assert!(!folder.is_dirty("Daily", "", "chrome.exe"));
@@ -3127,6 +3130,7 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
     let quick_snapshot = QuickEditSnapshot {
         title: "Review".into(),
         trigger: ":rev".into(),
+        trigger_mode: promptlens_core::quick::QuickTriggerMode::Literal,
         text: "Review {{file}}".into(),
         include_apps: String::new(),
         exclude_apps: String::new(),
@@ -3144,6 +3148,7 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         slot: quick_snapshot.slot,
         icon: quick_snapshot.icon.clone(),
         color: quick_snapshot.color.clone(),
+        trigger_mode: quick_snapshot.trigger_mode,
         project_only: quick_snapshot.project_only,
         confirm_2_clicks: quick_snapshot.confirm_2_clicks,
         send: quick_snapshot.send,
@@ -3164,6 +3169,7 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         slot: None,
         icon: String::new(),
         color: String::new(),
+        trigger_mode: promptlens_core::quick::QuickTriggerMode::Literal,
         project_only: false,
         confirm_2_clicks: false,
         send: false,
@@ -3191,6 +3197,7 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         color: folder_snapshot.color.clone(),
         project_only: folder_snapshot.project_only,
         error: None,
+        filter_error: None,
         initial: folder_snapshot.clone(),
     });
     let mut no_quick_edit: Option<QuickEdit> = None;
@@ -3213,6 +3220,7 @@ fn invalidate_inline_editors_clears_matching_ids_and_preserves_other_or_new_draf
         color: String::new(),
         project_only: false,
         error: None,
+        filter_error: None,
         initial: folder_snapshot,
     });
     assert!(!invalidate_folder_edit(
@@ -3257,6 +3265,7 @@ fn invalidate_folder_edit_clears_matching_quick_edit_folder_id_without_closing_e
             let initial = QuickEditSnapshot {
                 title: "Review".into(),
                 trigger: ":rev".into(),
+                trigger_mode: promptlens_core::quick::QuickTriggerMode::Literal,
                 text: "Review {{file}}".into(),
                 include_apps: String::new(),
                 exclude_apps: String::new(),
@@ -3274,6 +3283,7 @@ fn invalidate_folder_edit_clears_matching_quick_edit_folder_id_without_closing_e
                 slot: initial.slot,
                 icon: initial.icon.clone(),
                 color: initial.color.clone(),
+                trigger_mode: initial.trigger_mode,
                 project_only: initial.project_only,
                 confirm_2_clicks: initial.confirm_2_clicks,
                 send: initial.send,
@@ -3346,6 +3356,7 @@ fn invalidate_folder_edit_clears_matching_quick_edit_folder_id_without_closing_e
         color: String::new(),
         project_only: false,
         error: None,
+        filter_error: None,
         initial: FolderEditSnapshot {
             name: "Daily".into(),
             include_apps: String::new(),
@@ -3472,50 +3483,64 @@ fn packed_context_preview_cache_reuses_snapshot_and_invalidates_on_context_mutat
     assert_eq!(first.xml, s.packed_context_preview());
     assert_eq!(first.preview.total_lines, first.xml.lines().count());
 
-    // Excluding an item invalidates the cache on the next render.
+    // Mutating content without bumping context_revision reuses the Rc snapshot (proves O(1) key, no content hashing).
+    s.context[0].content.push_str("\n// unbumped");
+    let unbumped = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
+    assert_eq!(builds, 1);
+    assert!(Rc::ptr_eq(&first, &unbumped));
+
+    // Excluding an item + bumping context_revision invalidates the cache on the next render.
     s.excluded.insert("git:diff".into());
+    s.bump_context_revision();
     let after_exclude = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
     assert_eq!(builds, 2);
     assert!(!Rc::ptr_eq(&first, &after_exclude));
     assert_eq!(after_exclude.xml, s.packed_context_preview());
     assert!(!after_exclude.xml.contains("git diff"));
 
-    // Restoring excluded set (as SessionSnapshot restore does) invalidates again.
+    // Restoring excluded set + bumping context_revision invalidates again.
     s.excluded = HashSet::new();
+    s.bump_context_revision();
     let after_restore = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
     assert_eq!(builds, 3);
     assert_eq!(after_restore.xml, s.packed_context_preview());
     assert!(after_restore.xml.contains("git diff"));
 
-    // Mutating each serialized field invalidates the fingerprint.
+    // Mutating fields + bumping context_revision invalidates the fingerprint.
     s.context[0].note = Some("pinned".into());
+    s.bump_context_revision();
     let after_note = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
     assert_eq!(builds, 4);
     assert_eq!(after_note.xml, s.packed_context_preview());
 
     s.context[0].label = "src/lib.rs".into();
+    s.bump_context_revision();
     let after_label = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
     assert_eq!(builds, 5);
     assert_eq!(after_label.xml, s.packed_context_preview());
 
     s.context[0].kind = "spec".into();
+    s.bump_context_revision();
     let after_kind = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
     assert_eq!(builds, 6);
     assert_eq!(after_kind.xml, s.packed_context_preview());
 
     s.context[0].content.push_str("\n// updated");
+    s.bump_context_revision();
     let after_content = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
     assert_eq!(builds, 7);
     assert_eq!(after_content.xml, s.packed_context_preview());
 
     s.context[0].id = "spec:src/lib.rs".into();
+    s.bump_context_revision();
     let after_id = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
     assert_eq!(builds, 8);
     assert_eq!(after_id.xml, s.packed_context_preview());
 
-    // Excluding all active items caches the empty XML snapshot cleanly.
+    // Excluding all active items + bumping context_revision caches the empty XML snapshot cleanly.
     s.excluded.insert("spec:src/lib.rs".into());
     s.excluded.insert("git:diff".into());
+    s.bump_context_revision();
     let empty_one = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
     let empty_two = cached_packed_context_preview_with(&cache, &s, |st| build(st, &mut builds));
     assert_eq!(builds, 9);
@@ -3546,8 +3571,9 @@ fn packed_context_xml_reuses_warm_cache_and_falls_back_without_populating_cold_c
     let warm_xml = packed_context_xml_in(&cache, &s);
     assert_eq!(warm_xml, warmed.xml);
 
-    // Mutating context invalidates warm XML reuse and falls back to exact current XML.
+    // Mutating context + bumping context_revision invalidates warm XML reuse and falls back to exact current XML.
     s.context[0].content = "pub fn beta() {}".into();
+    s.bump_context_revision();
     let stale_fallback = packed_context_xml_in(&cache, &s);
     assert_eq!(stale_fallback, s.packed_context_preview());
     assert!(stale_fallback.contains("beta"));
@@ -4111,4 +4137,63 @@ fn indexed_mention_matching_preserves_ranking_and_handles_8000_files_fast() {
     }
     let elapsed = start.elapsed();
     eprintln!("Indexed mention lookup (8,000 files x 20): {elapsed:?}");
+}
+
+#[test]
+fn url_mentions_match_without_project_and_sync_into_context() {
+    use promptlens_core::context::EphemeralMention;
+
+    let empty_index = crate::state::ProjectMentionIndex::from_files(&[], 0);
+
+    // Valid HTTPS URL suggests a URL mention candidate even when has_project is false.
+    let text = "read @https://example.com/docs";
+    let lookup = match_mention_triggers_indexed(&empty_index, false, text, text.len())
+        .expect("@https:// should match without project");
+    assert_eq!(lookup.matches.len(), 1);
+    assert_eq!(lookup.matches[0].kind_key, "ui.mention_kind_url");
+    assert_eq!(
+        lookup.matches[0].mention,
+        EphemeralMention::Url("https://example.com/docs".into())
+    );
+
+    // Blocked loopback / non-HTTP URLs are rejected in autocomplete.
+    let local_text = "read @http://127.0.0.1/admin";
+    assert!(
+        match_mention_triggers_indexed(&empty_index, false, local_text, local_text.len()).is_none()
+    );
+    let file_text = "read @file:///etc/passwd";
+    assert!(
+        match_mention_triggers_indexed(&empty_index, false, file_text, file_text.len()).is_none()
+    );
+
+    // Ready URL mention syncs into AppState.context even with no project selected.
+    let mut s = AppState::new();
+    let url = "https://example.com/docs".to_owned();
+    s.ephemeral_mentions
+        .push(EphemeralMention::Url(url.clone()));
+    let item = promptlens_core::context::Item::new(
+        &format!("mention:url:{url}"),
+        "mention",
+        "@example.com/docs",
+        "# Docs\n\nHello".into(),
+    );
+    s.url_mention_cache.insert(
+        url.clone(),
+        crate::state::UrlMentionState::Ready {
+            item,
+            fetched_at: Instant::now(),
+        },
+    );
+    let rev_before = s.context_revision;
+    s.sync_url_mentions_into_context();
+    assert_ne!(s.context_revision, rev_before);
+    assert_eq!(s.context.len(), 1);
+    assert_eq!(s.context[0].id, "mention:url:https://example.com/docs");
+    assert!(s.packed_context_preview().contains("# Docs"));
+
+    // Failed state leaves local context unaffected and removes stale URL item.
+    s.url_mention_cache
+        .insert(url, crate::state::UrlMentionState::Failed);
+    s.sync_url_mentions_into_context();
+    assert!(s.context.is_empty());
 }

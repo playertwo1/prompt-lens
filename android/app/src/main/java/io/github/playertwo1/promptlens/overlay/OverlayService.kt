@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.Intent.ACTION_SCREEN_OFF
+import android.content.Intent.ACTION_SCREEN_ON
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -76,10 +77,16 @@ class OverlayService : Service() {
         }
     }
 
-    /** Tela bloqueada: recolhe o painel. O balão continua ligado. */
+    /** Tela bloqueada ou religada: recolhe o painel e sincroniza o lifecycle do Compose. */
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == ACTION_SCREEN_OFF) controller.onCollapse()
+            when (intent.action) {
+                ACTION_SCREEN_OFF -> {
+                    controller.onCollapse()
+                    controller.setScreenOff(true)
+                }
+                ACTION_SCREEN_ON -> controller.setScreenOff(false)
+            }
         }
     }
 
@@ -96,7 +103,10 @@ class OverlayService : Service() {
         ContextCompat.registerReceiver(
             this,
             screenReceiver,
-            IntentFilter(ACTION_SCREEN_OFF),
+            IntentFilter().apply {
+                addAction(ACTION_SCREEN_OFF)
+                addAction(ACTION_SCREEN_ON)
+            },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         screenReceiverRegistered = true

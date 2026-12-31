@@ -92,6 +92,7 @@ impl AppState {
         }
         if filters.always_include.len() != before {
             self.excluded.remove(&format!("extra:{path_or_pattern}"));
+            self.bump_context_revision();
             self.save_active_project_filters(filters, prompt, cx);
         }
     }
@@ -163,9 +164,10 @@ impl AppState {
         prompt: String,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.project.is_none() {
+        if !matches!(mention, EphemeralMention::Url(_)) && self.project.is_none() {
             return false;
         }
+        let mut url_to_fetch: Option<String> = None;
         let normalized = match mention {
             EphemeralMention::File(raw) => {
                 let cleaned = raw.trim().replace('\\', "/");
@@ -202,13 +204,140 @@ impl AppState {
                 EphemeralMention::Folder(cleaned.to_owned())
             }
             EphemeralMention::GitDiff => EphemeralMention::GitDiff,
+            EphemeralMention::Url(raw) => {
+                match promptlens_core::context::url::validate_mention_url_str(&raw) {
+                    Ok(canonical) => {
+                        url_to_fetch = Some(canonical.clone());
+                        EphemeralMention::Url(canonical)
+                    }
+                    Err(_) => {
+                        let msg = self.l().t("ui.url_mention_blocked").to_string();
+                        self.notify_user(msg, cx);
+                        return false;
+                    }
+                }
+            }
         };
-        if !self.ephemeral_mentions.contains(&normalized) {
+        let added = !self.ephemeral_mentions.contains(&normalized);
+        if added {
             self.ephemeral_mentions.push(normalized);
+        }
+        if let Some(url) = url_to_fetch {
+            self.ensure_url_mention_fetched(url, false, cx);
+            self.sync_url_mentions_into_context();
+            cx.notify();
+        } else if added {
             self.refresh_context(prompt, cx);
             cx.notify();
         }
         true
+    }
+
+    /// Tenta buscar novamente uma menção `@url` que falhou (ou força atualização).
+    pub fn retry_url_mention(&mut self, url: String, cx: &mut Context<Self>) {
+        self.ensure_url_mention_fetched(url, true, cx);
+        cx.notify();
+    }
+
+    fn ensure_url_mention_fetched(&mut self, url: String, force: bool, cx: &mut Context<Self>) {
+        if !force {
+            match self.url_mention_cache.get(&url) {
+                Some(UrlMentionState::Loading) => return,
+                Some(UrlMentionState::Ready { fetched_at, .. })
+                    if fetched_at.elapsed() < promptlens_core::context::url::URL_MENTION_TTL =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let fetcher = match self.url_mention_fetcher.clone() {
+            Some(f) => f,
+            None => match promptlens_core::context::url::UrlMentionFetcher::new() {
+                Ok(f) => {
+                    self.url_mention_fetcher = Some(f.clone());
+                    f
+                }
+                Err(_) => {
+                    self.url_mention_cache.insert(url, UrlMentionState::Failed);
+                    return;
+                }
+            },
+        };
+        self.url_mention_cache
+            .insert(url.clone(), UrlMentionState::Loading);
+        let mask_secrets = self.prefs.mask_secrets;
+        let token_encoding = self.token_encoding();
+        cx.spawn(async move |this, cx| {
+            let url_bg = url.clone();
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { fetcher.fetch_blocking(&url_bg, mask_secrets, token_encoding) })
+                .await;
+            let _ = this.update(cx, |state, cx| {
+                match outcome {
+                    Ok(item) => {
+                        state.url_mention_cache.insert(
+                            url,
+                            UrlMentionState::Ready {
+                                item,
+                                fetched_at: Instant::now(),
+                            },
+                        );
+                    }
+                    Err(_) => {
+                        state.url_mention_cache.insert(url, UrlMentionState::Failed);
+                    }
+                }
+                state.sync_url_mentions_into_context();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Devolve todos os itens de menções `@url` atualmente prontos (para preview e envio ao LLM).
+    pub fn ready_url_mention_items(&self) -> Vec<promptlens_core::context::Item> {
+        let mut out = Vec::new();
+        for mention in &self.ephemeral_mentions {
+            if let EphemeralMention::Url(url) = mention
+                && let Some(UrlMentionState::Ready { item, .. }) = self.url_mention_cache.get(url)
+            {
+                out.push(item.clone());
+            }
+        }
+        out
+    }
+
+    /// Sincroniza os itens `mention:url:*` prontos dentro de `self.context` sem disparar coleta local.
+    pub fn sync_url_mentions_into_context(&mut self) {
+        let ready_items = self.ready_url_mention_items();
+        let active_ids: HashSet<String> = ready_items.iter().map(|i| i.id.clone()).collect();
+        self.context.retain(|entry| {
+            !entry.id.starts_with("mention:url:") || active_ids.contains(&entry.id)
+        });
+        for item in ready_items {
+            let entry = CtxEntry {
+                id: item.id.clone(),
+                kind: item.kind.clone(),
+                label: item.label.clone(),
+                note: item.note.clone(),
+                content: item.content.clone(),
+                chars: item.chars,
+                tokens: item.tokens,
+                pinned: false,
+                masked: item.secrets_masked > 0
+                    || promptlens_core::context::secrets::contains_redaction_marker(&item.content),
+                secrets_masked: item.secrets_masked,
+                masked_secrets: item.masked_secrets.clone(),
+            };
+            if let Some(existing) = self.context.iter_mut().find(|e| e.id == entry.id) {
+                *existing = entry;
+            } else {
+                self.context.push(entry);
+            }
+        }
+        self.bump_context_revision();
     }
 
     /// Remove uma menção `@` efêmera pelo índice e atualiza o preview de contexto.
@@ -219,9 +348,14 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         if index < self.ephemeral_mentions.len() {
-            self.ephemeral_mentions.remove(index);
-            self.refresh_context(prompt, cx);
-            cx.notify();
+            let removed = self.ephemeral_mentions.remove(index);
+            if matches!(removed, EphemeralMention::Url(_)) {
+                self.sync_url_mentions_into_context();
+                cx.notify();
+            } else {
+                self.refresh_context(prompt, cx);
+                cx.notify();
+            }
         }
     }
 
@@ -393,6 +527,11 @@ impl AppState {
         cx.notify();
     }
 
+    pub fn effective_context_budget(&self) -> usize {
+        self.custom_token_budget
+            .unwrap_or_else(|| self.level.budget())
+    }
+
     pub fn set_custom_token_budget(
         &mut self,
         budget: Option<usize>,
@@ -409,11 +548,6 @@ impl AppState {
         }
         self.refresh_context(prompt, cx);
         cx.notify();
-    }
-
-    pub fn effective_context_budget(&self) -> usize {
-        self.custom_token_budget
-            .unwrap_or_else(|| self.level.budget())
     }
 
     /// Recoleta o contexto em segundo plano (cancela a coleta anterior).
@@ -513,6 +647,7 @@ impl AppState {
         // Itens fixados (`always_include`) vêm sempre no topo da lista e dos chips.
         entries.sort_by_key(|e| !e.pinned);
         self.context = entries;
+        self.sync_url_mentions_into_context();
         if self.project.is_none() || self.level == Level::Off || block.level == Some(Level::Off) {
             self.omitted_context.clear();
         } else {
@@ -534,6 +669,7 @@ impl AppState {
         if !self.excluded.remove(id) {
             self.excluded.insert(id.to_string());
         }
+        self.bump_context_revision();
         self.preview = None;
         self.refresh_context(prompt, cx);
         cx.notify();
@@ -639,6 +775,19 @@ impl AppState {
         let project_key = self.project_key();
         let project_name = self.project.as_ref().map(|p| p.name.as_str());
         let workspace = project_name.unwrap_or("");
+        let skills_catalog: Vec<promptlens_core::skills::catalog::Skill> = self
+            .agents
+            .as_ref()
+            .map(|hub| {
+                hub.catalog(|c| {
+                    promptlens_core::skills::catalog::built_in()
+                        .iter()
+                        .chain(c.imported().iter())
+                        .cloned()
+                        .collect()
+                })
+            })
+            .unwrap_or_else(|| promptlens_core::skills::catalog::built_in().to_vec());
         resolve_editor(&EditorResolutionInput {
             rules: &self.rules,
             workspace,
@@ -646,6 +795,7 @@ impl AppState {
             project_name,
             project_accessible: self.project_accessible,
             mode_id,
+            target: self.settings.optimization_target,
             style,
             structure: structure.as_ref(),
             agent: self.settings.agent.as_deref(),
@@ -653,6 +803,10 @@ impl AppState {
             request_for_lang: prompt,
             custom_instructions: &custom_instructions,
             mask_rule_texts: self.prefs.mask_secrets,
+            skill_mode: Some(&self.improve_skill_mode),
+            skills_catalog: &skills_catalog,
+            swarm_mode: Some(&self.improve_swarm_mode),
+            lang: self.lang,
         })
     }
 

@@ -1261,6 +1261,7 @@ fn variaveis_base() -> Variables {
         time: Some("14:35".into()),
         datetime: Some("2026-12-13 14:35".into()),
         selection: Some("let x = 1;\nlet y = 2;".into()),
+        captures: Default::default(),
     }
 }
 

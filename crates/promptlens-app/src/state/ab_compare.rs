@@ -208,6 +208,7 @@ pub struct AbCompareState {
     pub prepared: Option<Arc<PreparedAbJob>>,
     pub context_block: Option<ContextBlock>,
     pub assertions: OutputAssertions,
+    pub origins: Vec<InstructionOrigin>,
     pub skill_label: Option<String>,
     pub swarm_label: Option<String>,
 }
@@ -643,6 +644,8 @@ impl AppState {
         let cancel_a = CancellationToken::new();
         let cancel_b = CancellationToken::new();
 
+        let ab_origins = self.record_previewed_origins(&prompt);
+
         self.ab_compare = Some(AbCompareState {
             generation,
             mode,
@@ -675,6 +678,7 @@ impl AppState {
             prepared: None,
             context_block: None,
             assertions: self.ab_assertions.clone().sanitize(),
+            origins: ab_origins,
             skill_label,
             swarm_label,
         });
@@ -683,6 +687,7 @@ impl AppState {
         let request = self.context_request(&prompt);
         let preview = self.cached_preview_for(&prompt, request.root.as_deref(), false);
         let excluded = self.excluded.clone();
+        let url_mention_items = self.ready_url_mention_items();
         let project_key = self.project_key();
         let rules = applicable_rules(&self.rules, &request.workspace_name, project_key.as_deref());
         let (var_root, var_workspace) = (request.root.clone(), request.workspace_name.clone());
@@ -722,6 +727,11 @@ impl AppState {
                 return;
             };
 
+            for item in url_mention_items {
+                if !block.items.iter().any(|existing| existing.id == item.id) {
+                    block.items.push(item);
+                }
+            }
             filter_preview(&mut block, &excluded);
 
             let wants_clipboard = mentions_clipboard(&prompt)

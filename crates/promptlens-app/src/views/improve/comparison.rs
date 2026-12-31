@@ -624,14 +624,32 @@ pub(crate) fn ab_panel(
             )
         })
         .child(
-            ui.btn_ghost(
-                "ab-close",
-                ui.l.t("improve.ab_close"),
-                this.focus.get("ab-close", cx),
-            )
-            .on_activate(cx, |this, _, cx| {
-                this.st.update(cx, |s, cx| s.dismiss_ab_compare(cx));
-            }),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(crate::views::shared::origins_toggle_button(
+                    this,
+                    ui,
+                    "ab-origins-toggle",
+                    this.ab_origins_open,
+                    |this, _, cx| {
+                        this.ab_origins_open = !this.ab_origins_open;
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(
+                    ui.btn_ghost(
+                        "ab-close",
+                        ui.l.t("improve.ab_close"),
+                        this.focus.get("ab-close", cx),
+                    )
+                    .on_activate(cx, |this, _, cx| {
+                        this.ab_origins_open = false;
+                        this.st.update(cx, |s, cx| s.dismiss_ab_compare(cx));
+                    }),
+                ),
         );
 
     let render_slot = |slot: &crate::state::AbSlot, other: &crate::state::AbSlot| {
@@ -1081,6 +1099,9 @@ pub(crate) fn ab_panel(
             .children(footer)
     };
 
+    let s = this.st.read(cx);
+    let directives_bar = crate::views::shared::active_directives_strip(this, ui, s, "ab", true, cx);
+
     div()
         .id("ab-compare-panel")
         .flex()
@@ -1089,6 +1110,15 @@ pub(crate) fn ab_panel(
         .min_h_0()
         .gap(px(10.))
         .child(top_bar)
+        .children(directives_bar)
+        .when(this.ab_origins_open, |d| {
+            d.child(crate::views::shared::origins_panel(
+                ui,
+                "ab-origins-panel",
+                &ab.origins,
+                160.,
+            ))
+        })
         .child(
             div()
                 .id("ab-cards-scroll")

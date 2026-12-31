@@ -248,6 +248,38 @@ class OverlayBubbleTest {
     }
 
     @Test
+    fun hideAndScreenTogglePreserveDraftAndRestoreLiveUpdates() {
+        startBubbleOverHome()
+        graph.editor.updateText("rascunho antes da pausa")
+        val lens = balaoWindows().single()
+        shell("input tap ${(lens.left + lens.right) / 2} ${(lens.top + lens.bottom) / 2}")
+        waitUntil { balaoWindows().single().height > lens.height }
+        waitBubbleReady()
+
+        // Oculta e reexibe a sobreposição sem perder o rascunho.
+        OverlayGate.setAppVisible(true)
+        waitUntil { balaoWindows().isEmpty() }
+        OverlayGate.setAppVisible(false)
+        waitUntil { balaoWindows().size == 1 && balaoWindows().single().height > lens.height }
+        assertEquals("rascunho antes da pausa", graph.editor.snapshot().text)
+
+        // Desliga e religa a tela: o painel recolhe, preserva o rascunho e retoma atualizações vivas ao reabrir.
+        shell("input keyevent KEYCODE_SLEEP")
+        waitUntil { balaoWindows().singleOrNull()?.height == lens.height }
+        shell("input keyevent KEYCODE_WAKEUP")
+        waitUntil { balaoWindows().size == 1 }
+        waitBubbleReady()
+
+        graph.editor.updateText("rascunho apos religar")
+        val reopenedLens = balaoWindows().single()
+        shell("input tap ${(reopenedLens.left + reopenedLens.right) / 2} ${(reopenedLens.top + reopenedLens.bottom) / 2}")
+        waitUntil { balaoWindows().single().height > reopenedLens.height }
+        waitBubbleReady()
+        assertEquals("rascunho apos religar", graph.editor.snapshot().text)
+        waitValue { findNodeBounds(textOrDesc = "rascunho apos religar") }
+    }
+
+    @Test
     fun attachFromRealBubbleHidesOverlayDuringPickerAndRestoresPanelWithoutMainActivity() {
         TestAttachmentProvider.clear()
         resetSimulatedAgentState()

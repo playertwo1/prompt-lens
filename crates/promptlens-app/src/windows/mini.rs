@@ -7,8 +7,9 @@ use crate::app::{Pop, PromptLens, clipboard_image};
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
-    drag_region, dropped_attachments_banner, fallback_log_compact, handle_inline_trigger_key_down,
-    inline_trigger_popover, jump_to_latest_button, level_label_key, level_summary, model_indicator,
+    active_directives_strip, drag_region, dropped_attachments_banner, fallback_log_compact,
+    handle_inline_trigger_key_down, inline_trigger_popover, jump_to_latest_button, level_label_key,
+    level_summary, model_indicator, optimization_target_toggle, origins_panel,
     paste_recovery_banner, quick_prompts_trigger, render_mini_primary_recovery_action,
     secrets_banner_compact, setup_card_compact, truncation_banner, window_close,
 };
@@ -443,6 +444,17 @@ fn body(
         .px(px(10.))
         .py(px(MINI_BODY_PY))
         .child(context_summary_bar(this, ui, s, cx))
+        .children(active_directives_strip(this, ui, s, "mini", true, cx))
+        .when(s.origins_preview_open, |d| {
+            let prompt = this.composer_text(cx);
+            let resolved = s.resolve_editor_instructions(&prompt);
+            d.child(origins_panel(
+                ui,
+                "mini-origins-panel",
+                &resolved.origins,
+                100.,
+            ))
+        })
         .child(
             div()
                 .id("mini-composer")
@@ -488,7 +500,15 @@ fn body(
                 .flex()
                 .flex_none()
                 .items_center()
-                .child(model_indicator(this, ui, s, cx)),
+                .justify_between()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .child(model_indicator(this, ui, s, cx)),
+                )
+                .child(optimization_target_toggle(this, ui, s, cx)),
         )
         .children(clarify_panel.map(|panel| {
             div()

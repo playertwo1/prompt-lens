@@ -805,6 +805,7 @@ impl AppState {
         );
         let (request, preview) = self.prepare_enhance_context(&original_prompt, is_refinement);
         let excluded = self.excluded.clone();
+        let url_mention_items = self.ready_url_mention_items();
         let quick = self.quick.clone();
         let structure = match &quick {
             QuickSel::Structure(id) => find_structure(id, &self.structures),
@@ -860,6 +861,11 @@ impl AppState {
                 .unwrap_or(false);
             if !active {
                 return;
+            }
+            for item in url_mention_items {
+                if !block.items.iter().any(|existing| existing.id == item.id) {
+                    block.items.push(item);
+                }
             }
             // Excluir depois do orçamento evita enviar material que ficou fora da prévia.
             filter_preview(&mut block, &excluded);

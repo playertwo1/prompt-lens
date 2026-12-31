@@ -23,10 +23,10 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use promptlens_core::quick::{
     AppFilter, DeliveryMode, QuickFolder, QuickImportWarningKind, QuickPrompt, QuickRun,
-    QuickScopeFilter, SLOT_COUNT, app_filters_conflict, append_to_draft,
-    effective_app_filter_for_prompt, has_missing_starters, inline_prompt_snippets,
+    QuickScopeFilter, QuickTriggerMode, RegexTriggerError, SLOT_COUNT, app_filters_conflict,
+    append_to_draft, effective_app_filter_for_prompt, has_missing_starters, inline_prompt_snippets,
     lookup_snippet_in_prompts, replace_trigger_token, run_quick_with_library, sanitize_trigger,
-    visible_folders, visible_prompts,
+    validate_regex_trigger, visible_folders, visible_prompts,
 };
 use promptlens_core::variables::{
     Variables, cursor_rewind_steps, expand, extract_cursor, mentions_clipboard_with_snippets,
@@ -600,6 +600,7 @@ pub(crate) fn build_quick_edit_state(
             let initial = QuickEditSnapshot {
                 title: p.title.clone(),
                 trigger: trigger.clone(),
+                trigger_mode: p.trigger_mode,
                 text: p.text.clone(),
                 include_apps: include_apps.clone(),
                 exclude_apps: exclude_apps.clone(),
@@ -623,6 +624,7 @@ pub(crate) fn build_quick_edit_state(
                     slot: p.pin_slot,
                     icon: p.icon.clone(),
                     color: p.color.clone(),
+                    trigger_mode: p.trigger_mode,
                     project_only,
                     confirm_2_clicks: p.confirm_2_clicks,
                     send,
@@ -639,6 +641,7 @@ pub(crate) fn build_quick_edit_state(
             let initial = QuickEditSnapshot {
                 title: String::new(),
                 trigger: String::new(),
+                trigger_mode: QuickTriggerMode::Literal,
                 text: text.clone(),
                 include_apps: String::new(),
                 exclude_apps: String::new(),
@@ -662,6 +665,7 @@ pub(crate) fn build_quick_edit_state(
                     slot: None,
                     icon: String::new(),
                     color: String::new(),
+                    trigger_mode: QuickTriggerMode::Literal,
                     project_only: false,
                     confirm_2_clicks: false,
                     send: false,
@@ -1345,18 +1349,50 @@ impl PromptLens {
             cx.notify();
             return;
         }
+        let trigger_mode = self
+            .quick_edit
+            .as_ref()
+            .map_or(QuickTriggerMode::Literal, |e| e.trigger_mode);
         let trigger = if raw_trigger.is_empty() {
             None
         } else {
-            let Some(clean_trigger) = sanitize_trigger(&raw_trigger) else {
-                if let Some(edit) = &mut self.quick_edit {
-                    edit.trigger_error = Some("ui.err_quick_trigger_whitespace");
+            let clean_trigger = match trigger_mode {
+                QuickTriggerMode::Literal => {
+                    let Some(clean) = sanitize_trigger(&raw_trigger) else {
+                        if let Some(edit) = &mut self.quick_edit {
+                            edit.trigger_error = Some("ui.err_quick_trigger_whitespace");
+                        }
+                        self.inp
+                            .quick_trigger
+                            .update(cx, |i, cx| i.focus(window, cx));
+                        cx.notify();
+                        return;
+                    };
+                    clean
                 }
-                self.inp
-                    .quick_trigger
-                    .update(cx, |i, cx| i.focus(window, cx));
-                cx.notify();
-                return;
+                QuickTriggerMode::Regex => match validate_regex_trigger(&raw_trigger) {
+                    Ok(_) => raw_trigger.clone(),
+                    Err(err) => {
+                        let key = match err {
+                            RegexTriggerError::EmptyMatch => {
+                                "ui.err_quick_trigger_regex_empty_match"
+                            }
+                            RegexTriggerError::TooLong => "ui.err_quick_trigger_regex_too_long",
+                            RegexTriggerError::Multiline => "ui.err_quick_trigger_regex_multiline",
+                            RegexTriggerError::Empty | RegexTriggerError::InvalidSyntax(_) => {
+                                "ui.err_quick_trigger_regex_invalid"
+                            }
+                        };
+                        if let Some(edit) = &mut self.quick_edit {
+                            edit.trigger_error = Some(key);
+                        }
+                        self.inp
+                            .quick_trigger
+                            .update(cx, |i, cx| i.focus(window, cx));
+                        cx.notify();
+                        return;
+                    }
+                },
             };
             let (edit_id, edit_folder_id, scope) = {
                 let edit = self.quick_edit.as_ref().unwrap();
@@ -1375,11 +1411,19 @@ impl PromptLens {
                     &app_filter,
                 );
                 st.quick_lib.prompts.iter().any(|p| {
+                    let same_trigger = match (trigger_mode, p.trigger_mode) {
+                        (QuickTriggerMode::Literal, QuickTriggerMode::Literal) => p
+                            .trigger
+                            .as_deref()
+                            .is_some_and(|t| t.to_lowercase() == clean_lower),
+                        (QuickTriggerMode::Regex, QuickTriggerMode::Regex) => {
+                            p.trigger.as_deref() == Some(clean_trigger.as_str())
+                        }
+                        _ => false,
+                    };
                     edit_id.as_deref() != Some(p.id.as_str())
                         && p.scope == scope
-                        && p.trigger
-                            .as_deref()
-                            .is_some_and(|t| t.to_lowercase() == clean_lower)
+                        && same_trigger
                         && app_filters_conflict(
                             &candidate_filter,
                             &effective_app_filter_for_prompt(
@@ -1410,6 +1454,7 @@ impl PromptLens {
         prompt.folder_id = edit.folder_id;
         prompt.pin_slot = edit.slot;
         prompt.trigger = trigger;
+        prompt.trigger_mode = edit.trigger_mode;
         prompt.icon = edit.icon;
         prompt.color = edit.color;
         prompt.scope = scope;
@@ -1508,6 +1553,7 @@ impl PromptLens {
                         color: f.color.clone(),
                         project_only,
                         error: None,
+                        filter_error: None,
                         initial,
                     },
                 )
@@ -1531,6 +1577,7 @@ impl PromptLens {
                         color: String::new(),
                         project_only: false,
                         error: None,
+                        filter_error: None,
                         initial,
                     },
                 )
@@ -1577,6 +1624,7 @@ impl PromptLens {
         if name.is_empty() {
             if let Some(edit) = &mut self.folder_edit {
                 edit.error = Some("ui.err_folder_name_required");
+                edit.filter_error = None;
             }
             self.inp
                 .quick_folder
@@ -1584,11 +1632,11 @@ impl PromptLens {
             cx.notify();
             return;
         }
-        let Some(edit) = self.folder_edit.take() else {
+        let Some(edit_ref) = self.folder_edit.as_ref() else {
             return;
         };
-        let scope = self.st.read(cx).quick_scope(edit.project_only);
-        let existing = edit.id.as_ref().and_then(|id| {
+        let scope = self.st.read(cx).quick_scope(edit_ref.project_only);
+        let existing = edit_ref.id.as_ref().and_then(|id| {
             self.st
                 .read(cx)
                 .quick_lib
@@ -1600,11 +1648,28 @@ impl PromptLens {
         let mut folder =
             existing.unwrap_or_else(|| QuickFolder::new(String::new(), name.clone(), 0));
         folder.name = name;
-        folder.icon = edit.icon;
-        folder.color = edit.color;
+        folder.icon = edit_ref.icon.clone();
+        folder.color = edit_ref.color.clone();
         folder.scope = scope;
         folder.app_filter = app_filter;
-        self.st.update(cx, |s, cx| s.save_quick_folder(folder, cx));
+        let save_result = self.st.update(cx, |s, cx| s.save_quick_folder(folder, cx));
+        if let Err(conflicts) = save_result {
+            let triggers = conflicts.join(", ");
+            let msg = L(self.st.read(cx).lang).f(
+                "ui.err_folder_filter_trigger_conflict",
+                &[("triggers", &triggers)],
+            );
+            if let Some(edit) = &mut self.folder_edit {
+                edit.error = None;
+                edit.filter_error = Some(msg);
+            }
+            self.inp
+                .quick_folder_include_apps
+                .update(cx, |i, cx| i.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        self.folder_edit = None;
         self.refocus(window, cx);
         cx.notify();
     }
@@ -2339,6 +2404,42 @@ fn quick_editor(
         .child(ui.field_label(ui.l.t("ui.quick_trigger_label")))
         .child(
             div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    ui.pill(
+                        "qe-trigger-mode-literal",
+                        ui.l.t("ui.quick_trigger_mode_literal"),
+                        edit.trigger_mode == QuickTriggerMode::Literal,
+                        this.focus.get("qe-trigger-mode-literal", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| {
+                        if let Some(e) = &mut this.quick_edit {
+                            e.trigger_mode = QuickTriggerMode::Literal;
+                            e.trigger_error = None;
+                        }
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    ui.pill(
+                        "qe-trigger-mode-regex",
+                        ui.l.t("ui.quick_trigger_mode_regex"),
+                        edit.trigger_mode == QuickTriggerMode::Regex,
+                        this.focus.get("qe-trigger-mode-regex", cx),
+                    )
+                    .on_activate(cx, |this, _w, cx| {
+                        if let Some(e) = &mut this.quick_edit {
+                            e.trigger_mode = QuickTriggerMode::Regex;
+                            e.trigger_error = None;
+                        }
+                        cx.notify();
+                    }),
+                ),
+        )
+        .child(
+            div()
                 .font_family(ui.fonts.mono.clone())
                 .child(framed_input_state(
                     ui,
@@ -2347,6 +2448,27 @@ fn quick_editor(
                     edit.trigger_error.is_some(),
                 )),
         )
+        .when(edit.trigger_mode == QuickTriggerMode::Regex, |d| {
+            let current = this.inp.quick_trigger.read(cx).value();
+            let trimmed = current.trim();
+            if trimmed.is_empty() {
+                return d;
+            }
+            match validate_regex_trigger(trimmed) {
+                Ok(captures) if !captures.is_empty() => {
+                    let vars = captures
+                        .iter()
+                        .map(|name| format!("{{{{{name}}}}}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    d.child(
+                        ui.micro(ui.l.f("ui.quick_trigger_regex_captures", &[("vars", &vars)]))
+                            .text_color(p.text2()),
+                    )
+                }
+                _ => d,
+            }
+        })
         .when_some(edit.trigger_error, |d, key| {
             d.child(ui.field_error(ui.l.t(key)))
         })
@@ -2501,6 +2623,9 @@ fn folder_editor(
             &this.inp.quick_folder_include_apps,
             &this.inp.quick_folder_exclude_apps,
         ))
+        .when_some(edit.filter_error.as_ref(), |d, msg| {
+            d.child(ui.field_error(msg.clone()))
+        })
         .child(pick_row(ui, "ui.quick_icon_label", icon_chips))
         .child(
             div().flex().items_center().gap(px(8.)).child(
@@ -3053,6 +3178,10 @@ fn format_import_warning_detail(l: L, kind: &QuickImportWarningKind) -> String {
             "ui.quick_import_warn_invalid_trigger",
             &[("trigger", trigger)],
         ),
+        QuickImportWarningKind::InvalidRegexTrigger { trigger, reason } => l.f(
+            "ui.quick_import_warn_invalid_regex_trigger",
+            &[("trigger", trigger), ("reason", reason)],
+        ),
         QuickImportWarningKind::DuplicateTriggerInFile { trigger } => l.f(
             "ui.quick_import_warn_duplicate_trigger",
             &[("trigger", trigger)],
@@ -3254,6 +3383,13 @@ mod tests {
                     trigger: "bad trigger".into(),
                 },
                 "bad trigger",
+            ),
+            (
+                QuickImportWarningKind::InvalidRegexTrigger {
+                    trigger: ":broken(".into(),
+                    reason: "unclosed group".into(),
+                },
+                ":broken(",
             ),
             (
                 QuickImportWarningKind::DuplicateTriggerInFile {

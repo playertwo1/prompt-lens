@@ -14,6 +14,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -22,43 +24,67 @@ import androidx.compose.ui.unit.dp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.editor.FailureReason
 import io.github.playertwo1.promptlens.ui.components.LensBrokenIris
+import io.github.playertwo1.promptlens.ui.components.LensIconButton
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 
-/** Ação de recuperação contextual exibida no banner de erro de melhoria. */
+/** Ação de recuperação contextual exibida no cartão ou banner de erro de melhoria. */
 enum class ImproveRecoveryAction {
     OpenAccounts,
     Retry,
+    OpenContext,
+    OpenModes,
+    Dismiss,
 }
 
-/** Mapeia cada [FailureReason] para sua ação de recuperação (ou null quando não há botão inline). */
-fun improveRecoveryAction(reason: FailureReason): ImproveRecoveryAction? = when (reason) {
+/** Plano compartilhado de recuperação: sempre tem ação principal e pode incluir ação secundária. */
+data class ImproveRecoveryPlan(
+    val primary: ImproveRecoveryAction,
+    val secondary: ImproveRecoveryAction? = null,
+)
+
+/** Mapeia todos os 18 motivos de [FailureReason] para uma ação principal e opcional secundária. */
+fun improveRecoveryPlan(reason: FailureReason): ImproveRecoveryPlan = when (reason) {
     FailureReason.NoProvider,
     FailureReason.ReauthRequired,
     FailureReason.ChosenUnavailable,
     FailureReason.ModelRemoved,
     FailureReason.Forbidden,
-    -> ImproveRecoveryAction.OpenAccounts
+    FailureReason.Refused,
+    -> ImproveRecoveryPlan(primary = ImproveRecoveryAction.OpenAccounts)
 
     FailureReason.Offline,
     FailureReason.ServiceUnavailable,
-    FailureReason.UsageLimit,
     FailureReason.Unexpected,
-    -> ImproveRecoveryAction.Retry
+    -> ImproveRecoveryPlan(primary = ImproveRecoveryAction.Retry)
 
-    // Repetir igual daria o mesmo resultado: a pessoa precisa rever o pedido, as fontes ou as instruções.
-    FailureReason.RedactionFailed,
-    FailureReason.Refused,
-    FailureReason.OutputLimit,
-    FailureReason.RequestTooLarge,
+    FailureReason.SourceUnconfirmed -> ImproveRecoveryPlan(
+        primary = ImproveRecoveryAction.Retry,
+        secondary = ImproveRecoveryAction.OpenContext,
+    )
+
+    FailureReason.UsageLimit -> ImproveRecoveryPlan(
+        primary = ImproveRecoveryAction.Retry,
+        secondary = ImproveRecoveryAction.OpenAccounts,
+    )
+
     FailureReason.SourceBlocked,
-    FailureReason.SourceUnconfirmed,
     FailureReason.OriginsChanged,
+    FailureReason.RequestTooLarge,
+    -> ImproveRecoveryPlan(primary = ImproveRecoveryAction.OpenContext)
+
     FailureReason.SkillUnavailable,
     FailureReason.SwarmUnavailable,
-    -> null
+    -> ImproveRecoveryPlan(primary = ImproveRecoveryAction.OpenModes)
+
+    FailureReason.OutputLimit,
+    FailureReason.RedactionFailed,
+    -> ImproveRecoveryPlan(primary = ImproveRecoveryAction.Dismiss)
 }
+
+/** Ação principal de recuperação para cada [FailureReason] (nunca nula). */
+fun improveRecoveryAction(reason: FailureReason): ImproveRecoveryAction = improveRecoveryPlan(reason).primary
 
 /** Mensagem localizada para cada motivo de falha de melhoria. */
 @StringRes
@@ -91,6 +117,8 @@ internal fun improveFailureTitle(reason: FailureReason): Int = when (reason) {
     FailureReason.NoProvider -> R.string.failure_title_no_account
     FailureReason.ReauthRequired,
     FailureReason.ChosenUnavailable,
+    FailureReason.ModelRemoved,
+    FailureReason.Forbidden,
     -> R.string.failure_title_account
     FailureReason.RedactionFailed,
     FailureReason.SourceBlocked,
@@ -108,65 +136,149 @@ internal fun improveFailureDetail(reason: FailureReason): Int = when (reason) {
     else -> improveFailureMessage(reason)
 }
 
+@StringRes
+private fun ImproveRecoveryAction.labelRes(): Int = when (this) {
+    ImproveRecoveryAction.OpenAccounts -> R.string.action_open_accounts
+    ImproveRecoveryAction.Retry -> R.string.action_try_again
+    ImproveRecoveryAction.OpenContext -> R.string.action_open_context
+    ImproveRecoveryAction.OpenModes -> R.string.action_open_modes
+    ImproveRecoveryAction.Dismiss -> R.string.action_back_to_editor
+}
+
+private fun ImproveRecoveryAction.dispatch(
+    onOpenAccounts: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenContext: () -> Unit,
+    onOpenModes: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    when (this) {
+        ImproveRecoveryAction.OpenAccounts -> onOpenAccounts()
+        ImproveRecoveryAction.Retry -> onRetry()
+        ImproveRecoveryAction.OpenContext -> onOpenContext()
+        ImproveRecoveryAction.OpenModes -> onOpenModes()
+        ImproveRecoveryAction.Dismiss -> onDismiss()
+    }
+}
+
 /**
- * Falha no Início: a íris perde duas lâminas, e abaixo ficam o motivo e a saída. O rascunho continua editável
- * logo depois.
+ * Cartão compacto e dispensável de falha no Início: mantém o editor visível logo abaixo sem ocupar
+ * a tela inteira, com íris quebrada de 52 dp, botão de dispensar e ações de recuperação diretas.
  */
 @Composable
-internal fun ImproveFailure(reason: FailureReason, onOpenAccounts: () -> Unit, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+internal fun ImproveFailure(
+    reason: FailureReason,
+    onOpenAccounts: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenContext: () -> Unit = {},
+    onOpenModes: () -> Unit = {},
+    onDismiss: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
     val colors = LensTheme.colors
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        LensBrokenIris(size = 176.dp, modifier = Modifier.align(Alignment.CenterHorizontally))
-        Column(
-            modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+    val plan = improveRecoveryPlan(reason)
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, colors.divider, shape)
+            .padding(14.dp)
+            .testTag("improve_failure_card"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
         ) {
-            Text(text = stringResource(improveFailureTitle(reason)), style = LensTheme.type.title, color = colors.text)
-            Text(text = stringResource(improveFailureDetail(reason)), style = LensTheme.type.body, color = colors.textSecondary)
+            LensBrokenIris(size = 52.dp)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(text = stringResource(improveFailureTitle(reason)), style = LensTheme.type.title, color = colors.text)
+                Text(text = stringResource(improveFailureDetail(reason)), style = LensTheme.type.body, color = colors.textSecondary)
+            }
+            LensIconButton(
+                painter = painterResource(R.drawable.ic_close),
+                contentDescription = stringResource(R.string.action_dismiss_error),
+                onClick = onDismiss,
+                tint = colors.textSecondary,
+                modifier = Modifier.testTag("improve_failure_dismiss"),
+            )
         }
-        when (improveRecoveryAction(reason)) {
-            ImproveRecoveryAction.OpenAccounts -> LensPrimaryButton(stringResource(R.string.action_open_accounts), onOpenAccounts)
-            ImproveRecoveryAction.Retry -> LensPrimaryButton(stringResource(R.string.action_try_again), onRetry)
-            null -> Unit
-        }
-        // Com o limite atingido, trocar de conta ou de modelo também resolve.
-        if (reason == FailureReason.UsageLimit) {
-            LensSecondaryButton(text = stringResource(R.string.action_open_accounts), onClick = onOpenAccounts)
+        LensPrimaryButton(
+            text = stringResource(plan.primary.labelRes()),
+            onClick = { plan.primary.dispatch(onOpenAccounts, onRetry, onOpenContext, onOpenModes, onDismiss) },
+        )
+        plan.secondary?.let { secondary ->
+            LensSecondaryButton(
+                text = stringResource(secondary.labelRes()),
+                onClick = { secondary.dispatch(onOpenAccounts, onRetry, onOpenContext, onOpenModes, onDismiss) },
+            )
         }
     }
 }
 
-/** Falha no painel do balão: a mesma íris quebrada em tamanho pequeno, com o motivo e a ação ao lado. */
+/** Falha no painel do balão: mesma íris quebrada de 52 dp, botão de dispensar e plano completo de recuperação. */
 @Composable
 fun ImproveErrorBanner(
     reason: FailureReason,
     onOpenAccounts: () -> Unit,
     onRetry: () -> Unit,
+    onOpenContext: () -> Unit = {},
+    onOpenModes: () -> Unit = {},
+    onDismiss: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LensTheme.colors
-    Row(
+    val plan = improveRecoveryPlan(reason)
+    val shape = RoundedCornerShape(22.dp)
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(shape)
             .background(colors.surface)
-            .border(1.dp, colors.divider, RoundedCornerShape(22.dp))
-            .padding(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .border(1.dp, colors.divider, shape)
+            .padding(14.dp)
+            .testTag("improve_error_banner"),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        LensBrokenIris(size = 52.dp)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            LensBrokenIris(size = 52.dp)
             Text(
                 text = stringResource(improveFailureMessage(reason)),
                 style = LensTheme.type.body,
                 color = colors.text,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
             )
-            when (improveRecoveryAction(reason)) {
-                ImproveRecoveryAction.OpenAccounts -> LensSecondaryButton(stringResource(R.string.action_open_accounts), onOpenAccounts)
-                ImproveRecoveryAction.Retry -> LensSecondaryButton(stringResource(R.string.action_try_again), onRetry)
-                null -> Unit
-            }
+            LensIconButton(
+                painter = painterResource(R.drawable.ic_close),
+                contentDescription = stringResource(R.string.action_dismiss_error),
+                onClick = onDismiss,
+                tint = colors.textSecondary,
+                modifier = Modifier.testTag("improve_banner_dismiss"),
+            )
+        }
+        LensSecondaryButton(
+            text = stringResource(plan.primary.labelRes()),
+            onClick = { plan.primary.dispatch(onOpenAccounts, onRetry, onOpenContext, onOpenModes, onDismiss) },
+        )
+        plan.secondary?.let { secondary ->
+            LensSecondaryButton(
+                text = stringResource(secondary.labelRes()),
+                onClick = { secondary.dispatch(onOpenAccounts, onRetry, onOpenContext, onOpenModes, onDismiss) },
+            )
         }
     }
 }
