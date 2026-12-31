@@ -391,7 +391,9 @@ pub(crate) fn flat_popover_scroll_child_index(
     total_count: usize,
 ) -> Option<usize> {
     let scrollable_count = match pop {
-        Pop::Cli | Pop::Model | Pop::Attachments => total_count.saturating_sub(1),
+        Pop::Cli | Pop::Model | Pop::Attachments | Pop::DirectiveSkill | Pop::DirectiveSwarm => {
+            total_count.saturating_sub(1)
+        }
         Pop::Level => total_count.min(LEVELS.len()),
         Pop::MiniAnchor | Pop::Scope => return None,
         _ => total_count,
@@ -449,6 +451,8 @@ pub fn pop_len(this: &PromptLens, pop: Pop, cx: &Context<PromptLens>) -> usize {
         Pop::Attachments => s.attachments.len() + 1,
         Pop::MiniAnchor => crate::prefs::MiniAnchor::ALL.len(),
         Pop::Scope => 0,
+        Pop::DirectiveSkill => directive_skill_options(&ui, s).len() + 1,
+        Pop::DirectiveSwarm => directive_swarm_options(&ui).len() + 1,
         Pop::Style => matching_styles(&ui, s, &this.style_query).len(),
         other => menu_items(&ui, s, other).len(),
     }
@@ -811,6 +815,42 @@ pub fn pop_apply_with_shift(
                 this.set_mini_anchor(anchor, 500, window, cx);
             }
         }
+        Pop::DirectiveSkill => {
+            let options = {
+                let s = this.st.read(cx);
+                let ui = Ui {
+                    p: &crate::theme::DARK,
+                    fonts: this.fonts.clone(),
+                    l: s.l(),
+                };
+                directive_skill_options(&ui, s)
+            };
+            if let Some((_, mode)) = options.into_iter().nth(index) {
+                this.st
+                    .update(cx, |s, cx| s.set_improve_skill_mode(mode, &prompt, cx));
+            } else {
+                open_origins_from_directive_popover(this, window, cx);
+                return;
+            }
+        }
+        Pop::DirectiveSwarm => {
+            let options = {
+                let s = this.st.read(cx);
+                let ui = Ui {
+                    p: &crate::theme::DARK,
+                    fonts: this.fonts.clone(),
+                    l: s.l(),
+                };
+                directive_swarm_options(&ui)
+            };
+            if let Some((_, mode)) = options.into_iter().nth(index) {
+                this.st
+                    .update(cx, |s, cx| s.set_improve_swarm_mode(mode, &prompt, cx));
+            } else {
+                open_origins_from_directive_popover(this, window, cx);
+                return;
+            }
+        }
         Pop::Scope => return,
     }
     this.close_pop(window, cx);
@@ -963,6 +1003,7 @@ mod tests {
             prepared: None,
             context_block: None,
             assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+            origins: vec![],
             skill_label: None,
             swarm_label: None,
         };

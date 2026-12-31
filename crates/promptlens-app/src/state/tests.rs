@@ -4687,6 +4687,7 @@ fn adopt_ab_slot_is_idempotent_persists_raw_model_id_and_allows_switching_slot()
                 prepared: None,
                 context_block: None,
                 assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+                origins: vec![],
                 skill_label: None,
                 swarm_label: None,
             });
@@ -4866,6 +4867,7 @@ fn ab_compare_slots_have_independent_cancellation_tokens() {
         prepared: None,
         context_block: None,
         assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+        origins: vec![],
         skill_label: None,
         swarm_label: None,
     };
@@ -5054,6 +5056,7 @@ fn adopt_ab_slot_state_is_idempotent_and_avoids_duplicate_undo() {
         prepared: None,
         context_block: None,
         assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+        origins: vec![],
         skill_label: None,
         swarm_label: None,
     });
@@ -5128,6 +5131,7 @@ fn is_enhance_or_ab_busy_covers_single_and_ab_flows() {
         prepared: None,
         context_block: None,
         assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+        origins: vec![],
         skill_label: None,
         swarm_label: None,
     });
@@ -5355,6 +5359,7 @@ fn retry_ab_slot_preserves_slot_quick_for_adopt_ab_slot_state() {
                 prepared: Some(prepared_for_test.clone()),
                 context_block: Some(ContextBlock::default()),
                 assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+                origins: vec![],
                 skill_label: None,
                 swarm_label: None,
             });
@@ -5479,6 +5484,7 @@ fn retry_ab_slot_persists_composer_models_only_in_models_mode_and_preserves_vari
             prepared: None,
             context_block: None,
             assertions: promptlens_core::eval_structure::OutputAssertions::default(),
+            origins: vec![],
             skill_label: None,
             swarm_label: None,
         };
@@ -6621,6 +6627,7 @@ fn ab_compare_evaluates_deterministic_output_assertions_on_slot_completion() {
                         max_latency_ms: Some(500),
                         ..Default::default()
                     },
+                    origins: vec![],
                     skill_label: None,
                     swarm_label: None,
                 });
@@ -7120,6 +7127,88 @@ fn invalid_swarm_selection_fails_the_enhance_instead_of_running_without_swarm() 
     assert!(state.apply_join_error_for_gen(1, err.clone()));
     assert!(matches!(state.phase, Phase::Failed { .. }));
     assert!(!state.apply_join_error_for_gen(2, err));
+}
+
+#[test]
+fn resolve_editor_instructions_and_clear_directives_keep_origins_in_sync() {
+    use promptlens_core::skills::catalog::PLAN;
+    use promptlens_core::skills::enhance::SkillSelectionMode;
+    use promptlens_core::skills::origins::reason;
+    use promptlens_core::swarm::{SwarmSelectionMode, SwarmTemplateId};
+
+    let mut state = AppState::new();
+    let prompt = "migrar fila de envio";
+    state.set_improve_skill_mode_state(SkillSelectionMode::Manual(PLAN.into()), prompt);
+    state.set_improve_swarm_mode_state(SwarmSelectionMode::Manual(SwarmTemplateId::Boost), prompt);
+
+    let origins = state.record_previewed_origins(prompt);
+    let expected_skill_id = format!("skill:{PLAN}");
+    assert!(
+        origins
+            .iter()
+            .any(|o| o.id == expected_skill_id && o.is_active())
+    );
+    assert!(
+        origins
+            .iter()
+            .any(|o| o.id == "swarm:boost" && o.is_active())
+    );
+    assert!(
+        origins
+            .iter()
+            .any(|o| o.id == "directives:harmony" && o.reason == reason::DIRETIVAS_HARMONIA)
+    );
+    assert!(state.check_editor_origins(prompt).is_some());
+
+    // Clearing skill removes skill & harmony and refreshes previewed_origins so check_editor_origins
+    // does not falsely block.
+    state.set_improve_skill_mode_state(SkillSelectionMode::Off, prompt);
+    assert!(state.improve_skill_mode.is_off());
+    assert!(state.check_editor_origins(prompt).is_some());
+
+    let after_skill_clear = state.resolve_editor_instructions(prompt);
+    assert!(
+        !after_skill_clear
+            .origins
+            .iter()
+            .any(|o| o.id.starts_with("skill:"))
+    );
+    assert!(
+        !after_skill_clear
+            .origins
+            .iter()
+            .any(|o| o.id == "directives:harmony")
+    );
+    assert!(
+        after_skill_clear
+            .origins
+            .iter()
+            .any(|o| o.id == "swarm:boost")
+    );
+
+    state.set_improve_swarm_mode_state(SwarmSelectionMode::Off, prompt);
+    assert!(state.improve_swarm_mode.is_off());
+    assert!(state.check_editor_origins(prompt).is_some());
+
+    let after_all_clear = state.resolve_editor_instructions(prompt);
+    assert!(
+        !after_all_clear
+            .origins
+            .iter()
+            .any(|o| o.id.starts_with("skill:"))
+    );
+    assert!(
+        !after_all_clear
+            .origins
+            .iter()
+            .any(|o| o.id.starts_with("swarm:"))
+    );
+    assert!(
+        !after_all_clear
+            .origins
+            .iter()
+            .any(|o| o.id == "directives:harmony")
+    );
 }
 
 #[test]

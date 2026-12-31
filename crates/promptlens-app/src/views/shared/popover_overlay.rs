@@ -110,6 +110,18 @@ pub(super) fn popover_focus_items(
             items.push(PopoverFocusItem::Key("scope-cancel".into()));
             items
         }
+        Pop::DirectiveSkill => (0..directive_skill_options(ui, s).len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-directive-skill:{i}")))
+            .chain(std::iter::once(PopoverFocusItem::Key(
+                "pop-directive-skill-origins".into(),
+            )))
+            .collect(),
+        Pop::DirectiveSwarm => (0..directive_swarm_options(ui).len())
+            .map(|i| PopoverFocusItem::Key(format!("pop-directive-swarm:{i}")))
+            .chain(std::iter::once(PopoverFocusItem::Key(
+                "pop-directive-swarm-origins".into(),
+            )))
+            .collect(),
         Pop::Style => (0..matching_styles(ui, s, queries.style_query).len())
             .map(|i| PopoverFocusItem::Key(format!("pop-menu:{i}")))
             .collect(),
@@ -671,6 +683,10 @@ pub fn overlay(
             if mode == Mode::Mini { 360.0 } else { 460.0 },
             if mode == Mode::Mini { 268.0 } else { 440.0 },
         ),
+        Pop::DirectiveSkill | Pop::DirectiveSwarm => (
+            if mode == Mode::Mini { 280.0 } else { 300.0 },
+            if mode == Mode::Mini { 236.0 } else { 300.0 },
+        ),
         _ => (300.0, if mode == Mode::Mini { 258.0 } else { 340.0 }),
     };
     let (left, top, right, bottom): (Option<f32>, Option<f32>, Option<f32>, Option<f32>) =
@@ -679,6 +695,9 @@ pub fn overlay(
             (Mode::Floating, Pop::QuickPrompts) => (Some(14.), Some(44.), None, None),
             (Mode::Floating, Pop::Level) => (Some(150.), Some(50.), None, None),
             (Mode::Floating, Pop::Skills) => (None, Some(166.), Some(14.), None),
+            (Mode::Floating, Pop::DirectiveSkill | Pop::DirectiveSwarm) => {
+                (None, Some(166.), Some(14.), None)
+            }
             (Mode::Floating, Pop::Cli) => (None, None, Some(14.), Some(58.)),
             (_, Pop::Model | Pop::AbModelA | Pop::AbModelB | Pop::AbSlotRecoveryModel(_))
                 if this.pop_anchor.is_some() =>
@@ -736,6 +755,9 @@ pub fn overlay(
             (Mode::Workbench, _) => (Some(240.), Some(360.), None, None),
             (Mode::Floating, _) => (Some(14.), Some(50.), None, None),
             (Mode::Mini, Pop::QuickPrompts) => (Some(10.), Some(38.), None, None),
+            (Mode::Mini, Pop::DirectiveSkill | Pop::DirectiveSwarm) => {
+                (Some(10.), Some(66.), None, None)
+            }
             (Mode::Mini, Pop::Attachments) => (None, Some(66.), Some(10.), None),
             (Mode::Mini, Pop::MiniAnchor) => (
                 Some(MINI_ANCHOR_POP_LEFT),
@@ -815,6 +837,12 @@ pub fn overlay(
             .overflow_y_scroll()
             .children(crate::views::improve::scope::panel(this, ui, s, cx))
             .into_any_element(),
+        Pop::DirectiveSkill => {
+            directive_skill_popover(this, ui, s, placement.width, placement.max_height, cx)
+        }
+        Pop::DirectiveSwarm => {
+            directive_swarm_popover(this, ui, s, placement.width, placement.max_height, cx)
+        }
         other => menu_popover(
             this,
             ui,

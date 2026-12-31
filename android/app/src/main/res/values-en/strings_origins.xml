@@ -23,7 +23,9 @@
     <string name="origins_changed_review">Project, rule, or skill changed after the preview. Review origins before sending.</string>
     <string name="origins_reason_padrao_embutido">Default app instruction</string>
     <string name="origins_reason_estrutura_selecionada">Structure selected in editor</string>
-    <string name="origins_reason_skill_ativa">Skill selected in conversation</string>
+    <string name="origins_reason_skill_ativa">Active skill directive</string>
+    <string name="origins_reason_enxame_ativo">Active Swarm strategy</string>
+    <string name="origins_reason_diretivas_harmonia">Skills and Swarm harmony guidance</string>
     <string name="origins_reason_versao_fixada">Pinned previous version</string>
     <string name="origins_reason_regra_projeto">Active rule for this project</string>
     <string name="origins_reason_regra_global">Global user rule</string>

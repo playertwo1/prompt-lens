@@ -7,10 +7,11 @@ use crate::app::{Pop, PromptLens, clipboard_image};
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
-    drag_region, dropped_attachments_banner, fallback_log_compact, handle_inline_trigger_key_down,
-    inline_trigger_popover, jump_to_latest_button, level_label_key, level_summary, model_indicator,
-    paste_recovery_banner, quick_prompts_trigger, render_mini_primary_recovery_action,
-    secrets_banner_compact, setup_card_compact, truncation_banner, window_close,
+    active_directive_badges, drag_region, dropped_attachments_banner, fallback_log_compact,
+    handle_inline_trigger_key_down, inline_trigger_popover, jump_to_latest_button, level_label_key,
+    level_summary, model_indicator, paste_recovery_banner, quick_prompts_trigger,
+    render_mini_primary_recovery_action, secrets_banner_compact, setup_card_compact,
+    truncation_banner, window_close,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
@@ -43,6 +44,8 @@ const MINI_OUTER_BORDER_PX: f32 = 2.0;
 const MINI_HEADER_BORDER_B: f32 = 1.0;
 #[cfg(test)]
 const MINI_CONTEXT_BAR_H: f32 = 20.0;
+#[cfg(test)]
+const MINI_DIRECTIVES_BAR_H: f32 = 20.0;
 #[cfg(test)]
 const MINI_MODEL_INDICATOR_H: f32 = 18.0;
 #[cfg(test)]
@@ -433,6 +436,8 @@ fn body(
     let has_trigger_popover = trigger_popover.is_some();
     let clarify_panel = crate::views::improve::clarify::panel(this, ui, s, cx);
     let has_clarify = clarify_panel.is_some();
+    let directive_badges = active_directive_badges(this, ui, s, true, cx);
+    let has_directives = directive_badges.is_some();
     div()
         .flex()
         .flex_col()
@@ -443,6 +448,7 @@ fn body(
         .px(px(10.))
         .py(px(MINI_BODY_PY))
         .child(context_summary_bar(this, ui, s, cx))
+        .children(directive_badges)
         .child(
             div()
                 .id("mini-composer")
@@ -456,6 +462,8 @@ fn body(
                 .max_h(px(
                     if has_result || failed || has_trigger_popover || has_clarify {
                         MINI_COMPOSER_COMPACT_MAX_H
+                    } else if has_directives {
+                        MINI_COMPOSER_IDLE_MAX_H - 24.0
                     } else {
                         MINI_COMPOSER_IDLE_MAX_H
                     },
@@ -974,11 +982,11 @@ fn footer(
 mod tests {
     use super::{
         MINI_ANCHOR_BTN_SIZE, MINI_AUTO_HIDE_SIZE, MINI_BANNERS_MAX_H, MINI_BODY_GAP, MINI_BODY_PY,
-        MINI_COMPOSER_COMPACT_MAX_H, MINI_CONTEXT_BAR_H, MINI_DELIVERY_FOOTER_H,
-        MINI_FAILURE_FOOTER_MAX_H, MINI_HEADER_BORDER_B, MINI_HEADER_GAP, MINI_HEADER_H,
-        MINI_HEADER_PL, MINI_MODEL_INDICATOR_H, MINI_OUTER_BORDER_PX, MINI_RESULT_MIN_H,
-        MINI_STATUS_MIN_H, MINI_TO_FLOATING_SIZE, MINI_TRIGGER_POPOVER_COMPACT_MAX_H,
-        MINI_TRIGGER_POPOVER_MAX_H,
+        MINI_COMPOSER_COMPACT_MAX_H, MINI_COMPOSER_IDLE_MAX_H, MINI_CONTEXT_BAR_H,
+        MINI_DELIVERY_FOOTER_H, MINI_DIRECTIVES_BAR_H, MINI_FAILURE_FOOTER_MAX_H,
+        MINI_HEADER_BORDER_B, MINI_HEADER_GAP, MINI_HEADER_H, MINI_HEADER_PL,
+        MINI_MODEL_INDICATOR_H, MINI_OUTER_BORDER_PX, MINI_RESULT_MIN_H, MINI_STATUS_MIN_H,
+        MINI_TO_FLOATING_SIZE, MINI_TRIGGER_POPOVER_COMPACT_MAX_H, MINI_TRIGGER_POPOVER_MAX_H,
     };
     use crate::theme::MINI_SIZE;
 
@@ -1076,6 +1084,25 @@ mod tests {
         assert!(
             failure_total <= MINI_SIZE.1,
             "mini failure trigger popover height {failure_total}px exceeds viewport {}px",
+            MINI_SIZE.1
+        );
+    }
+
+    #[test]
+    fn mini_idle_composer_stays_in_view_with_active_directive_badges() {
+        // 4 body children (context bar, directives bar, composer, model indicator) -> 3 gaps.
+        let total = MINI_OUTER_BORDER_PX
+            + (MINI_HEADER_H + MINI_HEADER_BORDER_B)
+            + (MINI_BODY_PY * 2.0)
+            + MINI_CONTEXT_BAR_H
+            + MINI_DIRECTIVES_BAR_H
+            + (MINI_COMPOSER_IDLE_MAX_H - 24.0)
+            + MINI_MODEL_INDICATOR_H
+            + (MINI_BODY_GAP * 3.0)
+            + MINI_DELIVERY_FOOTER_H;
+        assert!(
+            total <= MINI_SIZE.1,
+            "mini idle height with active directives {total}px exceeds viewport {}px",
             MINI_SIZE.1
         );
     }

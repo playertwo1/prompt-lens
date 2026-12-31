@@ -208,6 +208,7 @@ pub struct AbCompareState {
     pub prepared: Option<Arc<PreparedAbJob>>,
     pub context_block: Option<ContextBlock>,
     pub assertions: OutputAssertions,
+    pub origins: Vec<InstructionOrigin>,
     pub skill_label: Option<String>,
     pub swarm_label: Option<String>,
 }
@@ -634,6 +635,7 @@ impl AppState {
             .find(|p| p.id == model_b)
             .map_or_else(|| model_b.clone(), |p| p.label.clone());
 
+        let resolved_origins = self.resolve_editor_instructions(&prompt).origins;
         let skill_label = self.active_skill_directive_label();
         let swarm_label = self.active_swarm_directive_label();
 
@@ -675,6 +677,7 @@ impl AppState {
             prepared: None,
             context_block: None,
             assertions: self.ab_assertions.clone().sanitize(),
+            origins: resolved_origins,
             skill_label,
             swarm_label,
         });

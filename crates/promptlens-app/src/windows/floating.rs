@@ -8,12 +8,12 @@ use crate::app::{Pop, PromptLens};
 use crate::state::{AppState, Mode, Phase, Tab};
 use crate::theme::{RADIUS_LG, TEXT_MICRO, TITLEBAR_HEIGHT};
 use crate::views::shared::{
-    brand, composer_card, context_strip, delivery_bar, drag_region, dropped_attachments_banner,
-    expand_button, failure_view, fallback_log, level_pill, model_indicator,
-    optimization_target_toggle, overlay, paste_recovery_banner, progress_view, project_pill,
-    quick_pills, quick_prompts_trigger, result_badge, result_body_card, result_header,
-    secrets_banner, settings_button, setup_card, shortcut_hint, streaming_badge, truncation_banner,
-    window_controls,
+    active_directive_badges, brand, composer_card, context_strip, delivery_bar, drag_region,
+    dropped_attachments_banner, expand_button, failure_view, fallback_log, level_pill,
+    model_indicator, optimization_target_toggle, overlay, paste_recovery_banner, progress_view,
+    project_pill, quick_pills, quick_prompts_trigger, result_badge, result_body_card,
+    result_header, secrets_banner, settings_button, setup_card, shortcut_hint, streaming_badge,
+    truncation_banner, window_controls,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
@@ -223,8 +223,10 @@ fn input_body(this: &PromptLens, ui: &Ui, s: &AppState, cx: &Context<PromptLens>
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(6.))
+                                .children(active_directive_badges(this, ui, s, false, cx))
                                 .child(scope_btn)
                                 .when(!has_slots, |d| {
                                     d.child(quick_prompts_trigger(this, ui, false, cx))

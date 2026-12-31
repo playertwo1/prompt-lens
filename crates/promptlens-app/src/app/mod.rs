@@ -329,6 +329,7 @@ pub struct PromptLens {
     /// Limite atual de modelos visíveis no catálogo da conta aberta em Modelos.
     pub models_account_visible_limit: usize,
     pub ab_diff_mode: AbDiffMode,
+    pub ab_origins_open: bool,
     pub history_diff: bool,
     pub filters_open: bool,
     pub context_strip_expanded: bool,
