@@ -9,8 +9,9 @@ use crate::theme::{RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MICRO, TEXT_SMALL};
 use crate::views::shared::{
     drag_region, dropped_attachments_banner, fallback_log_compact, handle_inline_trigger_key_down,
     inline_trigger_popover, jump_to_latest_button, level_label_key, level_summary, model_indicator,
-    paste_recovery_banner, quick_prompts_trigger, render_mini_primary_recovery_action,
-    secrets_banner_compact, setup_card_compact, truncation_banner, window_close,
+    optimization_target_toggle, paste_recovery_banner, quick_prompts_trigger,
+    render_mini_primary_recovery_action, secrets_banner_compact, setup_card_compact,
+    truncation_banner, window_close,
 };
 use crate::widgets::{KeyboardControl as _, Ui};
 use gpui::{
@@ -26,8 +27,10 @@ const MINI_ANCHOR_BTN_SIZE: f32 = 22.0;
 const MINI_AUTO_HIDE_SIZE: f32 = 22.0;
 const MINI_TO_FLOATING_SIZE: f32 = 26.0;
 
+const MINI_BODY_PX: f32 = 10.0;
 const MINI_BODY_PY: f32 = 6.0;
 const MINI_BODY_GAP: f32 = 4.0;
+const MINI_META_ROW_GAP: f32 = 6.0;
 const MINI_COMPOSER_IDLE_MAX_H: f32 = 150.0;
 const MINI_COMPOSER_COMPACT_MAX_H: f32 = 58.0;
 const MINI_TRIGGER_POPOVER_MAX_H: f32 = 112.0;
@@ -44,7 +47,7 @@ const MINI_HEADER_BORDER_B: f32 = 1.0;
 #[cfg(test)]
 const MINI_CONTEXT_BAR_H: f32 = 20.0;
 #[cfg(test)]
-const MINI_MODEL_INDICATOR_H: f32 = 18.0;
+const MINI_MODEL_INDICATOR_H: f32 = 22.0;
 #[cfg(test)]
 const MINI_DELIVERY_FOOTER_H: f32 = 47.0;
 
@@ -440,7 +443,7 @@ fn body(
         .min_h_0()
         .overflow_hidden()
         .gap(px(MINI_BODY_GAP))
-        .px(px(10.))
+        .px(px(MINI_BODY_PX))
         .py(px(MINI_BODY_PY))
         .child(context_summary_bar(this, ui, s, cx))
         .child(
@@ -485,10 +488,16 @@ fn body(
         }))
         .child(
             div()
+                .id("mini-meta-row")
                 .flex()
                 .flex_none()
                 .items_center()
-                .child(model_indicator(this, ui, s, cx)),
+                .justify_between()
+                .gap(px(MINI_META_ROW_GAP))
+                .min_w_0()
+                .w_full()
+                .child(model_indicator(this, ui, s, cx))
+                .child(optimization_target_toggle(this, ui, s, cx)),
         )
         .children(clarify_panel.map(|panel| {
             div()
@@ -973,12 +982,12 @@ fn footer(
 #[cfg(test)]
 mod tests {
     use super::{
-        MINI_ANCHOR_BTN_SIZE, MINI_AUTO_HIDE_SIZE, MINI_BANNERS_MAX_H, MINI_BODY_GAP, MINI_BODY_PY,
-        MINI_COMPOSER_COMPACT_MAX_H, MINI_CONTEXT_BAR_H, MINI_DELIVERY_FOOTER_H,
+        MINI_ANCHOR_BTN_SIZE, MINI_AUTO_HIDE_SIZE, MINI_BANNERS_MAX_H, MINI_BODY_GAP, MINI_BODY_PX,
+        MINI_BODY_PY, MINI_COMPOSER_COMPACT_MAX_H, MINI_CONTEXT_BAR_H, MINI_DELIVERY_FOOTER_H,
         MINI_FAILURE_FOOTER_MAX_H, MINI_HEADER_BORDER_B, MINI_HEADER_GAP, MINI_HEADER_H,
-        MINI_HEADER_PL, MINI_MODEL_INDICATOR_H, MINI_OUTER_BORDER_PX, MINI_RESULT_MIN_H,
-        MINI_STATUS_MIN_H, MINI_TO_FLOATING_SIZE, MINI_TRIGGER_POPOVER_COMPACT_MAX_H,
-        MINI_TRIGGER_POPOVER_MAX_H,
+        MINI_HEADER_PL, MINI_META_ROW_GAP, MINI_MODEL_INDICATOR_H, MINI_OUTER_BORDER_PX,
+        MINI_RESULT_MIN_H, MINI_STATUS_MIN_H, MINI_TO_FLOATING_SIZE,
+        MINI_TRIGGER_POPOVER_COMPACT_MAX_H, MINI_TRIGGER_POPOVER_MAX_H,
     };
     use crate::theme::MINI_SIZE;
 
@@ -1077,6 +1086,22 @@ mod tests {
             failure_total <= MINI_SIZE.1,
             "mini failure trigger popover height {failure_total}px exceeds viewport {}px",
             MINI_SIZE.1
+        );
+    }
+
+    #[test]
+    fn mini_meta_row_horizontal_budget_fits_380px_width_without_clipping_model_indicator() {
+        // Inner body width at 380px: 380 - 2 (outer border) - 20 (px(10.) * 2) = 358px.
+        // Compact optimization_target_toggle (worst-case PT-BR: "Prompt de usuário" + "System prompt"
+        // at 11px TEXT_MICRO, px(6.) + 2px border per pill, p(1.) + border(1.) + gap(2.) container)
+        // takes ~210px, leaving >= 140px for the flexible truncating model_indicator.
+        let inner_body_w = MINI_SIZE.0 - MINI_OUTER_BORDER_PX - (MINI_BODY_PX * 2.0);
+        let compact_target_toggle_max_w = 210.0;
+        let min_model_indicator_w = 120.0;
+        let remaining_for_model = inner_body_w - compact_target_toggle_max_w - MINI_META_ROW_GAP;
+        assert!(
+            remaining_for_model >= min_model_indicator_w,
+            "mini model_indicator width {remaining_for_model}px < floor {min_model_indicator_w}px"
         );
     }
 }
