@@ -714,7 +714,7 @@ mod tests {
         );
         assert!(BASE.contains("Complete every part of this task before you end your turn. When a command fails or times out, find the cause and retry or try another way rather than stopping."));
         assert!(BASE.ends_with("the evidence rule above is enough for it."));
-        assert_eq!(BASE.lines().filter(|l| l.starts_with("- ")).count(), 22);
+        assert_eq!(BASE.lines().filter(|l| l.starts_with("- ")).count(), 23);
         assert!(!BASE.contains('\r'));
     }
 
@@ -1162,5 +1162,28 @@ mod tests {
                 assert_eq!(agent_hint(agent), case["hint"].as_str());
             }
         }
+    }
+
+    #[test]
+    fn long_detailed_request_is_edited_not_rewritten_and_sent_whole() {
+        let cases = crate::eval_structure::parse_eval_cases_json(include_str!(
+            "../../../../docs/qa/refinamento/casos-melhorar.json"
+        ))
+        .unwrap();
+        let request = &cases
+            .iter()
+            .find(|c| c.id == "pedido-longo-detalhado")
+            .unwrap()
+            .request;
+        assert!(request.chars().count() > 7_000);
+        let context = crate::context::ContextBlock::default();
+        let input = build_enhance_input(&EnhanceParams::new(request, &context));
+        assert!(input.system.contains("A request that is already detailed"));
+        assert!(input.system.contains("Say each thing once"));
+        assert!(
+            input
+                .user
+                .contains(&format!("<request>\n{request}\n</request>"))
+        );
     }
 }
