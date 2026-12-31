@@ -102,12 +102,23 @@ private fun LibraryNotice(state: LibraryState) {
     LensNote(text = text, modifier = Modifier.padding(bottom = 12.dp))
 }
 
-/** Início da Biblioteca: Prompts rápidos e Regras. */
+/** Início da Biblioteca: baralho com os prompts mais à mão e as listas de Prompts rápidos, Regras e Skills. */
 @Composable
-fun LibraryHomeContent(state: LibraryState, onOpenPrompts: () -> Unit, onOpenRules: () -> Unit, onOpenSkills: () -> Unit) {
+fun LibraryHomeContent(
+    state: LibraryState,
+    onOpenPrompts: () -> Unit,
+    onOpenRules: () -> Unit,
+    onOpenSkills: () -> Unit,
+    onInsertPrompt: (QuickPrompt) -> Unit = {},
+    onEditPrompt: (QuickPrompt) -> Unit = {},
+) {
     val colors = LensTheme.colors
     LensScreenTitle(text = stringResource(R.string.area_biblioteca))
     LibraryNotice(state)
+    val deck = remember(state.quick.prompts) { deckPrompts(state.quick.prompts) }
+    if (deck.isNotEmpty()) {
+        PromptDeck(deck, onUse = onInsertPrompt, onEdit = onEditPrompt, modifier = Modifier.padding(bottom = 14.dp))
+    }
     LensListRow(
         headline = stringResource(R.string.library_prompts_title),
         supporting = stringResource(R.string.library_prompts_detail, state.quick.prompts.size),
@@ -272,6 +283,7 @@ fun PromptEditorContent(
             minHeight = 56.dp,
             counter = stringResource(R.string.prompt_counter, validation.titleCount, MAX_QUICK_TITLE_CHARS),
             fieldDescription = stringResource(R.string.prompt_title_label),
+            framed = false,
         )
         LensSectionTitle(text = stringResource(R.string.prompt_text_label), modifier = Modifier.padding(top = 12.dp))
         LensEditorField(
@@ -281,6 +293,7 @@ fun PromptEditorContent(
             minHeight = 200.dp,
             counter = stringResource(R.string.prompt_counter, validation.textCount, MAX_QUICK_TEXT_CHARS),
             fieldDescription = stringResource(R.string.prompt_text_label),
+            framed = false,
         )
         if (limitError != null) {
             LensNote(
@@ -480,8 +493,9 @@ fun RulesContent(repo: LibraryRepository, state: LibraryState) {
     var editorOpen by rememberSaveable { mutableStateOf(false) }
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var saveFailed by rememberSaveable { mutableStateOf(false) }
+    LensScreenTitle(text = stringResource(R.string.library_rules_title))
     LibraryNotice(state)
-    LensCaption(text = stringResource(R.string.rules_caption))
+    LensCaption(text = stringResource(R.string.rules_caption), modifier = Modifier.padding(bottom = 16.dp))
     if (editorOpen) {
         key(editingId) {
             val existing = state.rules.firstOrNull { it.id == editingId }
@@ -562,6 +576,7 @@ private fun RuleEditor(
         minHeight = 120.dp,
         counter = stringResource(R.string.prompt_counter, length, MAX_RULE_CHARS),
         fieldDescription = stringResource(R.string.rules_placeholder),
+        framed = false,
     )
     if (saveFailed) {
         LensNote(text = stringResource(R.string.library_notice_save_failed), modifier = Modifier.padding(top = 12.dp))

@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.playertwo1.promptlens.R
 import io.github.playertwo1.promptlens.ui.components.LensPreviews
+import io.github.playertwo1.promptlens.ui.theme.LensBrand
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import io.github.playertwo1.promptlens.ui.theme.PromptLensTheme
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
@@ -100,14 +101,14 @@ private fun SlotOption(
     val shape = LensTheme.shapes.control
     val textColor: Color = when {
         !enabled -> colors.control
-        selected -> colors.accent
+        selected -> LensBrand.Ink
         else -> colors.textSecondary
     }
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = SlotOptionMinHeight)
             .clip(shape)
-            .background(if (selected) colors.accent.copy(alpha = SELECTED_ALPHA) else Color.Transparent)
+            .background(if (selected) LensBrand.Orange else Color.Transparent)
             .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .then(
                 if (description != null) Modifier.semantics { contentDescription = description } else Modifier,
@@ -130,7 +131,6 @@ private fun SlotOption(
 }
 
 private val SlotOptionMinHeight = 48.dp
-private const val SELECTED_ALPHA = 0.16f
 
 @LensPreviews
 @Composable

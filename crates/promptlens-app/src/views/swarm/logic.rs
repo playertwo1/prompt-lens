@@ -1166,6 +1166,7 @@ mod tests {
                 source: None,
             }],
             lean_mode: true,
+            role_contracts: Vec::new(),
         };
         let new_notes = vec![SwarmContextNote {
             label: "New chat".to_string(),

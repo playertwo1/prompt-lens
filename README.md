@@ -1,242 +1,229 @@
 <p align="center">
-  <img src="assets/promptlens-icon.png" alt="PromptLens" width="92">
+  <img src="assets/promptlens-icon.png" alt="Ícone do PromptLens" width="92">
 </p>
 
 <h1 align="center">PromptLens</h1>
 
-<p align="center"><strong>Escreva uma ideia, escolha o contexto, comande agentes e leve o resultado de volta ao seu editor — no Windows e no Android.</strong></p>
+<p align="center"><strong>Escreva uma ideia curta, receba um prompt pronto e cole de volta no app em que você estava. No Windows e no Android.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/playertwo1/prompt-lens/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/Release-v0.3.0-F97316?style=for-the-badge" alt="Release v0.3.0"></a>
-  <a href="docs/roadmap/V3-WINDOWS.md"><img src="https://img.shields.io/badge/Windows%20V3-Rust%20%2B%20GPUI-FB923C?style=for-the-badge" alt="Windows V3 Rust GPUI"></a>
-  <a href="docs/roadmap/V2-ANDROID.md"><img src="https://img.shields.io/badge/Android%20V2-Codex%20%2B%20Claude%20OAuth-38BDF8?style=for-the-badge" alt="Android V2 Codex + Claude OAuth"></a>
-  <a href="ROADMAP.md"><img src="https://img.shields.io/badge/Spec--Driven-S0%E2%80%93S5%20%C2%B7%20Verificador-10B981?style=for-the-badge" alt="Spec-Driven S0-S5"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/tag/windows-v0.4.7"><img src="https://img.shields.io/badge/Windows-0.4.7-FB923C?style=for-the-badge" alt="Baixar para Windows, versão 0.4.7"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/releases/tag/android-v0.5.0"><img src="https://img.shields.io/badge/Android-0.5.0-FB923C?style=for-the-badge" alt="Baixar para Android, versão 0.5.0"></a>
+  <a href="https://github.com/playertwo1/prompt-lens/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/playertwo1/prompt-lens/ci.yml?branch=main&style=for-the-badge&label=CI" alt="Estado do CI na branch main"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/Licen%C3%A7a-MIT-475569?style=for-the-badge" alt="Licença MIT"></a>
 </p>
 
-<p align="center">
-  <a href="#arquitetura-3d">Arquitetura 3D</a> ·
-  <a href="#o-que-o-promptlens-faz">O que faz</a> ·
-  <a href="#galeria-visual--windows-e-android-v2">Galeria Visual</a> ·
-  <a href="#como-usar-no-windows">Como usar no Windows</a> ·
-  <a href="#como-usar-no-android-v2">Como usar no Android</a> ·
-  <a href="docs/MANUAL-MCP-E-GITHUB.md">Manual MCP &amp; GitHub (para iniciantes)</a> ·
-  <a href="#desenvolvimento-orientado-a-especificações">Spec-Driven</a>
-</p>
+![PromptLens no Windows: a ideia original à esquerda e o prompt melhorado à direita](docs/design/readme/windows-resultado.png)
 
----
+O PromptLens pega um pedido como *"Corrija o erro de login"* e devolve um prompt com investigação, requisitos e restrições. Ele usa a IA que você já tem e, se você quiser, o contexto do seu projeto. Você revisa o resultado antes de usar.
 
-## Arquitetura 3D
+## Sumário
 
-<p align="center">
-  <img src="docs/design/promptlens-arquitetura-3d.svg" alt="Arquitetura 3D em 4 camadas do PromptLens (Windows GPUI e Android V2)" width="100%">
-</p>
+- [O que ele faz](#o-que-ele-faz)
+- [Windows](#windows): [instalar](#instalar-no-windows) · [usar](#usar-no-windows) · [atalhos](#atalhos)
+- [Android](#android): [instalar](#instalar-no-android) · [usar](#usar-no-android) · [balão flutuante](#balão-flutuante)
+- [Skills e Enxame](#skills-e-enxame)
+- [Contexto e privacidade](#contexto-e-privacidade)
+- [Novidades da 0.5.0](#novidades-da-050)
+- [Como funciona](#como-funciona)
+- [Compilar e contribuir](#compilar-e-contribuir)
+
+## O que ele faz
+
+| | Windows | Android |
+|---|---|---|
+| **Abrir sobre outro app** | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Espaço</kbd> | Balão flutuante, menu de texto selecionado, Compartilhar ou teclado do PromptLens |
+| **IA usada** | Claude Code, Codex CLI ou Agy CLI já instalados, APIs e servidores locais | Codex com a conta do ChatGPT (experimental), Claude API ou Gemini API |
+| **Melhorar prompt** | Prompt de usuário ou de sistema, refinar, ver alterações e comparar A/B | Prompt de usuário ou de sistema |
+| **Quick Prompts** | Trechos prontos, sem IA e sem rede, com 8 slots | Também com 8 slots, na Biblioteca |
+| **Skills e Enxame** | Sim | Sim |
+| **Agentes, projetos e GitHub** | Sim | Sim |
+
+## Windows
+
+### Instalar no Windows
+
+1. Abra a [versão 0.4.7](https://github.com/playertwo1/prompt-lens/releases/tag/windows-v0.4.7), baixe `PromptLens-v0.4.7-windows-x64.zip` e extraia tudo em uma pasta.
+2. No PowerShell, dentro dessa pasta, execute:
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\install-local.ps1
+   ```
+
+O instalador copia o app para `%LOCALAPPDATA%\PromptLens` e cria atalhos no Menu Iniciar e na Área de Trabalho. Para só experimentar, baixe o `.exe` da mesma página e abra direto.
+
+### Usar no Windows
+
+1. **Escolha a IA.** Clique em **Expandir** e abra **Modelos** (<kbd>Alt</kbd>+<kbd>3</kbd>). O app detecta as CLIs instaladas. Também dá para cadastrar uma API ou um servidor local.
+2. **Chame o app.** Em qualquer janela, pressione <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Espaço</kbd> e escreva a ideia.
+3. **Inclua o projeto, se precisar.** <kbd>Ctrl</kbd>+<kbd>O</kbd> escolhe a pasta e <kbd>Ctrl</kbd>+<kbd>L</kbd> muda o nível de contexto.
+4. **Melhore.** Pressione <kbd>Enter</kbd>. Se faltar algo importante, o app pode perguntar antes; responda ou clique em **Seguir assim mesmo**.
+5. **Cole.** <kbd>Ctrl</kbd>+<kbd>Enter</kbd> coloca o resultado na janela em que você estava, sem enviar.
+
+<table>
+  <tr>
+    <td width="66%" align="center"><img src="docs/design/readme/windows-flutuante.png" alt="Janela flutuante com a ideia, os modos e os slots de Quick Prompts"><br><sub><strong>Flutuante:</strong> abre com o atalho global</sub></td>
+    <td width="34%" align="center"><img src="docs/design/readme/windows-mini.png" alt="Modo Mini com o pedido, o resultado e o botão Colar"><br><sub><strong>Mini:</strong> o essencial em um canto da tela</sub></td>
+  </tr>
+</table>
+
+![Tela Quick Prompts com slots, busca e cartões prontos para usar](docs/design/readme/windows-quick-prompts.png)
+
+### Atalhos
+
+| Atalho | Ação |
+|---|---|
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Espaço</kbd> | Abrir o PromptLens |
+| <kbd>Enter</kbd> | Melhorar |
+| <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Colar de volta |
+| <kbd>Ctrl</kbd>+<kbd>R</kbd> | Gerar de novo |
+| <kbd>Ctrl</kbd>+<kbd>K</kbd> | Quick Prompts |
+| <kbd>Ctrl</kbd>+<kbd>1</kbd> a <kbd>8</kbd> | Usar um slot |
+| <kbd>Ctrl</kbd>+<kbd>/</kbd> | Skills |
+| <kbd>Ctrl</kbd>+<kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>L</kbd> | Escolher a pasta / mudar o nível de contexto |
+| <kbd>Alt</kbd>+<kbd>0</kbd> a <kbd>9</kbd> | Trocar de tela (o número aparece no menu lateral) |
+| <kbd>Esc</kbd> | Fechar para a bandeja |
+
+## Android
+
+<table>
+  <tr>
+    <td width="25%" align="center"><img src="docs/design/readme/android-inicio.png" alt="Início do app com o rascunho e o seletor de modo"><br><sub><strong>Início</strong></sub></td>
+    <td width="25%" align="center"><img src="docs/design/readme/android-contexto.png" alt="Tela Contexto no nível Padrão, com limite de 3000 tokens"><br><sub><strong>Contexto</strong></sub></td>
+    <td width="25%" align="center"><img src="docs/design/readme/android-biblioteca.png" alt="Biblioteca com prompts rápidos, regras e Skills"><br><sub><strong>Biblioteca</strong></sub></td>
+    <td width="25%" align="center"><img src="docs/design/readme/android-ajustes.png" alt="Configurações com tema, balão flutuante e contas"><br><sub><strong>Ajustes</strong></sub></td>
+  </tr>
+</table>
+
+### Instalar no Android
+
+Precisa de Android 8.0 ou mais novo.
+
+1. No celular, abra a [versão 0.5.0](https://github.com/playertwo1/prompt-lens/releases/tag/android-v0.5.0) e baixe `PromptLens-v0.5.0-android.apk`.
+2. Abra o arquivo e permita a instalação por essa fonte quando o Android perguntar.
+
+### Usar no Android
+
+1. **Conecte uma IA** em **Ajustes → Contas e modelos**:
+   - **Codex (experimental):** entra com sua conta do ChatGPT pelo navegador. O app não vê sua senha.
+   - **Claude (API)** ou **Gemini (API):** cole uma chave de API.
+2. **Escreva a ideia** no Início e gire o seletor para escolher o modo. **Auto** decide pelo texto.
+3. **Ajuste o contexto**, se precisar, no indicador do canto superior.
+4. **Toque no centro do seletor** para melhorar.
+
+A assinatura do Claude e o Antigravity aparecem como indisponíveis no Android. Para usar o Claude, conecte uma chave de API.
+
+### Balão flutuante
+
+Ligue em **Ajustes → Balão flutuante** e permita a sobreposição a outros apps.
+
+- **Toque** para abrir o painel sobre o app atual.
+- **Segure** para ver os atalhos **Melhorar**, **Agente** e **Abrir app**.
+- **Arraste** para mudar de lugar; ele fica preso na borda.
+
+O Android esconde o balão em algumas telas protegidas, como as Configurações do sistema.
+
+<table>
+  <tr>
+    <td width="33%" align="center"><img src="docs/design/readme/android-balao-atalhos.png" alt="Balão sobre o app Relógio com os atalhos Melhorar, Agente e Abrir app"><br><sub><strong>Segurar:</strong> atalhos</sub></td>
+    <td width="33%" align="center"><img src="docs/design/readme/android-balao-painel.png" alt="Painel do PromptLens aberto sobre a tela inicial do celular"><br><sub><strong>Tocar:</strong> painel</sub></td>
+    <td width="33%" align="center"><img src="docs/design/readme/android-contas.png" alt="Tela Contas e modelos com Codex, Claude API e Gemini API"><br><sub><strong>Contas e modelos</strong></sub></td>
+  </tr>
+</table>
+
+## Skills e Enxame
+
+**Skills** ajudam a amadurecer a ideia antes do prompt final: Questionário, Grill Me, Brainstorm, Avaliar ideia, Investigar bug, Planejar e Revisar prompt, entre outras.
+
+**Enxame** gera um prompt que divide o trabalho entre vários agentes. São 7 padrões, como implementação paralela, verificação entre modelos e correção de testes. O PromptLens só escreve o prompt: nenhum agente é iniciado por essa tela.
+
+Ao gerar, escolha como aplicar: **Manual** (você seleciona), **Combinado** (junta mais de um) ou **Automático** (a IA escolhe pelo pedido).
+
+<table>
+  <tr>
+    <td width="40%" align="center"><img src="docs/design/readme/windows-skills.png" alt="Tela Skills no Windows com a skill Questionário aberta"><br><sub><strong>Skills no Windows</strong></sub></td>
+    <td width="40%" align="center"><img src="docs/design/readme/windows-enxame.png" alt="Tela Enxame no Windows com o padrão Implementação paralela"><br><sub><strong>Enxame no Windows</strong></sub></td>
+    <td width="20%" align="center"><img src="docs/design/readme/android-enxame.png" alt="Escolha do padrão de enxame no Android"><br><sub><strong>Enxame no Android</strong></sub></td>
+  </tr>
+</table>
+
+## Contexto e privacidade
+
+O nível define quanto do projeto pode ir junto com o pedido:
+
+| Nível | Limite aproximado |
+|---|---|
+| Desligado | nada |
+| Básico | 250 tokens |
+| Padrão | 3.000 tokens |
+| Profundo | 7.000 tokens |
+| Máximo | 11.250 tokens |
+
+- Segredos reconhecidos, como chaves e tokens, são mascarados antes do envio. Confira a prévia: nenhuma detecção é perfeita.
+- Suas chaves ficam no Gerenciador de Credenciais do Windows ou cifradas no Android com o Keystore.
+- O texto vai para a IA que você escolheu. Com um servidor local no Windows, ele não precisa sair do computador.
+- Nos agentes, você define a autonomia: Supervisionado, Moderado ou Avançado.
+
+Para ligar o GitHub ou servidores MCP, siga o [manual passo a passo para iniciantes](docs/MANUAL-MCP-E-GITHUB.md).
+
+## Novidades da 0.5.0
+
+> A 0.5.0 entrega toda a trilha **Composição de prompts, skills e enxames (C0–C5)** no Windows e no Android, com release Android publicada em `android-v0.5.0`. No Windows, a última versão publicada continua sendo a 0.4.7; os itens de Windows abaixo estão na branch `main`.
+
+- **Seleção verificável de Skills (C1)** (Windows e Android): valida IDs contra o conjunto elegível enviado, deduplica na ordem original, distingue lista vazia válida de resposta legada sem cabeçalho e separa proveniência («sugerida pelo resumo», «instruções incluídas» e «invocação confirmada pelo destino»).
+- **Descoberta unificada e argumentos preservados (C2)** (Windows e Android): coleta e montagem usam a mesma resolução exata → alias único (`- _ :` ↔ `.`) com detecção de colisão sem desempate silencioso; indexa `SKILL.md` aninhados, frontmatter `name:` e segunda raiz `agent-teams` (Windows); protege argumentos com espaços/aspas, ordem, dependências condicionais e autorização prévia.
+- **Catálogo inteligente, shortlist e conflitos (C3)** (Windows e Android): separa resumo visível de gatilhos positivos/negativos, entradas, entregas e incompatibilidades nas 8 skills embutidas; inclui filtro contextual, shortlist local, conflitos explícitos em modo Combinado, referências textuais sob orçamento e diagnóstico local do catálogo.
+- **Skills por papel e entregas encadeadas (C4)** (Windows e Android): vincula `SkillRef` opcional a cada papel com produtor, consumidor, entradas obrigatórias, prova de aceite e condição de parada, validando ciclos, inversão de ordem, conflito de escrita, versão/digest e suporte de delegação por destino.
+- **Conselheiro estendido e pilotos de colaboração (C5)** (Windows e Android): conselheiro considera dependências, conversa direta entre pares, orçamento e suporte do destino (favorecendo agente único em empate/restrição); inclui perfis piloto opt-in *Acordo de interface* e *Reconciliação sobre versão fixa*.
+
+Também chegaram desde a 0.4.7:
+
+- **Visual novo e perguntas antes de melhorar** (Android, 0.4.9): telas atualizadas e cartão redesenhado.
+
+- **Prompt de sistema** (Windows e Android): melhora prompts de sistema, Skills e arquivos de regras.
+- **Contagem de tokens** (Windows e Android): por família de modelo, com orçamento de contexto personalizado.
+- **Skills e Enxame** (Windows e Android): dá para cancelar a geração, e o rascunho não é sobrescrito.
+- **Gatilhos por aplicativo** (Windows): cada snippet pode valer só em alguns programas.
+- **Desfazer expansão** (Windows): <kbd>Backspace</kbd> logo após expandir um gatilho traz de volta o que você digitou.
+
+## Como funciona
 
 ```mermaid
 flowchart LR
-    subgraph UI["Camada de Interface"]
-        W["Windows GPUI V3<br/>Flutuante · Workbench (Alt+7 Agentes) · Mini"]
-        A["Android V2<br/>Balão · Painel · Teclado · Captura"]
-    end
-
-    subgraph CORE["Núcleo & Orquestração"]
-        CTX["Motor de Contexto<br/>5 níveis + .specify/feature.json"]
-        AUT["Autonomia (W1 / A4a)<br/>Supervisionado · Moderado · Avançado"]
-        ROT["Roteamento & Cotas (W2 / A4b-c)<br/>Reservas · Fallback · Simulador"]
-        SWM["Enxame (W7 / A8h-k)<br/>Paralelismo · Isolamento · Auditoria"]
-    end
-
-    subgraph CONN["Conectores & Segurança"]
-        CODEX["Codex + Claude OAuth (PKCE)<br/>+ CLIs / APIs / Local"]
-        PROJ["Projetos & Diff (W4 / A8a)<br/>Conflito · Backup · Sandbox"]
-        GH["GitHub Integrado (W5 / A8b-g)<br/>PRs · Issues · Checks · Releases"]
-        SEC["Credential Mgr / Keystore<br/>Redação de Segredos · MCP (W6 / A4i-k)"]
-    end
-
-    W --> CTX
-    W --> AUT
-    A --> CTX
-    A --> AUT
-    CTX --> ROT
-    AUT --> SWM
-    ROT --> CODEX
-    SWM --> PROJ
-    SWM --> GH
-    CODEX --> SEC
-    PROJ --> SEC
-    GH --> SEC
-
-    classDef accent fill:#fb923c,color:#161213,stroke:#c65d13,stroke-width:2px
-    classDef core fill:#0284c7,color:#f0f9ff,stroke:#0369a1
-    classDef sec fill:#059669,color:#ecfdf5,stroke:#047857
-    class W,A accent
-    class CTX,AUT,ROT,SWM core
-    class SEC sec
+    I["Sua ideia"] --> C["Contexto do projeto<br/>(opcional)"]
+    C --> M["Mascarar segredos"]
+    M --> P["IA escolhida<br/>CLI, API ou local"]
+    P --> R["Você revisa"]
+    R --> E["Colar no app de origem"]
 ```
 
----
+| Pasta | Conteúdo |
+|---|---|
+| `crates/promptlens-core` | Regras de prompt, contexto e provedores, em Rust |
+| `crates/promptlens-platform` | Integração com o sistema operacional |
+| `crates/promptlens-app` | Interface do Windows, em Rust com GPUI |
+| `android/` | App Android, em Kotlin com Jetpack Compose |
 
-## O que o PromptLens faz
+Mais detalhes em [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-O **PromptLens** transforma ideias curtas em prompts estruturados com contexto real do seu projeto e permite **comandar agentes de IA diretamente por uma janela ou balão flutuante**, sem trocar de aplicativo e sem depender de um PC quando você está no celular.
+## Compilar e contribuir
 
-| Capacidade | Windows Standalone (V1 + V3 Agente) | Android V2 (`v0.3.0`) |
-|---|---|---|
-| **Acesso rápido sobre qualquer app** | Atalho global (`Ctrl+Shift+Espaço`), Flutuante, Workbench e Mini | Balão flutuante personalizável (`SYSTEM_ALERT_WINDOW`), `ACTION_PROCESS_TEXT`, compartilhamento e teclado opcional |
-| **Motor de contexto (5 níveis)** | Desligado até 45k chars + Git diff + `.specify/feature.json` | Documentos do celular, captura pontual com recorte/tarja, OCR e pastas via SAF |
-| **Segurança e privacidade** | Máscara automática de segredos e Credential Manager | Android Keystore, redação de segredos, prévia obrigatória antes do envio e modo privado |
-| **Provedores de IA** | Claude Code CLI, Codex CLI, Agy CLI, APIs e LM Studio | **Codex OAuth (ChatGPT)** validado em aparelho real *(Claude/Antigravity OAuth bloqueados conforme termos oficiais)* |
-| **Projetos, GitHub e Enxame** | Quick Prompts (8 slots), regras e estruturas | Edição com diff/backup (`A8a`), tarefas locais em sandbox (`A8c`), GitHub completo (`A8b/A8d–A8g`), Skills/MCP (`A4f–A4k`) e Enxame (`A8h–A8k`) |
-
-### Novidades da 0.4.8
-
-- **Modo System prompt** (Windows e Android): otimiza prompts de sistema, Skills e arquivos de regras, além do modo padrão de prompt de usuário.
-- **Gatilhos por aplicativo** (Windows): snippets e pastas aceitam listas de executáveis permitidos ou excluídos.
-- **Desfazer expansão** (Windows): um Backspace logo após expandir um gatilho restaura o que foi digitado; um clique do mouse cancela essa opção. Pode ser desligado nas configurações.
-- **Tokens** (Windows e Android): tokenizadores identificados por família de modelo e orçamento personalizado de contexto.
-- **Skills e Enxame:** proteção contra sobrescrita de rascunho, cancelamento da geração, seletores mais robustos, resumo das diretivas ativas no balão Android e na comparação A/B do Windows.
-- **Desempenho** (Windows): cache das diferenças de linha e das prévias de escopo.
-
----
-
-## Galeria Visual — Windows e Android V2
-
-### Windows Standalone (Rust + GPUI)
-
-![Janela flutuante no Windows com pedido de investigação e atalhos rápidos](docs/design/promptlens-flutuante-windows.png)
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/design/promptlens-mini.png" alt="Modo Mini no Windows" width="100%"><br/>
-      <sub><strong>Modo Mini:</strong> encaixe nos 4 cantos com auto-ocultar</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/design/promptlens-modelos.png" alt="Workbench e seleção de modelos no Windows" width="100%"><br/>
-      <sub><strong>Workbench:</strong> CLIs detectadas, APIs e modelos locais</sub>
-    </td>
-  </tr>
-</table>
-
-![Limites de contexto em caracteres por nível (0 a 45.000)](docs/design/contexto-por-nivel.png)
-
-### Android V2 (Kotlin + Jetpack Compose) — Temas Escuro e Claro
-
-<table>
-  <tr>
-    <td align="center" width="25%">
-      <img src="docs/qa/android/capturas/A1a-01-escuro.png" alt="Início Android tema escuro" width="100%"><br/>
-      <sub><strong>Início (Escuro)</strong></sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="docs/qa/android/capturas/A1a-01-claro.png" alt="Início Android tema claro" width="100%"><br/>
-      <sub><strong>Início (Claro)</strong></sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="docs/qa/android/capturas/A3-lente-escuro.png" alt="Balão flutuante sobre outros apps" width="100%"><br/>
-      <sub><strong>Balão Flutuante</strong></sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="docs/qa/android/capturas/A3-painel-escuro.png" alt="Painel expandido sobre outros apps" width="100%"><br/>
-      <sub><strong>Painel sobre Apps</strong></sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="25%">
-      <img src="docs/qa/android/capturas/A4a-autonomia-escuro.png" alt="Modos de autonomia por sessão" width="100%"><br/>
-      <sub><strong>Autonomia (A4a)</strong></sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="docs/qa/android/capturas/A4a-balao-autonomia-escuro.png" alt="Balão com controle de autonomia" width="100%"><br/>
-      <sub><strong>Balão + Autonomia</strong></sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="docs/qa/android/capturas/A8-previa-escuro.png" alt="Prévia obrigatória com máscara de segredos" width="100%"><br/>
-      <sub><strong>Prévia Mascarada (A8)</strong></sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="docs/qa/android/capturas/A8-balao-chip-escuro.png" alt="Balão com documento anexado" width="100%"><br/>
-      <sub><strong>Balão + Anexo (Escuro)</strong></sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="25%">
-      <img src="docs/qa/android/capturas/A8-balao-chip-claro.png" alt="Balão com documento anexado tema claro" width="100%"><br/>
-      <sub><strong>Balão + Anexo (Claro)</strong></sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="docs/qa/android/capturas/A8-conversa-chip-escuro.png" alt="Conversa com documento anexado" width="100%"><br/>
-      <sub><strong>Conversa + Chip</strong></sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="docs/qa/android/capturas/A5-R8-contas-release.png" alt="Tela de Contas e Modelos" width="100%"><br/>
-      <sub><strong>Contas &amp; Codex OAuth</strong></sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="docs/qa/android/capturas/A2-segredo-mascarado.png" alt="Segredo mascarado automaticamente" width="100%"><br/>
-      <sub><strong>Redação de Segredos</strong></sub>
-    </td>
-  </tr>
-</table>
-
----
-
-## Como usar no Windows
-
-### Instalação
-1. Baixe o **ZIP com instalador** na [última versão](https://github.com/playertwo1/prompt-lens/releases/latest) e extraia na mesma pasta.
-2. No PowerShell, execute:
+**Windows:** com o [Rust](https://rustup.rs) instalado (a versão certa vem de `rust-toolchain.toml`):
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install-local.ps1
-```
-
-### Fluxo diário
-1. **Configure o provedor:** clique em **Expandir → Modelos** e escolha uma CLI autenticada (Claude Code, Codex CLI, Agy CLI), API ou servidor local (LM Studio).
-2. **Acione em qualquer janela:** pressione <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Espaço</kbd>.
-3. **Escolha o contexto:** use `Ctrl+O` para selecionar a pasta do projeto e `Ctrl+L` para ajustar o nível (`Básico`, `Padrão`, `Profundo`, `Máximo`).
-4. **Revise e entregue:** pressione `Enter` para melhorar o prompt e `Ctrl+Enter` para colar diretamente na janela anterior.
-
-### Compilar localmente (Rust)
-```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo run --locked -p promptlens-core --example avaliar
 cargo build --release --locked
 ```
 
----
+**Android:** com JDK 21 e o Android SDK:
 
-## Como usar no Android V2
+```powershell
+cd android
+.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug --console=plain
+```
 
-### Instalação e primeiro uso
-1. Gere ou instale o APK de `android/`:
-   ```powershell
-   cd android
-   .\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --console=plain
-   ```
-2. **Conecte sua conta Codex (ChatGPT):** abra **Ajustes → Contas e modelos → Conectar (Codex)**, conclua o login OAuth no navegador e selecione o modelo desejado para **Agente** e **Melhorar**.
-3. **Ative o balão flutuante:** conceda a permissão de sobreposição (`Exibir sobre outros apps`) e toque em **Ativar balão**.
-4. **Use sobre qualquer app:** toque na lente flutuante para alternar entre **Melhorar prompt** e **Agente**, anexar documentos com prévia mascarada, escolher a autonomia (`Supervisionado`, `Moderado`, `Avançado`), abrir pastas via SAF (`Projetos`) ou acompanhar tarefas e enxames.
+Antes de abrir um pull request, leia o [AGENTS.md](AGENTS.md), que traz as verificações exigidas. O que já foi feito e o que vem a seguir está no [ROADMAP.md](ROADMAP.md), com páginas para [Windows](docs/roadmap/V3-WINDOWS.md), [Android](docs/roadmap/V2-ANDROID.md) e [especificações](docs/roadmap/SPEC-KIT.md).
 
----
+## Licença
 
-## Desenvolvimento orientado a especificações
-
-O repositório inclui a trilha transversal **S0–S5** sem dependências externas:
-- **Verificador local de roadmap e matriz de rastreabilidade:**
-  ```powershell
-  python scripts/verificar_roadmap.py
-  python scripts/verificar_roadmap.py --matriz docs/qa/spec-kit/S3.md
-  python -m unittest discover -s scripts/tests -p test_verificar_roadmap.py
-  ```
-- **Seleção explícita de funcionalidade no núcleo Rust (`S5`):** o coletor de contexto reconhece `.specify/feature.json` (`feature_directory: "specs/<slug>"`) mesmo na branch `main`, rejeitando travessia de caminho, caminhos absolutos, escapes por link e JSON inválido.
-
----
-
-## Documentação e Roadmap
-
-- [ROADMAP.md](ROADMAP.md) — índice principal (V1 Standalone, Spec-Driven S0–S5 e V2 Android)
-- [docs/roadmap/V2-ANDROID.md](docs/roadmap/V2-ANDROID.md) — todas as 39 fatias do Android V2
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — arquitetura do projeto
-- [AGENTS.md](AGENTS.md) — regras de build, lint e verificação local
+[MIT](LICENSE). Parte do projeto vem do [Orca Enhance Prompt](https://github.com/cattfan/orca-enhance-prompt), de cattfan.

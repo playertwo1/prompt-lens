@@ -3,6 +3,16 @@ package io.github.playertwo1.promptlens.ui.theme
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
+/** Cores fixas da marca, iguais nos dois temas: a íris, o botão principal e a lente do resultado. */
+object LensBrand {
+    val Orange = Color(0xFFFB923C)
+    val Ink = Color(0xFF0B0B0D)
+    val Glow = Color(0xFFFFD9B5)
+
+    /** Tons das lâminas, da mais clara para a mais escura. */
+    val Blades = listOf(Orange, Color(0xFFEF8529), Color(0xFFE07419))
+}
+
 /** Papéis de cor do PromptLens. Os valores seguem a tabela de DESIGN e docs/design/android/README.md. */
 @Immutable
 data class LensColors(

@@ -247,6 +247,331 @@ pub fn slice_warnings(owners: &[String]) -> Vec<SliceWarning> {
     warnings
 }
 
+// --- C5.1: Conselheiro estendido (retrocompatível) ---
+
+/// Grau de dependência entre as entregas das partes (C5.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DeliveryDependency {
+    #[default]
+    None,
+    Sequential,
+    SharedInterface,
+    MutuallyCoupled,
+}
+
+impl DeliveryDependency {
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Sequential => "sequential",
+            Self::SharedInterface => "shared_interface",
+            Self::MutuallyCoupled => "mutually_coupled",
+        }
+    }
+}
+
+/// Restrição de custo/orçamento para recomendação de modo (C5.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BudgetTier {
+    Low,
+    #[default]
+    Balanced,
+    Flexible,
+}
+
+impl BudgetTier {
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Balanced => "balanced",
+            Self::Flexible => "flexible",
+        }
+    }
+}
+
+/// Nível de suporte do destino para colaboração multiagente (C5.1 / C5.5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TargetSupportStatus {
+    Supported,
+    Experimental,
+    Unavailable,
+    #[default]
+    Unknown,
+}
+
+impl TargetSupportStatus {
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Supported => "supported",
+            Self::Experimental => "experimental",
+            Self::Unavailable => "unavailable",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Perfil experimental sugerido (sempre opt-in até CPC5 com prova real no destino).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExperimentalProfile {
+    #[default]
+    None,
+    InterfaceAgreementPilot,
+    VersionReconciliationPilot,
+}
+
+impl ExperimentalProfile {
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::InterfaceAgreementPilot => "interface_agreement_pilot",
+            Self::VersionReconciliationPilot => "version_reconciliation_pilot",
+        }
+    }
+}
+
+/// Entrada estendida do conselheiro (C5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtendedAdvisorInput {
+    pub answers: Answers,
+    pub delivery_dependencies: DeliveryDependency,
+    pub needs_direct_peer_dialogue: bool,
+    pub budget_tier: BudgetTier,
+    pub prefer_low_cost: bool,
+    pub target_support: TargetSupportStatus,
+    /// Escolha manual da pessoa: nunca é sobrescrita pelo conselheiro.
+    pub manual_mode_override: Option<Mode>,
+    /// Indica se há hipóteses rivais ou revisões divergentes que justificam reconciliação.
+    pub has_rival_hypotheses: bool,
+    /// Indica se o destino oferece modelos distintos para revisão cruzada.
+    pub cross_model_available: bool,
+}
+
+impl ExtendedAdvisorInput {
+    pub fn from_answers(answers: Answers) -> Self {
+        Self {
+            answers,
+            delivery_dependencies: DeliveryDependency::None,
+            needs_direct_peer_dialogue: false,
+            budget_tier: BudgetTier::Balanced,
+            prefer_low_cost: false,
+            target_support: TargetSupportStatus::Supported,
+            manual_mode_override: None,
+            has_rival_hypotheses: false,
+            cross_model_available: false,
+        }
+    }
+}
+
+/// Saída estendida do conselheiro (C5.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtendedModeAdvice {
+    pub mode: Mode,
+    pub reason: Reason,
+    pub experimental_profile: ExperimentalProfile,
+    pub warnings: Vec<Warning>,
+    pub notes: Vec<String>,
+    pub manual_override_preserved: bool,
+    pub fell_back_to_single_agent: bool,
+    pub target_support: TargetSupportStatus,
+    pub requires_coordinator_relay: bool,
+}
+
+/// Recomenda o modo considerando dependências entre entregas, conversa direta entre pares,
+/// custo/orçamento e suporte do destino (C5.1).
+///
+/// Regras:
+/// - Nunca sobrescreve `manual_mode_override`.
+/// - Empate ou ausência de ganho claro favorece `Mode::SingleAgent`.
+/// - Perfis experimentais (`InterfaceAgreementPilot` e `VersionReconciliationPilot`) são
+///   apenas sugestões opt-in.
+pub fn recommend_mode_extended(input: ExtendedAdvisorInput) -> ExtendedModeAdvice {
+    let base = recommend_mode(input.answers);
+    let mut mode = base.mode;
+    let mut reason = base.reason;
+    let mut warnings = base.warnings;
+    let mut notes = Vec::new();
+    let mut experimental_profile = ExperimentalProfile::None;
+    let mut fell_back_to_single_agent = false;
+    let mut requires_coordinator_relay = false;
+
+    // 1. Escolha manual sempre prevalece.
+    if let Some(manual) = input.manual_mode_override {
+        warnings = warnings_for_mode(manual);
+        notes.push(
+            "Escolha manual preservada; o conselheiro não sobrescreve a decisão do usuário.".into(),
+        );
+        if input.target_support == TargetSupportStatus::Unavailable && manual != Mode::SingleAgent {
+            notes.push("Aviso: o destino selecionado está indisponível para delegação; avalie alternativa manual.".into());
+        } else if input.target_support == TargetSupportStatus::Experimental
+            && manual != Mode::SingleAgent
+        {
+            notes.push("Aviso: o suporte do destino para este modo é experimental.".into());
+        } else if input.target_support == TargetSupportStatus::Unknown
+            && manual != Mode::SingleAgent
+        {
+            notes.push(
+                "Aviso: suporte do destino desconhecido; mantenha cautela antes de executar."
+                    .into(),
+            );
+        }
+        if (input.prefer_low_cost || input.budget_tier == BudgetTier::Low)
+            && !matches!(manual, Mode::SingleAgent)
+        {
+            notes.push("Aviso de orçamento: o modo manual selecionado tende a consumir mais cota que agente único.".into());
+        }
+        return ExtendedModeAdvice {
+            mode: manual,
+            reason,
+            experimental_profile,
+            warnings,
+            notes,
+            manual_override_preserved: true,
+            fell_back_to_single_agent: false,
+            target_support: input.target_support,
+            requires_coordinator_relay: input.needs_direct_peer_dialogue
+                && input.target_support != TargetSupportStatus::Supported,
+        };
+    }
+
+    // 2. Destino indisponível para multiagente → fallback para agente único.
+    if input.target_support == TargetSupportStatus::Unavailable && mode != Mode::SingleAgent {
+        mode = Mode::SingleAgent;
+        reason = Reason::NoClearGain;
+        warnings.clear();
+        fell_back_to_single_agent = true;
+        notes.push(
+            "Destino sem suporte para delegação multiagente: fallback para agente único.".into(),
+        );
+        return ExtendedModeAdvice {
+            mode,
+            reason,
+            experimental_profile,
+            warnings,
+            notes,
+            manual_override_preserved: false,
+            fell_back_to_single_agent,
+            target_support: input.target_support,
+            requires_coordinator_relay: false,
+        };
+    }
+
+    // 3. Restrição de custo/orçamento favorece a opção simples.
+    let low_budget = input.prefer_low_cost || input.budget_tier == BudgetTier::Low;
+    if low_budget && !matches!(mode, Mode::SingleAgent | Mode::Subagent) {
+        mode = Mode::SingleAgent;
+        reason = Reason::NoClearGain;
+        warnings.clear();
+        fell_back_to_single_agent = true;
+        notes.push(
+            "Restrição de custo/orçamento ativa: empate e coordenação cara favorecem agente único."
+                .into(),
+        );
+        return ExtendedModeAdvice {
+            mode,
+            reason,
+            experimental_profile,
+            warnings,
+            notes,
+            manual_override_preserved: false,
+            fell_back_to_single_agent,
+            target_support: input.target_support,
+            requires_coordinator_relay: false,
+        };
+    }
+
+    // 4. Dependências mútuas acopladas em tarefa ampla/independente favorecem agente único (ou Boost se difícil).
+    if input.delivery_dependencies == DeliveryDependency::MutuallyCoupled
+        && matches!(
+            mode,
+            Mode::SwarmParallelImpl | Mode::SwarmInvestigation | Mode::SwarmTestRepair
+        )
+    {
+        if input.answers.nature == Nature::Hard {
+            mode = Mode::Boost;
+            reason = Reason::HardNotIndependent;
+            notes.push("Entregas mutuamente acopladas em problema difícil: prefira Boost em vez de enxame paralelo.".into());
+        } else {
+            mode = Mode::SingleAgent;
+            reason = Reason::NoClearGain;
+            fell_back_to_single_agent = true;
+            notes.push("Entregas mutuamente acopladas sem ganho paralelo claro: agente único reduz retrabalho.".into());
+        }
+        warnings = warnings_for_mode(mode);
+    }
+
+    // 5. Perfis experimentais opt-in conforme EVIDENCIAS.md#7.
+    if input.delivery_dependencies == DeliveryDependency::SharedInterface
+        && matches!(mode, Mode::SwarmParallelImpl | Mode::Teamwork)
+    {
+        experimental_profile = ExperimentalProfile::InterfaceAgreementPilot;
+        if input.needs_direct_peer_dialogue
+            && input.target_support == TargetSupportStatus::Supported
+        {
+            notes.push("Piloto opt-in: acordo de interface com conversa direta entre pares (congelar contrato antes de dividir).".into());
+        } else {
+            requires_coordinator_relay = input.needs_direct_peer_dialogue;
+            notes.push("Piloto opt-in: acordo de interface centralizado no coordenador (sem exigir canal direto entre pares).".into());
+        }
+    } else if (input.has_rival_hypotheses || input.cross_model_available)
+        && matches!(mode, Mode::SwarmInvestigation)
+    {
+        experimental_profile = ExperimentalProfile::VersionReconciliationPilot;
+        notes.push(
+            "Piloto opt-in: reconciliação sobre versão fixa com autor e verificador separados."
+                .into(),
+        );
+    }
+
+    // 6. Avisos de suporte experimental ou desconhecido.
+    if input.target_support == TargetSupportStatus::Experimental && mode != Mode::SingleAgent {
+        notes.push(
+            "Suporte do destino é experimental; valide com caso sintético antes de adotar.".into(),
+        );
+    } else if input.target_support == TargetSupportStatus::Unknown && mode != Mode::SingleAgent {
+        notes.push(
+            "Suporte do destino desconhecido; mantenha alternativa de agente único disponível."
+                .into(),
+        );
+    }
+
+    // 7. Conversa direta sem suporte confirmado exige mediação pelo coordenador.
+    if input.needs_direct_peer_dialogue
+        && input.target_support != TargetSupportStatus::Supported
+        && mode != Mode::SingleAgent
+    {
+        requires_coordinator_relay = true;
+        notes.push("Conversa direta entre pares não confirmada neste destino: centralize trocas no coordenador.".into());
+    }
+
+    // 8. Empate sem ganho claro mantém recomendação simples.
+    if mode == Mode::SingleAgent && input.delivery_dependencies == DeliveryDependency::Sequential {
+        notes.push("Dependência sequencial simples: agente único evita duplicar contexto.".into());
+    }
+
+    ExtendedModeAdvice {
+        mode,
+        reason,
+        experimental_profile,
+        warnings,
+        notes,
+        manual_override_preserved: false,
+        fell_back_to_single_agent,
+        target_support: input.target_support,
+        requires_coordinator_relay,
+    }
+}
+
+fn warnings_for_mode(mode: Mode) -> Vec<Warning> {
+    let mut warnings = Vec::new();
+    if !matches!(mode, Mode::SingleAgent | Mode::Subagent) {
+        warnings.push(Warning::MoreQuota);
+    }
+    if matches!(mode, Mode::Boost | Mode::Teamwork) {
+        warnings.push(Warning::PaidPlan);
+    }
+    warnings
+}
+
 /// Forma comparável de um caminho: `/`, sem `./` nem barra final, minúsculas ASCII.
 fn path_key(owner: &str) -> Option<String> {
     let owner = owner.trim();

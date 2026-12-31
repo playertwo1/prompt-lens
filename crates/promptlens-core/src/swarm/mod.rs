@@ -11,10 +11,12 @@
 pub mod advisor;
 pub mod agent;
 pub mod codec;
+pub mod contracts;
 pub mod engine;
 pub mod enhance;
 pub mod hub;
 pub mod models;
+pub mod pilots;
 pub mod plan;
 mod prompts;
 pub mod routine;
@@ -29,14 +31,17 @@ mod tests;
 pub use advisor::*;
 pub use agent::{CompleterAgent, SwarmAgent, SwarmCall, SwarmCallError, call_profile};
 pub use codec::Decoded;
+pub use contracts::*;
 pub use engine::{SwarmAccess, SwarmEngine, SwarmServices, SwarmSnapshot};
 pub use enhance::{
     SwarmContextBlock, SwarmEnhanceError, SwarmEnhanceRequest, SwarmEnhanceResult,
     SwarmSelectionMode, build_swarm_enhance_prompt, enhance_with_swarm,
     parse_swarm_enhance_response, swarm_context_blocks, try_build_swarm_system_directive,
+    try_build_swarm_system_directive_with_contracts,
 };
 pub use hub::{SwarmDraft, SwarmHub, SwarmStart};
 pub use models::*;
+pub use pilots::*;
 pub use plan::*;
 pub use routine::*;
 pub use run::*;

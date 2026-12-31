@@ -1,9 +1,7 @@
 package io.github.playertwo1.promptlens.ui.screens
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -37,7 +35,6 @@ import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
 import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.components.LensTile
-import io.github.playertwo1.promptlens.ui.editor.LensRowDivider
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.theme.LensTheme
 import io.github.playertwo1.promptlens.ui.theme.ThemeMode
@@ -64,22 +61,23 @@ fun EmptyAreaScreen(
     }
 }
 
-/** Configurações: aparência, balão e contas. Contas ainda não têm provedor nesta versão. */
+/** Configurações: tema, balão, contas e preferências. */
 @Composable
 fun SettingsScreen(
-    onOpenAppearance: () -> Unit,
     settings: SettingsStore,
     modifier: Modifier = Modifier,
     onOpenBubble: () -> Unit = {},
     agents: AgentUseCases? = null,
     onOpenAccounts: () -> Unit = {},
-    swarm: SwarmHub? = null,
+    onOpenRetention: () -> Unit = {},
     onOpenGitHub: () -> Unit = {},
     githubAccountState: GitHubAccountState = GitHubAccountState(),
 ) {
     val readyCount by (agents?.readyAccounts() ?: kotlinx.coroutines.flow.flowOf(emptyList()))
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val mode by settings.themeMode.collectAsStateWithLifecycle()
+    val retention by settings.historyRetentionDays.collectAsStateWithLifecycle()
+    val reduceMotion by settings.reduceMotion.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
     var canDrawOverlays by remember { mutableStateOf(OverlayPermissions.canDrawOverlays(context)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -107,22 +105,8 @@ fun SettingsScreen(
             .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
     ) {
         LensScreenTitle(text = stringResource(R.string.settings_title))
-        LensSectionTitle(text = stringResource(R.string.settings_section_appearance))
-        LensListRow(
-            headline = stringResource(R.string.settings_theme),
-            supporting = stringResource(themeLabel(mode)),
-            leading = { LensTile(icon = R.drawable.ic_spark) },
-            trailing = { ChevronIcon() },
-            onClick = onOpenAppearance,
-        )
-        LensListRow(
-            headline = stringResource(R.string.settings_bubble),
-            supporting = bubbleSupporting,
-            leading = { LensTile(icon = R.drawable.ic_nav_home) },
-            trailing = { ChevronIcon() },
-            onClick = onOpenBubble,
-        )
-        if (agents != null) RetentionSection(settings = settings, agents = agents, swarm = swarm)
+        ThemeTiles(mode = mode, onSelect = settings::setThemeMode, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+        BubbleCard(supporting = bubbleSupporting, running = bubbleRunning, onClick = onOpenBubble)
         LensSectionTitle(text = stringResource(R.string.settings_section_accounts))
         LensListRow(
             headline = stringResource(R.string.settings_accounts),
@@ -134,6 +118,7 @@ fun SettingsScreen(
             leading = { LensTile(icon = R.drawable.ic_user) },
             trailing = { ChevronIcon() },
             onClick = onOpenAccounts,
+            horizontalPadding = 0.dp,
         )
         LensListRow(
             headline = stringResource(R.string.github_title),
@@ -141,29 +126,41 @@ fun SettingsScreen(
             leading = { LensTile(icon = R.drawable.ic_nav_folder) },
             trailing = { ChevronIcon() },
             onClick = onOpenGitHub,
+            horizontalPadding = 0.dp,
         )
-        Spacer(Modifier.height(4.dp))
         LensCaption(stringResource(R.string.settings_accounts_note))
+        LensSectionTitle(text = stringResource(R.string.settings_section_preferences))
+        LensListRow(
+            headline = stringResource(R.string.settings_retention_row),
+            supporting = stringResource(retentionLabel(retention)),
+            leading = { LensTile(icon = R.drawable.ic_nav_chat) },
+            trailing = { ChevronIcon() },
+            onClick = onOpenRetention,
+            horizontalPadding = 0.dp,
+        )
+        ReduceMotionRow(checked = reduceMotion, onChange = settings::setReduceMotion)
     }
 }
 
 private val RetentionOptions = listOf(0, 30, 90, 365)
 
+private fun retentionLabel(days: Int): Int = when (days) {
+    30 -> R.string.settings_retention_30
+    90 -> R.string.settings_retention_90
+    365 -> R.string.settings_retention_365
+    else -> R.string.settings_retention_never
+}
+
 /** Prazo das conversas paradas. Encurtar o prazo mostra quantas serão apagadas antes de apagar. */
 @Composable
-private fun RetentionSection(settings: SettingsStore, agents: AgentUseCases, swarm: SwarmHub?) {
+fun RetentionScreen(settings: SettingsStore, agents: AgentUseCases, swarm: SwarmHub?) {
     val days by settings.historyRetentionDays.collectAsStateWithLifecycle()
     var pending by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    LensSectionTitle(text = stringResource(R.string.settings_section_conversations))
+    LensScreenTitle(text = stringResource(R.string.settings_retention_row))
     LensCaption(stringResource(R.string.settings_retention_note))
-    Spacer(Modifier.height(8.dp))
+    RetentionIris(days = days, label = stringResource(retentionLabel(days)), modifier = Modifier.padding(vertical = 20.dp))
     LensSegmented(
-        options = listOf(
-            stringResource(R.string.settings_retention_never),
-            stringResource(R.string.settings_retention_30),
-            stringResource(R.string.settings_retention_90),
-            stringResource(R.string.settings_retention_365),
-        ),
+        options = RetentionOptions.map { stringResource(retentionLabel(it)) },
         selectedIndex = RetentionOptions.indexOf(days).coerceAtLeast(0),
         onSelect = { index ->
             val next = RetentionOptions[index]
@@ -189,41 +186,6 @@ private fun RetentionSection(settings: SettingsStore, agents: AgentUseCases, swa
     }
 }
 
-/** Tema manual: Sistema, Claro ou Escuro. A escolha é salva em SharedPreferences. */
-@Composable
-fun AppearanceScreen(
-    settings: SettingsStore,
-    modifier: Modifier = Modifier,
-) {
-    val mode by settings.themeMode.collectAsStateWithLifecycle()
-    // Tela empilhada: rolagem e margem externa vêm do DetailFrame.
-    Column(
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        LensScreenTitle(text = stringResource(R.string.appearance_title))
-        ThemeMode.entries.forEachIndexed { index, option ->
-            if (index > 0) LensRowDivider()
-            val selected = option == mode
-            LensListRow(
-                headline = stringResource(themeLabel(option)),
-                supporting = stringResource(themeDescription(option)),
-                leading = { LensTile(icon = themeIcon(option)) },
-                trailing = {
-                    if (selected) {
-                        androidx.compose.material3.Icon(
-                            painter = painterResource(R.drawable.ic_check),
-                            contentDescription = stringResource(R.string.modes_selected_cd),
-                            tint = LensTheme.colors.success,
-                            modifier = androidx.compose.ui.Modifier.height(18.dp),
-                        )
-                    }
-                },
-                onClick = { settings.setThemeMode(option) },
-            )
-        }
-    }
-}
-
 @Composable
 private fun ChevronIcon() {
     androidx.compose.material3.Icon(
@@ -238,16 +200,4 @@ internal fun themeLabel(mode: ThemeMode): Int = when (mode) {
     ThemeMode.System -> R.string.theme_system
     ThemeMode.Light -> R.string.theme_light
     ThemeMode.Dark -> R.string.theme_dark
-}
-
-internal fun themeDescription(mode: ThemeMode): Int = when (mode) {
-    ThemeMode.System -> R.string.theme_system_desc
-    ThemeMode.Light -> R.string.theme_light_desc
-    ThemeMode.Dark -> R.string.theme_dark_desc
-}
-
-internal fun themeIcon(mode: ThemeMode): Int = when (mode) {
-    ThemeMode.System -> R.drawable.ic_nav_settings
-    ThemeMode.Light -> R.drawable.ic_spark
-    ThemeMode.Dark -> R.drawable.ic_eye
 }

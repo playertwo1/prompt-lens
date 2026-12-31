@@ -12,6 +12,7 @@ import androidx.compose.ui.test.isNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.playertwo1.promptlens.PromptLensApp
 import io.github.playertwo1.promptlens.R
@@ -132,7 +133,7 @@ class InicioScreenTest {
         }
 
         val selectProject = rule.onNode(hasText(str(R.string.start_select_project)) and hasClickAction())
-        selectProject.assertIsDisplayed()
+        selectProject.performScrollTo().assertIsDisplayed()
         selectProject.assertIsEnabled()
         selectProject.performClick()
 
@@ -275,6 +276,7 @@ class InicioScreenTest {
         assertTrue(modesOpened)
 
         rule.onNode(hasText(str(R.string.action_improve)) and hasClickAction())
+            .performScrollTo()
             .assertIsDisplayed()
             .assertIsEnabled()
     }
@@ -349,8 +351,8 @@ class InicioScreenTest {
         rule.waitUntil(timeoutMillis = 5_000) {
             rule.onAllNodesWithText(str(R.string.action_open_accounts)).fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNode(hasText(str(R.string.action_connect_account)) and hasClickAction()).assertIsDisplayed()
-        rule.onNode(hasText(str(R.string.action_open_accounts)) and hasClickAction()).performClick()
+        rule.onNode(hasText(str(R.string.action_connect_account)) and hasClickAction()).performScrollTo().assertIsDisplayed()
+        rule.onNode(hasText(str(R.string.action_open_accounts)) and hasClickAction()).performScrollTo().performClick()
         assertTrue(accountsOpened)
         assertEquals("texto digitado sem conta", session.state.value.draft.text)
     }

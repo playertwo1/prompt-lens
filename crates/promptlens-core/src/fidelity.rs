@@ -885,6 +885,214 @@ fn normalize(s: &str) -> String {
         .to_string()
 }
 
+// ---------------------------------------------------------------------------
+// C2.5 — Checagens determinísticas de argumentos com aspas/ordem e fluxo
+//        condicional / exceção / autorização prévia.
+// ---------------------------------------------------------------------------
+
+/// Resultado da checagem de aspas e ordem de argumentos de comando (C2.5a).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CommandArgReport {
+    pub quotes_preserved: bool,
+    pub order_preserved: bool,
+    pub missing_quoted: Vec<String>,
+    pub out_of_order: Vec<String>,
+}
+
+/// Extrai os argumentos que seguem um comando inicial (`/cmd ...`, `$cmd ...`),
+/// preservando trechos entre aspas (incluindo espaços) e tokens posicionais simples.
+/// Retorna `(texto_do_arg, tinha_aspas)`.
+fn extract_command_args(text: &str) -> Vec<(String, bool)> {
+    let trimmed = text.trim();
+    let Some((first, rest)) = trimmed.split_once(char::is_whitespace) else {
+        return Vec::new();
+    };
+    if !(first.starts_with('/') || first.starts_with('$') || first.starts_with('@')) {
+        return Vec::new();
+    }
+    let mut args = Vec::new();
+    let chars: Vec<char> = rest.trim().chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        if i >= chars.len() {
+            break;
+        }
+        let opener = chars[i];
+        if opener == '"' || opener == '\'' {
+            let start = i + 1;
+            if let Some(end_rel) = chars[start..].iter().position(|&c| c == opener) {
+                let end = start + end_rel;
+                let inner: String = chars[start..end].iter().collect();
+                args.push((inner, true));
+                i = end + 1;
+                continue;
+            }
+        }
+        let start = i;
+        while i < chars.len() && !chars[i].is_whitespace() {
+            i += 1;
+        }
+        let tok: String = chars[start..i].iter().collect();
+        args.push((tok, false));
+    }
+    args
+}
+
+/// Verifica se argumentos de um comando inicial (ex.: `/relatorio "Q4 final.csv" json`)
+/// mantiveram aspas e ordem no prompt melhorado.
+pub fn check_command_arguments(original: &str, improved: &str) -> CommandArgReport {
+    let args = extract_command_args(original);
+    if args.is_empty() {
+        return CommandArgReport {
+            quotes_preserved: true,
+            order_preserved: true,
+            missing_quoted: Vec::new(),
+            out_of_order: Vec::new(),
+        };
+    }
+    let has_quoted = args.iter().any(|(_, q)| *q);
+    if !has_quoted {
+        return CommandArgReport {
+            quotes_preserved: true,
+            order_preserved: true,
+            missing_quoted: Vec::new(),
+            out_of_order: Vec::new(),
+        };
+    }
+    let improved_lower = improved.to_lowercase();
+    let mut missing_quoted = Vec::new();
+    let mut out_of_order = Vec::new();
+    let mut last_pos: Option<usize> = None;
+
+    for (arg, quoted) in &args {
+        let needle_plain = arg.to_lowercase();
+        let needle_double = format!("\"{needle_plain}\"");
+        let needle_single = format!("'{needle_plain}'");
+        let pos = if *quoted {
+            let qpos = improved_lower
+                .find(&needle_double)
+                .or_else(|| improved_lower.find(&needle_single));
+            if qpos.is_none() {
+                missing_quoted.push(arg.clone());
+            }
+            qpos
+        } else {
+            improved_lower.find(&needle_plain)
+        };
+        if let Some(p) = pos {
+            if let Some(prev) = last_pos
+                && p < prev
+            {
+                out_of_order.push(arg.clone());
+            }
+            last_pos = Some(last_pos.map_or(p, |prev| prev.max(p)));
+        } else if !quoted {
+            out_of_order.push(arg.clone());
+        }
+    }
+
+    CommandArgReport {
+        quotes_preserved: missing_quoted.is_empty(),
+        order_preserved: out_of_order.is_empty(),
+        missing_quoted,
+        out_of_order,
+    }
+}
+
+/// Resultado da checagem de condicionais, exceções e autorização prévia (C2.5b).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FlowPreservationReport {
+    pub conditional_preserved: bool,
+    pub exception_preserved: bool,
+    pub prior_approval_preserved: bool,
+    pub missing_markers: Vec<String>,
+}
+
+const CONDITIONAL_MARKERS: &[&str] = &[
+    "se ",
+    "caso ",
+    "quando ",
+    "if ",
+    "when ",
+    "só após",
+    "somente após",
+    "após aprovação",
+    "only after",
+    "after approval",
+];
+
+const EXCEPTION_MARKERS: &[&str] = &[
+    "senão",
+    "se falhar",
+    "se der erro",
+    "pare",
+    "parar",
+    "exceto",
+    "exceção",
+    "excecao",
+    "otherwise",
+    "if it fails",
+    "stop",
+    "except",
+    "unless",
+];
+
+const PRIOR_APPROVAL_MARKERS: &[&str] = &[
+    "aprovado",
+    "aprovada",
+    "autorizado",
+    "autorizada",
+    "já aprovad",
+    "já autorizad",
+    "pode rodar",
+    "pode executar",
+    "already approved",
+    "already authorized",
+    "approved",
+    "authorized",
+    "go ahead and run",
+];
+
+fn contains_any(text_lower: &str, markers: &[&str]) -> bool {
+    markers.iter().any(|m| text_lower.contains(m))
+}
+
+/// Verifica preservação de condicionais, exceções/parada e autorização prévia ao encurtar.
+/// Pedidos curtos de uma linha sem esses marcadores retornam tudo `true` (sem penalidade).
+pub fn check_conditional_flow(original: &str, improved: &str) -> FlowPreservationReport {
+    let orig = original.to_lowercase();
+    let imp = improved.to_lowercase();
+    let mut missing_markers = Vec::new();
+
+    let needs_cond = contains_any(&orig, CONDITIONAL_MARKERS);
+    let conditional_preserved = !needs_cond || contains_any(&imp, CONDITIONAL_MARKERS);
+    if !conditional_preserved {
+        missing_markers.push("conditional".to_string());
+    }
+
+    let needs_exc = contains_any(&orig, EXCEPTION_MARKERS);
+    let exception_preserved = !needs_exc || contains_any(&imp, EXCEPTION_MARKERS);
+    if !exception_preserved {
+        missing_markers.push("exception".to_string());
+    }
+
+    let needs_approval = contains_any(&orig, PRIOR_APPROVAL_MARKERS);
+    let prior_approval_preserved = !needs_approval || contains_any(&imp, PRIOR_APPROVAL_MARKERS);
+    if !prior_approval_preserved {
+        missing_markers.push("prior_approval".to_string());
+    }
+
+    FlowPreservationReport {
+        conditional_preserved,
+        exception_preserved,
+        prior_approval_preserved,
+        missing_markers,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -966,5 +1174,57 @@ mod tests {
         assert!(report.missing.len() <= MAX_PER_LIST);
         let report = check_fidelity("", "", &big);
         assert!(report.added.len() <= MAX_PER_LIST);
+    }
+
+    #[test]
+    fn c2_command_arguments_preserve_quotes_and_order() {
+        let orig = r#"/relatorio "Q4 final.csv" json"#;
+        let ok = check_command_arguments(orig, r#"/relatorio "Q4 final.csv" json"#);
+        assert!(ok.quotes_preserved);
+        assert!(ok.order_preserved);
+        assert!(ok.missing_quoted.is_empty());
+        assert!(ok.out_of_order.is_empty());
+
+        let lost_quotes = check_command_arguments(orig, r#"/relatorio Q4 final.csv json"#);
+        assert!(!lost_quotes.quotes_preserved);
+        assert_eq!(lost_quotes.missing_quoted, vec!["Q4 final.csv"]);
+
+        let swapped = check_command_arguments(orig, r#"/relatorio json "Q4 final.csv""#);
+        assert!(swapped.quotes_preserved);
+        assert!(!swapped.order_preserved);
+        assert_eq!(swapped.out_of_order, vec!["json"]);
+
+        // Short plain one-line request is never penalized.
+        let plain = check_command_arguments("corrija o login", "Corrija o bug de login.");
+        assert!(plain.quotes_preserved && plain.order_preserved);
+    }
+
+    #[test]
+    fn c2_conditional_flow_and_prior_approval_checks_do_not_penalize_short_prompts() {
+        let orig = "Valide o CSV; se falhar, pare. Caso passe, gere prévia e publique só após aprovação. A migração em staging já está aprovada.";
+        let preserved = check_conditional_flow(
+            orig,
+            "Valide o CSV; se falhar, pare. Gere prévia e publique só após aprovação. Rode a migração em staging (já aprovada).",
+        );
+        assert!(preserved.conditional_preserved);
+        assert!(preserved.exception_preserved);
+        assert!(preserved.prior_approval_preserved);
+        assert!(preserved.missing_markers.is_empty());
+
+        let dropped = check_conditional_flow(orig, "Valide o CSV e publique.");
+        assert!(!dropped.conditional_preserved);
+        assert!(!dropped.exception_preserved);
+        assert!(!dropped.prior_approval_preserved);
+        assert_eq!(
+            dropped.missing_markers,
+            vec!["conditional", "exception", "prior_approval"]
+        );
+
+        // Short one-line request without flow markers is never penalized.
+        let short = check_conditional_flow("corrige o botão salvar", "Corrija o botão salvar.");
+        assert!(short.conditional_preserved);
+        assert!(short.exception_preserved);
+        assert!(short.prior_approval_preserved);
+        assert!(short.missing_markers.is_empty());
     }
 }

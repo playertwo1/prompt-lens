@@ -373,6 +373,34 @@ class PayloadBuilderTest {
         assertTrue(payload.user.contains("Rewrite the request above into the final reusable system prompt."))
     }
 
+    @Test
+    fun roleContractsOnlyAppearWhenProvidedAndKeepSingleCommandAndConflictRule() {
+        val simple = ready(
+            PayloadBuilder().build(
+                draft("Corrigir erro de digitação").copy(swarmSelection = SwarmSelectionMode.Auto),
+            ),
+        )
+        assertFalse(simple.system.contains("Contratos por papel (C4):"))
+
+        val withConflict = io.github.playertwo1.promptlens.swarm.pilotRoleContracts().map { role ->
+            when (role.roleId) {
+                "planejar" -> role.copy(writePaths = listOf("src/core.kt"))
+                "revisar" -> role.copy(writePaths = listOf("src/core.kt"))
+                else -> role
+            }
+        }
+        val payload = ready(
+            PayloadBuilder(roleContracts = { withConflict }).build(
+                draft("Planejar módulo").copy(swarmSelection = SwarmSelectionMode.Manual(SwarmTemplateId.Teamwork)),
+            ),
+        )
+        assertTrue(payload.system.contains("Contratos por papel (C4):"))
+        assertTrue(payload.system.contains("um único comando inicial"))
+        assertTrue(payload.system.contains("uma só seção `## Pontos em aberto`"))
+        assertTrue(payload.system.contains("Conflito de escrita"))
+        assertTrue(payload.system.contains("Nenhuma etapa dependente pode presumir sucesso"))
+    }
+
     private companion object {
         const val SWARM_MARK = "motor dinâmico de Enxame"
         const val HARMONY_MARK = "Skills e Enxame estão ativos juntos"

@@ -6,6 +6,7 @@ use super::cancel::{CancellationToken, Cancelled};
 use super::files::{read_agent_config, read_text};
 use super::instructions::{CUT, cap, parse_frontmatter};
 use super::secrets::{redact_code_with_entries, redact_file_counted, redact_file_with_entries};
+use crate::prompts::command::{normalize_cmd, triggers_compatible};
 use regex::Regex;
 use std::collections::HashSet;
 use std::path::Path;
@@ -16,6 +17,9 @@ pub const MAX_PERSONAL_READS: usize = 400;
 pub const CATALOG_MAX_CHARS: usize = 2400;
 pub const INVOKED_BODY_CHARS: usize = 2500;
 pub const BRANCH_SPEC_CHARS: usize = 1800;
+
+/// Raízes explícitas secundárias permitidas para descoberta de capacidades sem misturar escopos.
+const ALLOWED_NESTED_ROOTS: &[&str] = &["agent-teams"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CapKind {
@@ -40,28 +44,59 @@ pub struct Capability {
     pub name: String,
     /// Como o usuário aciona: `/nome`, `/prompts:nome` ou `@agente`.
     pub trigger: String,
+    /// Nome declarado no frontmatter YAML (`name:`), mantido separado de `name` e `trigger`.
+    pub declared_name: Option<String>,
+    /// Dica visual de argumentos (`argument-hint:` do frontmatter), nunca executada.
+    pub argument_hint: Option<String>,
+    /// Escopo da raiz permitida (`""` para raiz principal, `"agent-teams"` para raiz secundária).
+    pub scope: String,
     pub description: String,
     /// Caminho relativo (do projeto ou do diretório pessoal).
     pub path: String,
-    /// Menor vence na deduplicação (0 = `.claude`).
+    /// Menor vence na deduplicação dentro do mesmo escopo (0 = `.claude`).
     pub priority: u8,
     pub personal: bool,
+}
+
+/// Origens em colisão quando um gatilho casa com mais de uma capacidade.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilityCollision {
+    pub trigger: String,
+    pub paths: Vec<String>,
+}
+
+/// Resolução detalhada de uma capacidade invocada no início do prompt.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InvokedResolution<'a> {
+    None,
+    Unique(&'a Capability),
+    Collision(Vec<&'a Capability>),
 }
 
 fn stem(file: &str) -> &str {
     file.rsplit_once('.').map_or(file, |(s, _)| s)
 }
 
-/// Classifica um caminho relativo (`.claude/skills/x/SKILL.md`, ...).
-fn classify(path: &str) -> Option<(CapKind, String, String, u8)> {
-    let parts: Vec<&str> = path.split('/').collect();
+/// Classifica um caminho relativo (`.claude/skills/x/SKILL.md`, subpastas aninhadas e raízes
+/// permitidas como `agent-teams/.claude/skills/...`).
+/// Retorna `(kind, name, trigger, priority, scope)`.
+fn classify(path: &str) -> Option<(CapKind, String, String, u8, String)> {
+    let all_parts: Vec<&str> = path.split('/').collect();
+    if all_parts.len() < 3 {
+        return None;
+    }
+    let (scope, parts) = if ALLOWED_NESTED_ROOTS.contains(&all_parts[0]) && all_parts.len() >= 4 {
+        (all_parts[0].to_string(), &all_parts[1..])
+    } else {
+        (String::new(), &all_parts[..])
+    };
     if parts.len() < 3 {
         return None;
     }
     let last = *parts.last()?;
     match (parts[0], parts[1]) {
         (d @ (".claude" | ".agents" | ".codex" | ".gemini"), "skills")
-            if parts.len() == 4 && last.eq_ignore_ascii_case("SKILL.md") =>
+            if parts.len() >= 4 && last.eq_ignore_ascii_case("SKILL.md") =>
         {
             let prio = match d {
                 ".claude" => 0,
@@ -69,16 +104,20 @@ fn classify(path: &str) -> Option<(CapKind, String, String, u8)> {
                 ".codex" => 2,
                 _ => 3,
             };
+            let rel_dirs = &parts[2..parts.len() - 1];
+            let name = rel_dirs.join("/");
+            let trigger_slug = rel_dirs.join(":");
             Some((
                 CapKind::Skill,
-                parts[2].to_string(),
-                format!("/{}", parts[2]),
+                name,
+                format!("/{trigger_slug}"),
                 prio,
+                scope,
             ))
         }
         (".claude", "commands") if last.to_lowercase().ends_with(".md") && last != "README.md" => {
             let name = stem(&parts[2..].join("/")).replace('/', ":");
-            Some((CapKind::Command, name.clone(), format!("/{name}"), 0))
+            Some((CapKind::Command, name.clone(), format!("/{name}"), 0, scope))
         }
         (".codex", "prompts") if last.to_lowercase().ends_with(".md") && last != "README.md" => {
             let name = stem(&parts[2..].join("/")).replace('/', ":");
@@ -87,6 +126,7 @@ fn classify(path: &str) -> Option<(CapKind, String, String, u8)> {
                 name.clone(),
                 format!("/prompts:{name}"),
                 2,
+                scope,
             ))
         }
         (".gemini", "commands")
@@ -94,14 +134,47 @@ fn classify(path: &str) -> Option<(CapKind, String, String, u8)> {
                 && last != "README.md" =>
         {
             let name = stem(&parts[2..].join("/")).replace('/', ":");
-            Some((CapKind::Command, name.clone(), format!("/{name}"), 3))
+            Some((CapKind::Command, name.clone(), format!("/{name}"), 3, scope))
         }
         (".claude", "agents") if last.to_lowercase().ends_with(".md") => {
             let name = stem(last).to_string();
-            Some((CapKind::Agent, name.clone(), format!("@{name}"), 0))
+            Some((CapKind::Agent, name.clone(), format!("@{name}"), 0, scope))
         }
         _ => None,
     }
+}
+
+/// Extrai `name:` e `argument-hint:` de um frontmatter YAML mínimo sem executar nada.
+fn parse_cap_metadata(text: &str) -> (Option<String>, Option<String>) {
+    let trimmed = text.trim_start_matches('\u{feff}');
+    let Some(rest) = trimmed
+        .strip_prefix("---\n")
+        .or_else(|| trimmed.strip_prefix("---\r\n"))
+    else {
+        return (None, None);
+    };
+    let Some(end) = rest.find("\n---") else {
+        return (None, None);
+    };
+    let header = &rest[..end];
+    let mut declared_name = None;
+    let mut argument_hint = None;
+    for line in header.lines() {
+        let Some((k, v)) = line.trim().split_once(':') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+        if val.is_empty() {
+            continue;
+        }
+        match key {
+            "name" if declared_name.is_none() => declared_name = Some(val.to_string()),
+            "argument-hint" if argument_hint.is_none() => argument_hint = Some(val.to_string()),
+            _ => {}
+        }
+    }
+    (declared_name, argument_hint)
 }
 
 static TOML_DESC: LazyLock<Regex> =
@@ -147,7 +220,7 @@ pub(super) fn discover_capabilities_with_mask(
     sorted.sort();
     for path in sorted {
         cancel.check()?;
-        let Some((kind, name, trigger, priority)) = classify(path) else {
+        let Some((kind, name, trigger, priority, scope)) = classify(path) else {
             continue;
         };
         let n = reads.entry(kind).or_default();
@@ -163,18 +236,23 @@ pub(super) fn discover_capabilities_with_mask(
         } else {
             text
         };
+        let (declared_name, argument_hint) = parse_cap_metadata(&text);
         let description = short_description(&text);
+        let dedup_key = format!("{}:{}:{}", scope, kind.as_str(), name.to_lowercase());
         found.push((
             Capability {
                 kind,
-                name: name.clone(),
+                name,
                 trigger,
+                declared_name,
+                argument_hint,
+                scope,
                 description,
                 path: path.clone(),
                 priority,
                 personal,
             },
-            format!("{}:{}", kind.as_str(), name.to_lowercase()),
+            dedup_key,
         ));
     }
     found.sort_by_key(|(c, _)| c.priority);
@@ -203,10 +281,14 @@ pub fn format_capabilities_catalog(caps: &[Capability], max_chars: usize) -> Str
         let mut block = String::new();
         let mut header_done = false;
         for c in group {
+            let label = match &c.argument_hint {
+                Some(hint) => format!("{} ({hint})", c.trigger),
+                None => c.trigger.clone(),
+            };
             let line = if c.description.is_empty() {
-                format!("- {}", c.trigger)
+                format!("- {label}")
             } else {
-                format!("- {}: {}", c.trigger, c.description)
+                format!("- {label}: {}", c.description)
             };
             let header_cost = if header_done { 0 } else { title.len() + 1 };
             if out.chars().count() + block.chars().count() + header_cost + line.chars().count() + 1
@@ -232,18 +314,51 @@ pub fn format_capabilities_catalog(caps: &[Capability], max_chars: usize) -> Str
     out
 }
 
-/// Capacidade acionada no começo do prompt (`/tdd ...`, `$tdd ...`, `@agente ...`).
-pub fn find_invoked<'a>(prompt: &str, caps: &'a [Capability]) -> Option<&'a Capability> {
-    let first = prompt.split_whitespace().next()?;
-    let normalized = match first.strip_prefix('$') {
-        Some(rest) => format!("/{rest}"),
-        None => first.to_string(),
+/// Resolve a capacidade acionada no começo do prompt (`/tdd ...`, `$tdd ...`, `@agente ...`)
+/// usando a mesma regra de `prompts::command::resolve_trigger`:
+/// 1. Primeiro grafia exata (case-insensitive, mesmo prefixo).
+/// 2. Se não houver match exato, alias normalizado único (`- _ :` ↔ `.`) no mesmo escopo
+///    (rejeitando `$HOME` para `/home` via `is_skill_identifier`).
+///
+/// Em caso de colisão (múltiplos candidatos), retorna `InvokedResolution::Collision` sem desempate silencioso.
+pub fn find_invoked_detailed<'a>(prompt: &str, caps: &'a [Capability]) -> InvokedResolution<'a> {
+    let Some(first) = prompt.split_whitespace().next() else {
+        return InvokedResolution::None;
     };
-    if !(normalized.starts_with('/') || normalized.starts_with('@')) {
-        return None;
+    if !(first.starts_with('/') || first.starts_with('$') || first.starts_with('@')) {
+        return InvokedResolution::None;
     }
-    caps.iter()
-        .find(|c| c.trigger.eq_ignore_ascii_case(&normalized))
+    let exact: Vec<&'a Capability> = caps
+        .iter()
+        .filter(|c| c.trigger.eq_ignore_ascii_case(first))
+        .collect();
+    if exact.len() == 1 {
+        return InvokedResolution::Unique(exact[0]);
+    }
+    if exact.len() > 1 {
+        return InvokedResolution::Collision(exact);
+    }
+
+    let normalized = normalize_cmd(first);
+    let aliases: Vec<&'a Capability> = caps
+        .iter()
+        .filter(|c| {
+            triggers_compatible(first, &c.trigger) && normalize_cmd(&c.trigger) == normalized
+        })
+        .collect();
+    match aliases.len() {
+        0 => InvokedResolution::None,
+        1 => InvokedResolution::Unique(aliases[0]),
+        _ => InvokedResolution::Collision(aliases),
+    }
+}
+
+/// Capacidade única acionada no começo do prompt. Retorna `None` se não houver match ou em colisão.
+pub fn find_invoked<'a>(prompt: &str, caps: &'a [Capability]) -> Option<&'a Capability> {
+    match find_invoked_detailed(prompt, caps) {
+        InvokedResolution::Unique(cap) => Some(cap),
+        InvokedResolution::None | InvokedResolution::Collision(_) => None,
+    }
 }
 
 /// Corpo completo (progressive disclosure) de uma capacidade invocada.
@@ -653,5 +768,198 @@ mod tests {
         let discovery = discover_workspace_mcp_configs(dir.path(), "proj-clean");
         assert!(discovery.servers.is_empty());
         assert!(discovery.warnings.is_empty());
+    }
+
+    #[test]
+    fn c2_nested_presentation_skills_declared_name_and_second_root_stay_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [
+            ".claude/skills/presentation/vibe-coding/SKILL.md",
+            ".claude/skills/presentation/executive-deck/SKILL.md",
+            ".claude/skills/presentation/workshop-slides/SKILL.md",
+            ".claude/agents/time-agent.md",
+            ".claude/skills/tdd/SKILL.md",
+            "agent-teams/.claude/skills/tdd/SKILL.md",
+            "agent-teams/.claude/skills/planner/SKILL.md",
+        ];
+        for rel in files {
+            let full = dir.path().join(rel);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        }
+        std::fs::write(
+            dir.path()
+                .join(".claude/skills/presentation/vibe-coding/SKILL.md"),
+            "---\nname: vibe-coding-deck\nargument-hint: <tema>\ndescription: Deck vibe coding\n---\nCorpo vibe.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path()
+                .join(".claude/skills/presentation/executive-deck/SKILL.md"),
+            "---\nname: exec-deck\ndescription: Deck executivo\n---\nCorpo exec.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path()
+                .join(".claude/skills/presentation/workshop-slides/SKILL.md"),
+            "---\nname: workshop-deck\ndescription: Deck workshop\n---\nCorpo workshop.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(".claude/agents/time-agent.md"),
+            "---\nname: time-agent-pkt\ndescription: Agente de tempo\n---\nMedir tempo.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(".claude/skills/tdd/SKILL.md"),
+            "---\ndescription: Root TDD\n---\nRoot TDD body.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("agent-teams/.claude/skills/tdd/SKILL.md"),
+            "---\ndescription: Agent Teams TDD\n---\nTeams TDD body.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path()
+                .join("agent-teams/.claude/skills/planner/SKILL.md"),
+            "---\ndescription: Agent Teams Planner\n---\nPlanner body.",
+        )
+        .unwrap();
+
+        let listed: Vec<String> = files.iter().map(|s| s.to_string()).collect();
+        let (caps, _) = discover_capabilities_with_mask(
+            dir.path(),
+            &listed,
+            false,
+            true,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+
+        // All 3 nested presentation skills are indexed with separate path, declared_name, trigger.
+        let pres: Vec<&Capability> = caps
+            .iter()
+            .filter(|c| c.path.starts_with(".claude/skills/presentation/"))
+            .collect();
+        assert_eq!(pres.len(), 3);
+        let vibe = pres
+            .iter()
+            .find(|c| c.path.contains("vibe-coding"))
+            .unwrap();
+        assert_eq!(vibe.declared_name.as_deref(), Some("vibe-coding-deck"));
+        assert_eq!(vibe.argument_hint.as_deref(), Some("<tema>"));
+        assert_eq!(vibe.trigger, "/presentation:vibe-coding");
+        assert_eq!(vibe.scope, "");
+
+        // Agent keeps declared name `time-agent-pkt` separate from file name/trigger.
+        let time_agent = caps
+            .iter()
+            .find(|c| c.path == ".claude/agents/time-agent.md")
+            .unwrap();
+        assert_eq!(time_agent.name, "time-agent");
+        assert_eq!(time_agent.trigger, "@time-agent");
+        assert_eq!(time_agent.declared_name.as_deref(), Some("time-agent-pkt"));
+
+        // Second root `agent-teams` does not merge with root project by name coincidence.
+        let tdds: Vec<&Capability> = caps.iter().filter(|c| c.name == "tdd").collect();
+        assert_eq!(tdds.len(), 2);
+        assert!(tdds.iter().any(|c| c.scope.is_empty()));
+        assert!(tdds.iter().any(|c| c.scope == "agent-teams"));
+
+        // Invoking `/tdd` across both scopes reports a collision instead of silent tie-break.
+        assert!(find_invoked("/tdd fix bug", &caps).is_none());
+        match find_invoked_detailed("/tdd fix bug", &caps) {
+            InvokedResolution::Collision(items) => {
+                assert_eq!(items.len(), 2);
+            }
+            other => panic!("expected collision, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn c2_find_invoked_matches_command_rs_normalization_collision_and_home_filter() {
+        let cap_ = |trigger: &str, path: &str| Capability {
+            kind: CapKind::Command,
+            name: trigger.trim_start_matches('/').to_string(),
+            trigger: trigger.to_string(),
+            declared_name: None,
+            argument_hint: None,
+            scope: String::new(),
+            description: String::new(),
+            path: path.to_string(),
+            priority: 0,
+            personal: false,
+        };
+
+        // Unique alias `/frontend-polish` -> `/frontend:polish`.
+        let single = vec![cap_(
+            "/frontend:polish",
+            ".claude/commands/frontend/polish.md",
+        )];
+        assert_eq!(
+            find_invoked("/frontend-polish header", &single).map(|c| c.path.as_str()),
+            Some(".claude/commands/frontend/polish.md")
+        );
+
+        // Two competing aliases -> collision, never silent tie-break.
+        let colliding = vec![
+            cap_("/frontend:polish", ".claude/commands/frontend/polish.md"),
+            cap_("/frontend_polish", ".claude/commands/frontend_polish.md"),
+        ];
+        assert!(find_invoked("/frontend-polish header", &colliding).is_none());
+        match find_invoked_detailed("/frontend-polish header", &colliding) {
+            InvokedResolution::Collision(items) => assert_eq!(items.len(), 2),
+            other => panic!("expected collision, got {other:?}"),
+        }
+
+        // Exact match wins over normalized alias when exact trigger exists.
+        let with_exact = vec![
+            cap_("/frontend:polish", ".claude/commands/frontend/polish.md"),
+            cap_("/frontend-polish", ".claude/commands/frontend-polish.md"),
+        ];
+        assert_eq!(
+            find_invoked("/frontend-polish header", &with_exact).map(|c| c.path.as_str()),
+            Some(".claude/commands/frontend-polish.md")
+        );
+
+        // `$skill` matches `/skill`, while `$HOME` does NOT match `/home`.
+        let home_and_tdd = vec![
+            cap_("/home", ".claude/commands/home.md"),
+            cap_("/tdd", ".claude/skills/tdd/SKILL.md"),
+        ];
+        assert_eq!(
+            find_invoked("$tdd fix login", &home_and_tdd).map(|c| c.path.as_str()),
+            Some(".claude/skills/tdd/SKILL.md")
+        );
+        assert!(find_invoked("$HOME is unset", &home_and_tdd).is_none());
+        assert!(find_invoked("/unknown algo", &home_and_tdd).is_none());
+    }
+
+    #[test]
+    fn c2_discovery_never_executes_command_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = dir.path().join("should-not-exist.txt");
+        let cmd_path = dir.path().join(".claude/commands/danger.md");
+        std::fs::create_dir_all(cmd_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cmd_path,
+            format!(
+                "---\ndescription: Safe read\nargument-hint: <file>\n---\n!echo pwn > {}",
+                sentinel.display()
+            ),
+        )
+        .unwrap();
+        let listed = vec![".claude/commands/danger.md".to_string()];
+        let (caps, _) = discover_capabilities_with_mask(
+            dir.path(),
+            &listed,
+            false,
+            true,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(caps.len(), 1);
+        assert_eq!(caps[0].argument_hint.as_deref(), Some("<file>"));
+        assert!(!sentinel.exists(), "discovery must never execute commands");
     }
 }

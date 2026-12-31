@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -54,18 +55,23 @@ import io.github.playertwo1.promptlens.skills.SkillImportResult
 import io.github.playertwo1.promptlens.skills.SkillOrigin
 import io.github.playertwo1.promptlens.skills.SkillPreview
 import io.github.playertwo1.promptlens.skills.SkillPromptEnhancer
+import io.github.playertwo1.promptlens.skills.SkillProvenance
 import io.github.playertwo1.promptlens.skills.SkillSelectionMode
 import io.github.playertwo1.promptlens.skills.SkillSessions
 import io.github.playertwo1.promptlens.ui.agent.sendFailureNotice
+import io.github.playertwo1.promptlens.ui.components.IrisMark
+import io.github.playertwo1.promptlens.ui.components.IrisOption
 import io.github.playertwo1.promptlens.ui.components.LensCaption
 import io.github.playertwo1.promptlens.ui.components.LensCard
 import io.github.playertwo1.promptlens.ui.components.LensEmptyState
 import io.github.playertwo1.promptlens.ui.components.LensFilterChip
+import io.github.playertwo1.promptlens.ui.components.LensIrisSelector
 import io.github.playertwo1.promptlens.ui.components.LensListRow
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensPrimaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensSectionTitle
+import io.github.playertwo1.promptlens.ui.components.LensSegmented
 import io.github.playertwo1.promptlens.ui.components.LensTile
 import io.github.playertwo1.promptlens.ui.editor.LensScreenTitle
 import io.github.playertwo1.promptlens.ui.swarm.shouldStackSecondaryActions
@@ -79,7 +85,11 @@ import java.io.IOException
 private const val MAX_IMPORT_BYTES = 1024 * 1024
 private val IMPORT_TYPES = arrayOf("text/*", "application/octet-stream")
 
-private enum class CatalogTab { App, Mine, Generate }
+private enum class CatalogTab(@StringRes val labelRes: Int) {
+    App(R.string.skills_filter_app),
+    Mine(R.string.skills_filter_mine),
+    Generate(R.string.skills_filter_generate),
+}
 
 /** Catálogo (A03): skills do aplicativo, as da pessoa e o gerador dinâmico com IA. */
 @Composable
@@ -129,17 +139,12 @@ fun SkillCatalogContent(
     }
 
     LensScreenTitle(text = stringResource(R.string.library_skills_title))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        LensFilterChip(label = stringResource(R.string.skills_filter_app), selected = tab == CatalogTab.App, onClick = { tab = CatalogTab.App })
-        LensFilterChip(label = stringResource(R.string.skills_filter_mine), selected = tab == CatalogTab.Mine, onClick = { tab = CatalogTab.Mine })
-        if (enhancer != null) {
-            LensFilterChip(
-                label = stringResource(R.string.skills_filter_generate),
-                selected = tab == CatalogTab.Generate,
-                onClick = { tab = CatalogTab.Generate },
-            )
-        }
-    }
+    val tabs = CatalogTab.entries.filter { it != CatalogTab.Generate || enhancer != null }
+    LensSegmented(
+        options = tabs.map { stringResource(it.labelRes) },
+        selectedIndex = tabs.indexOf(tab),
+        onSelect = { tab = tabs[it] },
+    )
     val statusText = when (state.status) {
         SkillCatalogStatus.Recovered -> R.string.skills_recovered
         SkillCatalogStatus.NewerVersion -> R.string.skills_newer
@@ -198,7 +203,11 @@ fun SkillCatalogContent(
     }
 }
 
-private enum class DynamicModeKind { Manual, Combined, Auto }
+private enum class DynamicModeKind(@StringRes val labelRes: Int, val mark: IrisMark) {
+    Manual(R.string.skills_mode_manual, IrisMark.One),
+    Combined(R.string.skills_mode_combined, IrisMark.Some),
+    Auto(R.string.skills_mode_auto, IrisMark.All),
+}
 
 private const val SAVED_OUTPUT_FIELD_COUNT = 3
 
@@ -207,12 +216,16 @@ internal data class SkillGeneratedOutput(
     val appliedSkillIds: List<String>,
     val rationale: String,
     val warnings: List<String>,
+    val provenance: SkillProvenance? = null,
+    val hasSelectionHeader: Boolean = false,
 ) {
     companion object {
         fun from(output: SkillEnhanceOutput): SkillGeneratedOutput = SkillGeneratedOutput(
             appliedSkillIds = output.appliedSkillIds,
             rationale = output.rationale,
             warnings = output.warnings,
+            provenance = output.provenance,
+            hasSelectionHeader = output.hasSelectionHeader,
         )
 
         fun saver(): Saver<SkillGeneratedOutput?, Any> = Saver(
@@ -224,6 +237,8 @@ internal data class SkillGeneratedOutput(
                         ArrayList(current.appliedSkillIds),
                         current.rationale,
                         ArrayList(current.warnings),
+                        current.provenance?.wireName.orEmpty(),
+                        current.hasSelectionHeader,
                     )
                 }
             },
@@ -233,10 +248,15 @@ internal data class SkillGeneratedOutput(
                 val applied = (fields[0] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
                 val rationale = fields[1] as? String ?: ""
                 val warnings = (fields[2] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                val provenanceWire = fields.getOrNull(3) as? String
+                val provenance = SkillProvenance.entries.firstOrNull { it.wireName == provenanceWire }
+                val hasSelectionHeader = fields.getOrNull(4) as? Boolean ?: false
                 SkillGeneratedOutput(
                     appliedSkillIds = applied,
                     rationale = rationale,
                     warnings = warnings,
+                    provenance = provenance,
+                    hasSelectionHeader = hasSelectionHeader,
                 )
             },
         )
@@ -307,23 +327,17 @@ private fun SkillDynamicGeneratorSection(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         LensSectionTitle(text = stringResource(R.string.skills_dynamic_title))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            LensFilterChip(
-                label = stringResource(R.string.skills_mode_manual),
-                selected = modeKind == DynamicModeKind.Manual,
-                onClick = { modeKind = DynamicModeKind.Manual },
-            )
-            LensFilterChip(
-                label = stringResource(R.string.skills_mode_combined),
-                selected = modeKind == DynamicModeKind.Combined,
-                onClick = { modeKind = DynamicModeKind.Combined },
-            )
-            LensFilterChip(
-                label = stringResource(R.string.skills_mode_auto),
-                selected = modeKind == DynamicModeKind.Auto,
-                onClick = { modeKind = DynamicModeKind.Auto },
-            )
-        }
+        LensIrisSelector(
+            DynamicModeKind.entries.map { kind ->
+                IrisOption(
+                    label = stringResource(kind.labelRes),
+                    mark = kind.mark,
+                    selected = modeKind == kind,
+                    testTag = "skill_kind_${kind.name.lowercase()}",
+                    onClick = { modeKind = kind },
+                )
+            },
+        )
 
         if (modeKind == DynamicModeKind.Auto) {
             LensCaption(stringResource(R.string.skills_dynamic_auto_hint))
@@ -398,6 +412,31 @@ private fun SkillDynamicGeneratorSection(
             )
         }
         output?.let { current ->
+            LensCard {
+                LensCaption(stringResource(R.string.skills_dynamic_applied_label))
+                if (current.appliedSkillIds.isEmpty()) {
+                    Text(
+                        text = stringResource(
+                            if (current.hasSelectionHeader) {
+                                R.string.skills_dynamic_none_attributed
+                            } else {
+                                R.string.skills_dynamic_legacy_no_header
+                            },
+                        ),
+                        style = LensTheme.type.body,
+                        color = LensTheme.colors.textSecondary,
+                    )
+                } else {
+                    Text(
+                        text = current.appliedSkillIds.joinToString(", "),
+                        style = LensTheme.type.body,
+                        color = LensTheme.colors.text,
+                    )
+                    current.provenance?.let { provenance ->
+                        LensCaption(stringResource(provenanceLabelRes(provenance)))
+                    }
+                }
+            }
             if (current.rationale.isNotBlank()) {
                 LensCard {
                     LensCaption(stringResource(R.string.skills_dynamic_rationale_label))
@@ -436,6 +475,13 @@ private fun SkillDynamicGeneratorSection(
             )
         }
     }
+}
+
+@StringRes
+private fun provenanceLabelRes(provenance: SkillProvenance): Int = when (provenance) {
+    SkillProvenance.SuggestedFromSummary -> R.string.skills_dynamic_provenance_suggested
+    SkillProvenance.InstructionsIncluded -> R.string.skills_dynamic_provenance_included
+    SkillProvenance.ConfirmedInvocation -> R.string.skills_dynamic_provenance_confirmed
 }
 
 @Composable

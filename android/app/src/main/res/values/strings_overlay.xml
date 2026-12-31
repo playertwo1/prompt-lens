@@ -29,7 +29,6 @@
     <string name="settings_bubble_on">Ativo</string>
     <string name="settings_bubble_off">Desligado</string>
     <string name="settings_bubble_denied">Sem permissão de sobreposição</string>
-    <string name="bubble_title">Balão flutuante</string>
     <string name="bubble_explain">Mostra a lente do PromptLens sobre outros apps, para abrir o editor sem trocar de tela. Você escolhe quando ligar e pode desligar quando quiser.</string>
     <string name="bubble_action_enable">Ativar balão</string>
     <string name="bubble_action_later">Agora não</string>

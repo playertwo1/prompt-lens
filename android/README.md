@@ -41,8 +41,8 @@ python -I tools/gerar_icones.py app/src/main/res <pasta_de_previas>
 
 - `app/src/main/java/io/github/playertwo1/promptlens/`: `MainActivity` (edge-to-edge, só ícone e nome), `ui/theme/` (`PromptLensTheme`, `ThemeMode`, `LensTheme.colors|type|shapes`) e `ui/components/` (botões, ícone, chip, segmentado, cartão, linha de lista e campo de editor, todos com prévias claro e escuro).
 - `app/src/test/`: `LensThemeTest` confere as cores dos dois temas, o mapeamento para o ColorScheme, os raios e a escala tipográfica contra a tabela de `docs/design/android/README.md`.
-- `app/src/main/res/font/`: Inter 4.001 (Regular, SemiBold, Bold) e JetBrains Mono 2.304 (variável, instância 400). Cada arquivo tem menos de 500 KB, então não houve subset.
-- `licenses/`: textos OFL-1.1 de Inter (The Inter Project Authors) e JetBrains Mono.
+- `app/src/main/res/font/`: Inter 4.001 (Regular, SemiBold, Bold) e JetBrains Mono 2.304 (variável, instância 400) e Familjen Grotesk 2.002 (SemiBold, subconjunto latino, só nos títulos). Cada arquivo tem menos de 500 KB, então Inter e JetBrains Mono não têm subset.
+- `licenses/`: textos OFL-1.1 de Inter (The Inter Project Authors), JetBrains Mono e Familjen Grotesk.
 - `app/src/main/res/mipmap-anydpi/` e `drawable-nodpi/`: ícone adaptativo (fundo `#17171C`, primeiro plano e monocromático de 432 px). A lente ocupa cerca de 52% da largura do canvas, dentro da zona segura de 66/108 dp.
 - `mipmap-mdpi` a `mipmap-xxxhdpi`: legados quadrados (o arquivo original reduzido) e redondos (disco com a lente).
 - `drawable/ic_lens.xml` (balão e tela inicial) e `drawable/ic_stat_lens.xml` (notificação): silhuetas vetoriais simplificadas, com anéis e estrela.
