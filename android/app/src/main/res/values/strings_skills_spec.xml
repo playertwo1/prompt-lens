@@ -119,4 +119,10 @@
     <string name="skills_dynamic_error_generic">Não foi possível gerar o prompt com IA agora.</string>
     <string name="skills_dynamic_pick_one">Selecione pelo menos uma skill.</string>
     <string name="skills_dynamic_tools_badge">só referência</string>
+    <string name="skills_dynamic_applied_label">Skills</string>
+    <string name="skills_dynamic_provenance_suggested">Sugerida pelo resumo</string>
+    <string name="skills_dynamic_provenance_included">Instruções incluídas</string>
+    <string name="skills_dynamic_provenance_confirmed">Invocação confirmada</string>
+    <string name="skills_dynamic_none_attributed">Nenhuma skill atribuída.</string>
+    <string name="skills_dynamic_legacy_no_header">Sem cabeçalho de seleção (nenhuma skill atribuída).</string>
 </resources>

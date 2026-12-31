@@ -49,6 +49,28 @@ fn default_language() -> String {
     "pt-BR".to_string()
 }
 
+/// Nível de evidência sobre como as skills participaram da geração.
+/// Nunca infere execução real no destino a partir da resposta do modelo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillProvenance {
+    /// Apenas id, título e resumo foram enviados (`Auto`).
+    SuggestedFromSummary,
+    /// As instruções completas das skills selecionadas foram incluídas na requisição (`Manual`/`Combined`).
+    InstructionsIncluded,
+    /// Invocação confirmada exclusivamente por evidência do destino (nunca inferida do texto da IA).
+    InvocationConfirmed,
+}
+
+/// Conjunto elegível efetivamente incluído na requisição enviada ao provedor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillEligibleSet {
+    #[serde(default)]
+    pub ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<SkillProvenance>,
+}
+
 /// Resultado da geração/aprimoramento dinâmico com Skills.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillEnhanceResult {
@@ -59,6 +81,13 @@ pub struct SkillEnhanceResult {
     pub selection_reason: Option<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// Nível de evidência das skills retornadas (sem nunca inferir execução no destino).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<SkillProvenance>,
+    /// Verdadeiro quando a resposta trouxe o cabeçalho `[[SKILLS: ...]]` explicitamente.
+    /// Distingue uma lista vazia válida (`[[SKILLS: nenhuma]]`) de resposta legada sem cabeçalho.
+    #[serde(default)]
+    pub header_present: bool,
 }
 
 /// Erro explícito do motor dinâmico. Não existe fallback silencioso para texto engessado.
@@ -174,9 +203,14 @@ pub fn resolve_skills_for_mode<'a>(
     }
 }
 
-fn summarize_catalog_for_auto(catalog: &[Skill], lang: Lang) -> String {
+fn summarize_catalog_for_auto(catalog: &[Skill], lang: Lang) -> (String, Vec<String>) {
     let mut out = String::new();
+    let mut ids = Vec::new();
     for skill in catalog.iter().filter(|s| s.usable_for_prompt()) {
+        if ids.iter().any(|existing| existing == &skill.id) {
+            continue;
+        }
+        ids.push(skill.id.clone());
         let mut line = format!("- id=\"{}\" | título=\"{}\"", skill.id, skill.title(lang));
         let summary = skill.summary(lang).trim();
         if !summary.is_empty() {
@@ -187,6 +221,16 @@ fn summarize_catalog_for_auto(catalog: &[Skill], lang: Lang) -> String {
         }
         out.push_str(&line);
         out.push('\n');
+    }
+    (out, ids)
+}
+
+fn dedupe_in_order(items: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        if !out.iter().any(|existing| existing == &item) {
+            out.push(item);
+        }
     }
     out
 }
@@ -206,6 +250,16 @@ pub fn build_skill_enhance_prompt(
     req: &SkillEnhanceRequest,
     catalog: &[Skill],
 ) -> Result<(String, String), SkillEnhanceError> {
+    let (system, user, _, _) = build_skill_enhance_prompt_with_context(req, catalog)?;
+    Ok((system, user))
+}
+
+/// Monta `(system_prompt, user_prompt, eligible, pre_warnings)` capturando exatamente
+/// o conjunto elegível incluído na requisição e o nível de evidência correspondente.
+pub fn build_skill_enhance_prompt_with_context(
+    req: &SkillEnhanceRequest,
+    catalog: &[Skill],
+) -> Result<(String, String, SkillEligibleSet, Vec<String>), SkillEnhanceError> {
     let trimmed_request = req.request.trim();
     if trimmed_request.is_empty() {
         return Err(SkillEnhanceError::EmptyRequest);
@@ -311,9 +365,10 @@ Safety and quality rules:\n\
         let _ = writeln!(user, "\n{}", wrap_data("ajuste_solicitado", refinement));
     }
 
-    match &req.mode {
+    let eligible = match &req.mode {
         SkillSelectionMode::Manual(_) | SkillSelectionMode::Combined(_) => {
             let budget = per_skill_budget(selected.len());
+            let ids = dedupe_in_order(selected.iter().map(|s| s.id.clone()));
             for skill in &selected {
                 let mut body = format!("id: {}\ntítulo: {}\n", skill.id, skill.title(lang));
                 let summary = skill.summary(lang).trim();
@@ -339,15 +394,23 @@ Safety and quality rules:\n\
                     wrap_data("avisos_sistema", &warnings.join("\n"))
                 );
             }
+            SkillEligibleSet {
+                ids,
+                provenance: Some(SkillProvenance::InstructionsIncluded),
+            }
         }
         SkillSelectionMode::Auto => {
-            let summary = summarize_catalog_for_auto(catalog, lang);
+            let (summary, ids) = summarize_catalog_for_auto(catalog, lang);
             let _ = writeln!(user, "\n{}", wrap_data("catalogo_skills", &summary));
+            SkillEligibleSet {
+                ids,
+                provenance: Some(SkillProvenance::SuggestedFromSummary),
+            }
         }
-        SkillSelectionMode::Off => {}
-    }
+        SkillSelectionMode::Off => SkillEligibleSet::default(),
+    };
 
-    Ok((system, user))
+    Ok((system, user, eligible, warnings))
 }
 
 /// Diretiva compacta de sistema para ser injetada no prompt de sistema do **Melhorar**.
@@ -415,10 +478,8 @@ pub fn try_build_skill_system_directive(
             }
         }
         SkillSelectionMode::Auto => {
-            let catalog_summary = sanitize_data_block(
-                &summarize_catalog_for_auto(catalog, lang),
-                SAFE_CONTEXT_CHARS,
-            );
+            let (raw_summary, _) = summarize_catalog_for_auto(catalog, lang);
+            let catalog_summary = sanitize_data_block(&raw_summary, SAFE_CONTEXT_CHARS);
             if pt {
                 let _ = write!(
                     out,
@@ -446,14 +507,60 @@ pub fn build_skill_system_directive(
         .flatten()
 }
 
-/// Interpreta a resposta estruturada da IA sem perder o Markdown mesmo se os cabeçalhos faltarem.
+/// Interpreta a resposta estruturada da IA preservando o Markdown mesmo se os cabeçalhos faltarem.
+/// Mantém compatibilidade com chamadas legadas sem informações de modo/conjunto elegível.
 pub fn parse_skill_enhance_response(
     raw: &str,
     fallback_applied: &[String],
     pre_warnings: Vec<String>,
 ) -> SkillEnhanceResult {
+    let deduped = dedupe_in_order(fallback_applied.iter().cloned());
+    let (mode, eligible) = if deduped.is_empty() {
+        (SkillSelectionMode::Auto, SkillEligibleSet::default())
+    } else if deduped.len() == 1 {
+        (
+            SkillSelectionMode::Manual(deduped[0].clone()),
+            SkillEligibleSet {
+                ids: deduped,
+                provenance: Some(SkillProvenance::InstructionsIncluded),
+            },
+        )
+    } else {
+        (
+            SkillSelectionMode::Combined(deduped.clone()),
+            SkillEligibleSet {
+                ids: deduped,
+                provenance: Some(SkillProvenance::InstructionsIncluded),
+            },
+        )
+    };
+    parse_skill_enhance_response_for_mode(raw, &mode, &eligible, Lang::PtBr, pre_warnings)
+}
+
+fn push_unique_warning(warnings: &mut Vec<String>, msg: String) {
+    if !warnings.iter().any(|existing| existing == &msg) {
+        warnings.push(msg);
+    }
+}
+
+/// Interpreta e sanitiza a resposta estruturada da IA contra o modo e o conjunto elegível
+/// efetivamente incluído na requisição.
+///
+/// - `Manual`/`Combined`: preserva a escolha resolvida, descarta alegações fora dela e avisa localmente.
+/// - `Auto`: aceita lista vazia válida (`[[SKILLS: nenhuma]]`/`none`/vazio), filtra pelo conjunto
+///   efetivamente enviado e diferencia ausência de cabeçalho (resposta legada) de lista vazia válida.
+/// - `Off`: nunca atribui skill.
+/// - Deduplica sempre na ordem original.
+/// - Nunca infere `SkillProvenance::InvocationConfirmed` a partir da resposta do modelo.
+pub fn parse_skill_enhance_response_for_mode(
+    raw: &str,
+    mode: &SkillSelectionMode,
+    eligible: &SkillEligibleSet,
+    lang: Lang,
+    pre_warnings: Vec<String>,
+) -> SkillEnhanceResult {
     let trimmed = raw.trim();
-    let mut applied_skills: Option<Vec<String>> = None;
+    let mut reported_skills: Option<Vec<String>> = None;
     let mut selection_reason: Option<String> = None;
     let mut warnings = pre_warnings;
     let mut body_start: Option<usize> = None;
@@ -471,16 +578,16 @@ pub fn parse_skill_enhance_response(
             .and_then(|s| s.strip_suffix("]]"))
         {
             saw_header = true;
-            let items: Vec<String> = val
-                .split(',')
-                .map(|s| s.trim().trim_matches('`').to_string())
-                .filter(|s| {
-                    !s.is_empty()
-                        && !s.eq_ignore_ascii_case("nenhuma")
-                        && !s.eq_ignore_ascii_case("none")
-                })
-                .collect();
-            applied_skills = Some(items);
+            let items = dedupe_in_order(
+                val.split(',')
+                    .map(|s| s.trim().trim_matches(['`', '"']).to_string())
+                    .filter(|s| {
+                        !s.is_empty()
+                            && !s.eq_ignore_ascii_case("nenhuma")
+                            && !s.eq_ignore_ascii_case("none")
+                    }),
+            );
+            reported_skills = Some(items);
         } else if let Some(val) = content
             .strip_prefix("[[MOTIVO:")
             .or_else(|| content.strip_prefix("[[REASON:"))
@@ -498,9 +605,7 @@ pub fn parse_skill_enhance_response(
         {
             saw_header = true;
             for w in val.split('|').map(str::trim).filter(|s| !s.is_empty()) {
-                if !warnings.iter().any(|existing| existing == w) {
-                    warnings.push(w.to_string());
-                }
+                push_unique_warning(&mut warnings, w.to_string());
             }
         } else if !content.is_empty() {
             break;
@@ -514,11 +619,136 @@ pub fn parse_skill_enhance_response(
         None => trimmed.to_string(),
     };
 
+    let header_present = reported_skills.is_some();
+    let eligible_ids = dedupe_in_order(eligible.ids.iter().cloned());
+    let pt = lang == Lang::PtBr;
+
+    let (applied_skills, provenance) = match mode {
+        SkillSelectionMode::Off => {
+            if let Some(reported) = reported_skills.as_deref().filter(|r| !r.is_empty()) {
+                let joined = reported.join(", ");
+                push_unique_warning(
+                    &mut warnings,
+                    if pt {
+                        format!(
+                            "O modo está desligado; as skills informadas pelo modelo ({joined}) foram descartadas."
+                        )
+                    } else {
+                        format!(
+                            "Mode is off; skills reported by the model ({joined}) were discarded."
+                        )
+                    },
+                );
+            }
+            (Vec::new(), None)
+        }
+        SkillSelectionMode::Manual(_) | SkillSelectionMode::Combined(_) => {
+            if let Some(reported) = reported_skills {
+                let discarded: Vec<&str> = reported
+                    .iter()
+                    .filter(|id| !eligible_ids.iter().any(|allowed| allowed == *id))
+                    .map(String::as_str)
+                    .collect();
+                if !discarded.is_empty() {
+                    let joined = discarded.join(", ");
+                    push_unique_warning(
+                        &mut warnings,
+                        if pt {
+                            format!(
+                                "O modelo informou skills fora da seleção ({joined}); elas foram descartadas."
+                            )
+                        } else {
+                            format!(
+                                "The model reported skills outside your selection ({joined}); they were discarded."
+                            )
+                        },
+                    );
+                }
+                let omitted: Vec<&str> = eligible_ids
+                    .iter()
+                    .filter(|allowed| !reported.iter().any(|id| id == *allowed))
+                    .map(String::as_str)
+                    .collect();
+                if !omitted.is_empty() {
+                    let joined = omitted.join(", ");
+                    push_unique_warning(
+                        &mut warnings,
+                        if pt {
+                            format!(
+                                "A resposta não confirmou todas as skills selecionadas ({joined}); mantida a seleção enviada."
+                            )
+                        } else {
+                            format!(
+                                "The response did not confirm all selected skills ({joined}); keeping the selection sent."
+                            )
+                        },
+                    );
+                }
+            } else {
+                push_unique_warning(
+                    &mut warnings,
+                    if pt {
+                        "A resposta não trouxe o cabeçalho [[SKILLS: ...]]; o texto foi preservado e a seleção enviada foi mantida.".to_string()
+                    } else {
+                        "The response omitted the [[SKILLS: ...]] header; the text was preserved and the selection sent was kept.".to_string()
+                    },
+                );
+            }
+            let provenance = (!eligible_ids.is_empty())
+                .then_some(eligible.provenance.unwrap_or(SkillProvenance::InstructionsIncluded));
+            (eligible_ids, provenance)
+        }
+        SkillSelectionMode::Auto => match reported_skills {
+            Some(reported) => {
+                let mut valid = Vec::new();
+                let mut discarded = Vec::new();
+                for id in reported {
+                    if eligible_ids.iter().any(|allowed| allowed == &id) {
+                        valid.push(id);
+                    } else {
+                        discarded.push(id);
+                    }
+                }
+                if !discarded.is_empty() {
+                    let joined = discarded.join(", ");
+                    push_unique_warning(
+                        &mut warnings,
+                        if pt {
+                            format!(
+                                "O modelo informou skills fora do catálogo enviado ({joined}); elas foram descartadas."
+                            )
+                        } else {
+                            format!(
+                                "The model reported skills outside the sent catalog ({joined}); they were discarded."
+                            )
+                        },
+                    );
+                }
+                let provenance = (!valid.is_empty())
+                    .then_some(eligible.provenance.unwrap_or(SkillProvenance::SuggestedFromSummary));
+                (valid, provenance)
+            }
+            None => {
+                push_unique_warning(
+                    &mut warnings,
+                    if pt {
+                        "A resposta não trouxe o cabeçalho [[SKILLS: ...]]; o texto foi preservado sem atribuição de skills.".to_string()
+                    } else {
+                        "The response omitted the [[SKILLS: ...]] header; the text was preserved without skill attribution.".to_string()
+                    },
+                );
+                (Vec::new(), None)
+            }
+        },
+    };
+
     SkillEnhanceResult {
         prompt_markdown,
-        applied_skills: applied_skills.unwrap_or_else(|| fallback_applied.to_vec()),
+        applied_skills,
         selection_reason,
         warnings,
+        provenance,
+        header_present,
     }
 }
 
@@ -535,9 +765,8 @@ pub async fn enhance_with_skills(
         return Err(SkillEnhanceError::Cancelled);
     }
     let lang = lang_from_str(&req.language);
-    let (selected, pre_warnings) = resolve_skills_for_mode(&req.mode, catalog, lang)?;
-    let fallback_applied: Vec<String> = selected.iter().map(|s| s.id.clone()).collect();
-    let (system, user) = build_skill_enhance_prompt(req, catalog)?;
+    let (system, user, eligible, pre_warnings) =
+        build_skill_enhance_prompt_with_context(req, catalog)?;
 
     let (Some(completer), Some(entry)) = (completer, profile) else {
         return Err(SkillEnhanceError::NoProvider);
@@ -554,9 +783,11 @@ pub async fn enhance_with_skills(
             if raw.trim().is_empty() {
                 return Err(SkillEnhanceError::EmptyResponse);
             }
-            Ok(parse_skill_enhance_response(
+            Ok(parse_skill_enhance_response_for_mode(
                 &raw,
-                &fallback_applied,
+                &req.mode,
+                &eligible,
+                lang,
                 pre_warnings,
             ))
         }
@@ -882,5 +1113,188 @@ mod tests {
             err_combined,
             Err(SkillEnhanceError::MissingSkill("removida".into()))
         );
+    }
+
+    #[tokio::test]
+    async fn cpc1_manual_discards_extra_and_phantom_ids_with_warning_and_preserves_markdown() {
+        let completer = RecordingCompleter {
+            requests: Mutex::default(),
+            reply: "[[SKILLS: revisar-prompt, fantasma, planejar, planejar]]\n[[MOTIVO: pedido com etapas]]\n---\n# Plano final\n\n- Passo 1".into(),
+        };
+        let req = SkillEnhanceRequest {
+            request: "Estruturar migração".into(),
+            mode: SkillSelectionMode::Manual(PLAN.into()),
+            refinement: None,
+            language: "pt-BR".into(),
+        };
+        let cancel = CancellationToken::new();
+        let result = enhance_with_skills(
+            &req,
+            built_in(),
+            Some(&completer),
+            Some(&test_profile()),
+            Duration::from_secs(10),
+            &cancel,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.applied_skills, vec![PLAN]);
+        assert!(result.header_present);
+        assert_eq!(
+            result.provenance,
+            Some(SkillProvenance::InstructionsIncluded)
+        );
+        assert_eq!(result.prompt_markdown, "# Plano final\n\n- Passo 1");
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w.contains("revisar-prompt") && w.contains("fantasma")),
+            "expected divergence warning, got {:?}",
+            result.warnings
+        );
+        // Zero chamadas extras: exatamente 1 chamada ao provedor.
+        assert_eq!(completer.requests.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cpc1_combined_preserves_resolved_order_and_warns_on_omission() {
+        let req = SkillEnhanceRequest {
+            request: "Refatorar login".into(),
+            mode: SkillSelectionMode::Combined(vec![PLAN.into(), REVIEW.into(), PLAN.into()]),
+            refinement: None,
+            language: "pt-BR".into(),
+        };
+        let (_, _, eligible, pre_warnings) =
+            build_skill_enhance_prompt_with_context(&req, built_in()).unwrap();
+        assert_eq!(eligible.ids, vec![PLAN, REVIEW]);
+        assert_eq!(
+            eligible.provenance,
+            Some(SkillProvenance::InstructionsIncluded)
+        );
+
+        let result = parse_skill_enhance_response_for_mode(
+            "[[SKILLS: planejar, fantasma]]\n---\n# Resultado",
+            &req.mode,
+            &eligible,
+            Lang::PtBr,
+            pre_warnings,
+        );
+        assert_eq!(result.applied_skills, vec![PLAN, REVIEW]);
+        assert!(result.header_present);
+        assert_eq!(
+            result.provenance,
+            Some(SkillProvenance::InstructionsIncluded)
+        );
+        assert!(result.warnings.iter().any(|w| w.contains("fantasma")));
+        assert!(result.warnings.iter().any(|w| w.contains(REVIEW)));
+        assert_eq!(result.prompt_markdown, "# Resultado");
+    }
+
+    #[test]
+    fn cpc1_auto_empty_is_valid_and_distinct_from_legacy_missing_header() {
+        let req = SkillEnhanceRequest {
+            request: "Corrigir typo".into(),
+            mode: SkillSelectionMode::Auto,
+            refinement: None,
+            language: "pt-BR".into(),
+        };
+        let (_, _, eligible, _) = build_skill_enhance_prompt_with_context(&req, built_in()).unwrap();
+        assert_eq!(
+            eligible.provenance,
+            Some(SkillProvenance::SuggestedFromSummary)
+        );
+        assert!(eligible.ids.iter().any(|id| id == PLAN));
+
+        // Lista vazia válida: nenhuma / none / vazio
+        for header in ["[[SKILLS: nenhuma]]", "[[SKILLS: none]]", "[[SKILLS: ]]"] {
+            let raw = format!("{header}\n[[MOTIVO: pedido simples]]\n---\nCorrigir o typo.");
+            let res = parse_skill_enhance_response_for_mode(
+                &raw,
+                &SkillSelectionMode::Auto,
+                &eligible,
+                Lang::PtBr,
+                Vec::new(),
+            );
+            assert!(res.applied_skills.is_empty(), "header={header}");
+            assert!(res.header_present, "header={header}");
+            assert_eq!(res.provenance, None, "header={header}");
+            assert!(res.warnings.is_empty(), "header={header} warnings={:?}", res.warnings);
+            assert_eq!(res.prompt_markdown, "Corrigir o typo.");
+        }
+
+        // Resposta legada sem cabeçalho: preserva Markdown, header_present=false, sem atribuição
+        let legacy = parse_skill_enhance_response_for_mode(
+            "# Texto legado\n\nSem cabeçalho.",
+            &SkillSelectionMode::Auto,
+            &eligible,
+            Lang::PtBr,
+            Vec::new(),
+        );
+        assert!(legacy.applied_skills.is_empty());
+        assert!(!legacy.header_present);
+        assert_eq!(legacy.provenance, None);
+        assert_eq!(legacy.prompt_markdown, "# Texto legado\n\nSem cabeçalho.");
+        assert!(!legacy.warnings.is_empty());
+    }
+
+    #[test]
+    fn cpc1_auto_filters_unknown_ids_dedupes_and_uses_summary_provenance() {
+        let eligible = SkillEligibleSet {
+            ids: vec![PLAN.into(), REVIEW.into()],
+            provenance: Some(SkillProvenance::SuggestedFromSummary),
+        };
+        let res = parse_skill_enhance_response_for_mode(
+            "[[SKILLS: revisar-prompt, fantasma, planejar, revisar-prompt]]\n---\n# Prompt",
+            &SkillSelectionMode::Auto,
+            &eligible,
+            Lang::En,
+            Vec::new(),
+        );
+        assert_eq!(res.applied_skills, vec![REVIEW, PLAN]);
+        assert_eq!(res.provenance, Some(SkillProvenance::SuggestedFromSummary));
+        assert_ne!(res.provenance, Some(SkillProvenance::InvocationConfirmed));
+        assert!(res.warnings.iter().any(|w| w.contains("fantasma")));
+        assert_eq!(res.prompt_markdown, "# Prompt");
+    }
+
+    #[test]
+    fn cpc1_off_mode_never_attributes_skills_and_warns_if_model_claims_them() {
+        let res = parse_skill_enhance_response_for_mode(
+            "[[SKILLS: planejar]]\n---\n# Direto",
+            &SkillSelectionMode::Off,
+            &SkillEligibleSet::default(),
+            Lang::PtBr,
+            Vec::new(),
+        );
+        assert!(res.applied_skills.is_empty());
+        assert_eq!(res.provenance, None);
+        assert!(res.header_present);
+        assert!(res.warnings.iter().any(|w| w.contains(PLAN)));
+        assert_eq!(res.prompt_markdown, "# Direto");
+    }
+
+    #[test]
+    fn cpc1_legacy_manual_without_header_preserves_markdown_and_selected_fallback() {
+        let eligible = SkillEligibleSet {
+            ids: vec![PLAN.into()],
+            provenance: Some(SkillProvenance::InstructionsIncluded),
+        };
+        let res = parse_skill_enhance_response_for_mode(
+            "# Plano sem cabeçalho\n\nConteúdo completo.",
+            &SkillSelectionMode::Manual(PLAN.into()),
+            &eligible,
+            Lang::PtBr,
+            Vec::new(),
+        );
+        assert_eq!(res.applied_skills, vec![PLAN]);
+        assert!(!res.header_present);
+        assert_eq!(res.provenance, Some(SkillProvenance::InstructionsIncluded));
+        assert_eq!(
+            res.prompt_markdown,
+            "# Plano sem cabeçalho\n\nConteúdo completo."
+        );
+        assert!(!res.warnings.is_empty());
     }
 }

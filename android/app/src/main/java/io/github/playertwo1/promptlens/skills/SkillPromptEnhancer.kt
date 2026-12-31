@@ -22,6 +22,19 @@ sealed interface SkillSelectionMode {
     data object Auto : SkillSelectionMode
 }
 
+/**
+ * Proveniência verificável da seleção de skills em um resultado do motor dinâmico.
+ * Nunca infere execução ou invocação no destino a partir do texto retornado pelo modelo.
+ */
+enum class SkillProvenance(val wireName: String) {
+    /** Auto: apenas o resumo do catálogo foi enviado; IDs foram sugeridos dentro do conjunto enviado. */
+    SuggestedFromSummary("suggested_from_summary"),
+    /** Manual/Combinado: as instruções completas das skills resolvidas foram incluídas no prompt. */
+    InstructionsIncluded("instructions_included"),
+    /** Evidência explícita do destino confirmando a invocação (nunca inferida da resposta do modelo). */
+    ConfirmedInvocation("confirmed_invocation"),
+}
+
 /** Envio dinâmico pronto para a IA, já mascarado, condensado e delimitado. */
 data class SkillDynamicPrompt(
     val system: String,
@@ -30,6 +43,10 @@ data class SkillDynamicPrompt(
     val warnings: List<String>,
     val maskedSecrets: Int,
     val missingSkillIds: List<String> = emptyList(),
+    /** IDs elegíveis efetivamente incluídos na requisição (instruções completas em Manual/Combinado; resumo em Auto). */
+    val eligibleSkillIds: List<String> = resolvedSkills.map { it.id }.distinct(),
+    /** True quando as instruções completas das skills foram incluídas; false quando apenas resumo foi enviado. */
+    val includedFullInstructions: Boolean = false,
 )
 
 /** Resultado bem-sucedido do motor dinâmico de Skills. */
@@ -40,6 +57,10 @@ data class SkillEnhanceOutput(
     val warnings: List<String>,
     val maskedSecrets: Int,
     val source: ResultSource,
+    /** Proveniência das skills atribuídas; null quando nenhuma skill foi atribuída. */
+    val provenance: SkillProvenance? = null,
+    /** Distingue explicitamente resposta com cabeçalho `SKILLS:` (incluindo lista vazia válida) de legado sem cabeçalho. */
+    val hasSelectionHeader: Boolean = false,
 )
 
 /** Resultado tipado do motor dinâmico de Skills. Nunca há fallback silencioso para texto fixo. */
@@ -137,6 +158,12 @@ object SkillDynamicPromptBuilder {
             maskedTotal += it
         }
         val user = buildUserMessage(safeRequest, safeAdjustment, warnings)
+        val includedFull = (mode is SkillSelectionMode.Manual || mode is SkillSelectionMode.Combined) && resolvedSkills.isNotEmpty()
+        val eligibleIds = when (mode) {
+            SkillSelectionMode.Off -> emptyList()
+            SkillSelectionMode.Auto, is SkillSelectionMode.Manual, is SkillSelectionMode.Combined ->
+                resolvedSkills.map { it.id }.distinct()
+        }
 
         return SkillDynamicPrompt(
             system = system,
@@ -145,6 +172,8 @@ object SkillDynamicPromptBuilder {
             warnings = warnings,
             maskedSecrets = maskedTotal,
             missingSkillIds = missingIds,
+            eligibleSkillIds = eligibleIds,
+            includedFullInstructions = includedFull,
         )
     }
 
@@ -204,16 +233,23 @@ object SkillDynamicPromptBuilder {
         baseWarnings: List<String>,
         maskedSecrets: Int,
         source: ResultSource,
+        eligibleSkillIds: List<String> = resolvedSkills.map { it.id }.distinct(),
+        includedFullInstructions: Boolean = mode is SkillSelectionMode.Manual || mode is SkillSelectionMode.Combined,
     ): SkillEnhanceOutput {
         val clean = rawText.replace("\r\n", "\n").trim()
         val promptMatch = PROMPT_MARKER.find(clean)
-        val headerPart = if (promptMatch != null) clean.substring(0, promptMatch.range.first).trim() else ""
-        val bodyPart = if (promptMatch != null) clean.substring(promptMatch.range.last + 1).trim() else clean
+        val hasContract = promptMatch != null
+        val headerPart = if (hasContract) clean.substring(0, promptMatch.range.first).trim() else ""
+        val bodyPart = if (hasContract) clean.substring(promptMatch.range.last + 1).trim() else clean
 
+        val skillsHeaderMatch = if (hasContract) SKILLS_HEADER.find(headerPart) else null
+        val hasSelectionHeader = skillsHeaderMatch != null
         val parsedIds = PromptEnvelopeSupport.splitHeaderList(
-            SKILLS_HEADER.find(headerPart)?.groupValues?.get(1),
+            skillsHeaderMatch?.groupValues?.get(1),
             ",",
-        )
+        ).map { it.trim(' ', '`', '*').trim() }
+            .filter { it.isNotEmpty() && !PromptEnvelopeSupport.isNoneMarker(it) }
+            .distinct()
 
         val rationale = RATIONALE_HEADER.find(headerPart)?.groupValues?.get(1)?.trim().orEmpty()
         val extraWarnings = PromptEnvelopeSupport.splitHeaderList(
@@ -221,11 +257,44 @@ object SkillDynamicPromptBuilder {
             ";",
         )
 
+        val localWarnings = mutableListOf<String>()
+        val resolvedIds = resolvedSkills.map { it.id }.distinct()
+        val eligibleAutoSet = eligibleSkillIds.distinct().toSet()
+
         val appliedIds = when (mode) {
-            is SkillSelectionMode.Auto -> parsedIds
-            is SkillSelectionMode.Manual, is SkillSelectionMode.Combined ->
-                if (parsedIds.isNotEmpty()) parsedIds else resolvedSkills.map { it.id }
             SkillSelectionMode.Off -> emptyList()
+            is SkillSelectionMode.Manual, is SkillSelectionMode.Combined -> {
+                val allowedSet = resolvedIds.toSet()
+                if (hasSelectionHeader) {
+                    val discarded = parsedIds.filterNot { it in allowedSet }
+                    if (discarded.isNotEmpty()) {
+                        localWarnings += "Aviso local: a resposta citou skills fora da seleção resolvida (${discarded.joinToString(", ")}) e elas foram descartadas. Mantidas: ${resolvedIds.joinToString(", ")}."
+                    } else if (parsedIds.isEmpty() && resolvedIds.isNotEmpty()) {
+                        localWarnings += "Aviso local: a resposta não listou as skills selecionadas (${resolvedIds.joinToString(", ")}); a seleção resolvida foi preservada."
+                    }
+                }
+                resolvedIds
+            }
+            is SkillSelectionMode.Auto -> {
+                if (!hasSelectionHeader) {
+                    emptyList()
+                } else {
+                    val accepted = parsedIds.filter { it in eligibleAutoSet }
+                    val discarded = parsedIds.filterNot { it in eligibleAutoSet }
+                    if (discarded.isNotEmpty()) {
+                        localWarnings += "Aviso local: a resposta sugeriu skills fora do conjunto enviado (${discarded.joinToString(", ")}) e elas foram descartadas."
+                    }
+                    accepted
+                }
+            }
+        }
+
+        // Nunca inferir ConfirmedInvocation a partir da resposta do modelo.
+        val provenance = when {
+            appliedIds.isEmpty() -> null
+            includedFullInstructions && (mode is SkillSelectionMode.Manual || mode is SkillSelectionMode.Combined) ->
+                SkillProvenance.InstructionsIncluded
+            else -> SkillProvenance.SuggestedFromSummary
         }
 
         val markdown = SkillTextCondenser.ensureStructuredMarkdown(
@@ -245,13 +314,19 @@ object SkillDynamicPromptBuilder {
                         } else {
                             ""
                         }
-                    SkillSelectionMode.Auto -> "Seleção automática concluída pela IA."
+                    SkillSelectionMode.Auto -> when {
+                        !hasSelectionHeader -> "Resposta sem cabeçalho de seleção; nenhuma skill foi atribuída automaticamente."
+                        appliedIds.isEmpty() -> "Nenhuma skill sugerida para este pedido."
+                        else -> "Sugestão automática dentro do catálogo enviado."
+                    }
                     SkillSelectionMode.Off -> ""
                 }
             },
-            warnings = (baseWarnings + extraWarnings).distinct(),
+            warnings = (baseWarnings + extraWarnings + localWarnings).distinct(),
             maskedSecrets = maskedSecrets,
             source = source,
+            provenance = provenance,
+            hasSelectionHeader = hasSelectionHeader,
         )
     }
 
@@ -457,6 +532,8 @@ class SkillPromptEnhancer(
                         baseWarnings = built.warnings,
                         maskedSecrets = built.maskedSecrets,
                         source = improved.source,
+                        eligibleSkillIds = built.eligibleSkillIds,
+                        includedFullInstructions = built.includedFullInstructions,
                     ),
                 )
             }
