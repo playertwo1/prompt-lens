@@ -345,7 +345,7 @@ class JourneyFlowTest {
         assertTrue(store.save(legacy))
 
         val again = FakeAgent()
-        val second = restart(again)
+        val second = open(again)
         rule.waitUntil(WAIT) { second.swarm.loaded.value }
         val loaded = second.run()
         assertEquals("run-interrupted", loaded.id)

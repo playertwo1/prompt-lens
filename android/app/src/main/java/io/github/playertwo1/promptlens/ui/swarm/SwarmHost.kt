@@ -27,6 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 
 /** Portas de entrada do enxame para as telas do app. Nulo fora da navegação (balão). */
@@ -49,7 +50,8 @@ val LocalSwarmHost = staticCompositionLocalOf<SwarmHost?> { null }
 internal fun rememberSwarmHost(graph: AppGraph, navController: NavHostController): SwarmHost {
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
-    val loader = remember(scope) { SwarmDraftLoader(scope = scope) }
+    // O NavController só pode ser usado na thread principal, qualquer que seja o contexto da composição.
+    val loader = remember(scope) { SwarmDraftLoader(scope = scope + Dispatchers.Main.immediate) }
     return remember(graph, navController, resources, loader) {
         SwarmHost(
             hub = graph.swarm,
