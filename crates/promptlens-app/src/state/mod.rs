@@ -402,6 +402,12 @@ pub struct AppState {
     pub attachments: Vec<SavedAttachment>,
     /// Menções `@` efêmeras anexadas apenas ao prompt atual (nunca persistidas em `always_include`).
     pub ephemeral_mentions: Vec<EphemeralMention>,
+    /// Estado assíncrono de cada menção `@url` (carregando, pronto ou erro).
+    pub url_mention_states: HashMap<String, UrlMentionStatus>,
+    /// Tokens de cancelamento para buscas de `@url` em andamento.
+    url_mention_cancels: HashMap<String, CancellationToken>,
+    /// Último texto de prompt usado em `refresh_context`, para reatualizar quando uma URL resolve.
+    last_context_prompt: String,
     pub context: Vec<CtxEntry>,
     pub omitted_context: Vec<OmittedItem>,
     pub excluded: HashSet<String>,
@@ -809,6 +815,9 @@ impl AppState {
             improve_swarm_mode: promptlens_core::swarm::SwarmSelectionMode::Off,
             attachments: Vec::new(),
             ephemeral_mentions: Vec::new(),
+            url_mention_states: HashMap::new(),
+            url_mention_cancels: HashMap::new(),
+            last_context_prompt: String::new(),
             context: Vec::new(),
             omitted_context: Vec::new(),
             excluded: HashSet::new(),

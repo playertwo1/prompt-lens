@@ -45,7 +45,7 @@ impl PromptLens {
             s.fresh_reader.clear();
             s.phase = Phase::Idle;
             s.mini_review_pending = false;
-            s.ephemeral_mentions.clear();
+            s.clear_ephemeral_mentions();
             s.captured_selection = (!text.is_empty()).then(|| text.to_string());
         });
         self.set_composer(text, window, cx);
@@ -804,6 +804,22 @@ impl PromptLens {
             return;
         };
 
+        if let promptlens_core::context::EphemeralMention::Url(ref url) = mention
+            && (url == "https://" || url == "http://")
+        {
+            let replacement = format!("@{url}");
+            let mut next_text = String::with_capacity(text.len() + replacement.len());
+            next_text.push_str(&text[..range.start]);
+            next_text.push_str(&replacement);
+            next_text.push_str(&text[range.end..]);
+            self.inp.composer.update(cx, |input, cx| {
+                input.set_value(next_text, window, cx);
+            });
+            self.clear_inline_triggers();
+            cx.notify();
+            return;
+        }
+
         let mut next_text = String::with_capacity(text.len());
         next_text.push_str(&text[..range.start]);
         next_text.push_str(&text[range.end..]);
@@ -890,9 +906,55 @@ fn insert_top_k<'a>(top: &mut Vec<(u8, &'a str)>, limit: usize, rank: u8, path: 
     }
 }
 
+fn match_url_mention_candidate(raw_query: &str) -> Option<MentionCandidate> {
+    let lower = raw_query.to_ascii_lowercase();
+    let (candidate_url, template_scheme) = if let Some(rest) = lower.strip_prefix("url:") {
+        let orig_rest = &raw_query[4..];
+        if rest.is_empty() {
+            (None, Some("https://"))
+        } else if rest.starts_with("http://") || rest.starts_with("https://") {
+            (Some(orig_rest), None)
+        } else if rest == "http:" || rest == "http:/" {
+            (None, Some("http://"))
+        } else if rest == "https:" || rest == "https:/" {
+            (None, Some("https://"))
+        } else {
+            return None;
+        }
+    } else if lower == "url" {
+        (None, Some("https://"))
+    } else if lower == "http://" {
+        (None, Some("http://"))
+    } else if lower == "https://" {
+        (None, Some("https://"))
+    } else if lower.starts_with("http://") || lower.starts_with("https://") {
+        (Some(raw_query), None)
+    } else {
+        return None;
+    };
+
+    if let Some(raw_url) = candidate_url {
+        let parsed = promptlens_core::context::validate_url(raw_url).ok()?;
+        let normalized: String = parsed.into();
+        return Some(MentionCandidate {
+            mention: promptlens_core::context::EphemeralMention::Url(normalized.clone()),
+            label: normalized,
+            kind_key: "ui.mention_kind_url",
+        });
+    }
+
+    let scheme = template_scheme?;
+    Some(MentionCandidate {
+        mention: promptlens_core::context::EphemeralMention::Url(scheme.to_owned()),
+        label: format!("{scheme}..."),
+        kind_key: "ui.mention_kind_url",
+    })
+}
+
 /// Detecta um token `@query` no cursor usando um `ProjectMentionIndex` pré-normalizado e
 /// seleção top-K limitada (sem reconstruir `BTreeSet`, sem `to_ascii_lowercase` por item e sem
-/// ordenação completa `O(N log N)`).
+/// ordenação completa `O(N log N)`). Menções `@http://`, `@https://` e `@url` funcionam também
+/// no modo sem projeto.
 pub(crate) fn match_mention_triggers_indexed(
     index: &crate::state::ProjectMentionIndex,
     has_project: bool,
@@ -901,13 +963,26 @@ pub(crate) fn match_mention_triggers_indexed(
 ) -> Option<MentionLookup> {
     const MAX_MENTION_RESULTS: usize = 12;
 
-    if !has_project {
-        return None;
-    }
     let (token, range) = extract_mention_token(text, cursor)?;
-    let query = token[1..].to_ascii_lowercase();
+    let raw_query = &token[1..];
+    let query = raw_query.to_ascii_lowercase();
 
     let mut matches = Vec::with_capacity(MAX_MENTION_RESULTS);
+    if let Some(url_candidate) = match_url_mention_candidate(raw_query) {
+        matches.push(url_candidate);
+    }
+
+    if !has_project {
+        if matches.is_empty() {
+            return None;
+        }
+        return Some(MentionLookup {
+            token: token.to_owned(),
+            range,
+            matches,
+        });
+    }
+
     if query.is_empty() || "git-diff".contains(&query) || "diff".contains(&query) {
         matches.push(MentionCandidate {
             mention: promptlens_core::context::EphemeralMention::GitDiff,
@@ -984,8 +1059,8 @@ pub(crate) fn match_mention_triggers_indexed(
     })
 }
 
-/// Detecta um token `@query` no cursor e devolve provedores de contexto (`@git-diff`, pastas e
-/// arquivos do workspace). Retorna `None` quando não há projeto selecionado.
+/// Detecta um token `@query` no cursor e devolve provedores de contexto (`@url`, `@git-diff`,
+/// pastas e arquivos do workspace). Menções URL funcionam também sem projeto selecionado.
 #[cfg(test)]
 pub(crate) fn match_mention_triggers_at(
     files: &[String],
@@ -993,9 +1068,6 @@ pub(crate) fn match_mention_triggers_at(
     text: &str,
     cursor: usize,
 ) -> Option<MentionLookup> {
-    if !has_project {
-        return None;
-    }
     let index = crate::state::ProjectMentionIndex::from_files(files, 0);
     match_mention_triggers_indexed(&index, has_project, text, cursor)
 }

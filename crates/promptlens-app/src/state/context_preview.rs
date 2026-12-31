@@ -163,11 +163,11 @@ impl AppState {
         prompt: String,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.project.is_none() {
-            return false;
-        }
         let normalized = match mention {
             EphemeralMention::File(raw) => {
+                if self.project.is_none() {
+                    return false;
+                }
                 let cleaned = raw.trim().replace('\\', "/");
                 let cleaned = cleaned.trim_start_matches("./").trim_start_matches('/');
                 if cleaned.is_empty()
@@ -184,6 +184,9 @@ impl AppState {
                 EphemeralMention::File(cleaned.to_owned())
             }
             EphemeralMention::Folder(raw) => {
+                if self.project.is_none() {
+                    return false;
+                }
                 let cleaned = raw.trim().replace('\\', "/");
                 let cleaned = cleaned
                     .trim_start_matches("./")
@@ -201,14 +204,189 @@ impl AppState {
                 }
                 EphemeralMention::Folder(cleaned.to_owned())
             }
-            EphemeralMention::GitDiff => EphemeralMention::GitDiff,
+            EphemeralMention::GitDiff => {
+                if self.project.is_none() {
+                    return false;
+                }
+                EphemeralMention::GitDiff
+            }
+            EphemeralMention::Url(raw) => {
+                let parsed = match promptlens_core::context::validate_url(&raw) {
+                    Ok(url) => url,
+                    Err(_) => {
+                        let msg = self.l().t("ui.mention_url_invalid").to_string();
+                        self.notify_user(msg, cx);
+                        return false;
+                    }
+                };
+                if promptlens_core::context::is_blocked_host(&parsed) {
+                    let msg = self.l().t("ui.mention_url_blocked").to_string();
+                    self.notify_user(msg, cx);
+                    return false;
+                }
+                EphemeralMention::Url(parsed.into())
+            }
         };
-        if !self.ephemeral_mentions.contains(&normalized) {
+        let url_to_fetch = match &normalized {
+            EphemeralMention::Url(url) => Some(url.clone()),
+            _ => None,
+        };
+        let added = if !self.ephemeral_mentions.contains(&normalized) {
             self.ephemeral_mentions.push(normalized);
+            true
+        } else {
+            false
+        };
+        if let Some(url) = url_to_fetch {
+            let needs_fetch = added
+                || matches!(
+                    self.url_mention_states.get(&url),
+                    None | Some(UrlMentionStatus::Failed(_))
+                );
+            if needs_fetch {
+                self.start_url_mention_fetch(url, false, cx);
+            }
+        }
+        if added {
             self.refresh_context(prompt, cx);
             cx.notify();
         }
         true
+    }
+
+    /// Reexecuta a busca em segundo plano de uma menção `@url` após falha.
+    pub fn retry_url_mention(&mut self, url: String, prompt: String, cx: &mut Context<Self>) {
+        if !self
+            .ephemeral_mentions
+            .iter()
+            .any(|m| matches!(m, EphemeralMention::Url(u) if u == &url))
+        {
+            return;
+        }
+        self.last_context_prompt = prompt;
+        if let Some(backend) = &self.backend {
+            backend.engine.invalidate_cached_url(&url);
+        }
+        self.start_url_mention_fetch(url, true, cx);
+        cx.notify();
+    }
+
+    fn start_url_mention_fetch(
+        &mut self,
+        url: String,
+        force_refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(backend) = self.backend.clone() else {
+            self.url_mention_states
+                .insert(url, UrlMentionStatus::Loading);
+            return;
+        };
+        if !force_refresh && backend.engine.get_cached_url(&url).is_some() {
+            self.url_mention_states.insert(url, UrlMentionStatus::Ready);
+            return;
+        }
+        if let Some(prev) = self.url_mention_cancels.remove(&url) {
+            prev.cancel();
+        }
+        let cancel = CancellationToken::new();
+        self.url_mention_cancels.insert(url.clone(), cancel.clone());
+        self.url_mention_states
+            .insert(url.clone(), UrlMentionStatus::Loading);
+
+        let fetch_url = url.clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let client = backend.http_client().map_err(|e| {
+                        promptlens_core::context::UrlFetchError::Network(e.to_string())
+                    })?;
+                    promptlens_core::runtime::shared().block_on(
+                        promptlens_core::context::fetch_url_markdown(&client, &fetch_url, &cancel),
+                    )
+                })
+                .await;
+
+            let _ = this.update(cx, |state, cx| {
+                let still_attached = state
+                    .ephemeral_mentions
+                    .iter()
+                    .any(|m| matches!(m, EphemeralMention::Url(u) if u == &url));
+                if !still_attached {
+                    state.url_mention_cancels.remove(&url);
+                    state.url_mention_states.remove(&url);
+                    return;
+                }
+                state.url_mention_cancels.remove(&url);
+                match outcome {
+                    Ok(fetched) => {
+                        if let Some(backend) = &state.backend {
+                            backend.engine.insert_cached_url(
+                                url.clone(),
+                                promptlens_core::context::CachedUrlContent {
+                                    url: fetched.url,
+                                    title: fetched.title,
+                                    markdown: fetched.markdown,
+                                    fetched_at: std::time::Instant::now(),
+                                },
+                            );
+                        }
+                        state
+                            .url_mention_states
+                            .insert(url, UrlMentionStatus::Ready);
+                        let prompt = state.last_context_prompt.clone();
+                        state.refresh_context(prompt, cx);
+                    }
+                    Err(promptlens_core::context::UrlFetchError::Cancelled) => {}
+                    Err(err) => {
+                        let msg = state.format_url_fetch_error(&err);
+                        state
+                            .url_mention_states
+                            .insert(url, UrlMentionStatus::Failed(msg));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn format_url_fetch_error(
+        &self,
+        err: &promptlens_core::context::UrlFetchError,
+    ) -> String {
+        use promptlens_core::context::UrlFetchError;
+        let l = self.l();
+        match err {
+            UrlFetchError::InvalidUrl | UrlFetchError::UnsupportedScheme(_) => {
+                l.t("ui.mention_url_invalid").to_string()
+            }
+            UrlFetchError::BlockedAddress => l.t("ui.mention_url_blocked").to_string(),
+            UrlFetchError::Timeout => l.t("ui.mention_url_err_timeout").to_string(),
+            UrlFetchError::TooManyRedirects | UrlFetchError::InvalidRedirect => {
+                l.t("ui.mention_url_err_redirects").to_string()
+            }
+            UrlFetchError::UnsupportedContentType(_) => {
+                l.t("ui.mention_url_err_content_type").to_string()
+            }
+            UrlFetchError::HttpStatus(code) => {
+                let code_s = code.to_string();
+                l.f("ui.mention_url_err_http", &[("code", &code_s)])
+            }
+            UrlFetchError::Cancelled | UrlFetchError::Network(_) => {
+                l.t("ui.mention_url_err_network").to_string()
+            }
+        }
+    }
+
+    /// Remove todas as menções `@` efêmeras e cancela buscas de `@url` em andamento.
+    pub fn clear_ephemeral_mentions(&mut self) {
+        self.ephemeral_mentions.clear();
+        self.url_mention_states.clear();
+        for (_, cancel) in self.url_mention_cancels.drain() {
+            cancel.cancel();
+        }
     }
 
     /// Remove uma menção `@` efêmera pelo índice e atualiza o preview de contexto.
@@ -219,7 +397,13 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         if index < self.ephemeral_mentions.len() {
-            self.ephemeral_mentions.remove(index);
+            let removed = self.ephemeral_mentions.remove(index);
+            if let EphemeralMention::Url(url) = removed {
+                if let Some(cancel) = self.url_mention_cancels.remove(&url) {
+                    cancel.cancel();
+                }
+                self.url_mention_states.remove(&url);
+            }
             self.refresh_context(prompt, cx);
             cx.notify();
         }
@@ -418,6 +602,7 @@ impl AppState {
 
     /// Recoleta o contexto em segundo plano (cancela a coleta anterior).
     pub fn refresh_context(&mut self, prompt: String, cx: &mut Context<Self>) {
+        self.last_context_prompt = prompt.clone();
         let Some(backend) = self.backend.clone() else {
             return;
         };
@@ -513,7 +698,10 @@ impl AppState {
         // Itens fixados (`always_include`) vêm sempre no topo da lista e dos chips.
         entries.sort_by_key(|e| !e.pinned);
         self.context = entries;
-        if self.project.is_none() || self.level == Level::Off || block.level == Some(Level::Off) {
+        if self.level == Level::Off
+            || block.level == Some(Level::Off)
+            || (self.project.is_none() && block.omitted.is_empty())
+        {
             self.omitted_context.clear();
         } else {
             self.omitted_context = block.omitted.clone();

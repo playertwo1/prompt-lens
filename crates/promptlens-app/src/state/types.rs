@@ -104,6 +104,14 @@ pub enum RulesTab {
     Structures,
 }
 
+/// Estado assíncrono de uma menção `@url` exibida no chip do composer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UrlMentionStatus {
+    Loading,
+    Ready,
+    Failed(String),
+}
+
 /// Modo rápido escolhido nas pills (`Auto`, `Bug Fix`...).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuickSel {

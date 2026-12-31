@@ -2099,6 +2099,42 @@ const TABLE: &[Entry] = &[
     ("ui.mention_kind_file", "Arquivo", "File"),
     ("ui.mention_kind_folder", "Pasta", "Folder"),
     ("ui.mention_kind_git", "Git", "Git"),
+    ("ui.mention_kind_url", "URL", "URL"),
+    ("ui.mention_url_loading", "carregando…", "loading…"),
+    ("ui.mention_url_ready", "pronto", "ready"),
+    ("ui.mention_url_failed", "falhou", "failed"),
+    ("ui.mention_url_retry", "Tentar novamente", "Retry"),
+    (
+        "ui.mention_url_invalid",
+        "URL inválida. Use apenas http:// ou https://.",
+        "Invalid URL. Use http:// or https:// only.",
+    ),
+    (
+        "ui.mention_url_blocked",
+        "Endereço bloqueado por segurança (rede local ou privada).",
+        "Address blocked for security (local or private network).",
+    ),
+    (
+        "ui.mention_url_err_timeout",
+        "Tempo esgotado ao carregar a página.",
+        "Timed out loading the page.",
+    ),
+    (
+        "ui.mention_url_err_redirects",
+        "Muitos redirecionamentos.",
+        "Too many redirects.",
+    ),
+    (
+        "ui.mention_url_err_content_type",
+        "Tipo de conteúdo não textual não suportado.",
+        "Unsupported non-text content type.",
+    ),
+    ("ui.mention_url_err_http", "HTTP {code}", "HTTP {code}"),
+    (
+        "ui.mention_url_err_network",
+        "Falha de rede ao buscar a URL.",
+        "Network error fetching the URL.",
+    ),
     ("ui.remove_mention", "Remover menção", "Remove mention"),
     (
         "ui.quick_insert_placeholder",
@@ -3932,5 +3968,32 @@ fn scope_action_keys_localize_in_both_languages() {
             assert_ne!(val, key, "missing translation for {key} in {lang:?}");
             assert!(!val.is_empty());
         }
+    }
+}
+
+#[test]
+fn url_mention_keys_localize_in_both_languages() {
+    for lang in [Lang::PtBr, Lang::En] {
+        let l = L(lang);
+        for key in [
+            "ui.mention_kind_url",
+            "ui.mention_url_loading",
+            "ui.mention_url_ready",
+            "ui.mention_url_failed",
+            "ui.mention_url_retry",
+            "ui.mention_url_invalid",
+            "ui.mention_url_blocked",
+            "ui.mention_url_err_timeout",
+            "ui.mention_url_err_redirects",
+            "ui.mention_url_err_content_type",
+            "ui.mention_url_err_network",
+        ] {
+            let val = l.t(key);
+            assert_ne!(val, key, "missing translation for {key} in {lang:?}");
+            assert!(!val.is_empty());
+        }
+        let http_err = l.f("ui.mention_url_err_http", &[("code", "404")]);
+        assert!(http_err.contains("404"));
+        assert!(!http_err.contains('{'));
     }
 }

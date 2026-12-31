@@ -7062,3 +7062,105 @@ pub fn format_preview_demo() -> &'static str {
     assert!(md.contains("## [file] src/xml_tag_test.rs (keyword match, compressed)"));
     assert!(md.contains("```rust\n"));
 }
+
+#[test]
+fn ephemeral_url_mention_includes_redacted_markdown_in_project_and_no_project_modes() {
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let url = "https://docs.example.com/api/auth".to_owned();
+    let fake_key = concat!("sk-", "test1234567890abcdefghij1234567890");
+    engine.insert_cached_url(
+        url.clone(),
+        CachedUrlContent {
+            url: url.clone(),
+            title: Some("Auth API".to_owned()),
+            markdown: format!("# Auth API\n\nOPENAI_API_KEY={fake_key}\n\nUse Bearer tokens."),
+            fetched_at: Instant::now(),
+        },
+    );
+
+    // No-project mode (`root = None`) still resolves URL mentions and skips local file mentions.
+    let mut no_proj = Request::new("explain auth", Level::Standard);
+    no_proj.ephemeral_mentions = vec![
+        EphemeralMention::File("src/main.rs".into()),
+        EphemeralMention::Url(url.clone()),
+        EphemeralMention::Url("https://uncached.example.com/missing".into()),
+    ];
+    let block = engine.gather(&no_proj, &cancel).unwrap();
+    let item = block
+        .items
+        .iter()
+        .find(|i| i.id == format!("mention:url:{url}"))
+        .expect("resolved URL mention should appear in no-project mode");
+    assert_eq!(item.kind, "mention");
+    assert_eq!(item.label, format!("@{url}"));
+    assert!(item.content.contains("# Auth API"));
+    assert!(item.content.contains("Use Bearer tokens."));
+    assert!(!item.content.contains(fake_key), "secret must be redacted");
+    assert!(item.secrets_masked >= 1);
+    assert!(block.secrets_masked >= 1);
+    assert!(
+        !block
+            .items
+            .iter()
+            .any(|i| i.id.starts_with("mention:file:")),
+        "local file mentions must be skipped without a project"
+    );
+    assert!(
+        !block
+            .items
+            .iter()
+            .any(|i| i.id == "mention:url:https://uncached.example.com/missing"),
+        "uncached URL must not block or fabricate content"
+    );
+
+    let xml = block.to_xml();
+    assert!(xml.contains("<project_context>"));
+    assert!(xml.contains("kind=\"mention\""));
+    assert!(xml.contains(&format!("@{url}")));
+}
+
+#[test]
+fn ephemeral_url_mention_respects_token_budget_and_keeps_local_context_on_uncached_url() {
+    let d = TempDir::new("url_mention_budget_and_local");
+    d.write("src/local.rs", "pub fn keep_me() -> u32 { 7 }\n");
+
+    let engine = ContextEngine::new();
+    let cancel = CancellationToken::new();
+    let url = "https://docs.example.com/large".to_owned();
+    let huge_md = format!("# Large Doc\n\n{}", "paragraph content ".repeat(1_500));
+    engine.insert_cached_url(
+        url.clone(),
+        CachedUrlContent {
+            url: url.clone(),
+            title: Some("Large Doc".to_owned()),
+            markdown: huge_md,
+            fetched_at: Instant::now(),
+        },
+    );
+
+    let mut req = request(&d.0, "use docs", Level::Standard);
+    req.options.custom_token_budget = Some(400);
+    req.ephemeral_mentions = vec![
+        EphemeralMention::File("src/local.rs".into()),
+        EphemeralMention::Url(url.clone()),
+        EphemeralMention::Url("https://failed.example.com/500".into()),
+    ];
+
+    let block = engine.gather(&req, &cancel).unwrap();
+    assert!(block.used_tokens <= 400);
+    assert!(
+        block
+            .items
+            .iter()
+            .any(|i| i.id == "mention:file:src/local.rs"),
+        "local mention must stay visible even when another URL is uncached/failed"
+    );
+    let url_item = block
+        .items
+        .iter()
+        .find(|i| i.id == format!("mention:url:{url}"))
+        .expect("cached URL mention should be packed within budget");
+    assert_eq!(url_item.kind, "mention");
+    assert!(url_item.tokens <= 400);
+}

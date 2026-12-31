@@ -27,6 +27,7 @@ pub mod relevance;
 pub mod secrets;
 pub mod stack;
 pub mod token_tree;
+pub mod url_mention;
 
 pub use crate::tokens::{TokenEncoding, count_tokens, count_tokens_default, truncate_to_tokens};
 pub use cancel::{CancellationToken, Cancelled};
@@ -43,6 +44,11 @@ pub use format::{
 };
 pub use secrets::{RedactionEntry, RedactionReport};
 pub use token_tree::{TokenTreeNode, build_token_tree};
+pub use url_mention::{
+    CachedUrlContent, FetchedUrlContent, MAX_URL_MARKDOWN_CHARS, UrlFetchError, UrlMentionCache,
+    fetch_url_markdown, format_url_chip_label, is_blocked_host, is_blocked_ip,
+    normalize_url_mention, validate_url,
+};
 
 use cache::{
     BgIndexCoordinator, ContentCache, FileStamp, IgnoreStamps, TrigramIndex, file_stamp_from_meta,
@@ -235,7 +241,7 @@ impl Default for Options {
     }
 }
 
-/// Referência efêmera (`@arquivo`, `@pasta/`, `@git-diff`) anexada apenas ao prompt atual.
+/// Referência efêmera (`@arquivo`, `@pasta/`, `@git-diff`, `@https://...`) anexada apenas ao prompt atual.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EphemeralMention {
     /// Caminho relativo de arquivo dentro do workspace.
@@ -244,6 +250,8 @@ pub enum EphemeralMention {
     Folder(String),
     /// Diff atual do repositório Git (`git diff`).
     GitDiff,
+    /// Página web HTTP/HTTPS resolvida em segundo plano e armazenada no cache TTL em memória.
+    Url(String),
 }
 
 #[derive(Debug, Clone)]
@@ -379,6 +387,7 @@ pub struct ContextEngine {
     contents: Mutex<ContentCacheMap>,
     readers: Mutex<ReaderCacheMap>,
     git_logs: Mutex<GitLogCacheMap>,
+    url_cache: Mutex<url_mention::UrlMentionCache>,
     #[cfg(test)]
     stats: Arc<RelevantStats>,
 }
@@ -386,6 +395,30 @@ pub struct ContextEngine {
 impl ContextEngine {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Lê uma entrada fresca de menção `@url` do cache em memória (sem I/O de rede).
+    pub fn get_cached_url(&self, url: &str) -> Option<url_mention::CachedUrlContent> {
+        self.url_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(url)
+    }
+
+    /// Insere ou atualiza o Markdown extraído de uma menção `@url` no cache em memória.
+    pub fn insert_cached_url(&self, url: String, content: url_mention::CachedUrlContent) {
+        self.url_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(url, content);
+    }
+
+    /// Invalida uma entrada específica do cache de `@url` (ex.: ao solicitar retry manual).
+    pub fn invalidate_cached_url(&self, url: &str) -> bool {
+        self.url_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .invalidate(url)
     }
 
     /// Descarta o cache e o índice incremental (use ao detectar mudança grande no projeto).
@@ -456,6 +489,10 @@ impl ContextEngine {
             let before = map.len();
             map.retain(|_, (at, _, _)| at.elapsed() < max_age);
             removed += before - map.len();
+        }
+        {
+            let mut url_cache = self.url_cache.lock().unwrap_or_else(|e| e.into_inner());
+            removed += url_cache.prune_older_than(max_age);
         }
         removed
     }
@@ -992,9 +1029,7 @@ impl ContextEngine {
             }
         }
 
-        if let Some(root) = root
-            && !req.ephemeral_mentions.is_empty()
-        {
+        if !req.ephemeral_mentions.is_empty() {
             let has_git_diff = items.iter().any(|i| i.id == "git:diff");
             let (mention_items, mention_masked) = self.gather_ephemeral_mentions(
                 root,
@@ -1039,7 +1074,7 @@ impl ContextEngine {
     #[allow(clippy::too_many_arguments)]
     fn gather_ephemeral_mentions(
         &self,
-        root: &Path,
+        root: Option<&Path>,
         st: Option<&Static>,
         opts: &Options,
         is_git: bool,
@@ -1059,18 +1094,21 @@ impl ContextEngine {
         let mut seen = HashSet::new();
 
         let owned_excludes;
-        let excludes = match st {
-            Some(s) => &s.excludes,
-            None => {
-                let (_, _, ex) = prepare_static_excludes(root, opts);
+        let excludes = match (root, st) {
+            (_, Some(s)) => Some(&s.excludes),
+            (Some(r), None) => {
+                let (_, _, ex) = prepare_static_excludes(r, opts);
                 owned_excludes = ex;
-                &owned_excludes
+                Some(&owned_excludes)
             }
+            (None, None) => None,
         };
-        let real_root = st
-            .and_then(|s| s.real_root.clone())
-            .or_else(|| std::fs::canonicalize(root).ok());
-        let reader = self.reader_for(root, &real_root);
+        let reader = root.map(|r| {
+            let real_root = st
+                .and_then(|s| s.real_root.clone())
+                .or_else(|| std::fs::canonicalize(r).ok());
+            self.reader_for(r, &real_root)
+        });
 
         for mention in mentions {
             cancel.check()?;
@@ -1079,6 +1117,9 @@ impl ContextEngine {
             }
             match mention {
                 EphemeralMention::File(raw) => {
+                    let (Some(excludes), Some(reader)) = (excludes, reader.as_ref()) else {
+                        continue;
+                    };
                     if !opts.allow_project_files {
                         continue;
                     }
@@ -1138,6 +1179,11 @@ impl ContextEngine {
                     );
                 }
                 EphemeralMention::Folder(raw) => {
+                    let (Some(root), Some(excludes), Some(reader)) =
+                        (root, excludes, reader.as_ref())
+                    else {
+                        continue;
+                    };
                     if !opts.allow_project_files {
                         continue;
                     }
@@ -1228,6 +1274,9 @@ impl ContextEngine {
                     );
                 }
                 EphemeralMention::GitDiff => {
+                    let (Some(root), Some(excludes)) = (root, excludes) else {
+                        continue;
+                    };
                     if !opts.allow_git || !is_git || has_git_diff {
                         continue;
                     }
@@ -1248,6 +1297,45 @@ impl ContextEngine {
                                 .with_redactions(diff.masked, diff.entries),
                         );
                     }
+                }
+                EphemeralMention::Url(raw) => {
+                    let Ok(url) = url_mention::normalize_url_mention(raw) else {
+                        continue;
+                    };
+                    let Some(cached) = self.get_cached_url(&url) else {
+                        continue;
+                    };
+                    // Redige segredos ANTES de truncar para nunca expor um segredo cortado ao meio.
+                    let (redacted, m, entries) = if opts.mask_secrets {
+                        let r = redact_secrets_with_entries(&cached.markdown);
+                        (r.text, r.count, r.entries)
+                    } else {
+                        (cached.markdown, 0, Vec::new())
+                    };
+                    let text = if redacted.chars().count() > url_mention::MAX_URL_MARKDOWN_CHARS {
+                        let mut cut: String = redacted
+                            .chars()
+                            .take(url_mention::MAX_URL_MARKDOWN_CHARS)
+                            .collect();
+                        cut.push_str("\n…(truncated)");
+                        cut
+                    } else {
+                        redacted
+                    };
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    total_masked += m;
+                    out.push(
+                        Item::new(
+                            &format!("mention:url:{url}"),
+                            "mention",
+                            &format!("@{url}"),
+                            text,
+                        )
+                        .with_note("ephemeral mention")
+                        .with_redactions(m, entries),
+                    );
                 }
             }
         }
