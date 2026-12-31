@@ -87,6 +87,7 @@ import io.github.playertwo1.promptlens.ui.components.LensMotion
 import io.github.playertwo1.promptlens.ui.components.LensNote
 import io.github.playertwo1.promptlens.ui.components.LensSecondaryButton
 import io.github.playertwo1.promptlens.ui.components.LensWorkingIris
+import io.github.playertwo1.promptlens.ui.components.PartialText
 import io.github.playertwo1.promptlens.ui.components.rememberBrandIconPainter
 import io.github.playertwo1.promptlens.ui.components.rememberSystemReduceMotion
 import io.github.playertwo1.promptlens.ui.editor.EditorPanel
@@ -328,8 +329,10 @@ private fun OverlayPanel(
                     onSentToAgent = { actions.onSelectTab(OverlayTab.Agent) },
                 )
             } else if (running) {
+                val partial by session.partial.collectAsStateWithLifecycle()
                 OverlayRunningSection(
                     draftText = editor.draft.text,
+                    partial = partial,
                     onCancel = session::cancel,
                 )
             } else {
@@ -361,16 +364,13 @@ private fun OverlayPanel(
 
 /** Visão somente leitura durante a melhoria no balão: prévia do rascunho, progresso e cancelar. */
 @Composable
-private fun OverlayRunningSection(draftText: String, onCancel: () -> Unit) {
+private fun OverlayRunningSection(draftText: String, partial: String, onCancel: () -> Unit) {
     val colors = LensTheme.colors
     Text(
         text = stringResource(R.string.overlay_state_running),
         style = LensTheme.type.title,
         color = colors.text,
     )
-    LensCard {
-        Text(text = draftText, style = LensTheme.type.body, color = colors.text)
-    }
     val stage = stringResource(R.string.running_stage)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         LensWorkingIris(description = stage, size = 64.dp)
@@ -381,6 +381,13 @@ private fun OverlayRunningSection(draftText: String, onCancel: () -> Unit) {
         onClick = onCancel,
         icon = R.drawable.ic_close,
     )
+    if (partial.isNotBlank()) {
+        PartialText(partial)
+    } else {
+        LensCard {
+            Text(text = draftText, style = LensTheme.type.body, color = colors.text)
+        }
+    }
 }
 
 /** Chip com rótulo e ícone (design 37). Selecionado ganha o tom de destaque. Altura de alvo: 48 dp. */

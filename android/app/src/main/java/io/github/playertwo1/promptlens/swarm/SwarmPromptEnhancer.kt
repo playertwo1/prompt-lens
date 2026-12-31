@@ -402,6 +402,7 @@ class SwarmPromptEnhancer(
         adjustment: String? = null,
         lang: String = "pt-BR",
         roleContracts: List<RoleContract> = emptyList(),
+        onPartial: (String) -> Unit = {},
     ): SwarmEnhanceResult {
         if (mode == SwarmSelectionMode.Off || (mode is SwarmSelectionMode.Combined && mode.templateIds.isEmpty())) {
             return SwarmEnhanceResult.Failed(FailureReason.SwarmUnavailable)
@@ -413,15 +414,16 @@ class SwarmPromptEnhancer(
         } catch (_: RuntimeException) {
             return SwarmEnhanceResult.Failed(FailureReason.RedactionFailed)
         }
-        return send(activeImprover, prompt, mode)
+        return send(activeImprover, prompt, mode, onPartial)
     }
 
     private suspend fun send(
         activeImprover: PromptImprover,
         prompt: SwarmDynamicPrompt,
         mode: SwarmSelectionMode,
+        onPartial: (String) -> Unit,
     ): SwarmEnhanceResult = try {
-        val improved = activeImprover.improve(payloadOf(prompt))
+        val improved = activeImprover.improve(payloadOf(prompt), onPartial)
         SwarmDynamicPromptBuilder.parseResponse(improved.text, mode, improved.source)
             ?.let { SwarmEnhanceResult.Success(it) }
             ?: SwarmEnhanceResult.Failed(FailureReason.Unexpected)

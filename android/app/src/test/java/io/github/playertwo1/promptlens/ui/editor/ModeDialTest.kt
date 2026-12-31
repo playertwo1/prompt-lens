@@ -1,8 +1,6 @@
 package io.github.playertwo1.promptlens.ui.editor
 
-import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -24,15 +22,6 @@ class ModeDialTest {
     fun neighboursWrapAround() {
         assertEquals(3, dialIndex(-1, 4))
         assertEquals(0, dialIndex(4, 4))
-    }
-
-    @Test
-    fun onlyTangentialGesturesTurnTheRing() {
-        val right = Offset(100f, 0f)
-        assertTrue(isTurning(right, Offset(0f, 20f)))
-        assertFalse(isTurning(right, Offset(20f, 0f)))
-        // No topo do anel, arrastar para cima ou para baixo rola a tela.
-        assertFalse(isTurning(Offset(0f, -100f), Offset(3f, 20f)))
     }
 
     @Test

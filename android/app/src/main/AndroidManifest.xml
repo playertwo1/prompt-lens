@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Agentes: conexão só por https (networkSecurityConfig proíbe texto claro). Login por navegador do sistema. -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -79,6 +80,12 @@
             android:name=".agent.LoginKeepAliveService"
             android:exported="false"
             android:foregroundServiceType="shortService" />
+
+        <!-- Mantém o processo ativo só enquanto um modelo está respondendo (Melhorar, conversa, Skills, Enxame). Não exportado. -->
+        <service
+            android:name=".agent.WorkKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!--
             Balão do PromptLens. specialUse: a lente precisa ficar sobre outros apps enquanto o usuário

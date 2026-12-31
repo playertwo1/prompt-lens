@@ -690,6 +690,7 @@ class SkillPromptEnhancer(
         request: String,
         mode: SkillSelectionMode,
         adjustment: String? = null,
+        onPartial: (String) -> Unit = {},
     ): SkillEnhanceResult {
         if (request.isBlank()) {
             return SkillEnhanceResult.Failed(FailureReason.Unexpected, "Pedido vazio.")
@@ -733,7 +734,7 @@ class SkillPromptEnhancer(
         )
 
         return try {
-            val improved = improver.improve(payload)
+            val improved = improver.improve(payload, onPartial)
             if (improved.text.isBlank()) {
                 SkillEnhanceResult.Failed(FailureReason.Unexpected, "A IA retornou uma resposta vazia.")
             } else {
